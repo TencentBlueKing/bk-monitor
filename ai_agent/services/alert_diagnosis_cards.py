@@ -1500,7 +1500,7 @@ def _trace_sample_to_text(value: Any, *, max_chars: int = 1000) -> str:
     return text if len(text) <= max_chars else ""
 
 
-def _incident_report(raw: dict, components: list[str], alert_id: str) -> dict:
+def _incident_metadata(raw: dict) -> dict | None:
     source = raw["source"]
     incident_id = str(source.get("incident_id") or "")
     version = source.get("workspace_version_id")
@@ -1508,40 +1508,74 @@ def _incident_report(raw: dict, components: list[str], alert_id: str) -> dict:
         raw.get("is_mock") is not False
         or raw.get("schema_version") != "1.0"
         or source.get("reuse_incident") is not True
+        or type(source.get("mode")) is not int
         or source.get("mode") != 1
         or not re.fullmatch(r"[1-9][0-9]{0,18}", incident_id)
         or type(version) is not int
         or version <= 0
     ):
-        return _analysis_upstream_error()
-    # 只展示该版本授权返回的结论，不能再查最新故障并把证据归到当前告警。
+        return None
+    return {"incident_id": incident_id, "workspace_version_id": version}
+
+
+# 实体引用和行内代码原样保留，只取配对粗体的正文，避免改写转义符和幂运算。
+_INCIDENT_INLINE = re.compile(
+    r"\$\{[^{}\r\n]+\}|`[^`\r\n]+`"
+    r"|(?<![\\*a-zA-Z0-9_])\*\*(?!\s)([^*\r\n]+)(?<![\\\s])\*\*(?!\*)"
+)
+_INCIDENT_SECTION = re.compile(
+    r"^[ \t]*-[ \t]+(?:(?:影响面分析|因果关系链|告警详情|异常维度分析|日志分析)(?=[\s:：]|$)"
+    r"|基于[ \t]*(?:APM[ \t]*Trace|eBPF))",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def _incident_field_text(value: Any, *, summary: bool) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = _INCIDENT_INLINE.sub(lambda match: match[1] or match[0], value).strip()
+    if not summary:
+        return text
+    # 有明确结论标题或多个报告小节才收束，普通分段和项目列表不按长度截断。
+    sections = _INCIDENT_SECTION.finditer(text)
+    first = next(sections, None)
+    if not first or not first.start():
+        return text
+    core = text[: first.start()].rstrip()
+    if re.fullmatch(r"最终结论\s*[:：]?", core):
+        return text
+    return core if core.startswith("最终结论") or next(sections, None) else text
+
+
+def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dict | None:
+    # 故障结论适用于整个故障，不混入同一响应中的单告警摘要。
     fields = []
     for key, label in (
         ("incident_summary", "故障结论："),
         ("incident_root_cause", "故障根因："),
         ("incident_handling_suggestions", "处理建议："),
     ):
-        value = raw["analysis"].get(key)
-        if isinstance(value, str) and value.strip() and not any(f["value"] == value.strip() for f in fields):
-            fields.append({"label": label, "value": value.strip()})
-    if not fields or not {"report", "conclusion"}.intersection(components):
-        return {"status": "no_precomputed_analysis", "cards": [], "missing_panels": components}
+        value = _incident_field_text(analysis.get(key), summary=key == "incident_summary")
+        if value and not any(f["value"] == value for f in fields):
+            fields.append({"label": label, "value": value})
+    if not fields:
+        return None
     fields.append({"label": "数据范围：", "value": f"关联故障 #{incident_id} 的已有分析，结论适用于整个故障。"})
     return {
-        "status": "ready",
-        "source_type": "incident_analysis",
-        "is_mock": False,
-        "cards": [
-            {
-                "card_type": "alert_conclusion",
-                "title": f"告警 {alert_id} · 关联故障 #{incident_id}",
-                "data": {"variant": "linked", "fields": fields},
-            }
-        ],
-        "summary": {"incident_id": incident_id, "workspace_version_id": version},
-        "missing_panels": [c for c in components if c not in ("conclusion", "report")],
-        "running_panels": [],
+        "card_type": "alert_conclusion",
+        "title": f"告警 {alert_id} · 关联故障 #{incident_id}",
+        "data": {"variant": "linked", "fields": fields},
     }
+
+
+def _evidence_summary(value: Any, panel: dict, incident_id: str | None) -> str:
+    summary = value.strip() if isinstance(value, str) else ""
+    if not incident_id or panel.get("evidence_scope") != "incident":
+        return summary
+    if re.search(r"关联故障[^。！？\r\n]{0,32}共享|共享(?:分析|证据|结果)[^。！？\r\n]{0,32}关联故障", summary):
+        return summary
+    notice = f"来自关联故障 #{incident_id} 的共享分析证据。"
+    return f"{notice}\n{summary}" if summary else notice
 
 
 def _alert_members(analysis, alert_id):
@@ -1672,8 +1706,22 @@ def project_alert_analysis_result(
     if status != "succeeded":
         return _analysis_upstream_error()
 
+    source = raw_result.get("source") if isinstance(raw_result.get("source"), dict) else {}
+    is_mock = raw_result.get("is_mock") is True
+    incident = source.get("type") == "incident_analysis"
+    source_type = "mock" if is_mock else "alert_analysis"
+    summary_notes: dict[str, Any] = {}
+    if incident:
+        metadata = _incident_metadata(raw_result)
+        if metadata is None:
+            return _analysis_upstream_error()
+        source_type = "incident_analysis"
+        summary_notes.update(metadata)
+    elif source.get("reuse_incident"):
+        return _analysis_upstream_error()
+
     analysis = raw_result.get("analysis")
-    if not isinstance(analysis, dict) or not analysis:
+    if not isinstance(analysis, dict) or (not analysis and not incident):
         return {
             "status": "no_precomputed_analysis",
             "cards": [],
@@ -1682,26 +1730,20 @@ def project_alert_analysis_result(
             "hint": "独立告警分析已完成但暂无可展示内容，请调用监控查询工具实时查证。",
         }
 
-    is_mock = raw_result.get("is_mock") is True
-    source = raw_result.get("source") if isinstance(raw_result.get("source"), dict) else {}
-    if source.get("type") == "incident_analysis":
-        return _incident_report(raw_result, components, alert_id)
-    if source.get("reuse_incident"):
-        return _analysis_upstream_error()
-    members = [] if is_mock else _alert_members(analysis, alert_id)
+    # 复用故障时只投影该版本已返回的面板，不按告警分组扩查成员。
+    members = [] if is_mock or incident else _alert_members(analysis, alert_id)
     related = member_lookup(members) if members and member_lookup else {}
     wanted = list(_REPORT_ORDER) if components == ["report"] else list(components)
     tools = analysis.get("tool_call_results") if isinstance(analysis.get("tool_call_results"), dict) else {}
     cards: list[dict[str, Any]] = []
     missing_panels: list[str] = []
-    summary_notes: dict[str, Any] = {}
     panel_errors: dict[str, str] = {}
 
     def readable(panel_name, scope):
-        if resource_permission is None:
+        if resource_permission is None and not incident:
             return True
         tool = "search_logs" if panel_name == "log" else "search_spans"
-        decision = resource_permission(tool, scope)
+        decision = resource_permission(tool, scope) if resource_permission is not None else "authorization_unavailable"
         if decision == "granted":
             return True
         panel_errors[panel_name] = (
@@ -1719,7 +1761,15 @@ def project_alert_analysis_result(
             summary_notes["recovering_alert_ids"] = recovering
 
     for comp in wanted:
+        if len(cards) >= MAX_CARDS_PER_TURN:
+            break
         if comp == "conclusion":
+            if incident:
+                if card := _incident_conclusion(analysis, summary_notes["incident_id"], alert_id):
+                    cards.append(card)
+                else:
+                    missing_panels.append("conclusion")
+                continue
             alert_summary = analysis.get("alert_summary") if isinstance(analysis.get("alert_summary"), dict) else {}
             fields: list[dict[str, Any]] = []
             for key, label, panel_name in (
@@ -1848,7 +1898,7 @@ def project_alert_analysis_result(
             if not readable(comp, scope):
                 continue
             data: dict[str, Any] = {"items": items}
-            if summary:
+            if summary := _evidence_summary(summary, panel, summary_notes.get("incident_id")):
                 data["summary"] = summary
             cards.append(
                 {
@@ -1888,8 +1938,8 @@ def project_alert_analysis_result(
             if not readable(comp, scope):
                 continue
             data = {"items": items}
-            if isinstance(analysis.get("logs_summary"), str) and analysis["logs_summary"].strip():
-                data["summary"] = analysis["logs_summary"].strip()
+            if summary := _evidence_summary(analysis.get("logs_summary"), panel, summary_notes.get("incident_id")):
+                data["summary"] = summary
             cards.append(
                 {
                     "card_type": "alert_log",
@@ -1944,6 +1994,7 @@ def project_alert_analysis_result(
             cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
             summary_notes["event_groups"] = len(groups)
 
+    errors = {"panel_errors": panel_errors, "hint": panel_permission_hint(panel_errors)} if panel_errors else {}
     if not cards and panel_errors:
         # 资源权限失败时不能按无分析结果处理，否则直查会错误触发原始数据补查。
         # 仅有不支持的索引集时不续查。混合报告仍允许用户恢复其他面板的权限后重试。
@@ -1954,8 +2005,8 @@ def project_alert_analysis_result(
         )
         return {
             "status": status,
-            "panel_errors": panel_errors,
-            "hint": panel_permission_hint(panel_errors),
+            **errors,
+            "missing_panels": missing_panels,
             "cards": [],
         }
     if not cards:
@@ -1964,7 +2015,7 @@ def project_alert_analysis_result(
             "cards": [],
             "missing_panels": missing_panels,
             "running_panels": [],
-            "hint": "独立告警分析结果中不包含所选面板数据，请调用监控查询工具实时查证。",
+            "hint": "分析结果中不包含所选面板数据，请调用监控查询工具实时查证。",
         }
     rows = [row for row in related.values() if row is not None]
     if rows and components == ["report"] and len(cards) < MAX_CARDS_PER_TURN:
@@ -1972,11 +2023,11 @@ def project_alert_analysis_result(
     return {
         "status": "ready",
         "cards": cards,
-        **({"panel_errors": panel_errors} if panel_errors else {}),
+        **errors,
         "missing_panels": missing_panels,
         "running_panels": [],
         "is_mock": is_mock,
-        "source_type": "mock" if is_mock else "alert_analysis",
+        "source_type": source_type,
         "summary": summary_notes,
     }
 
@@ -2091,7 +2142,7 @@ def _fetch_standalone_alert_analysis(
     member_lookup=None,
     resource_permission=None,
 ) -> dict:
-    """一次只读请求，优先独立分析。关联摘要只允许实名用户查询报告或结论时使用。"""
+    """优先独立分析。仅实名用户查询报告或结论时允许复用故障分析或关联摘要。"""
     from opentelemetry import trace
 
     mock_enabled = bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False))
@@ -2142,6 +2193,13 @@ def _fetch_standalone_alert_analysis(
             logger.info("Standalone alert analysis lookup failed: %s", result["status"])
         else:
             source = raw.get("source") if isinstance(raw, dict) else None
+            # 非主动请求的故障面板不能用于资源鉴权或展示，包括旧网关降级重试的响应。
+            if (
+                isinstance(source, dict)
+                and source.get("type") == "incident_analysis"
+                and not params.get("include_incident")
+            ):
+                return _analysis_upstream_error()
             if manual and (
                 not isinstance(source, dict)
                 or source.get("type") != "alert_analysis"

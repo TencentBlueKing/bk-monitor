@@ -214,10 +214,7 @@ export default {
     'Ask your administrator for the Collector root URL to set transport.endpoint.',
   '请使用 `bk-rum-web` Skill，在当前前端项目中接入蓝鲸真实用户监控（RUM）。':
     'Use the `bk-rum-web` Skill to integrate BlueKing Real User Monitoring (RUM) into this frontend project.',
-  '业务：{0}（ID：{1}）': 'Business: {0} (ID: {1})',
-  '业务 ID：{0}': 'Business ID: {0}',
   '应用名（`application.name`）：`{0}`': 'Application name (`application.name`): `{0}`',
-  '上报协议：OT': 'Reporting protocol: OT',
   '上报地址（`transport.endpoint`）：{0}': 'Reporting endpoint (`transport.endpoint`): {0}',
   '上报 Token（`transport.token`）：`{0}`': 'Reporting token (`transport.token`): `{0}`',
   '请向管理员获取 Collector 根地址。': 'Ask your administrator for the Collector root URL.',
@@ -226,8 +223,10 @@ export default {
     'Read `.agents/skills/bk-rum-web/SKILL.md` and the relevant references. If the Skill is missing, remind me to follow the installation guide and start a new chat.',
   '识别项目框架、路由和环境配置，优先复用已有的 RUM 配置，确保 SDK 仅在浏览器端初始化一次。':
     'Identify the framework, router and environment settings. Reuse existing RUM configuration where possible and initialize the SDK only once, in the browser.',
-  '从环境变量或运行时配置读取 RUM 写入 Token，缺失时提醒我配置，禁止明文写入代码。':
-    'Read the RUM write token from an environment variable or runtime configuration. If it is missing, remind me to configure it. Never hardcode the token.',
+  '将上方的上报 Token 写入环境变量或运行时配置，禁止在源码中硬编码。':
+    'Set the reporting token shown above in an environment variable or runtime configuration. Never hardcode it in source code.',
+  '从环境变量或运行时配置中读取上报 Token，缺失时提醒我补充，禁止在源码中硬编码。':
+    'Read the reporting token from an environment variable or runtime configuration. If it is missing, remind me to set it. Never hardcode it in source code.',
   '优先在测试环境接入，遵循项目现有规范，尽量减少代码改动。':
     'Start in a test environment, follow the project conventions and keep code changes to a minimum.',
   接入验证: 'Verify the integration',

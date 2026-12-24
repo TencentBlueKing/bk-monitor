@@ -20,6 +20,7 @@ from luqum.exceptions import ParseError
 from luqum.parser import lexer, parser
 from rest_framework.exceptions import ValidationError
 
+from apm_web.handlers.trace_handler.query import QueryStringBuilder
 from bkm_space.utils import bk_biz_id_to_space_uid
 from bkmonitor.data_source import get_auto_interval
 from bkmonitor.data_source.format import flatten_dict_data
@@ -28,6 +29,7 @@ from bkmonitor.data_source.utils import types
 from bkmonitor.data_source.utils.apm import APMQueryFilterMixin, FilterOperator, TraceDatasourceTarget, TraceQueryGuard
 from bkmonitor.data_source.utils.base import sort_fields
 from bkmonitor.data_source.utils.query import BaseQuery
+from bkmonitor.utils.elasticsearch.handler import QueryStringGenerator
 from constants.data_source import DataSourceLabel, DataTypeLabel
 from constants.apm import OperatorGroupRelation
 from constants.otel_query import FIELD_OPERATIONS, EnabledStatisticsDimension, FieldTypeEnum
@@ -47,14 +49,28 @@ def equal_filter(field: str, values: types.FilterValue) -> types.Filter:
 
 
 def full_text_expression(values: types.FilterValue) -> str:
-    """将全文条件渲染为无字段短语，查询和复制语句共用相同的转义与分组。"""
-    phrases = []
-    for value in values:
-        text = str(value).lower() if isinstance(value, bool) else str(value)
-        escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-        phrases.append(f'"{escaped}"')
-    expression = " OR ".join(phrases)
-    return f"({expression})" if len(phrases) > 1 else expression
+    """UI 全文条件按字面量匹配，查询和复制语句共用。"""
+    texts = [str(value).lower() if isinstance(value, bool) else str(value) for value in values]
+    terms = QueryStringGenerator._process_values_by_wildcard(texts, is_wildcard=False)
+    # 空字符串保留原有短语语义，避免生成匹配所有内容的通配符。
+    expression = " OR ".join(term if text else '""' for text, term in zip(texts, terms))
+    return f"({expression})" if len(terms) > 1 else expression
+
+
+class RumQueryStringBuilder(QueryStringBuilder):
+    # 布尔操作符按完整单词识别，避免把 ERROR 中的 OR 当成查询语法。
+    NO_KEYWORD_QUERY_PATTERN = re.compile(r"[^\w. ]|\b(?:AND|OR|NOT|TO)\b|^\d+$")
+
+    @property
+    def query_string(self) -> str:
+        raw = self._query_string
+        if not raw:
+            return ""
+        enhanced = self.special_check(raw)
+        # ID 由 RUM 各层级识别，显式语句不做转换。
+        if self._predicted_field or enhanced == raw:
+            return raw
+        return enhanced.replace(" ", r"\ ")
 
 
 class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
@@ -205,6 +221,7 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
 
     @classmethod
     def build_query_q(cls, q: QueryConfigBuilder, filters: list[types.Filter] | None, query_string: str = ""):
+        query_string = RumQueryStringBuilder(query_string).query_string
         field_filters = []
         expressions = []
         for item in filters or []:

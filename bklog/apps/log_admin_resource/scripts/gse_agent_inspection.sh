@@ -47,7 +47,7 @@ case "$SETUP_PATH_HINT" in
 esac
 
 PROTOCOL="bklog.gse_agent.inspection.probe.v1"
-PROBE_VERSION="141489826.2"
+PROBE_VERSION="141489826.3"
 OUTPUT_BUDGET_BYTES=2097152
 OUTPUT_FINAL_RESERVE_BYTES=4096
 MAX_CONF_BYTES=65536
@@ -66,6 +66,57 @@ prefix=""
 if [ "$HOST_ROOT" != "/" ]; then
     prefix="$HOST_ROOT"
 fi
+
+require_root_ownership=false
+if [ "$HOST_ROOT" = "/" ] || [ "$HOST_ROOT" = "/var/host" ]; then
+    require_root_ownership=true
+fi
+
+path_owner_uid() {
+    stat -c '%u' "$1" 2>/dev/null || stat -f '%u' "$1" 2>/dev/null || true
+}
+
+path_mode_octal() {
+    stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null || true
+}
+
+is_root_owned_not_world_writable() {
+    target_path=$1
+    owner_uid=$(path_owner_uid "$target_path")
+    [ "$owner_uid" = "0" ] || return 1
+    mode_octal=$(path_mode_octal "$target_path")
+    case "$mode_octal" in
+        ''|*[!0-7]*) return 1 ;;
+    esac
+    if [ "$(( 0$mode_octal & 02 ))" -ne 0 ]; then
+        return 1
+    fi
+    return 0
+}
+
+proc_status_uids_are_root() {
+    status_file="$1/status"
+    [ -r "$status_file" ] || return 1
+    uid_line=$(awk '/^Uid:/ { print $2, $3, $4, $5; exit }' "$status_file" 2>/dev/null || true)
+    [ "$uid_line" = "0 0 0 0" ]
+}
+
+is_host_root_process() {
+    cand_dir=$1
+    expected_mnt_ns=$2
+    cand_uid=$(path_owner_uid "$cand_dir")
+    [ "$cand_uid" = "0" ] || return 1
+    if [ -e "$cand_dir/status" ]; then
+        proc_status_uids_are_root "$cand_dir" || return 1
+    elif [ "$require_root_ownership" = "true" ]; then
+        return 1
+    fi
+    if [ -n "$expected_mnt_ns" ]; then
+        cand_mnt_ns=$(readlink "$cand_dir/ns/mnt" 2>/dev/null || true)
+        [ "$cand_mnt_ns" = "$expected_mnt_ns" ] || return 1
+    fi
+    return 0
+}
 
 safe_field() {
     printf '%s' "$1" | tr '\t\r\n' '___'
@@ -241,6 +292,14 @@ resolve_safe_host_path() {
         phys=$(join_host_path "$next_logical")
 
         if [ -L "$phys" ]; then
+            if [ "$require_root_ownership" = "true" ]; then
+                link_uid=$(path_owner_uid "$phys")
+                link_parent=$(dirname "$phys" 2>/dev/null || true)
+                if [ "$link_uid" != "0" ] || [ -z "$link_parent" ] || ! is_root_owned_not_world_writable "$link_parent"; then
+                    printf 'OWNERSHIP'
+                    return 1
+                fi
+            fi
             hops=$((hops + 1))
             if [ "$hops" -gt "$MAX_SYMLINK_HOPS" ]; then
                 printf 'ESCAPED'
@@ -301,6 +360,13 @@ resolve_safe_host_file() {
         printf 'PERMISSION_DENIED'
         return 1
     fi
+    if [ "$require_root_ownership" = "true" ]; then
+        parent_dir=$(dirname "$effective" 2>/dev/null || true)
+        if ! is_root_owned_not_world_writable "$effective" || [ -z "$parent_dir" ] || ! is_root_owned_not_world_writable "$parent_dir"; then
+            printf 'OWNERSHIP'
+            return 1
+        fi
+    fi
     printf '%s' "$effective"
     return 0
 }
@@ -311,6 +377,11 @@ resolve_safe_host_dir() {
     }
     if [ ! -d "$effective" ] || [ ! -r "$effective" ]; then
         return 1
+    fi
+    if [ "$require_root_ownership" = "true" ]; then
+        if ! is_root_owned_not_world_writable "$effective"; then
+            return 1
+        fi
     fi
     printf '%s' "$effective"
     return 0
@@ -323,6 +394,7 @@ emit_host_head_blob() {
     resolved=$(resolve_safe_host_file "$raw_path") || {
         case "$resolved" in
             ESCAPED) emit_kv "${blob_name}.unavailable" "symlink_escaped" ;;
+            OWNERSHIP) emit_kv "${blob_name}.unavailable" "unexpected_ownership" ;;
             PERMISSION_DENIED) emit_kv "${blob_name}.unavailable" "permission_denied" ;;
             NOT_REGULAR) emit_kv "${blob_name}.unavailable" "not_regular_file" ;;
             *) emit_kv "${blob_name}.unavailable" "not_found" ;;
@@ -358,6 +430,7 @@ emit_host_tail_blob() {
     resolved=$(resolve_safe_host_file "$raw_path") || {
         case "$resolved" in
             ESCAPED) emit_kv "${blob_name}.unavailable" "symlink_escaped" ;;
+            OWNERSHIP) emit_kv "${blob_name}.unavailable" "unexpected_ownership" ;;
             PERMISSION_DENIED) emit_kv "${blob_name}.unavailable" "permission_denied" ;;
             NOT_REGULAR) emit_kv "${blob_name}.unavailable" "not_regular_file" ;;
             *) emit_kv "${blob_name}.unavailable" "not_found" ;;
@@ -453,6 +526,14 @@ discover_gse_agent_process() {
     fallback_exe=""
     fallback_cwd=""
     fallback_conf_logical=""
+    require_root_proc=$require_root_ownership
+    if [ "$require_root_proc" != "true" ] && [ -d "$proc_root/1" ]; then
+        require_root_proc=true
+    fi
+    init_mnt_ns=""
+    if [ "$require_root_proc" = "true" ] && [ -L "$proc_root/1/ns/mnt" ]; then
+        init_mnt_ns=$(readlink "$proc_root/1/ns/mnt" 2>/dev/null || true)
+    fi
 
     for proc_dir in "$proc_root"/[0-9]*; do
         [ -r "$proc_dir/cmdline" ] || continue
@@ -467,6 +548,9 @@ discover_gse_agent_process() {
                 gse_agent|bk-gse-agent) ;;
                 *) continue ;;
             esac
+        fi
+        if [ "$require_root_proc" = "true" ]; then
+            is_host_root_process "$proc_dir" "$init_mnt_ns" || continue
         fi
         argv=$(tr '\000' '\n' < "$proc_dir/cmdline" 2>/dev/null || true)
         [ -n "$argv" ] || continue
@@ -523,7 +607,7 @@ EOF
                 fi
                 if [ -n "$cand_conf_logical" ]; then
                     cand_host_conf=$(join_host_path "$cand_conf_logical")
-                    if [ -e "$cand_host_conf" ] || [ -L "$cand_host_conf" ] || resolve_safe_host_path "$cand_host_conf" >/dev/null 2>&1; then
+                    if resolve_safe_host_file "$cand_host_conf" >/dev/null 2>&1; then
                         proc_pid=$cand_pid
                         proc_exe=$cand_exe
                         proc_cwd=$cand_cwd
@@ -642,13 +726,10 @@ if [ -z "$conf_selected" ]; then
         ${prefix}/usr/local/gse_*/agent/etc/gse_agent.conf \
         ${prefix}/opt/gse*/agent/etc/gse_agent.conf \
         ${prefix}/data/gse*/agent/etc/gse_agent.conf \
-        ${prefix}/data/*/gse*/agent/etc/gse_agent.conf \
         ${prefix}/etc/gse/gse_agent.conf
     do
-        if [ ! -e "$candidate" ] && [ ! -L "$candidate" ]; then
-            if ! resolve_safe_host_path "$candidate" >/dev/null 2>&1; then
-                continue
-            fi
+        if ! resolve_safe_host_file "$candidate" >/dev/null 2>&1; then
+            continue
         fi
         conf_candidate_count=$((conf_candidate_count + 1))
         if [ -z "$conf_selected" ]; then
@@ -685,22 +766,6 @@ if [ -n "$conf_selected" ]; then
     fi
 else
     emit_kv "gse_agent_conf.unavailable" "not_found"
-fi
-
-# Native host execution can safely read gse_agent version; never exec host binaries inside a container.
-if [ "$HOST_ROOT" = "/" ]; then
-    version_bin=""
-    if [ -n "$proc_exe" ] && [ -x "$proc_exe" ]; then
-        version_bin="$proc_exe"
-    elif [ -n "$conf_agent_dir" ] && [ -x "$conf_agent_dir/bin/gse_agent" ]; then
-        version_bin="$conf_agent_dir/bin/gse_agent"
-    fi
-    if [ -n "$version_bin" ]; then
-        agent_version=$("$version_bin" -v 2>&1 | head -n 5 | tr '\n' ' ')
-        if [ -n "$agent_version" ]; then
-            emit_kv "gse_agent_version" "$agent_version"
-        fi
-    fi
 fi
 
 # 2. Locate gse_agent log directory dynamically:

@@ -8,7 +8,7 @@
 
 | 参数名称     | 类型     | 必填 | 描述                     |
 |----------|--------|----|------------------------|
-| key      | String | 是  | 查询键，`*` 表示全文检索，忽略 `operator` |
+| key      | String | 是  | 查询键，`*` 表示跨字段模糊检索，忽略 `operator` |
 | operator | String | 是  | 操作符                    |
 | value    | Array  | 是  | 查询值列表，支持字符串、数值和布尔值  |
 | options  | Object | 否  | 操作符选项，见 Filter.options |
@@ -93,7 +93,7 @@ POST /rum/search/list_records/
 | limit        | Integer       | 否   | 每页数量，默认 10，最小 1                                                     |
 | sort         | Array[String] | 否   | 排序条件，字段名前加 `-` 表示降序，默认 `[]`，为空时使用 `view_config.default_sort`        |
 | filters      | Array[Filter] | 否   | 过滤条件，见 [1.1 Filter](#11-filter)，默认 `[]`                             |
-| query_string | String        | 否   | 查询字符串，默认 `""`                                                       |
+| query_string | String        | 否   | 普通关键词自动模糊匹配，保留显式查询语法，默认 `""`                         |
 
 ```json
 {
