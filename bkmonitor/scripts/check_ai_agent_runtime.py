@@ -11,7 +11,7 @@ from packaging.version import Version
 def check_runtime(required=False):
     result = {"available": True, "packages": {}}
     for distribution, module, minimum in (
-        ("bkai-hermes-core", "hermes_core", "0.8.4"),
+        ("bkai-hermes-core", "hermes_core", "0.8.5"),
         ("bkai-otel-hermes", "bkai_otel_hermes", "1.3.0"),
     ):
         try:
@@ -39,6 +39,7 @@ def check_runtime(required=False):
                         "upload_pv_files",
                         "SteerMailbox",
                         "resolve_turn_model_settings",
+                        "resolve_llm_transport_target",
                         "SessionModelPreferenceStore",
                         "narrow_agent_resources",
                     )

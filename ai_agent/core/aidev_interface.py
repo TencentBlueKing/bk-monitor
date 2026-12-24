@@ -55,7 +55,7 @@ class AIDevInterface:
             from hermes_core.whale import sanitize_agent_info
 
             from ai_agent.services import agui_api
-            from ai_agent.services.whale_capabilities import WHALE_CAPABILITIES
+            from ai_agent.services.whale_capabilities import WHALE_CAPABILITIES, configured_direct_default_model
 
             hermes_agui = agui_api.enabled() and getattr(settings, "AI_AGENT_BACKEND", "aidev") == "hermes"
             capabilities = WHALE_CAPABILITIES if hermes_agui else ("session_fork",)
@@ -64,6 +64,7 @@ class AIDevInterface:
                 capabilities=capabilities,
                 strip_saas_url=True,
                 support_upload=getattr(settings, "AI_WHALE_SUPPORT_UPLOAD", None),
+                default_llm_code=configured_direct_default_model() if hermes_agui else "",
             )
         except ImportError:
             try:
