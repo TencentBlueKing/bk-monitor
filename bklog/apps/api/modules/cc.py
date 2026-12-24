@@ -60,7 +60,11 @@ def filter_bk_field_prefix_before(params):
 
 class CCDataAPI(DataAPI):
     def build_actual_url(self, params):
-        if self.url_keys is not None and "bk_supplier_account" in self.url_keys and "bk_supplier_account" not in params:
+        if (
+            self.url_keys is not None
+            and "bk_supplier_account" in self.url_keys
+            and not params.get("bk_supplier_account")
+        ):
             params = {**params, "bk_supplier_account": settings.BK_SUPPLIER_ACCOUNT or "0"}
         return super().build_actual_url(params)
 

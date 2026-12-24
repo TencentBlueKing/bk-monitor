@@ -59,7 +59,7 @@ class CMDBBaseResource(APIResource, metaclass=abc.ABCMeta):
         request_url = super().get_request_url(params)
         params = params.copy()
 
-        if "bk_supplier_account" not in params:
+        if not params.get("bk_supplier_account"):
             params["bk_supplier_account"] = settings.BK_SUPPLIER_ACCOUNT or "0"
         return request_url.format(**params)
 

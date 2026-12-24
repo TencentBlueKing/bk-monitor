@@ -15,36 +15,37 @@ from django.test import override_settings
 
 from api.cmdb.define import Host
 from monitor_web.collecting.deploy.node_man import NodeManInstaller
+from monitor_web.commons.cc.resources import backend_resources as cc_backend_resources
 from monitor_web.commons.cc.resources.backend_resources import GetHostInstanceByIpResource
 
 
 class TestWebCMDBSupplierAccountCompat(TestCase):
     @override_settings(OS_TYPE_NAME_DICT={1: "linux", 2: "windows"})
     def test_get_host_instance_by_ip_defaults_supplier_id_when_missing(self):
-        host = Host(
-            {
-                "bk_host_id": 1,
-                "bk_host_innerip": "127.0.0.1",
-                "bk_cloud_id": 0,
-                "bk_cloud_name": "default",
-                "bk_os_type": "1",
-            }
-        )
-        self.assertEqual(getattr(host, "bk_supplier_account", ""), "")
-
+        raw_host = {
+            "bk_host_id": 1,
+            "bk_host_innerip": "127.0.0.1",
+            "bk_cloud_id": 0,
+            "bk_cloud_name": "default",
+            "bk_os_type": "1",
+        }
         resource = GetHostInstanceByIpResource()
-        with (
-            mock.patch(
-                "monitor_web.commons.cc.resources.backend_resources.api.cmdb.get_host_by_ip", return_value=[host]
-            ),
-            mock.patch(
-                "monitor_web.commons.cc.resources.backend_resources.resource.cc.get_agent_status", return_value={1: 0}
-            ),
-        ):
-            result = resource.perform_request({"bk_biz_id": 2, "ip_list": [{"ip": "127.0.0.1", "bk_cloud_id": 0}]})
 
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["bk_supplier_id"], "0")
+        for configured, expected in (("", "0"), ("0", "0"), ("custom_vendor", "custom_vendor")):
+            with override_settings(BK_SUPPLIER_ACCOUNT=configured):
+                host = Host(dict(raw_host))
+                fake_api = SimpleNamespace(cmdb=SimpleNamespace(get_host_by_ip=mock.Mock(return_value=[host])))
+                fake_resource = SimpleNamespace(cc=SimpleNamespace(get_agent_status=mock.Mock(return_value={1: 0})))
+                with (
+                    mock.patch.object(cc_backend_resources, "api", fake_api),
+                    mock.patch.object(cc_backend_resources, "resource", fake_resource),
+                ):
+                    result = resource.perform_request(
+                        {"bk_biz_id": 2, "ip_list": [{"ip": "127.0.0.1", "bk_cloud_id": 0}]}
+                    )
+
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0]["bk_supplier_id"], expected)
 
     def test_nodeman_installer_defaults_supplier_id_when_missing_or_empty(self):
         installer = object.__new__(NodeManInstaller)
@@ -84,6 +85,30 @@ class TestWebCMDBSupplierAccountCompat(TestCase):
                     "service": {},
                 },
             },
+            {
+                "instance_id": "host|instance|host|3",
+                "status": "SUCCESS",
+                "task_id": 102,
+                "steps": [],
+                "instance_info": {
+                    "host": {
+                        "bk_host_id": 3,
+                        "bk_host_innerip": "127.0.0.3",
+                        "bk_host_name": "host-3",
+                        "bk_cloud_id": 0,
+                        "bk_supplier_account": "explicit_vendor",
+                    },
+                    "service": {},
+                },
+            },
         ]
-        instances = installer._process_nodeman_task_result(task_result)
-        self.assertEqual([item["bk_supplier_id"] for item in instances], ["0", "0"])
+        with override_settings(BK_SUPPLIER_ACCOUNT=""):
+            instances = installer._process_nodeman_task_result(task_result)
+        self.assertEqual([item["bk_supplier_id"] for item in instances], ["0", "0", "explicit_vendor"])
+
+        with override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"):
+            custom_instances = installer._process_nodeman_task_result(task_result)
+        self.assertEqual(
+            [item["bk_supplier_id"] for item in custom_instances],
+            ["custom_vendor", "custom_vendor", "explicit_vendor"],
+        )

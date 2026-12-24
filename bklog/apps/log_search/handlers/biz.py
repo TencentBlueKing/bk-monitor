@@ -23,6 +23,7 @@ import copy
 from collections import defaultdict, namedtuple
 from inspect import signature
 
+from django.conf import settings
 from django.core.cache import cache
 from django.utils.translation import gettext as _
 from pypinyin import lazy_pinyin
@@ -138,7 +139,9 @@ class BizHandler(APIModel):
                         {
                             "ip": each_instance["bk_host_innerip"],
                             "bk_cloud_id": each_instance["bk_cloud_id"],
-                            "bk_supplier_id": each_instance.get("bk_supplier_account") or "0",
+                            "bk_supplier_id": each_instance.get("bk_supplier_account")
+                            or settings.BK_SUPPLIER_ACCOUNT
+                            or "0",
                         }
                     )
                 else:
@@ -306,7 +309,7 @@ class BizHandler(APIModel):
                     "agent_status": AgentStatusTranslationEnum.get_choice_label(agent_status),
                     "agent_status_name": AgentStatusEnum.get_choice_label(agent_status),
                     "bk_os_type": host["bk_os_name"],
-                    "bk_supplier_id": host.get("bk_supplier_account") or "0",
+                    "bk_supplier_id": host.get("bk_supplier_account") or settings.BK_SUPPLIER_ACCOUNT or "0",
                     "is_innerip": True,
                 }
             )
@@ -500,7 +503,7 @@ class BizHandler(APIModel):
             data["plat_id"] = host["bk_cloud_id"]
             data["bk_cloud_id"] = host["bk_cloud_id"]
         data["os_type"] = host.get("bk_os_type") or ""
-        data["bk_supplier_id"] = host.get("bk_supplier_account") or "0"
+        data["bk_supplier_id"] = host.get("bk_supplier_account") or settings.BK_SUPPLIER_ACCOUNT or "0"
         return data
 
     def get_hosts(self, fields=None):

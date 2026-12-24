@@ -73,17 +73,18 @@ class TestBkSupplierAccountCompat(TestCase):
             module="cc",
             url_keys=["bk_supplier_account", "bk_biz_id"],
         )
-        params = {"bk_biz_id": 2}
-        with override_settings(BK_SUPPLIER_ACCOUNT=""):
-            self.assertEqual(
-                apigw_api.build_actual_url(params),
-                "http://localhost/api/bk-cmdb/prod/api/v3/topo/internal/0/2",
-            )
-            self.assertEqual(
-                esb_api.build_actual_url(params),
-                "http://localhost/api/c/compapi/v2/cc/get_biz_internal_module",
-            )
-        self.assertNotIn("bk_supplier_account", params)
+        for params in ({"bk_biz_id": 2}, {"bk_biz_id": 2, "bk_supplier_account": ""}):
+            original = dict(params)
+            with override_settings(BK_SUPPLIER_ACCOUNT=""):
+                self.assertEqual(
+                    apigw_api.build_actual_url(params),
+                    "http://localhost/api/bk-cmdb/prod/api/v3/topo/internal/0/2",
+                )
+                self.assertEqual(
+                    esb_api.build_actual_url(params),
+                    "http://localhost/api/c/compapi/v2/cc/get_biz_internal_module",
+                )
+            self.assertEqual(params, original)
 
     def test_cmdb_host_search_fields_exclude_supplier_account(self):
         self.assertNotIn("bk_supplier_account", CMDB_HOST_SEARCH_FIELDS)
@@ -143,12 +144,26 @@ class TestBkSupplierAccountCompat(TestCase):
                 },
             }
         ]
-        with patch.object(HostCollectorHandler, "get_instance_log", return_value=""):
+        with (
+            override_settings(BK_SUPPLIER_ACCOUNT=""),
+            patch.object(HostCollectorHandler, "get_instance_log", return_value=""),
+        ):
             task_instances = handler.format_task_instance_status(instance_result)
+            sub_instances = HostCollectorHandler.format_subscription_instance_status(instance_result, plugin_data=[])
 
         self.assertEqual(len(task_instances), 1)
         self.assertEqual(task_instances[0]["bk_supplier_id"], "0")
-
-        sub_instances = HostCollectorHandler.format_subscription_instance_status(instance_result, plugin_data=[])
         self.assertEqual(len(sub_instances), 1)
         self.assertEqual(sub_instances[0]["bk_supplier_id"], "0")
+
+        with (
+            override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"),
+            patch.object(HostCollectorHandler, "get_instance_log", return_value=""),
+        ):
+            custom_task_instances = handler.format_task_instance_status(instance_result)
+            custom_sub_instances = HostCollectorHandler.format_subscription_instance_status(
+                instance_result, plugin_data=[]
+            )
+
+        self.assertEqual(custom_task_instances[0]["bk_supplier_id"], "custom_vendor")
+        self.assertEqual(custom_sub_instances[0]["bk_supplier_id"], "custom_vendor")

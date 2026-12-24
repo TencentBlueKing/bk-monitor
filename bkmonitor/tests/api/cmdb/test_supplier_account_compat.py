@@ -14,6 +14,8 @@ from django.test import override_settings
 
 from api.cmdb import client as cmdb_client
 from api.cmdb.define import Host
+from bkmonitor.action.alert_assign import AlertMatchContext
+from bkmonitor.utils.range import load_condition_instance
 from bkm_ipchooser.query.resource import ResourceQueryHelper
 
 
@@ -55,10 +57,11 @@ class TestCMDBSupplierAccountCompat(TestCase):
     )
     def test_apigw_request_url_falls_back_to_default_supplier_account_without_mutating_params(self):
         resource = cmdb_client.GetBizInternalModule()
-        params = {"bk_biz_id": 2}
-        url = resource.get_request_url(params)
-        self.assertTrue(url.endswith("/api/v3/topo/internal/0/2"))
-        self.assertNotIn("bk_supplier_account", params)
+        for params in ({"bk_biz_id": 2}, {"bk_biz_id": 2, "bk_supplier_account": ""}):
+            original = dict(params)
+            url = resource.get_request_url(params)
+            self.assertTrue(url.endswith("/api/v3/topo/internal/0/2"))
+            self.assertEqual(params, original)
 
     def test_host_fields_and_ipchooser_exclude_supplier_account(self):
         self.assertNotIn("bk_supplier_account", Host.Fields)
@@ -73,3 +76,37 @@ class TestCMDBSupplierAccountCompat(TestCase):
             ResourceQueryHelper.fetch_biz_hosts(bk_biz_id=2)
 
         self.assertNotIn("bk_supplier_account", captured["params"]["fields"])
+
+    def test_host_supplier_account_compat_for_alert_assign_rules(self):
+        raw_host = {
+            "bk_host_id": 1,
+            "bk_host_innerip": "127.0.0.1",
+            "bk_cloud_id": 0,
+            "bk_os_type": "1",
+        }
+        trimmed_host = {k: v for k, v in raw_host.items() if k in Host.Fields}
+        ctx = object.__new__(AlertMatchContext)
+
+        with override_settings(BK_SUPPLIER_ACCOUNT="0"):
+            default_host = Host(dict(trimmed_host))
+        default_dims = ctx.get_match_cmdb_dimensions({"host": default_host, "sets": [], "modules": []})
+        self.assertEqual(default_host.bk_supplier_account, "0")
+        self.assertEqual(default_dims["host.bk_supplier_account"], ["0"])
+        self.assertTrue(
+            load_condition_instance([[{"field": "host.bk_supplier_account", "method": "eq", "value": ["0"]}]]).is_match(
+                default_dims
+            )
+        )
+
+        with override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"):
+            custom_host = Host(dict(trimmed_host))
+            explicit_host = Host({**trimmed_host, "bk_supplier_account": "explicit_vendor"})
+        custom_dims = ctx.get_match_cmdb_dimensions({"host": custom_host, "sets": [], "modules": []})
+        explicit_dims = ctx.get_match_cmdb_dimensions({"host": explicit_host, "sets": [], "modules": []})
+        self.assertEqual(custom_dims["host.bk_supplier_account"], ["custom_vendor"])
+        self.assertTrue(
+            load_condition_instance(
+                [[{"field": "host.bk_supplier_account", "method": "eq", "value": ["custom_vendor"]}]]
+            ).is_match(custom_dims)
+        )
+        self.assertEqual(explicit_dims["host.bk_supplier_account"], ["explicit_vendor"])
