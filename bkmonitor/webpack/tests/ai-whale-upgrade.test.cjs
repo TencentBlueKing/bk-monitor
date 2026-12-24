@@ -5,6 +5,8 @@ const test = require('node:test');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '../src/trace');
 const sdk = require(require.resolve('@blueking/chat-helper', { paths: [root] }));
+// chat-x 的输入框额外区分禁用和停止请求尚未结束的状态。
+const chatStatus = { ...sdk.MessageStatus, Disabled: 'disabled', StopLoading: 'stop-loading' };
 const vue = require(require.resolve('vue', { paths: [root] }));
 const dir = path.join(root, 'components/ai-whale');
 const compiled = new Map();
@@ -133,7 +135,7 @@ function setup(t, options = {}) {
         return helper;
       },
     },
-    '@blueking/chat-x': { MessageStatus: sdk.MessageStatus },
+    '@blueking/chat-x': { MessageStatus: chatStatus },
     'vue-i18n': { useI18n: () => ({ t: text => text }) },
     'monitor-common/utils/utils': {
       getCookie: () => '',
@@ -1111,10 +1113,13 @@ function setupPanel(t, settings, realFrame = false) {
       if (listeners.get(name) === fn) listeners.delete(name);
     },
   });
-  const document = { body: {}, addEventListener() {}, removeEventListener() {} };
+  const document = Object.assign(new EventTarget(), { body: {}, querySelector: () => null });
   const fullscreen = {
     restores: 0,
-    close() {},
+    closes: 0,
+    close() {
+      this.closes++;
+    },
     restore() {
       this.restores++;
     },
@@ -1145,7 +1150,7 @@ function setupPanel(t, settings, realFrame = false) {
       ChatContainer: 'ChatContainer',
       AiSelection: 'AiSelection',
       MessageRender: { name: 'MessageRender' },
-      MessageStatus: sdk.MessageStatus,
+      MessageStatus: chatStatus,
       MessageToolsStatus: { Disabled: 'disabled' },
     },
     'bkui-vue': { Message: item => notifications.push(item) },
@@ -1197,6 +1202,7 @@ function setupPanel(t, settings, realFrame = false) {
     notifications,
     opened,
     listeners,
+    document,
     handle,
     dispose,
     state,
@@ -2053,6 +2059,115 @@ test('列表重新取得非空计数后，其他标签页已有消息的会话�
   assert.equal(chat.session.sessions.value[0].sessionContentCount, 6);
 });
 
+function dockPanel(handle, alarmId = 'alert') {
+  const el = {
+    style: {},
+    isConnected: true,
+    getRootNode: () => ({}),
+    getBoundingClientRect: () => ({ left: 1100, top: 30, width: 500, height: 800 }),
+  };
+  return handle.dock({ el, alarmId, bizId: 12 });
+}
+
+test('窗口模式样式不覆盖 chat-x 的发送图标、输入框、消息和卡片', () => {
+  const sheet = require('postcss-scss').parse(fs.readFileSync(path.join(dir, 'ai-whale.scss'), 'utf8'));
+  sheet.walkRules(rule => {
+    const selectors = [];
+    for (let node = rule; node; node = node.parent) {
+      if (node.selector) selectors.unshift(node.selector);
+    }
+    const selector = selectors.join(' ');
+    assert.doesNotMatch(selector, /\.send-message-icon/);
+    if (/\.is-(docked|full-screen)\b/.test(selector)) {
+      assert.doesNotMatch(selector, /\.(?:ai-chat-|chat-input|ai-slash-input|ai-message-|ai-assistant-|ai-generative-)/);
+    }
+  });
+});
+
+test('发送、生成和停止期间切换停靠，沿用同一输入框配置、消息和操作，不重复请求', async t => {
+  const { handle, chat, vm, render, state, calls } = setupPanel(t, undefined, true);
+  await handle.open();
+  const initial = render();
+  const current = chat.session;
+  const sending = Promise.withResolvers();
+  state.intercept = req => req.url === 'session_content/' ? sending.promise : runningStream(req);
+  const request = initial.onSendMessage('提问');
+  const pending = render().messageStatus;
+  dockPanel(handle);
+  await vue.nextTick();
+  sending.resolve(response({ id: 1 }));
+  assert.equal(pending, 'pending');
+  assert.equal(render().placeholder, initial.placeholder);
+  assert.equal(render().onSendMessage, initial.onSendMessage);
+  assert.equal(render().onStopSending, initial.onStopSending);
+  assert.equal(render().onStopStreaming, initial.onStopStreaming);
+  assert.deepEqual(render().shortcuts, initial.shortcuts);
+  await request;
+  await tick();
+  assert.equal(render().messageStatus, 'streaming');
+  const messages = render().messages;
+  handle.setInputContent('下一条草稿');
+  vm.switchMode('float');
+  await vue.nextTick();
+  assert.equal(render().messages, messages);
+  assert.equal(render().messageStatus, 'streaming');
+  dockPanel(handle);
+  const stopping = render().onStopSending();
+  assert.equal(render().messageStatus, 'stop-loading');
+  vm.switchMode('fullScreen');
+  assert.equal(render().messageStatus, 'stop-loading');
+  await stopping;
+  assert.equal(render().messageStatus, 'complete');
+  assert.equal(render().modelValue, '下一条草稿');
+  assert.equal(chat.session, current);
+  assert.equal(calls('chat_completion/').length, 1);
+  assert.equal(calls('session_content/stop/').length, 1);
+  assert.equal(calls('session_content/').length, 1);
+});
+
+test('诊断草稿保存失败后跨模式重试保留原告警，清空草稿后普通消息不继承告警', async t => {
+  const { handle, vm, chat, state, render, calls } = setupPanel(t, undefined, true);
+  await handle.open();
+  state.intercept = runningStream;
+  await render().onSendMessage('已有问题');
+  await tick();
+  await chat.ask('诊断 A', { alarmId: 'a', bizId: 12 });
+  dockPanel(handle, 'b');
+  await render().onStopSending();
+  assert.equal(render().modelValue, '诊断 A');
+  state.intercept = req => req.url === 'session_content/' ? failure() : undefined;
+  await render().onSendMessage(render().modelValue);
+  vm.switchMode('float');
+  assert.equal(render().modelValue, '诊断 A');
+  state.intercept = undefined;
+  await render().onSendMessage(render().modelValue);
+  await tick();
+  dockPanel(handle, 'b');
+  await render().onSendMessage('普通问题');
+  const entries = calls('session_content/').map(req => req.data.property?.extra?.context);
+  assert.deepEqual(entries[1].map(field => [field.__key, field.__value]), [['alert_id', 'a'], ['bk_biz_id', '12']]);
+  assert.deepEqual(entries[2], entries[1]);
+  assert.equal(entries.length, 4);
+  assert.equal(entries[3], undefined);
+});
+
+test('直接停靠也恢复内容侧栏的全屏偏好，切换窗口模式不重复申请或退出', async t => {
+  const { handle, vm, chat, fullscreen } = setupPanel(t, undefined, true);
+  dockPanel(handle);
+  await chat.session.init();
+  await vue.nextTick();
+  assert.equal(fullscreen.restores, 1);
+  vm.switchMode('float');
+  await vue.nextTick();
+  dockPanel(handle);
+  await vue.nextTick();
+  assert.equal(fullscreen.restores, 1);
+  assert.equal(fullscreen.closes, 0);
+  handle.close();
+  await vue.nextTick();
+  assert.equal(fullscreen.closes, 1);
+});
+
 test('窗口渲染八个可拖边角，实际操作左上角会发事件，整窗全屏无手柄，停靠只留左边', async t => {
   const { handle, vm, listeners, tree, chat } = setupPanel(t, undefined, true);
   const changes = [];
@@ -2116,6 +2231,174 @@ test('窗口渲染八个可拖边角，实际操作左上角会发事件，整�
   assert.equal(vm.asideCollapsed, true);
   assert.equal(vm.frame.style.value.width, '680px');
   assert.equal(chat.session, current);
+});
+
+function pressEscape(document, overrides = {}) {
+  const event = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }, overrides);
+  document.dispatchEvent(event);
+  return event;
+}
+
+test('整窗全屏短暂提示 Esc，退出恢复原浮窗几何和草稿，有告警侧边栏入口也不自动停靠', async t => {
+  const { handle, vm, tree, chat, document, calls } = setupPanel(t, undefined, true);
+  await handle.open();
+  handle.registerSidebar({ alarmId: 'a', bizId: 12, onOpen: () => assert.fail('浮窗不应自动停靠') });
+  handle.updatePositionAndSize(80, 100, 640, 540);
+  handle.setInputContent('先不发');
+  const original = chat.session;
+  const draft = original.inputValue.value;
+  const rect = vm.frame.style.value;
+  const hint = () => tree().children.flatMap(node => node?.children || [])
+    .find(node => node?.props?.class === 'ai-whale-window__fullscreen-hint');
+  assert.equal(hint(), undefined);
+  assert.equal(pressEscape(document).defaultPrevented, false);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  vm.switchMode('fullScreen');
+  assert.equal(hint().props.role, 'status');
+  assert.equal(hint().props.style.animationDuration, '2500ms');
+  const [label] = hint().children;
+  assert.equal(label.type, 'i18n-t');
+  assert.equal(label.props.keypath, '按 {0} 退出全屏模式');
+  assert.equal(label.children[0].type, 'kbd');
+  assert.deepEqual(label.children[0].children, ['Esc']);
+  t.mock.timers.tick(1500);
+  vm.switchMode('fullScreen');
+  t.mock.timers.tick(1000);
+  assert.equal(hint(), undefined);
+  assert.equal(vm.windowMode, 'fullScreen');
+  const event = pressEscape(document);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(event.cancelBubble, true);
+  assert.equal(vm.windowMode, 'float');
+  assert.deepEqual(vm.frame.style.value, rect);
+  assert.equal(vm.visible, true);
+  assert.equal(chat.session, original);
+  assert.deepEqual(chat.session.inputValue.value, draft);
+  assert.equal(calls('chat_completion/').length, 0);
+  assert.equal(calls('session_content/stop/').length, 0);
+  vm.switchMode('fullScreen');
+  assert.ok(hint());
+  pressEscape(document);
+  assert.equal(hint(), undefined);
+});
+
+test('从告警侧边栏全屏后按 Esc 重新停靠到原告警，不重发提问或清空输入', async t => {
+  const { handle, vm, chat, document, calls, render } = setupPanel(t, undefined, true);
+  await handle.open();
+  const alert = { alarmId: 'a', bizId: 12 };
+  let mounts = 0;
+  const mount = () => {
+    mounts++;
+    const el = {
+      style: {},
+      isConnected: true,
+      getRootNode: () => ({}),
+      getBoundingClientRect: () => ({ left: 1040, top: 50, width: 560, height: 850 }),
+    };
+    return handle.dock({ ...alert, el, onClose: () => { el.isConnected = false; } });
+  };
+  handle.registerSidebar({ ...alert, onOpen: mount });
+  const first = mount();
+  const original = chat.session;
+  original.setInputContent('告警草稿');
+  const draft = original.inputValue.value;
+  assert.equal(pressEscape(document).defaultPrevented, false);
+  vm.switchMode('fullScreen');
+  assert.equal(vm.windowMode, 'fullScreen');
+  assert.deepEqual(render().modelValue, draft);
+  pressEscape(document);
+  first.undock();
+  assert.equal(mounts, 2);
+  assert.equal(vm.windowMode, 'sidebar');
+  assert.equal(vm.frame.fullScreen.value, false);
+  assert.equal(vm.showFullscreenHint, false);
+  assert.equal(chat.session, original);
+  assert.deepEqual(original.inputValue.value, draft);
+  assert.equal(calls('chat_completion/').length, 0);
+  await render().onSendMessage('告警草稿');
+  assert.equal(calls('session_content/')[0].data.property?.extra?.context, undefined);
+  vm.switchMode('float');
+  vm.switchMode('fullScreen');
+  pressEscape(document);
+  assert.equal(vm.windowMode, 'float');
+  assert.equal(mounts, 2);
+});
+
+test('全屏期间原告警关闭或注册被替换，Esc 只回浮窗，不使用新停靠位', async t => {
+  const { handle, vm, document, chat } = setupPanel(t, undefined, true);
+  await handle.open();
+  const alert = { alarmId: 'a', bizId: 12, onOpen: () => assert.fail('不能复用过期的停靠关系') };
+  const el = {
+    style: {},
+    isConnected: true,
+    getRootNode: () => ({}),
+    getBoundingClientRect: () => ({ left: 1040, top: 50, width: 560, height: 850 }),
+  };
+  const original = chat.session;
+  for (const next of [null, alert, { ...alert, alarmId: 'b', bizId: 15 }]) {
+    const registration = handle.registerSidebar(alert);
+    handle.dock({ el, alarmId: alert.alarmId, bizId: alert.bizId });
+    vm.switchMode('fullScreen');
+    registration.unregister();
+    if (next) handle.registerSidebar(next);
+    pressEscape(document);
+    assert.equal(vm.windowMode, 'float');
+    assert.equal(chat.session, original);
+  }
+});
+
+test('Esc 优先处理子层、输入法及浏览器全屏，隐藏或卸载的小鲸不接管按键', async t => {
+  const { handle, vm, document, dispose } = setupPanel(t);
+  await handle.open();
+  vm.switchMode('fullScreen');
+  for (const extra of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }, { ctrlKey: true }, { key: 'Enter' }]) {
+    assert.equal(pressEscape(document, extra).defaultPrevented, false);
+  }
+  const consumed = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' });
+  consumed.preventDefault();
+  document.dispatchEvent(consumed);
+  document.fullscreenElement = {};
+  assert.equal(pressEscape(document).defaultPrevented, false);
+  document.fullscreenElement = null;
+  document.webkitFullscreenElement = {};
+  assert.equal(pressEscape(document).defaultPrevented, false);
+  document.webkitFullscreenElement = null;
+  for (const overlay of ['.ai-image-preview', '.ai-diagnosis-interactive-value__menu']) {
+    document.querySelector = selector => selector.split(', ').includes(overlay) ? {} : null;
+    let closed = false;
+    document.addEventListener('keydown', () => { closed = true; }, { once: true });
+    const event = pressEscape(document);
+    assert.ok(closed);
+    assert.equal(event.defaultPrevented, false);
+    assert.equal(event.cancelBubble, true);
+  }
+  document.querySelector = () => null;
+  assert.equal(vm.windowMode, 'fullScreen');
+  vm.selectionVisible = true;
+  pressEscape(document);
+  assert.equal(vm.selectionVisible, false);
+  vm.renameVisible = true;
+  pressEscape(document);
+  assert.equal(vm.renameVisible, false);
+  vm.historyVisible = true;
+  pressEscape(document, { composedPath: () => [{ closest: selector => selector.includes('is-editing') }] });
+  assert.equal(vm.historyVisible, true);
+  pressEscape(document);
+  assert.equal(vm.historyVisible, false);
+  for (const menu of ['moreMenu', 'modeMenu']) {
+    vm[menu + 'Visible'] = true;
+    vm[menu + 'Ref'] = { hide: () => { vm[menu + 'Visible'] = false; } };
+    pressEscape(document);
+    assert.equal(vm[menu + 'Visible'], false);
+  }
+  assert.equal(vm.windowMode, 'fullScreen');
+  handle.close();
+  assert.equal(vm.showFullscreenHint, false);
+  assert.equal(pressEscape(document).defaultPrevented, false);
+  await handle.open();
+  assert.equal(vm.showFullscreenHint, true);
+  dispose();
+  assert.equal(pressEscape(document).defaultPrevented, false);
 });
 
 test('首次展示只在加载完成后恢复一次侧栏全屏，普通切换历史不重复申请', async t => {

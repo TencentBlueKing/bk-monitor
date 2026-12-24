@@ -73,7 +73,7 @@ import { Close as CloseLineIcon, Done as DoneIcon } from 'bkui-vue/lib/icon';
 import { getTimezone } from 'monitor-common/utils/timezone';
 import { useI18n } from 'vue-i18n';
 
-import whaleLogo from '../../static/img/ai-whale/whale-logo.svg';
+import whaleLogo from '../../static/img/ai-logo.svg';
 import {
   AsideIcon,
   BluekingAssistantIcon,
@@ -132,6 +132,7 @@ type WindowMode = 'float' | 'fullScreen' | 'sidebar';
 const TOOLTIP_Z_INDEX = CHAT_Z_INDEX + 1;
 /** 历史面板与图标之间的间距，与 ai-blueking 一致 */
 const HISTORY_OFFSET = 8;
+const FULLSCREEN_HINT_DURATION = 2500;
 
 /** 与 ai-blueking 的 v-bk-tooltips 外观一致的深色提示 */
 const tooltip = (content: string, options: Partial<TippyProps> = {}) => ({
@@ -264,12 +265,10 @@ export default defineComponent({
     const selectionVisible = shallowRef(false);
     const selectionText = shallowRef('');
     const dock = shallowRef<DockState | null>(null);
-    const fullscreen = createAsideFullscreen(
-      () => windowRef.value,
-      () => Boolean(dock.value)
-    );
+    const fullscreen = createAsideFullscreen(() => windowRef.value);
     const asideCollapsed = shallowRef(true);
     const modeMenuVisible = shallowRef(false);
+    const modeMenuRef = shallowRef<{ hide: () => void }>();
     const moreMenuVisible = shallowRef(false);
     const moreMenuRef = shallowRef<{ hide: () => void }>();
     const renameVisible = shallowRef(false);
@@ -281,6 +280,7 @@ export default defineComponent({
     const historyPosition = shallowRef({ right: 0, top: 0 });
     /** 告警详情注册的侧边栏位置，有它时模式菜单才出现「侧边栏」 */
     const sidebar = shallowRef<null | { target: AiWhaleSidebarTarget; token: symbol }>(null);
+    let fullscreenSidebarToken: symbol | undefined;
     // 浮层挂到 body，避免被窗口裁剪
     const commonTippyOptions = { appendTo: () => activeFullscreen() || document.body };
 
@@ -403,7 +403,6 @@ export default defineComponent({
       const current = dock.value;
       if (current?.token !== token) return;
       dock.value = null;
-      chat.setDockContext(null);
       frame.stopFollow();
       if (current.previousVisible) visible.value = true;
       else hide();
@@ -427,7 +426,7 @@ export default defineComponent({
       const token = Symbol('ai-whale-dock');
       const previousVisible = dock.value ? dock.value.previousVisible : visible.value;
       dock.value = { options, previousVisible, token };
-      chat.setDockContext({ alarmId: options.alarmId, bizId: options.bizId });
+      void chat.initForBusiness(options.bizId);
       historyVisible.value = false;
       rendered.value = true;
       visible.value = true;
@@ -683,16 +682,39 @@ export default defineComponent({
     });
 
     const sidebarAvailable = computed(() => Boolean(dock.value || sidebar.value));
+    const isWindowFullscreen = computed(() => visible.value && windowMode.value === 'fullScreen');
+    const showFullscreenHint = shallowRef(false);
+
+    watch(isWindowFullscreen, (active, _, onCleanup) => {
+      showFullscreenHint.value = active;
+      if (!active) {
+        fullscreenSidebarToken = undefined;
+        return;
+      }
+      const timer = setTimeout(() => {
+        showFullscreenHint.value = false;
+      }, FULLSCREEN_HINT_DURATION);
+      onCleanup(() => clearTimeout(timer));
+    }, { flush: 'sync' });
 
     const switchMode = (mode: WindowMode) => {
       if (mode === windowMode.value) return;
       historyVisible.value = false;
+      modeMenuVisible.value = false;
       if (mode === 'sidebar') {
         // 告警详情渲染占位节点后再调用 dock
         frame.fullScreen.value = false;
         sidebar.value?.target.onOpen();
         return;
       }
+      // 退出停靠会销毁占位节点。只记住原告警的注册标识，不复用旧 DOM 或新的告警位置。
+      const origin = dock.value?.options;
+      const registered = sidebar.value;
+      fullscreenSidebarToken =
+        mode === 'fullScreen' && origin && registered &&
+        registered.target.alarmId === origin.alarmId && registered.target.bizId === origin.bizId
+          ? registered.token
+          : undefined;
       frame.fullScreen.value = mode === 'fullScreen';
       // 内嵌时切到悬浮或全屏，退出内嵌后窗口继续显示
       exitDock(true);
@@ -708,10 +730,10 @@ export default defineComponent({
       else frame.expandAside(apply);
     };
 
-    // chat-x 加载中不会挂载侧栏。只在本次展示首次就绪时恢复，普通切换历史不抢占全屏。
+    // chat-x 加载中不会挂载侧栏。只在窗口首次就绪时恢复，切换模式、历史会话不重复申请全屏。
     let pendingRestore = false;
     watch(
-      [() => visible.value && !dock.value, () => chat.session.initialized.value && !chat.session.loading.value],
+      [visible, () => chat.session.initialized.value && !chat.session.loading.value],
       ([showing, ready], [wasShowing]) => {
         if (!showing) {
           pendingRestore = false;
@@ -820,6 +842,37 @@ export default defineComponent({
       }
     };
 
+    const handleFullscreenEscape = (event: KeyboardEvent) => {
+      if (!isWindowFullscreen.value || event.key !== 'Escape') return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+
+      // 先让编辑器和输入菜单消费 Esc，再拦住 window 上告警抽屉的关闭快捷键。
+      event.stopPropagation();
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
+      if (document.fullscreenElement || ('webkitFullscreenElement' in document && document.webkitFullscreenElement)) return;
+      // chat-x 图片预览和诊断卡片菜单也在 document 处理 Esc，但不会标记 defaultPrevented。
+      if (document.querySelector('.ai-image-preview, .ai-diagnosis-interactive-value__menu')) return;
+
+      event.preventDefault();
+      const target = (event.composedPath?.()[0] || event.target) as Element | null;
+      if (target?.closest?.('.ai-whale-history__item.is-editing')) return;
+      if (renameVisible.value) return cancelRename();
+      if (moreMenuVisible.value) return moreMenuRef.value?.hide();
+      if (modeMenuVisible.value) return modeMenuRef.value?.hide();
+      if (historyVisible.value) {
+        historyVisible.value = false;
+        return;
+      }
+      if (selectionVisible.value) {
+        selectionVisible.value = false;
+        return;
+      }
+      const registered = sidebar.value;
+      const restoreSidebar = registered && registered.token === fullscreenSidebarToken &&
+        registered.target.bizId === chat.session.bizId;
+      switchMode(restoreSidebar ? 'sidebar' : 'float');
+    };
+
     const handleKeydown = (event: KeyboardEvent) => {
       if (!isEntryEnabled.value || props.canToggle?.() === false || !isWhaleShortcut(event)) return;
       event.preventDefault();
@@ -838,6 +891,7 @@ export default defineComponent({
       disposed = true;
       fullscreen.dispose();
       listeners.clear();
+      document.removeEventListener('keydown', handleFullscreenEscape);
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('hashchange', pageChanged);
       window.removeEventListener('popstate', pageChanged);
@@ -873,6 +927,7 @@ export default defineComponent({
 
     onMounted(() => {
       fullscreen.start();
+      document.addEventListener('keydown', handleFullscreenEscape);
       window.addEventListener('keydown', handleKeydown);
       window.addEventListener('hashchange', pageChanged);
       window.addEventListener('popstate', pageChanged);
@@ -952,6 +1007,7 @@ export default defineComponent({
       inputShortcuts,
       menuSources,
       messageTools,
+      modeMenuRef,
       modeMenuVisible,
       moreMenuRef,
       moreMenuVisible,
@@ -964,6 +1020,7 @@ export default defineComponent({
       rendered,
       sessionTitle,
       showAutoGenerate,
+      showFullscreenHint,
       showHistory,
       showNewChat,
       showRename,
@@ -1043,6 +1100,7 @@ export default defineComponent({
 
     const renderModeMenu = () => (
       <Popover
+        ref='modeMenuRef'
         extCls='ai-whale-menu-popover'
         arrow={false}
         clickContentAutoHide={true}
@@ -1297,6 +1355,17 @@ export default defineComponent({
             onPointerenter={this.refreshTimezone}
           >
             {renderHeader()}
+            {this.showFullscreenHint && (
+              <div
+                class='ai-whale-window__fullscreen-hint'
+                style={{ animationDuration: `${FULLSCREEN_HINT_DURATION}ms` }}
+                role='status'
+              >
+                <i18n-t keypath={'按 {0} 退出全屏模式'}>
+                  <kbd>Esc</kbd>
+                </i18n-t>
+              </div>
+            )}
             <div
               class='ai-whale-window__body'
               {...{ onClickCapture: this.handleCardFollowup }}
@@ -1360,7 +1429,6 @@ export default defineComponent({
                   models={[]}
                   modelValue={chat.inputValue.value}
                   openingRemark={chat.conversationSettings.value?.openingRemark}
-                  placeholder={this.dock ? this.t('在页面上划词，可添加至聊天继续追问...') : undefined}
                   resizeProps={frame.resizeProps.value}
                   selectedShortcut={chat.selectedShortcut.value}
                   shortcuts={this.inputShortcuts}

@@ -202,29 +202,25 @@ test('同一目标生成期间暂存诊断草稿，手工发送后仍有告警�
   assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
 });
 
-test('卡片追问沿用原会话且不注入停靠告警，同业务换告警会新开会话', async t => {
-  const { chat, state } = setup(t);
+test('卡片追问沿用原会话且不注入告警，主动诊断同业务另一告警才新开会话', async t => {
+  const { chat, state, handle } = setupWindow(t);
   const first = { alarmId: 'alert-a', bizId: 12 };
   await chat.ask('诊断 A', first);
-  chat.setDockContext(first);
+  handle.dock({ ...first, el: { isConnected: true } });
   await chat.session.sendCardFollowup('查看这张卡片');
   assert.equal(state.chats.length, 2);
   assert.equal(state.chats[1].bizId, 12);
   assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
   assert.equal(state.chats[1].property?.extra?.context, undefined);
 
-  chat.setDockContext({ alarmId: 'alert-b', bizId: 12 });
-  await chat.session.sendCardFollowup('不存在的上一张卡片');
-  assert.equal(state.chats.length, 2);
-  await chat.session.send('诊断 B');
+  await chat.ask('诊断 B', { alarmId: 'alert-b', bizId: 12 });
   assert.notEqual(state.chats[2].sessionCode, state.chats[0].sessionCode);
   assert.deepEqual(alertFields(state.chats[2].property), { alert_id: 'alert-b', bk_biz_id: '12' });
 });
 
 test('切空间后从空白会话开始，旧业务的历史记录不会被自动打开', async t => {
   const { biz, chat, state } = setup(t);
-  chat.setDockContext({ alarmId: 'old', bizId: 12 });
-  await chat.session.send('旧业务');
+  await chat.ask('旧业务', { alarmId: 'old', bizId: 12 });
   biz.value = 24;
   chat.reset();
   const start = state.calls.length;
@@ -449,6 +445,63 @@ function setupWindow(t) {
 }
 
 const settleWindow = () => new Promise(resolve => setImmediate(resolve));
+
+test('普通提问和页面消息在浮窗、停靠和全屏都不附加告警，停靠不改变当前诊断目标', async t => {
+  const { handle, view, chat, state } = setupWindow(t);
+  const target = { alarmId: 'a', bizId: 12 };
+  await handle.open();
+  await chat.ask('诊断 A', target);
+  const originalCode = chat.session.currentSessionCode.value;
+  handle.dock({ alarmId: 'b', bizId: 12, el: { isConnected: true } });
+  assert.equal(chat.session.currentSessionCode.value, originalCode);
+  await chat.session.send('侧边栏提问');
+  await handle.sendMessage('页面提问');
+  view.switchMode('fullScreen');
+  await chat.session.send('全屏提问');
+  view.switchMode('float');
+  await chat.session.send('浮窗提问');
+  await chat.ask('再次诊断 A', target);
+  assert.equal(state.chats.length, 6);
+  assert.ok(state.chats.every(item => item.sessionCode === state.chats[0].sessionCode));
+  for (const item of state.chats.slice(1, -1)) assert.equal(item.property?.extra?.context, undefined);
+  assert.deepEqual(alertFields(state.chats.at(-1).property), { alert_id: 'a', bk_biz_id: '12' });
+});
+
+test('告警草稿跟随原会话跨模式保留，只在发送对应草稿时携带一次告警', async t => {
+  const { handle, view, chat, state } = setupWindow(t);
+  const target = { alarmId: 'a', bizId: 12 };
+  const dock = () => handle.dock({ ...target, el: { isConnected: true } });
+  await handle.open();
+  dock();
+  const stream = state.helpers.at(-1).agent.isChatting;
+  stream.value = true;
+  handle.diagnoseAlert(target);
+  await settleWindow();
+  const draft = chat.session.inputValue.value;
+  assert.equal(draft, '帮我分析告警ID为a的告警事件');
+  view.switchMode('float');
+  assert.equal(chat.session.inputValue.value, draft);
+  assert.equal(stream.value, true);
+  assert.equal(state.chats.length, 0);
+  stream.value = false;
+  await chat.session.send(draft);
+  assert.deepEqual(alertFields(state.chats[0].property), { alert_id: 'a', bk_biz_id: '12' });
+  dock();
+  await chat.session.send('普通追问');
+  assert.equal(state.chats[1].property?.extra?.context, undefined);
+});
+
+test('跨业务直接停靠使用目标业务，普通提问不附带告警或沿用原业务会话', async t => {
+  const { handle, chat, state } = setupWindow(t);
+  await handle.open();
+  await chat.session.send('原业务');
+  handle.dock({ alarmId: 'x', bizId: -42, el: { isConnected: true } });
+  await chat.session.send('目标业务');
+  const [first, next] = state.chats;
+  assert.notEqual(next.sessionCode, first.sessionCode);
+  assert.equal(next.bizId, -42);
+  assert.equal(next.property?.extra?.context, undefined);
+});
 
 test('跨空间浮窗关闭后回到宿主，重新打开并从首页提问不会使用告警空间', async t => {
   const { chat, view, handle, state } = setupWindow(t);

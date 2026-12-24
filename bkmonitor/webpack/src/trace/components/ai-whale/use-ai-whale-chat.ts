@@ -57,7 +57,7 @@ import {
   withPageDefaults,
 } from './shortcuts';
 
-/** 内嵌到告警详情时，追问需要带上当前告警 */
+/** 仅主动诊断和对应的待发草稿携带目标告警。 */
 export interface AiWhaleAlertContext {
   alarmId: string;
   bizId: number | string;
@@ -162,7 +162,6 @@ const createChatSession = (
     protocolFailed = true;
   };
   let draftContext: AiWhaleAlertContext | null = null;
-  const alertContext = shallowRef<AiWhaleAlertContext | null>(null);
   const capabilities = shallowRef<AgentMessageCapabilities>({});
   const helper = createAiWhaleChatHelper({
     getBizId: () => bizId,
@@ -870,11 +869,10 @@ const createChatSession = (
       return;
     const extra: Record<string, unknown> = {};
     if (cite.value) extra.cite = cite.value;
-    const context = draftContext || alertContext.value;
-    const fields = context ? buildAlertExtraContext(context) : [];
+    const fields = draftContext ? buildAlertExtraContext(draftContext) : [];
     if (activeShortcut) {
       extra.command = activeShortcut.id;
-      // 无可见表单的标签也可能携带业务字段，告警停靠时以实时的诊断上下文为准。
+      // 无表单指令也可能携带业务字段，同名字段以诊断草稿为准。
       const params = buildShortcutMessage(activeShortcut).property.extra.context;
       const keys = new Set(fields.map(field => field.__key));
       const merged = [...fields, ...params.filter(field => !keys.has(field.__key))];
@@ -894,10 +892,7 @@ const createChatSession = (
     if (!initialized.value || !isCurrent(revision)) return;
     if (isGenerating.value) await stop();
     if (!isCurrent(revision)) return;
-    const context = alertContext.value;
-    await dispatch(content, context ? { extra: { context: buildAlertExtraContext(context) } } : undefined, () =>
-      ensureSession(false)
-    );
+    await dispatch(content, undefined, () => ensureSession(false));
   };
 
   // 链接和卡片按钮只在原会话追问，解析卡片所需的告警上下文由后端从发布记录恢复。
@@ -1327,7 +1322,6 @@ const createChatSession = (
   return {
     agentName,
     allowResend,
-    alertContext,
     bizId,
     ask,
     /** 按会话内容重新生成会话名称 */
@@ -1418,32 +1412,19 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
     return true;
   };
 
-  const selectAlert = ({ alarmId, bizId }: AiWhaleAlertContext) => {
+  // 切换窗口模式只核对业务。即使详情换了告警，也不能仅因停靠而中断当前对话。
+  const initForBusiness = (bizId: number | string) => {
     const id = normalizeBizId(bizId);
-    if (id === null || !alarmId) return null;
+    if (active.value.bizId !== id) replaceSession(id);
+    return active.value.init();
+  };
+
+  const ask = (content: string, { alarmId, bizId }: AiWhaleAlertContext) => {
+    const id = normalizeBizId(bizId);
+    if (id === null || !alarmId) return options.onError(t('请选择空间'));
     if (active.value.bizId !== id || (lastAlarmId && alarmId !== lastAlarmId)) replaceSession(id);
     lastAlarmId = alarmId;
-    return { alarmId, bizId: id };
-  };
-
-  const setDockContext = (context: AiWhaleAlertContext | null) => {
-    if (!context) {
-      active.value.alertContext.value = null;
-      return;
-    }
-    const selected = selectAlert(context);
-    if (!selected) {
-      replaceSession(null);
-      return;
-    }
-    active.value.alertContext.value = selected;
-    void active.value.init();
-  };
-
-  const ask = (content: string, context: AiWhaleAlertContext) => {
-    const selected = selectAlert(context);
-    if (selected) return active.value.ask(content, selected);
-    options.onError(t('请选择空间'));
+    return active.value.ask(content, { alarmId, bizId: id });
   };
 
   return {
@@ -1451,9 +1432,9 @@ export const useAiWhaleChat = (options: UseAiWhaleChatOptions) => {
       return active.value;
     },
     ask,
+    initForBusiness,
     reset: () => replaceSession(normalizeBizId(options.getBizId())),
     restoreHost,
-    setDockContext,
   };
 };
 

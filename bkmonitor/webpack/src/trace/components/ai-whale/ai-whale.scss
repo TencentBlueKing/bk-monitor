@@ -51,7 +51,7 @@
     text-shadow: none !important;
   }
 
-  // 提示脱离可编辑行，避免伪元素占用首行干扰空光标定位。继承输入区排版，兼顾停靠模式的不同内边距。
+  // 提示继承输入区排版并脱离可编辑行，避免伪元素占用首行干扰空光标定位。
   .ai-chat-input-container .ai-slash-input[contenteditable='true']:empty {
     position: relative;
 
@@ -69,6 +69,48 @@
   &.is-full-screen {
     border: 0;
     border-radius: 0;
+  }
+
+  &__fullscreen-hint {
+    position: absolute;
+    top: 45px;
+    left: 50%;
+    z-index: 6;
+    box-sizing: border-box;
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    justify-content: center;
+    width: max-content;
+    max-width: calc(100% - 24px);
+    padding: 8px min(40px, 8vw);
+    font-family: system-ui, sans-serif;
+    font-size: clamp(14px, 4vw, 16px);
+    font-weight: 500;
+    line-height: 20px;
+    color: #fff;
+    text-align: center;
+    pointer-events: none;
+    user-select: none;
+    background: #282c32;
+    border-radius: 8px;
+    transform: translateX(-50%);
+
+    kbd {
+      flex: none;
+      padding: 5px;
+      font: inherit;
+      color: inherit;
+      background: transparent;
+      border: 1px solid currentColor;
+      border-radius: 2px;
+      box-shadow: none;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      animation-name: ai-whale-fullscreen-hint;
+      animation-fill-mode: both;
+    }
   }
 
   &__body {
@@ -264,76 +306,24 @@
     margin: 10px 0;
   }
 
-  // 告警详情内嵌时铺满面板，输入框更醒目
+  // 停靠只改变窗口外框，内部的消息、输入框和发送状态由 chat-x 统一渲染。
   &.is-docked {
     border: 0;
     border-left: 1px solid #e9edf5;
     border-radius: 0;
     box-shadow: none;
+  }
+}
 
-    .ai-message-container {
-      max-width: none;
-    }
+@keyframes ai-whale-fullscreen-hint {
+  0%,
+  100% {
+    opacity: 0;
+  }
 
-    .ai-assistant-message-content .ai-generative-ui-spec {
-      width: 100%;
-    }
-
-    .ai-chat-input-container {
-      flex-shrink: 0;
-      margin: 0;
-
-      .chat-input-wrapper {
-        min-width: 0;
-      }
-
-      .chat-input {
-        min-height: 120px;
-        border: 1px solid #6cbaff;
-        border-radius: 12px;
-
-        &::before {
-          content: none;
-        }
-
-        &:focus-within {
-          border-color: #6cbaff;
-        }
-      }
-
-      .ai-slash-input {
-        min-height: 78px;
-        padding: 8px 12px;
-      }
-
-      .send-message-icon {
-        width: 32px;
-        height: 32px;
-        background: #646df1;
-        border-radius: 8px;
-
-        &::before {
-          display: inline-block;
-          width: 16px;
-          height: 16px;
-          font-family: icon-monitor, sans-serif !important;
-          font-size: 16px;
-          font-style: normal;
-          line-height: 16px;
-          color: #fff;
-          content: '\e89b';
-          background: none;
-        }
-      }
-
-      .send-message-icon__disabled {
-        background: #f0f1f5;
-
-        &::before {
-          color: #c4c6cc;
-        }
-      }
-    }
+  14%,
+  72% {
+    opacity: 1;
   }
 }
 
@@ -349,11 +339,10 @@
   touch-action: none;
   cursor: move;
   user-select: none;
-  border-bottom: 1px solid transparent;
 
-  // 侧栏展开时与下方内容分隔
+  // 分隔线不占布局高度，侧栏展开前后都按完整的 48px 居中。
   &.is-aside-expanded {
-    border-bottom-color: #eaebf0;
+    box-shadow: inset 0 -1px 0 #eaebf0;
   }
 
   &.is-docked {
@@ -373,6 +362,9 @@
     flex-shrink: 0;
     width: 32px;
     height: 32px;
+
+    // ai-logo.svg 底部比顶部多约 2px 留白，只校正图形在框内的位置。
+    object-position: center calc(50% + 1px);
   }
 
   &__title {
@@ -915,6 +907,3 @@
   }
 }
 
-.ai-whale-window.is-docked .ai-chat-input-container .send-message-icon svg {
-  display: none;
-}

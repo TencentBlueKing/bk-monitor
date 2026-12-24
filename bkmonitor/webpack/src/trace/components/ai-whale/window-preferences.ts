@@ -66,7 +66,7 @@ type FullscreenDocument = Document & { webkitExitFullscreen?: () => void; webkit
 type FullscreenTarget = HTMLElement & { webkitRequestFullscreen?: () => void };
 
 /** 浏览器全屏只属于 chat-x 内容侧栏，和宿主的整窗铺满、告警停靠分别处理。 */
-export const createAsideFullscreen = (getRoot: () => HTMLElement | undefined, docked = () => false) => {
+export const createAsideFullscreen = (getRoot: () => HTMLElement | undefined) => {
   const doc = document as FullscreenDocument;
   const current = () => doc.fullscreenElement || doc.webkitFullscreenElement;
   const target = () => getRoot()?.querySelector<FullscreenTarget>('.ai-full-screen-wrapper');
@@ -86,7 +86,6 @@ export const createAsideFullscreen = (getRoot: () => HTMLElement | undefined, do
   const change = () => {
     const element = current();
     if (element && element === target()) {
-      if (docked()) return;
       if (!open) {
         void exit(element);
         return;
