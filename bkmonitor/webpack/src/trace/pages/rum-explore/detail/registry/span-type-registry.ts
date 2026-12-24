@@ -132,11 +132,11 @@ const countCard =
     };
   };
 
-/** 点击后切到「链路上下文」tab 并套用对应类别的快捷筛选 */
-const switchTraceContext =
+/** View「访问概况」计数卡点击：切到「链路上下文」tab，按卡片口径写入搜索框并高亮定位（不再走类别裁行） */
+const locateCategory =
   (category: RumTimelineFilterCategoryType): ((ctx: IRumCardResolveCtx) => void) =>
   ctx =>
-    ctx.handlers?.switchTraceContext(category);
+    ctx.handlers?.locateCategory?.(category);
 
 /** Action「关联计数」卡片：点击后切到链路上下文，按当前 Action ID 关联的指定类型 Span 高亮定位 */
 const locateRelatedCount =
@@ -426,19 +426,19 @@ export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> =
         countCard(
           { label: t('请求'), tone: RumCardToneEnum.LINK, cardCls: 'view-card' },
           'resourceCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.REQUEST),
+          locateCategory(RumTimelineFilterCategoryEnum.REQUEST),
           { skeleton: true }
         ),
         countCard(
           { label: t('错误'), tone: RumCardToneEnum.DANGER, cardCls: 'view-card' },
           'errorCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.ERROR),
+          locateCategory(RumTimelineFilterCategoryEnum.ERROR),
           { skeleton: true }
         ),
         countCard(
           { label: t('动作'), tone: RumCardToneEnum.LINK, cardCls: 'view-card' },
           'spanCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.ACTION),
+          locateCategory(RumTimelineFilterCategoryEnum.ACTION),
           { skeleton: true }
         ),
       ],

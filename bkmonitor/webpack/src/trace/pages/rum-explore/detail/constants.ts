@@ -103,6 +103,7 @@ export const RumTimelineSortEnum = {
 /**
  * 链路上下文搜索框的搜索 Key（SearchSelect 的选项标识）：
  * 选中「Action ID」时按 attributes.action.id 精确匹配；选中「Span 类型」时按 attributes.span_type 精确匹配；
+ * 选中「资源类型」时按 attributes.resource.type 精确匹配；
  * 选中「连接 ID」时按 attributes.websocket.connection.id 精确匹配；
  * 选中「Span 名称」或不选 Key 直接输入时按 span_name 模糊匹配。
  */
@@ -113,6 +114,8 @@ export const RumTimelineSearchKeyEnum = {
   SPAN_NAME: 'span_name',
   /** Span 类型：按 attributes.span_type 精确匹配 */
   SPAN_TYPE: 'span_type',
+  /** 资源类型：按 attributes.resource.type 精确匹配（口径同 semconv ResourceType） */
+  RESOURCE_TYPE: 'resource_type',
   /** 连接 ID：按 attributes.websocket.connection.id 精确匹配 */
   WEBSOCKET_CONNECTION_ID: 'websocket_connection_id',
 } as const;
@@ -470,6 +473,23 @@ export const MILESTONES_KEY_MAP = {
 
 /** 计入 View「请求数」的 resource.type */
 export const TIMELINE_REQUEST_RESOURCE_TYPES = new Set(['xhr', 'fetch']);
+
+/**
+ * 链路上下文「资源类型」搜索候选项，口径同 semconv ResourceType。
+ * 用于搜索框下拉与「请求」卡片定位时写入的 resource.type 取值。
+ */
+export const TIMELINE_RESOURCE_TYPE_OPTIONS: { id: string; name: string }[] = [
+  { id: 'xhr', name: 'XHR' },
+  { id: 'fetch', name: 'Fetch' },
+  { id: 'beacon', name: 'Beacon' },
+  { id: 'document', name: 'Document' },
+  { id: 'css', name: 'CSS' },
+  { id: 'js', name: 'JS' },
+  { id: 'image', name: 'Image' },
+  { id: 'font', name: 'Font' },
+  { id: 'media', name: 'Media' },
+  { id: 'other', name: 'Other' },
+];
 
 /**
  * fetch 请求按「Fetch 静态资源」合并的静态资源后缀（口径同 timeline 接口协议 2.12.3）。

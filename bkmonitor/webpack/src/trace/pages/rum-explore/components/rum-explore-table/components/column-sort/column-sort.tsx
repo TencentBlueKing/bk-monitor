@@ -152,8 +152,8 @@ export default defineComponent({
           onClick={this.handleClick}
         >
           <svg
-            width='14'
-            height='14'
+            width='12'
+            height='12'
             aria-hidden='true'
             fill='none'
             viewBox='0 0 12 12'

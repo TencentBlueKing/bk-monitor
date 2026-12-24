@@ -23,16 +23,23 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import type { IRumTraceInfo } from '../../typings';
+import type { IRumTraceInfo, RumSortOrder } from '../../typings';
 import type { IRumDetailOverview, IRumDetailSection, IRumHoverInfo } from './detail';
 import type { RumTimelineTagToneType } from './enum';
 import type { IRumWaterfallVM } from './view-model';
+
+/** 事件列表可排序列的字段：时间 / 资源大小 / 耗时，空串表示不排序（保持接口顺序） */
+export type RumTimelineSortFieldType = '' | 'duration' | 'size' | 'time';
 
 /** 时间线的一张卡片：一个 View 及其 Span 列表 */
 export interface IRumTimelineCardVM {
   items: IRumTimelineSpanVM[];
   /** 卡片标识，取 View 的 span_id */
   key: string;
+  /** 事件列表当前排序的列：由数据层持有，卡片各处渲染与命中定位共用同一排序态 */
+  sortField: RumTimelineSortFieldType;
+  /** 事件列表当前排序方向，sortField 为空时无意义 */
+  sortOrder: RumSortOrder;
   view: IRumTimelineViewVM;
 }
 
@@ -122,6 +129,18 @@ export interface IRumTimelineSpanVM {
   sizeText: string;
   spanId: string;
   spanType: string;
+  /**
+   * 「耗时」列排序键：elapsed_time（微秒），缺失时为 null，仅用于排序、不参与展示。
+   */
+  sortDuration: null | number;
+  /**
+   * 「资源大小」列排序键：resource.size（字节），非 Resource 或缺失时为 null，仅用于排序、不参与展示。
+   */
+  sortSize: null | number;
+  /**
+   * 「时间」列排序键：start_time（微秒），缺失时为 null，仅用于排序、不参与展示。
+   */
+  sortStartTime: null | number;
   /** 补充信息 K-V 段：单段省略 Key，多段完整展示 Key Value；带 panel 的段悬浮展开面板 */
   supplement: IRumTimelineSupplementSegment[];
   /** 开始时间，HH:mm:ss.SSS */
