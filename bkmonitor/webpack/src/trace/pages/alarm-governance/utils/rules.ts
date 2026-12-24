@@ -410,12 +410,14 @@ export function ruleErrors(rule: Rule, t: Translate, scope: 'actions' | 'rule' |
 /**
  * 切换规则的处理方式并清理互斥配置
  * @description 暂存标噪前的处理方式，取消标噪恢复整套配置，直接选择另一种方式仅恢复被选中的配置。
+ * 重新开启告警分派或 AI 分析且没有标噪暂存时，回到打开编辑时的初始配置；重新标噪时沿用 origin 中的降噪方向与备注。
  * @param {Rule} source - 当前草稿规则
  * @param {Mode} mode - 要切换的处理方式
  * @param {boolean} active - 是否启用该方式
+ * @param {Rule} [origin] - 打开编辑时的规则快照
  * @returns {Rule} 切换后的新规则
  */
-export function toggleMode(source: Rule, mode: Mode, active: boolean): Rule {
+export function toggleMode(source: Rule, mode: Mode, active: boolean, origin?: Rule): Rule {
   const rule = cloneDeep(source);
   const previous = rule.noise?.previous;
   if (mode === 'noise') {
@@ -425,8 +427,8 @@ export function toggleMode(source: Rule, mode: Mode, active: boolean): Rule {
     } else if (!rule.noise) {
       const { ai, dispatch, notice, process, severity, tags, teams } = rule;
       rule.noise = {
-        scopes: ['dispatch', 'ai'],
-        remark: '',
+        scopes: origin?.noise?.scopes.length ? [...origin.noise.scopes] : ['dispatch', 'ai'],
+        remark: origin?.noise?.remark ?? '',
         previous: { ai, dispatch, notice, process, severity, tags, teams },
       };
       clearDispatch(rule);
@@ -437,11 +439,15 @@ export function toggleMode(source: Rule, mode: Mode, active: boolean): Rule {
     if (mode === 'dispatch') {
       if (active) {
         if (previous?.dispatch) Object.assign(rule, previous, { ai: undefined });
+        else if (origin?.dispatch) {
+          const { notice, process, severity, tags, teams } = cloneDeep(origin);
+          Object.assign(rule, { notice, process, severity, tags, teams });
+        }
         rule.dispatch = true;
         // 恢复仅配置流程的规则时，沿用原来的普通通知设置。
-        if (!previous?.dispatch) rule.notice ??= { enabled: true };
+        if (!previous?.dispatch && !origin?.dispatch) rule.notice ??= { enabled: true };
       } else clearDispatch(rule);
-    } else rule.ai = active ? (rule.ai ?? previous?.ai ?? emptyAnalysis()) : undefined;
+    } else rule.ai = active ? (rule.ai ?? previous?.ai ?? cloneDeep(origin?.ai) ?? emptyAnalysis()) : undefined;
   }
   return rule;
 }
