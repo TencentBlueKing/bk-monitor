@@ -759,6 +759,19 @@ test('编辑时取消再重新开启告警分派或 AI 分析，恢复打开编�
   assert.deepEqual(toggleMode(created, 'ai', true, created).ai, toggleMode(created, 'ai', true).ai);
 });
 
+test('仅 ITSM 规则取消再重勾告警分派，恢复流程且不偷偷开启普通通知', () => {
+  const row = readRule({
+    user_groups: [1],
+    actions: [{ action_type: 'itsm', action_id: 2, is_enabled: true }],
+    conditions: [{ field: 'ip', value: [''] }],
+  });
+  assert.equal(row.notice, undefined);
+  const restored = toggleMode(toggleMode(row, 'dispatch', false, row), 'dispatch', true, row);
+  assert.equal(restored.notice, undefined);
+  assert.deepEqual(writeRule(restored).actions, [{ action_type: 'itsm', action_id: 2, is_enabled: true }]);
+  assert.equal(validateRule(restored, t), '');
+});
+
 test('重新标噪时沿用快照中的降噪方向与备注，快照缺失时使用默认值', () => {
   const { rules } = context();
   const row = { ...rules[0], noise: undefined };

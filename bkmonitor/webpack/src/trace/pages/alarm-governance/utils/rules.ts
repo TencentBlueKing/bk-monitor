@@ -445,7 +445,7 @@ export function toggleMode(source: Rule, mode: Mode, active: boolean, origin?: R
         }
         rule.dispatch = true;
         // 恢复仅配置流程的规则时，沿用原来的普通通知设置。
-        if (!previous?.dispatch) rule.notice ??= { enabled: true };
+        if (!previous?.dispatch && !origin?.dispatch) rule.notice ??= { enabled: true };
       } else clearDispatch(rule);
     } else rule.ai = active ? (rule.ai ?? previous?.ai ?? cloneDeep(origin?.ai) ?? emptyAnalysis()) : undefined;
   }
