@@ -202,3 +202,84 @@ test('host passes default and named Vue 3 models without rewriting props or list
   assert.deepEqual(observations, [['initial', true, []], ['updated', false, []]]);
   app.unmount();
 });
+
+test('V3 and V2 LogIpSelector only publish CMDB URLs for a valid root and the original business', async () => {
+  const state = { bkBizId: 100, spaceUid: 'space_100' };
+  let root = 'https://cmdb.example.com/';
+  const globalConfig = async () => {
+    if (root === null) throw new Error('unavailable');
+    return { data: { CC_ROOT_URL: root } };
+  };
+  const passthroughDecorator = () => target => target;
+  const noopComponent = () => ({ name: 'stub-ip-selector' });
+  const v3Module = loadTypeScript(
+    new URL('../src/features/collection/ip-selector/log-ip-selector.tsx', import.meta.url),
+    {
+      '@/app/state/domains/application-store': { useApplicationStore: () => state },
+      '@/app/state/domains/globals-store': { useGlobalsStore: () => ({ globalsData: {} }) },
+      '@/platform/services': {
+        ServicesInstance: {
+          ipChooser: {
+            globalConfig,
+          },
+        },
+      },
+      'vue-property-decorator': { Component: passthroughDecorator, Prop: passthroughDecorator },
+      'vue-tsx-support': { Component: class {} },
+      './bk-ip-selector-vue3': { __esModule: true, default: noopComponent },
+      './ip-selector-nodes': { toSelectorNode: () => [], toTransformNode: () => [] },
+      vue: { h },
+    },
+    { experimentalDecorators: true },
+  );
+
+  const v3Config = await v3Module.default.prototype.fetchConfig.call({});
+  assert.deepEqual(v3Config, {
+    bk_cmdb_dynamic_group_url: 'https://cmdb.example.com/#/business/100/custom-query',
+    bk_cmdb_static_topo_url: 'https://cmdb.example.com/#/business/100/index',
+    bk_cmdb_service_template_url: 'https://cmdb.example.com/#/business/100/service/template',
+    bk_cmdb_set_template_url: 'https://cmdb.example.com/#/business/100/set/template',
+  });
+
+  const v2Module = loadTypeScript(
+    new URL('../../web-v2/src/components/log-ip-selector/log-ip-selector.tsx', import.meta.url),
+    {
+      'vue-property-decorator': { Component: target => target, Prop: passthroughDecorator },
+      'vue-tsx-support': { Component: class {} },
+      '@blueking/ip-selector/dist/index.esm': { __esModule: true, default: noopComponent },
+      '../../api': {
+        __esModule: true,
+        default: {
+          request: async key => {
+            assert.equal(key, 'ipChooser/globalConfig');
+            return globalConfig();
+          },
+        },
+      },
+    },
+    { experimentalDecorators: true, jsx: 2 },
+  );
+
+  for (const load of [
+    () => v2Module.default.prototype.fetchConfig.call({ $store: { state } }),
+    () => v3Module.default.prototype.fetchConfig.call({}),
+  ]) {
+    root = 'https://cmdb.example.com/';
+    state.bkBizId = 100;
+    assert.deepEqual(await load(), v3Config);
+    root = ' https://cmdb.example.com/sub/// ';
+    assert.equal((await load()).bk_cmdb_set_template_url, 'https://cmdb.example.com/sub/#/business/100/set/template');
+    for (root of [null, '', '  ', 'javascript:void(0)', 'undefined', 'https://cmdb.example.com/?x=1', {}]) {
+      assert.deepEqual(await load(), {});
+    }
+    root = 'https://cmdb.example.com';
+    for (const id of [undefined, '', 0, -1, '1/other']) {
+      state.bkBizId = id;
+      assert.deepEqual(await load(), {});
+    }
+    state.bkBizId = '100';
+    const pending = load();
+    state.bkBizId = 101;
+    assert.deepEqual(await pending, {});
+  }
+});
