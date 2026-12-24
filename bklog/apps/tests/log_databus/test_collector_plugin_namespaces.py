@@ -31,7 +31,6 @@ BIZ_ID = 2
 DATA_ID = 1001
 PROJECT = "example_project"
 RESOURCE_NAME = "bkm_did_1001_abcdefghijkl"
-APPLY_PARAMS = {"bk_data_id": DATA_ID, "target_namespace": PROJECT}
 APPLY_RESULT = {"bk_data_id": DATA_ID, "name": RESOURCE_NAME, "target_namespace": PROJECT}
 REGISTERED = [
     {"namespace": PROJECT, "name": RESOURCE_NAME, "status": "ok"},
@@ -41,6 +40,10 @@ EXPECTED_NAMESPACES = [
     {"namespace": PROJECT, "data_id_name": RESOURCE_NAME, "status": "ok"},
     {"namespace": "other_project", "data_id_name": RESOURCE_NAME, "status": ""},
 ]
+
+# 下发接口对别名与描述的字段长度约束
+MAX_ALIAS_LENGTH = 100
+MAX_DESCRIPTION_LENGTH = 256
 
 
 def create_plugin():
@@ -76,6 +79,15 @@ def expected_post(plugin_id):
     }
 
 
+def expected_apply_params(plugin_id):
+    return {
+        "bk_data_id": DATA_ID,
+        "target_namespace": PROJECT,
+        "alias": "示例插件",
+        "description": f"来源于日志平台，采集插件：示例插件（example_plugin），采集插件 ID：{plugin_id}",
+    }
+
+
 def expected_list(plugin_id, namespaces):
     return {"collector_plugin_id": plugin_id, "bk_data_id": DATA_ID, "namespaces": namespaces}
 
@@ -87,6 +99,7 @@ class NamespaceFixtureMixin:
         self.space = Space.objects.get(bk_biz_id=BIZ_ID)
         self.assertEqual(self.space.bk_tenant_id, TENANT)
         self.path = f"/api/v1/databus/collector_plugins/{self.plugin.pk}/authorized_namespaces/"
+        self.apply_params = expected_apply_params(self.plugin.pk)
         self.enterContext(mock.patch.object(base, "get_request_tenant_id", return_value=TENANT))
         self.transfer = self.enterContext(mock.patch.object(base, "TransferApi"))
         self.list_namespaces = self.enterContext(mock.patch.object(BkDataAccessApi, "list_namespaces"))
@@ -103,10 +116,10 @@ class CollectorPluginNamespaceHandlerTests(NamespaceFixtureMixin, TestCase):
         super().setUp()
         self.handler = self.reload_handler()
 
-    def test_authorize_uses_only_data_id_and_namespace(self):
+    def test_authorize_includes_display_params(self):
         self.assertEqual(self.handler.authorize_namespace(BIZ_ID, PROJECT), expected_post(self.plugin.pk))
         self.transfer.apply_data_source.assert_called_once_with(
-            APPLY_PARAMS, bk_tenant_id=TENANT, request_cookies=False
+            self.apply_params, bk_tenant_id=TENANT, request_cookies=False
         )
         self.list_namespaces.assert_not_called()
         self.transfer.list_data_source_namespaces.assert_not_called()
@@ -117,7 +130,84 @@ class CollectorPluginNamespaceHandlerTests(NamespaceFixtureMixin, TestCase):
         self.assertEqual(first, second)
         self.assertEqual(
             self.transfer.apply_data_source.call_args_list,
-            [mock.call(APPLY_PARAMS, bk_tenant_id=TENANT, request_cookies=False)] * 2,
+            [mock.call(self.apply_params, bk_tenant_id=TENANT, request_cookies=False)] * 2,
+        )
+
+    def test_authorize_strips_plugin_names(self):
+        self.plugin.collector_plugin_name = "  示例插件  "
+        self.plugin.collector_plugin_name_en = "  example_plugin  "
+        self.plugin.save(update_fields=["collector_plugin_name", "collector_plugin_name_en"])
+        handler = self.reload_handler()
+        self.assertEqual(handler.authorize_namespace(BIZ_ID, PROJECT), expected_post(self.plugin.pk))
+        self.transfer.apply_data_source.assert_called_once_with(
+            self.apply_params, bk_tenant_id=TENANT, request_cookies=False
+        )
+
+    def test_authorize_omits_english_name_when_blank(self):
+        for name_en in ("", "   "):
+            with self.subTest(name_en=name_en):
+                self.plugin.collector_plugin_name_en = name_en
+                self.plugin.save(update_fields=["collector_plugin_name_en"])
+                self.transfer.apply_data_source.reset_mock()
+                expected = {
+                    "bk_data_id": DATA_ID,
+                    "target_namespace": PROJECT,
+                    "alias": "示例插件",
+                    "description": f"来源于日志平台，采集插件：示例插件，采集插件 ID：{self.plugin.pk}",
+                }
+                handler = self.reload_handler()
+                self.assertEqual(handler.authorize_namespace(BIZ_ID, PROJECT), expected_post(self.plugin.pk))
+                self.transfer.apply_data_source.assert_called_once_with(
+                    expected, bk_tenant_id=TENANT, request_cookies=False
+                )
+
+    def test_authorize_omits_short_alias_but_keeps_description(self):
+        self.plugin.collector_plugin_name = "日"
+        self.plugin.save(update_fields=["collector_plugin_name"])
+        expected = {
+            "bk_data_id": DATA_ID,
+            "target_namespace": PROJECT,
+            "description": f"来源于日志平台，采集插件：日（example_plugin），采集插件 ID：{self.plugin.pk}",
+        }
+        handler = self.reload_handler()
+        self.assertEqual(handler.authorize_namespace(BIZ_ID, PROJECT), expected_post(self.plugin.pk))
+        self.transfer.apply_data_source.assert_called_once_with(
+            expected, bk_tenant_id=TENANT, request_cookies=False
+        )
+
+    def test_authorize_omits_empty_name_segment(self):
+        for name in ("", "   "):
+            with self.subTest(name=name):
+                self.plugin.collector_plugin_name = name
+                self.plugin.save(update_fields=["collector_plugin_name"])
+                self.transfer.apply_data_source.reset_mock()
+                expected = {
+                    "bk_data_id": DATA_ID,
+                    "target_namespace": PROJECT,
+                    "description": f"来源于日志平台，采集插件 ID：{self.plugin.pk}",
+                }
+                handler = self.reload_handler()
+                self.assertEqual(handler.authorize_namespace(BIZ_ID, PROJECT), expected_post(self.plugin.pk))
+                self.transfer.apply_data_source.assert_called_once_with(
+                    expected, bk_tenant_id=TENANT, request_cookies=False
+                )
+
+    def test_authorize_with_max_length_names(self):
+        name = "名" * 64
+        name_en = "e" * 64
+        self.plugin.collector_plugin_name = name
+        self.plugin.collector_plugin_name_en = name_en
+        self.plugin.save(update_fields=["collector_plugin_name", "collector_plugin_name_en"])
+        expected = {
+            "bk_data_id": DATA_ID,
+            "target_namespace": PROJECT,
+            "alias": name,
+            "description": f"来源于日志平台，采集插件：{name}（{name_en}），采集插件 ID：{self.plugin.pk}",
+        }
+        handler = self.reload_handler()
+        self.assertEqual(handler.authorize_namespace(BIZ_ID, PROJECT), expected_post(self.plugin.pk))
+        self.transfer.apply_data_source.assert_called_once_with(
+            expected, bk_tenant_id=TENANT, request_cookies=False
         )
 
     def test_metadata_failures_are_propagated(self):
@@ -170,7 +260,7 @@ class CollectorPluginNamespaceHandlerTests(NamespaceFixtureMixin, TestCase):
         self.space.save(update_fields=["bk_tenant_id"])
         self.assertEqual(self.handler.authorize_namespace(BIZ_ID, PROJECT), expected_post(self.plugin.pk))
         self.transfer.apply_data_source.assert_called_once_with(
-            APPLY_PARAMS, bk_tenant_id=TENANT, request_cookies=False
+            self.apply_params, bk_tenant_id=TENANT, request_cookies=False
         )
 
     def test_list_maps_upstream_fields(self):
@@ -239,7 +329,7 @@ class CollectorPluginNamespaceViewTests(NamespaceFixtureMixin, TestCase):
         self.assertEqual(payload["data"], expected_post(self.plugin.pk))
         self.is_allowed.assert_not_called()
         self.transfer.apply_data_source.assert_called_once_with(
-            APPLY_PARAMS, bk_tenant_id=TENANT, request_cookies=False
+            self.apply_params, bk_tenant_id=TENANT, request_cookies=False
         )
 
     def test_whitelist_post_rejects_biz_mismatch(self):
@@ -258,7 +348,7 @@ class CollectorPluginNamespaceViewTests(NamespaceFixtureMixin, TestCase):
         self.assertIs(payload["result"], True)
         self.assertEqual(payload["data"], expected_post(self.plugin.pk))
         self.transfer.apply_data_source.assert_called_once_with(
-            APPLY_PARAMS, bk_tenant_id=TENANT, request_cookies=False
+            self.apply_params, bk_tenant_id=TENANT, request_cookies=False
         )
 
     def test_regular_user_get_checks_business_action(self):
@@ -291,6 +381,93 @@ class CollectorPluginNamespaceViewTests(NamespaceFixtureMixin, TestCase):
         payload = self.payload(self.call_view("POST", {"bk_biz_id": BIZ_ID}))
         self.assertEqual(str(payload["code"]), "3600400")
         self.assertEqual(self.transfer.mock_calls, [])
+
+
+class CollectorPluginNamespaceDisplayParamsTests(SimpleTestCase):
+    @staticmethod
+    def build_handler(name, name_en, plugin_id=42):
+        handler = CollectorPluginHandler()
+        handler.collector_plugin = SimpleNamespace(
+            collector_plugin_name=name,
+            collector_plugin_name_en=name_en,
+            collector_plugin_id=plugin_id,
+        )
+        return handler
+
+    def test_alias_length_boundaries(self):
+        for length in (2, 100, 101):
+            with self.subTest(length=length):
+                name = "字" * length
+                params = self.build_handler(name, "example_plugin")._namespace_display_params()
+                self.assertEqual(
+                    params,
+                    {
+                        "alias": "字" * min(length, MAX_ALIAS_LENGTH),
+                        "description": f"来源于日志平台，采集插件：{name}（example_plugin），采集插件 ID：42",
+                    },
+                )
+
+    def test_short_or_empty_name_omits_alias(self):
+        cases = [
+            (" 日 ", "来源于日志平台，采集插件：日（example_plugin），采集插件 ID：42"),
+            ("", "来源于日志平台，采集插件 ID：42"),
+            ("   ", "来源于日志平台，采集插件 ID：42"),
+            (None, "来源于日志平台，采集插件 ID：42"),
+        ]
+        for name, description in cases:
+            with self.subTest(name=name):
+                params = self.build_handler(name, "example_plugin")._namespace_display_params()
+                self.assertEqual(params, {"description": description})
+
+    def test_blank_english_name_omits_brackets(self):
+        for name_en in ("", "   ", None):
+            with self.subTest(name_en=name_en):
+                params = self.build_handler("示例插件", name_en)._namespace_display_params()
+                self.assertEqual(
+                    params,
+                    {
+                        "alias": "示例插件",
+                        "description": "来源于日志平台，采集插件：示例插件，采集插件 ID：42",
+                    },
+                )
+
+    def test_description_budget_and_bracket_boundaries(self):
+        plugin_id = 42
+        prefix = "来源于日志平台，采集插件："
+        suffix = f"，采集插件 ID：{plugin_id}"
+        budget = MAX_DESCRIPTION_LENGTH - len(prefix) - len(suffix)
+        short_name = "字" * 10
+        cases = [
+            ("字" * budget, "e" * 200, "", 256),
+            ("字" * (budget - 2), "e" * 200, "", 254),
+            ("字" * (budget - 3), "e" * 200, "（e）", 256),
+            (short_name, "e" * 300, "（" + "e" * (budget - len(short_name) - 2) + "）", 256),
+            ("字" * (budget + 8), "example_plugin", "", 256),
+            ("字" * (budget - 1), "e" * 200, "", 255),
+        ]
+        for name, name_en, bracket, expected_length in cases:
+            with self.subTest(name_length=len(name), name_en_length=len(name_en)):
+                display_name = name[:budget]
+                params = self.build_handler(name, name_en, plugin_id=plugin_id)._namespace_display_params()
+                expected_description = prefix + display_name + bracket + suffix
+                self.assertEqual(
+                    params,
+                    {
+                        "alias": name[:MAX_ALIAS_LENGTH],
+                        "description": expected_description,
+                    },
+                )
+                self.assertEqual(len(params["description"]), expected_length)
+
+    def test_description_for_normal_plugin_fields(self):
+        params = self.build_handler("示例插件", "example_plugin")._namespace_display_params()
+        self.assertEqual(
+            params,
+            {
+                "alias": "示例插件",
+                "description": "来源于日志平台，采集插件：示例插件（example_plugin），采集插件 ID：42",
+            },
+        )
 
 
 class CollectorPluginNamespaceSerializerTests(SimpleTestCase):
