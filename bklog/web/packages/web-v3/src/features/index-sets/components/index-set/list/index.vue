@@ -203,7 +203,6 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { ServicesInstance } from '@/platform/services';
 
   import { projectManages, updateLastSelectedIndexId } from '@/shared/lib/util';
-  import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
   import EmptyStatus from '@/shared/ui/empty-status/index';
   import IndexSetLabelSelect from '@/features/index-sets/label-select/index';
 
@@ -285,7 +284,7 @@ import { ServicesInstance } from '@/platform/services';
     updateTablePage,
       async checkCreateAuth() {
         try {
-          const res = await checkPermission(useApplicationStore(), {
+          const res = await useApplicationStore().checkAllowed({
             action_ids: [authorityMap.CREATE_INDICES_AUTH],
             resources: [
               {
@@ -389,7 +388,7 @@ import { ServicesInstance } from '@/platform/services';
         if (this.isAllowedCreate === false) {
           try {
             this.isCreateLoading = true;
-            await requestPermission(useApplicationStore(), {
+            const res = await useApplicationStore().getApplyData({
               action_ids: [authorityMap.CREATE_INDICES_AUTH],
               resources: [
                 {
@@ -398,6 +397,7 @@ import { ServicesInstance } from '@/platform/services';
                 },
               ],
             });
+            useApplicationStore().updateState({ authDialogData: res.data });
           } catch (err) {
             console.warn(err);
           } finally {
@@ -417,7 +417,7 @@ import { ServicesInstance } from '@/platform/services';
         if (!row.permission?.[authorityMap.MANAGE_INDICES_AUTH]) {
           try {
             this.isTableLoading = true;
-            await requestPermission(useApplicationStore(), {
+            const res = await useApplicationStore().getApplyData({
               action_ids: [authorityMap.MANAGE_INDICES_AUTH],
               resources: [
                 {
@@ -426,6 +426,7 @@ import { ServicesInstance } from '@/platform/services';
                 },
               ],
             });
+            useApplicationStore().updateState({ authDialogData: res.data });
           } catch (err) {
             console.warn(err);
           } finally {

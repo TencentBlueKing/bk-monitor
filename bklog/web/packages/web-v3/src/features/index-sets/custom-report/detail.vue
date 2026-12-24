@@ -102,7 +102,6 @@
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import { renderDrawerDetailSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { checkPermission } from '@/shared/lib/permission-actions';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { ServicesInstance } from '@/platform/services';
 
@@ -193,7 +192,7 @@ import { ServicesInstance } from '@/platform/services';
               },
             ],
           };
-          const res = await checkPermission(useApplicationStore(), paramData, true);
+          const res = await useApplicationStore().checkAndGetData(paramData);
           if (res.isAllowed === false) {
             this.authPageInfo = res.data;
             // 显示无权限页面
@@ -244,7 +243,7 @@ import { ServicesInstance } from '@/platform/services';
               },
             ],
           };
-          const res = await checkPermission(useApplicationStore(), paramData, true);
+          const res = await useApplicationStore().checkAndGetData(paramData);
           if (!res.isAllowed) this.editAuthData = res.data;
           this.editAuth = res.isAllowed;
         } catch {

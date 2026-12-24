@@ -47,7 +47,6 @@
 <script>
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { checkPermission, presentPermission } from '@/shared/lib/permission-actions';
 import AuthContainerPage from '@/shared/ui/common/auth-container-page';
   import BklogLoading from '@/shared/ui/loading';
 
@@ -131,7 +130,7 @@ import AuthContainerPage from '@/shared/ui/common/auth-container-page';
       // 检查是否有查看权限
       async checkViewAuth() {
         try {
-          const paramData = {
+          const res = await useApplicationStore().checkAndGetData({
             action_ids: [authorityMap.VIEW_DASHBOARD_AUTH],
             resources: [
               {
@@ -139,8 +138,7 @@ import AuthContainerPage from '@/shared/ui/common/auth-container-page';
                 id: this.spaceUid,
               },
             ],
-          };
-          const res = await checkPermission(useApplicationStore(), paramData, true);
+          });
           if (res.isAllowed === false) {
             this.authPageInfo = res.data;
             this.isLoading = false;
@@ -214,7 +212,7 @@ import AuthContainerPage from '@/shared/ui/common/auth-container-page';
       // 检查是否有管理权限
       async checkManageAuth() {
         try {
-          const paramData = {
+          const res = await useApplicationStore().checkAndGetData({
             action_ids: [authorityMap.MANAGE_DASHBOARD_AUTH],
             resources: [
               {
@@ -222,10 +220,9 @@ import AuthContainerPage from '@/shared/ui/common/auth-container-page';
                 id: this.spaceUid,
               },
             ],
-          };
-          const res = await checkPermission(useApplicationStore(), paramData, true);
+          });
           if (res.isAllowed === false) {
-            presentPermission(useApplicationStore(), res.data);
+            useApplicationStore().updateState({ authDialogData: res.data });
             this.isLoading = false;
             return false;
           }

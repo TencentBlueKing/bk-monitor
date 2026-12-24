@@ -35,7 +35,6 @@ import { ServicesInstance } from '@/platform/services';
 import { defineComponent, ref, reactive, computed, onMounted } from 'vue';
 
 import * as authorityMap from '@/shared/lib/authority-map';
-import { requestPermission } from '@/shared/lib/permission-actions';
 import { formatFileSize, clearTableFilter } from '@/shared/lib/util';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import useLocale from '@/shared/composables/use-locale';
@@ -234,7 +233,8 @@ export default defineComponent({
     const getOptionApplyData = async (paramData: any) => {
       try {
         isPermissionLoading.value = true;
-        await requestPermission(store, paramData);
+        const res = await store.getApplyData(paramData);
+        store.updateState({ authDialogData: res.data });
       } catch (err) {
         console.warn(err);
       } finally {

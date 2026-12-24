@@ -172,7 +172,6 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
   import { formatFileSize } from '@/shared/lib/util';
-  import { requestPermission } from '@/shared/lib/permission-actions';
   import EmptyStatus from '@/shared/ui/empty-status/index';
 
   import useUtils from '@/shared/composables/use-utils';
@@ -337,14 +336,11 @@ import { ServicesInstance } from '@/platform/services';
       },
       requestRestoreStatus(isPrivate) {
         const { timerNum } = this;
-        ServicesInstance.archive.getRestoreStatus(
-          {
+        ServicesInstance.archive.getRestoreStatus({
             data: {
               restore_config_ids: this.restoreIds,
             },
-          },
-          ...(isPrivate ? [{ permissionMode: 'silent' }] : []),
-        )
+          })
           .then(res => {
             if (timerNum === this.timerNum) {
               this.statusHandler(res.data || []);
@@ -473,7 +469,8 @@ import { ServicesInstance } from '@/platform/services';
       async getOptionApplyData(paramData) {
         try {
           this.isTableLoading = true;
-          await requestPermission(useApplicationStore(), paramData);
+          const res = await useApplicationStore().getApplyData(paramData);
+          useApplicationStore().updateState({ authDialogData: res.data });
         } catch (err) {
           console.warn(err);
         } finally {

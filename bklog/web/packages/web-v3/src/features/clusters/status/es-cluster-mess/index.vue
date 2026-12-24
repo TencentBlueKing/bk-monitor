@@ -219,7 +219,6 @@ import { tableFilterOptions, tableFilterValues, tablePagination, tableTitle, upd
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
 import { ServicesInstance } from '@/platform/services';
 
   import EmptyStatus from '@/shared/ui/empty-status/index';
@@ -385,7 +384,7 @@ import { ServicesInstance } from '@/platform/services';
     tableFilterValues,
       async checkCreateAuth() {
         try {
-          const res = await checkPermission(useApplicationStore(), {
+          const res = await useApplicationStore().checkAllowed({
             action_ids: [authorityMap.CREATE_ES_SOURCE_AUTH],
             resources: [
               {
@@ -532,7 +531,7 @@ import { ServicesInstance } from '@/platform/services';
         } else {
           try {
             this.tableLoading = true;
-            await requestPermission(useApplicationStore(), {
+            const res = await useApplicationStore().getApplyData({
               action_ids: [authorityMap.CREATE_ES_SOURCE_AUTH],
               resources: [
                 {
@@ -541,6 +540,7 @@ import { ServicesInstance } from '@/platform/services';
                 },
               ],
             });
+            useApplicationStore().updateState({ authDialogData: res.data });
           } catch (err) {
             console.warn(err);
           } finally {
@@ -558,24 +558,29 @@ import { ServicesInstance } from '@/platform/services';
           },
         });
       },
-      async requestManagePermission(id) {
-        try {
-          this.tableLoading = true;
-          await requestPermission(useApplicationStore(), {
-            action_ids: [authorityMap.MANAGE_ES_SOURCE_AUTH],
-            resources: [{ type: 'es_source', id }],
-          });
-        } catch (err) {
-          console.warn(err);
-        } finally {
-          this.tableLoading = false;
-        }
-      },
       // 编辑ES源
       async editDataSource(item) {
         const id = item.cluster_config.cluster_id;
         if (!item.permission?.[authorityMap.MANAGE_ES_SOURCE_AUTH]) {
-          return this.requestManagePermission(id);
+          try {
+            const paramData = {
+              action_ids: [authorityMap.MANAGE_ES_SOURCE_AUTH],
+              resources: [
+                {
+                  type: 'es_source',
+                  id,
+                },
+              ],
+            };
+            this.tableLoading = true;
+            const res = await useApplicationStore().getApplyData(paramData);
+            useApplicationStore().updateState({ authDialogData: res.data });
+          } catch (err) {
+            console.warn(err);
+          } finally {
+            this.tableLoading = false;
+          }
+          return;
         }
 
         this.showSlider = true;
@@ -583,8 +588,27 @@ import { ServicesInstance } from '@/platform/services';
       },
       // 删除ES源
       async deleteDataSource(row) {
+        const id = row.cluster_config.cluster_id;
         if (!row.permission?.[authorityMap.MANAGE_ES_SOURCE_AUTH]) {
-          return this.requestManagePermission(row.cluster_config.cluster_id);
+          try {
+            const paramData = {
+              action_ids: [authorityMap.MANAGE_ES_SOURCE_AUTH],
+              resources: [
+                {
+                  type: 'es_source',
+                  id,
+                },
+              ],
+            };
+            this.tableLoading = true;
+            const res = await useApplicationStore().getApplyData(paramData);
+            useApplicationStore().updateState({ authDialogData: res.data });
+          } catch (err) {
+            console.warn(err);
+          } finally {
+            this.tableLoading = false;
+          }
+          return;
         }
 
         showConfirmation({

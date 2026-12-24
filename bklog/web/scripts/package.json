@@ -2,7 +2,7 @@
   "name": "@bklog/web-tools",
   "private": true,
   "devDependencies": {
-    "@bkagents/agent-runtime": "0.0.5",
+    "@bkagents/agent-runtime": "0.0.4",
     "axios": "1.15.2",
     "http-proxy-middleware": "2.0.12",
     "playwright": "1.65.2",

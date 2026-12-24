@@ -26,7 +26,6 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
 import { Checkbox as Checkbox } from 'tdesign-vue-next';
 
 import { Button as Button } from 'tdesign-vue-next';
@@ -186,7 +185,8 @@ export default class MaskingSelectRuleTable extends tsc<IProps> {
   async handleAddNewRule() {
     if (!this.isAllowed) {
       try {
-        await requestPermission(useApplicationStore(), this.authorityData);
+        const res = await useApplicationStore().getApplyData(this.authorityData);
+        useApplicationStore().updateState({ authDialogData: res.data });
       } catch (err) {
         console.warn(err);
       }
@@ -233,7 +233,7 @@ export default class MaskingSelectRuleTable extends tsc<IProps> {
       this.tableLoading = true;
       let params = {}; // 如果要获取全局列表 params为空 不传业务id
       params = { space_uid: this.spaceUid, rule_type: 'all' }; // 非全局列表 传业务id
-      const authorityRes = await checkPermission(useApplicationStore(), this.authorityData);
+      const authorityRes = await useApplicationStore().checkAndGetData(this.authorityData);
       this.isAllowed = authorityRes.isAllowed;
       const res = await ServicesInstance.masking.getMaskingRuleList({
         params,

@@ -584,7 +584,6 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
-import { parsePermissionFailure, reportPermissionFailure } from '@/platform/http/permission';
 
   import { computed, getCurrentInstance } from 'vue';
   import { useSidebarDiff } from '@/shared/composables/use-sidebar-diff';
@@ -1034,20 +1033,19 @@ import { parsePermissionFailure, reportPermissionFailure } from '@/platform/http
             postData.es_auth_info.password = '';
           }
           this.connectLoading = true;
-          await ServicesInstance.source.connectivityDetect({ data: postData }, { catchIsShowMessage: false, permissionMode: 'local' });
+          await ServicesInstance.source.connectivityDetect({ data: postData }, { catchIsShowMessage: false });
           this.connectResult = 'success';
           // 连通性测试通过之后获取冷热数据
-          const attrsRes = await ServicesInstance.source.getNodeAttrs({ data: postData }, { permissionMode: 'local' });
+          const attrsRes = await ServicesInstance.source.getNodeAttrs({ data: postData });
           this.hotColdOriginList = attrsRes.data;
           if (!this.isEdit) {
             this.formData.setup_config.es_shards_default = this.hotColdOriginList.length;
             this.formData.setup_config.es_shards_max = this.hotColdOriginList.length;
           }
         } catch (e) {
-          const failure = parsePermissionFailure(e);
-          if (failure) reportPermissionFailure(failure);
-          this.connectResult = failure ? '' : 'failed';
-          this.connectFailedMessage = failure ? '' : e.message;
+          console.warn(e);
+          this.connectResult = 'failed';
+          this.connectFailedMessage = e.message;
           this.hotColdOriginList = [];
         } finally {
           this.connectLoading = false;

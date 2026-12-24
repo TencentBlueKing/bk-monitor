@@ -399,14 +399,11 @@ import { ServicesInstance } from '@/platform/services';
             return;
           }
           try {
-            const res = await ServicesInstance.extract.pollingTaskStatus(
-              {
-                query: {
-                  task_list: this.pollingList.map(item => item.task_id).join(','),
-                },
+            const res = await ServicesInstance.extract.pollingTaskStatus({
+              query: {
+                task_list: this.pollingList.map(item => item.task_id).join(','),
               },
-              { permissionMode: 'silent' },
-            );
+            });
 
             if (requestId !== this.listRequestId) return;
             res.data.forEach(newItem => {

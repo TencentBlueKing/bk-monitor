@@ -147,7 +147,6 @@ import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skele
 import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
 import { ServicesInstance } from '@/platform/services';
 
   import EmptyStatus from '@/shared/ui/empty-status/index';
@@ -192,7 +191,7 @@ import { ServicesInstance } from '@/platform/services';
       renderDrawerInlineFormSkeleton,
       async checkManageAuth() {
         try {
-          const res = await checkPermission(useApplicationStore(), {
+          const res = await useApplicationStore().checkAllowed({
             action_ids: [authorityMap.MANAGE_EXTRACT_AUTH],
             resources: [
               {
@@ -235,7 +234,7 @@ import { ServicesInstance } from '@/platform/services';
         if (!this.isAllowedManage) {
           try {
             this.isButtonLoading = true;
-            await requestPermission(useApplicationStore(), {
+            const res = await useApplicationStore().getApplyData({
               action_ids: [authorityMap.MANAGE_EXTRACT_AUTH],
               resources: [
                 {
@@ -244,6 +243,7 @@ import { ServicesInstance } from '@/platform/services';
                 },
               ],
             });
+            useApplicationStore().updateState({ authDialogData: res.data });
           } catch (err) {
             console.warn(err);
           } finally {
