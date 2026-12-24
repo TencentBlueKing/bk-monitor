@@ -2593,6 +2593,38 @@ test('cross-group batch keeps successful groups and retries only the timed-out g
   assert.ok(originals.every(row => !store.data.rules.find(item => item.id === row.id).enabled));
 });
 
+test('跨组批改部分成功后超时组实际已写入，重试复用原变更集回读核验且不重复写入', async () => {
+  const { ctx, flow, events, flush, store } = await workflowHarness({ routeName: 'alarm-governance' });
+  const originals = [ctx.rules[0], ctx.rules[3]];
+  const attempted = [];
+  const save = expectDisabled(ctx, originals);
+  ctx.source.save = body => {
+    attempted.push(body.assign_group_id);
+    const receipt = save(body);
+    if (attempted.length === 2) throw new Error('timeout');
+    return receipt;
+  };
+  flow.openBatch('enabled', originals);
+  flow.saveBatch(
+    originals,
+    originals.map(row => ({ ...row, enabled: false }))
+  );
+  await flush();
+  assert.deepEqual(attempted, [1, 2]);
+  assert.deepEqual(flow.batch.value.rows, [originals[1]]);
+  assert.equal(flow.dirty.value, true);
+  flow.saveBatch(flow.batch.value.rows, [{ ...originals[1], enabled: false }]);
+  await flush();
+  assert.deepEqual(attempted, [1, 2]);
+  assert.deepEqual(
+    events.messages.map(item => item.theme),
+    ['error', 'success']
+  );
+  assert.equal(flow.batch.value, undefined);
+  assert.equal(flow.dirty.value, false);
+  assert.ok(originals.every(row => !store.data.rules.find(item => item.id === row.id).enabled));
+});
+
 test('全局调试按草稿展示后端字段反馈，普通故障和无草稿的调试不产生错误标记', async ctx => {
   const { store, useResults, useGroupEditor, flow, flush, unmount } = await workflowHarness();
   ctx.after(unmount);

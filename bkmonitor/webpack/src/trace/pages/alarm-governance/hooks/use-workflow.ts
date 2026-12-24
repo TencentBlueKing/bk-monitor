@@ -40,6 +40,7 @@ import type {
   ChangeSet,
   DraftErrors,
   ResultRequest,
+  RowsRequest,
   Rule,
   RuleErrors,
   RuleGroup,
@@ -314,11 +315,17 @@ export function useWorkflow() {
     const ctx = store.saveContext();
     try {
       const request = { originals, updates, deleted };
-      // 同一请求重试且上次结果未知时沿用原变更集，重读基线会把已生效的写入当作新增或冲突。
+      // 同一请求重试，或跨组批改移除已确认组后只重提剩余未确认组时，沿用原变更集；
+      // 重读基线会把已生效的写入当作新增或冲突。
+      const retained = unsettled?.changes ?? [];
+      const retainedGroups = new Set(retained.map(change => change.base.group.id));
+      const touched = new Set([...originals, ...updates].map(row => row.groupId));
       const changes =
         unsettled?.request && isEqual(unsettled.request, request)
           ? unsettled.changes
-          : await mergeRows(ctx, originals, updates, deleted);
+          : isSubsetRetry(request, unsettled?.request, retainedGroups)
+            ? retained.filter(change => touched.has(change.base.group.id))
+            : await mergeRows(ctx, originals, updates, deleted);
       if (!active || !ctx.active()) return;
       busy.value = false;
       const previous = unsettled;
@@ -481,4 +488,24 @@ export function useWorkflow() {
     /** 删除规则组 */
     removeGroup,
   };
+}
+
+/**
+ * 判断行级请求是否为上次未确认请求去掉已确认组后的子集
+ * @description 剩余请求涉及的组必须都在保留的变更集内，且原始行与编辑行都能按行键在保留请求中找到内容一致的项；
+ * 用于跨组批改部分成功后只重提剩余组的重试
+ * @param {RowsRequest} request - 本次行级请求
+ * @param {RowsRequest | undefined} stored - 上次结果未知时保存的行级请求
+ * @param {Set<number>} groups - 上次未确认变更集涉及的规则组标识
+ * @returns {boolean} 是否可按保留的未确认部分复用原变更集与条目
+ */
+function isSubsetRetry(request: RowsRequest, stored: RowsRequest | undefined, groups: Set<number>) {
+  if (!stored || !isEqual(request.deleted, stored.deleted)) return false;
+  const rows = [...request.originals, ...request.updates];
+  if (!rows.length || rows.some(row => !groups.has(row.groupId))) return false;
+  const matches = (current: Rule[], previous: Rule[]) => {
+    const byKey = new Map(previous.map(row => [row.key, row]));
+    return current.every(row => isEqual(row, byKey.get(row.key)));
+  };
+  return matches(request.originals, stored.originals) && matches(request.updates, stored.updates);
 }
