@@ -19,6 +19,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
+from django.conf import settings
 from django.utils.translation import ugettext_lazy as _
 
 from apps.api.base import DataAPI
@@ -29,6 +30,8 @@ from config.domains import CC_APIGATEWAY_ROOT_V2
 def get_supplier_account_before(params):
     params = add_esb_info_before_request(params)
     params = adapt_non_bkcc(params)
+    if settings.BK_SUPPLIER_ACCOUNT and settings.BK_SUPPLIER_ACCOUNT != "0":
+        params["bk_supplier_account"] = settings.BK_SUPPLIER_ACCOUNT
     return params
 
 

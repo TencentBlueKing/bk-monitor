@@ -21,6 +21,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from django.test import override_settings
+
 from apps.api.modules.cc import get_supplier_account_before
 from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_search.constants import CMDB_HOST_SEARCH_FIELDS
@@ -28,13 +30,22 @@ from bkm_ipchooser.query.resource import ResourceQueryHelper
 
 
 class TestBkSupplierAccountCompat(TestCase):
-    def test_get_supplier_account_before_does_not_inject_supplier_account(self):
+    def test_get_supplier_account_before_does_not_inject_default_supplier_account(self):
         with patch("apps.api.modules.cc.add_esb_info_before_request", side_effect=lambda p: dict(p)), patch(
             "apps.api.modules.cc.adapt_non_bkcc", side_effect=lambda p: dict(p)
         ):
+            for value in ("", "0"):
+                with override_settings(BK_SUPPLIER_ACCOUNT=value):
+                    params = get_supplier_account_before({"bk_biz_id": 2})
+                self.assertNotIn("bk_supplier_account", params)
+
+    def test_get_supplier_account_before_preserves_custom_supplier_account(self):
+        with patch("apps.api.modules.cc.add_esb_info_before_request", side_effect=lambda p: dict(p)), patch(
+            "apps.api.modules.cc.adapt_non_bkcc", side_effect=lambda p: dict(p)
+        ), override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"):
             params = get_supplier_account_before({"bk_biz_id": 2})
 
-        self.assertNotIn("bk_supplier_account", params)
+        self.assertEqual(params.get("bk_supplier_account"), "custom_vendor")
 
     def test_cmdb_host_search_fields_exclude_supplier_account(self):
         self.assertNotIn("bk_supplier_account", CMDB_HOST_SEARCH_FIELDS)
