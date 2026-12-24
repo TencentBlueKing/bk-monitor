@@ -297,6 +297,7 @@ export default defineComponent({
                     message={errors.modes}
                   >
                     <ModePicker
+                      origin={this.initial}
                       rule={row}
                       onChange={patch}
                     />
