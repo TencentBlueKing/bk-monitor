@@ -929,6 +929,9 @@ def build_generative_ui_tools(
                             is_mock=is_mock,
                             bk_biz_id=biz_id,
                             time_window=_diagnosis_card_window(card),
+                            query_context=card.get("query_context"),
+                            diagnosis_summary=result.get("summary"),
+                            source_alert_id=resolved_alert_id,
                         ),
                         "query_context": card.get("query_context") or {},
                         "title": card.get("title") or "",
@@ -1004,6 +1007,12 @@ def build_generative_ui_tools(
                 suggestions=suggestions,
                 extra_fields=extra_fields,
                 variant="unlinked",
+            )
+            data = decorate_trusted_card_data(
+                "alert_conclusion",
+                data,
+                bk_biz_id=collector.bk_biz_id,
+                source_alert_id=str(suggested_alert_id or "").strip(),
             )
             ref = collector.publish(
                 "alert_conclusion",
@@ -1102,12 +1111,36 @@ def build_generative_ui_tools(
         series: list[dict] | None = None,
     ) -> str:
         try:
+            context = {}
             if result_ref:
                 entry = collector.evidence_store.get(result_ref)
                 if entry is None:
                     return _err("validation_error", f"未找到有效的成功查询引用 {result_ref}", field_path="result_ref")
                 data, meta = extract_observability_from_evidence(
                     "log_records", entry, title=title, sample_count=sample_count
+                )
+                log_query_ctx = {}
+                if entry["tool_name"] == "search_logs":
+                    scope = entry.get("resource_scope") or entry["arguments"]
+                    context = {
+                        "source_tool": "search_logs",
+                        "bk_biz_id": entry["bk_biz_id"],
+                        **(
+                            {"target_type": "scene", "index_set_ids": scope.get("index_set_ids", [])}
+                            if scope.get("target_type") == "scene"
+                            else {"index_set_id": scope.get("index_set_id")}
+                        ),
+                    }
+                    log_query_ctx = {
+                        **context,
+                        "query_string": (entry.get("arguments") or {}).get("query_string"),
+                    }
+                data = decorate_trusted_card_data(
+                    "log_records",
+                    data,
+                    bk_biz_id=collector.bk_biz_id,
+                    time_window=entry.get("time_window"),
+                    query_context=log_query_ctx,
                 )
             else:
                 safe_samples = sanitize_value(samples or [])
@@ -1118,18 +1151,6 @@ def build_generative_ui_tools(
                     sample_count=sample_count,
                     series=series or [],
                 )
-            context = {}
-            if result_ref and entry["tool_name"] == "search_logs":
-                scope = entry.get("resource_scope") or entry["arguments"]
-                context = {
-                    "source_tool": "search_logs",
-                    "bk_biz_id": entry["bk_biz_id"],
-                    **(
-                        {"target_type": "scene", "index_set_ids": scope.get("index_set_ids", [])}
-                        if scope.get("target_type") == "scene"
-                        else {"index_set_id": scope.get("index_set_id")}
-                    ),
-                }
             ref = collector.publish("log_records", data, title=title or "日志明细", query_context=context)
         except CardNormalizationError as error:
             return _err("validation_error", str(error), field_path=error.field_path)

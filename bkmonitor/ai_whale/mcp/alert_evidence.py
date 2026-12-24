@@ -810,6 +810,8 @@ def _project_diagnosis(
                     continue
                 label = _sanitize_evidence_text(field.get("label"), max_length=40).rstrip("：: ")
                 raw_val = field.get("value")
+                if isinstance(raw_val, dict):
+                    raw_val = raw_val.get("content")
                 if not isinstance(raw_val, str) or not raw_val.strip():
                     continue
                 if label in _SOURCE_LABELS:
