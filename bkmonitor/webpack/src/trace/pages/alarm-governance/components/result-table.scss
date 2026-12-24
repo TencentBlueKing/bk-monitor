@@ -21,9 +21,31 @@
     color: #49576b;
   }
 
+  .ag-result-time {
+    white-space: nowrap;
+  }
+
   > .ag-result-load-more {
     position: sticky;
     inset-inline-start: 0;
+  }
+
+  &.has-inner-scroll {
+    .t-table .t-table__content {
+      overflow: auto;
+    }
+
+    // 滚动占位的过渡会在初始化时暂时缩短可滚动范围。
+    .t-table__virtual-scroll-cursor {
+      transition: none;
+    }
+  }
+
+  &.is-grouped-debug {
+    .t-table thead th:first-child,
+    .t-table tbody td:first-child {
+      padding-inline-start: 34px;
+    }
   }
 
   // 历史表格有独立的匹配规则列，收紧横向内边距以容纳设计中的并排条件标签。
@@ -32,10 +54,6 @@
       &:last-child {
         padding-inline-end: 4px;
       }
-    }
-
-    .ag-result-time {
-      white-space: nowrap;
     }
 
     /* stylelint-disable-next-line selector-class-pattern */
@@ -48,23 +66,23 @@
     position: relative;
     display: block;
     min-width: 0;
-    padding-left: 8px;
+    padding-left: 7px;
     overflow: hidden;
     text-overflow: ellipsis;
-    color: #3069f0;
+    color: #3974ff;
     white-space: nowrap;
 
     @include severity.severity-colors;
 
     &::before {
       position: absolute;
-      top: 4px;
-      bottom: 4px;
+      top: 50%;
       left: 0;
       width: 3px;
+      height: 11px;
       content: '';
       background: var(--ag-severity);
-      border-radius: 2px;
+      transform: translateY(-50%);
     }
 
     &:hover {

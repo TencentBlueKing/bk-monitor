@@ -4,7 +4,10 @@
   flex-direction: column;
   gap: 8px;
   width: 100%;
-  padding: 12px;
+
+  // 右侧 4px 已被浮层常驻滚动条槽位占据（reset.scss 里 div 的滚动条宽 4px），
+  // 内边距收窄后视觉右边距仍为 12px
+  padding: 12px 8px 12px 12px;
   line-height: 20px;
   color: #313238;
   background: #fff;
