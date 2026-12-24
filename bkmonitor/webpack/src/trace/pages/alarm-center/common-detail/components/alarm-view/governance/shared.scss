@@ -1,0 +1,91 @@
+// 这些类由多个详情视图直接使用。浮层挂到 body 后也要能独立使用按钮和状态样式。
+.adg-heading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 22px;
+  color: #232529;
+}
+
+.adg-muted {
+  color: #7b8ba8;
+}
+
+.adg-surface {
+  min-width: 0;
+  border: 1px solid #dde3f0;
+  border-radius: 4px;
+}
+
+.adg-columns {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 12px 0;
+
+  > div {
+    box-sizing: border-box;
+    flex: 1 1 280px;
+    min-width: 0;
+    min-height: 110px;
+    padding: 8px 24px;
+  }
+
+  > div:first-child {
+    flex-basis: 303px;
+    padding-left: 46px;
+    border-right: 1px solid #e6ebf5;
+  }
+
+  h5 {
+    margin-bottom: 12px;
+  }
+
+  .ag-summary {
+    // 纯文本和告警级别用 20px 行高，带标签的行由共享组件撑到 22px。
+    line-height: 20px;
+  }
+}
+
+.adg-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+}
+
+.adg-button {
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+
+  &:focus-visible {
+    outline: 2px solid #3974ff;
+    outline-offset: 2px;
+  }
+}
+
+.adg-effect {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 16px;
+  color: #fff;
+  background: #7b8ba8;
+  border-radius: 4px;
+
+  &.active {
+    background: #23ad89;
+  }
+
+  &.partial {
+    background: #e58d05;
+  }
+}

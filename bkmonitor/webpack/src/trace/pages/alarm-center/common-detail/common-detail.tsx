@@ -27,6 +27,7 @@ import { type PropType, computed, defineComponent, inject, KeepAlive, shallowRef
 
 import { Tab } from 'bkui-vue';
 import { storeToRefs } from 'pinia';
+import { useI18n } from 'vue-i18n';
 
 import { useAlarmCenterDetailStore } from '../../../store/modules/alarm-center-detail';
 import { useAlarmBasicInfo } from '../composables/use-alarm-baseinfo';
@@ -71,6 +72,7 @@ export default defineComponent({
     },
   },
   setup(props) {
+    const { t } = useI18n();
     const boxWrapRef = useTemplateRef<HTMLDivElement>('boxWrap');
     const alarmCenterDetailStore = useAlarmCenterDetailStore();
     const { alarmDetail, bizId, alarmId, timeRange, loading, alertError } = storeToRefs(alarmCenterDetailStore);
@@ -254,7 +256,13 @@ export default defineComponent({
 
     return () => !alarmDetail.value ? (
       <div class='alarm-center-detail-box'>
-        {alertError.value ? <DetailLoadStatus error onRetry={alarmCenterDetailStore.getAlertDetailData} /> : <DetailLoading variant='detail' />}
+        {alertError.value ? (
+          <DetailLoadStatus
+            error
+            message={alarmCenterDetailStore.alertForbidden ? t('无权限查看该告警') : !bizId.value ? t('未获取到告警所属业务') : undefined}
+            onRetry={alarmCenterDetailStore.getAlertDetailData}
+          />
+        ) : <DetailLoading variant='detail' />}
       </div>
     ) : (
       <div
