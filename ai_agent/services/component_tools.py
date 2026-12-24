@@ -292,6 +292,7 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                     bk_biz_id=collector.bk_biz_id,
                     event_query=merged_event_query,
                     time_window=entry.get("time_window") if entry else None,
+                    query_context=context,
                 )
 
             def stage_component(projected):

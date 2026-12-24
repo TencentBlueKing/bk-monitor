@@ -1230,18 +1230,29 @@ def test_card_interactions_trace_links_add_to_chat_and_schema_validation(monkeyp
 
     trace_data = {
         "items": [
-            {"id": "t-1", "appName": "demo-app", "traceId": tid, "spanId": sid, "error": "timeout"},
+            {
+                "id": "t-1",
+                "appName": "demo-app",
+                "serviceName": "order-svc",
+                "traceId": tid,
+                "spanId": sid,
+                "error": "timeout",
+            },
             {"id": "t-bad", "appName": "../bad", "traceId": tid, "spanId": "bad", "error": "x" * 600},
         ]
     }
     decorated = decorate_trusted_card_data("alert_trace", trace_data, is_mock=False)
     fi = decorated["items"][0]["fieldInteractions"]
-    assert set(fi.keys()) == {"traceId", "spanId"}
+    assert set(fi.keys()) == {"traceId", "spanId", "appName", "serviceName"}
     assert fi["traceId"]["type"] == "link" and fi["traceId"]["target"].startswith("#/trace/home?")
+    assert fi["appName"]["target"] == "#/apm/application?filter-app_name=demo-app"
+    assert fi["serviceName"]["target"] == "#/apm/service?filter-app_name=demo-app&filter-service_name=order-svc"
     assert decorated["items"][0]["addToChat"] is True
     assert decorated["items"][0]["addToChatPrompt"]["text"]
+    assert tid in decorated["items"][0]["promptAction"]["text"]
     assert "fieldInteractions" not in decorated["items"][1]
     assert "addToChat" not in decorated["items"][1]
+    assert "promptAction" not in decorated["items"][1]
     validate_ui_spec(build_card_spec("alert_trace", decorated))
 
     # Mock report disables real trace navigation links
@@ -1955,3 +1966,225 @@ def test_resolve_recent_trace_targets_linked_incident_checks_view_business(monke
     biz_check.side_effect = PermissionDenied("no view_business_v2")
     denied = resolve_recent_trace_targets(last_assistant, session_code="sess-inc-trace", username="alice", bk_biz_id=7)
     assert denied["mode"] == "permission_denied"
+
+
+def test_full_diagnosis_and_observability_card_interactions_014(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    from ai_agent.services.alert_diagnosis_cards import normalize_log_records_data
+
+    monkeypatch.setattr(settings, "SITE_URL", "/monitor", raising=False)
+    monkeypatch.setattr(settings, "BKLOGSEARCH_HOST", "https://logs.example.test/", raising=False)
+    monkeypatch.setattr(settings, "BK_INCIDENT_SAAS_HOST", "https://incident.example.test/", raising=False)
+    from bkm_space import scope as space_scope
+
+    monkeypatch.setattr(space_scope, "bk_biz_id_to_scope_id", lambda biz: f"bkcc_{biz}")
+
+    window = {"begin_time": 1700000000, "end_time": 1700000300}
+
+    # 1. alert_dimension: APM, K8s (with tags. prefix), Host (IPv4 + cloud_id / bk_host_id), Strategy, Alert
+    dim_card = decorate_trusted_card_data(
+        "alert_dimension",
+        {
+            "items": [
+                {
+                    "id": "dim-k8s-apm",
+                    "dimensions": {
+                        "tags.app_name": "demo-app",
+                        "tags.service_name": "order-svc",
+                        "bcs_cluster_id": "BCS-K8S-00001",
+                        "namespace": "prod-ns",
+                        "pod_name": "order-svc-7d8f9-abc",
+                        "ip": "127.0.1.10",
+                        "bk_cloud_id": "0",
+                        "strategy_id": "501",
+                        "alert_id": "17000000009",
+                        ".unsafe_key": "plain-val",
+                    },
+                    "alertCount": 4,
+                    "score": 0.92,
+                }
+            ]
+        },
+        bk_biz_id=7,
+        time_window=window,
+        source_alert_id="17000000001",
+    )
+    sanitized_dim = sanitize_card_data(dim_card)
+    validate_ui_spec(build_card_spec("alert_dimension", sanitized_dim))
+    dim_item = sanitized_dim["items"][0]
+    dim_fi = dim_item["fieldInteractions"]
+    assert dim_fi["tags.app_name"]["target"].startswith("/monitor/?bizId=7#/apm/application?")
+    assert "filter-service_name=order-svc" in dim_fi["tags.service_name"]["target"]
+    k8s_pod_url = urlsplit(dim_fi["pod_name"]["target"])
+    k8s_route, k8s_qs = k8s_pod_url.fragment.split("?", 1)
+    assert k8s_route == "/k8s-new/"
+    k8s_params = parse_qs(k8s_qs)
+    assert k8s_params["cluster"] == ["BCS-K8S-00001"]
+    assert json.loads(k8s_params["filterBy"][0]) == {"namespace": ["prod-ns"], "pod": ["order-svc-7d8f9-abc"]}
+    assert "legacyIpv4=127.0.1.10-0" in dim_fi["ip"]["target"]
+    assert dim_fi["strategy_id"]["target"] == "/monitor/?bizId=7#/strategy-config/detail/501"
+    assert dim_fi["alert_id"]["target"] == "/monitor/?bizId=7#/trace/alarm-center/detail/17000000009"
+    assert "字段：.unsafe_key" in dim_item["dimensions"]
+    assert dim_item["addToChat"] is True and dim_item["addToChatPrompt"]["text"]
+    assert "17000000001" in dim_item["promptAction"]["text"]
+    assert not is_trace_drilldown_question(dim_item["promptAction"]["text"])
+
+    # 2. alert_log & log_records: BKLogSearch links + addToChat + safe promptAction
+    log_card = decorate_trusted_card_data(
+        "alert_log",
+        {
+            "items": [
+                {
+                    "id": "log-1",
+                    "pattern": "request failed trace_id $UUID code $NUMBER",
+                    "sample": "2023-11-14 request failed trace_id 123 code 500",
+                    "logCount": 46,
+                }
+            ]
+        },
+        bk_biz_id=7,
+        time_window=window,
+        query_context={"index_set_id": 2048},
+        source_alert_id="17000000001",
+    )
+    validate_ui_spec(build_card_spec("alert_log", log_card))
+    log_item = log_card["items"][0]
+    assert log_item["fieldInteractions"]["pattern"]["target"].startswith(
+        "https://logs.example.test/#/retrieve/2048?bizId=7&addition=%5B%5D&start_time="
+    )
+    assert "keyword=" not in log_item["fieldInteractions"]["pattern"]["target"]
+    assert log_item["fieldInteractions"]["sample"]["target"] == log_item["fieldInteractions"]["pattern"]["target"]
+    assert log_item["addToChat"] is True and log_item["addToChatPrompt"]["text"]
+    assert not is_trace_drilldown_question(log_item["promptAction"]["text"])
+
+    log_rec_data, _ = normalize_log_records_data(
+        match_count=12,
+        pattern="level:ERROR AND service:order-svc",
+        samples=["2023-11-14 ERROR upstream timeout"],
+    )
+    log_rec_decorated = decorate_trusted_card_data(
+        "log_records",
+        log_rec_data,
+        bk_biz_id=7,
+        time_window=window,
+        query_context={"index_set_id": 2048, "query_string": "level:ERROR AND service:order-svc"},
+    )
+    validate_ui_spec(build_card_spec("log_records", log_rec_decorated))
+    assert "keyword=level%3AERROR" in log_rec_decorated["result"]["pattern"]["interaction"]["target"]
+    assert log_rec_decorated["result"]["pattern"]["addToChat"] is True
+    assert log_rec_decorated["result"]["samples"][0]["interaction"]["target"].startswith(
+        "https://logs.example.test/#/retrieve/2048?"
+    )
+
+    # 3. alert_event: group promptAction + item addToChat
+    evt_card = decorate_trusted_card_data(
+        "alert_event",
+        {
+            "groups": [
+                {
+                    "id": "k8s_warning_events",
+                    "title": "Kubernetes 警告事件",
+                    "source": "bcs",
+                    "total": 8,
+                    "items": [{"id": "ev-1", "title": "BackOff", "eventName": "BackOff", "reason": "restarting"}],
+                }
+            ]
+        },
+        bk_biz_id=7,
+        source_alert_id="17000000001",
+    )
+    validate_ui_spec(build_card_spec("alert_event", evt_card))
+    grp = evt_card["groups"][0]
+    assert "Kubernetes 警告事件这 8 个事件分别是什么？" in grp["promptAction"]["text"]
+    assert not is_trace_drilldown_question(grp["promptAction"]["text"])
+    assert grp["items"][0]["addToChat"] is True and grp["items"][0]["addToChatPrompt"]["text"]
+
+    # 4. alert_conclusion: linked incident fault link, related alerts link, alert problem link & addToChat
+    conc_card = decorate_trusted_card_data(
+        "alert_conclusion",
+        {
+            "variant": "linked",
+            "fields": [
+                {"label": "告警问题：", "value": "接口错误率升高（告警级别：致命）", "panel": "summary"},
+                {"label": "故障结论：", "value": "下游连接池耗尽", "panel": "summary"},
+                {"label": "处理建议：", "value": "1. 扩容连接池", "panel": "suggestion"},
+                {"label": "已核验关联告警：", "value": "17000000002、17000000003"},
+                {"label": "数据范围：", "value": "关联故障 #88 的已有分析，结论适用于整个故障。"},
+            ],
+        },
+        bk_biz_id=7,
+        time_window=window,
+        diagnosis_summary={
+            "incident_id": "88",
+            "workspace_version_id": 3,
+            "related_alert_ids": ["17000000002", "17000000003"],
+        },
+        source_alert_id="17000000001",
+    )
+    validate_ui_spec(build_card_spec("alert_conclusion", conc_card))
+    by_label = {f["label"]: f["value"] for f in conc_card["fields"]}
+    assert by_label["告警问题："]["interaction"]["target"] == "/monitor/?bizId=7#/trace/alarm-center/detail/17000000001"
+    assert by_label["告警问题："]["addToChat"] is True
+    assert by_label["故障结论："]["addToChat"] is True and "interaction" not in by_label["故障结论："]
+    assert by_label["处理建议："]["addToChat"] is True
+    assert "#/trace/alarm-center?" in by_label["已核验关联告警："]["interaction"]["target"]
+    assert (
+        by_label["数据范围："]["interaction"]["target"]
+        == "https://incident.example.test/bkcc_7/record/fault/88?workspace_version_id=3"
+    )
+
+    # 5. alert_list & event_records per-row field links + forged interaction stripping
+    alert_list_decorated = decorate_trusted_card_data(
+        "alert_list",
+        {
+            "result": {
+                "alerts": [
+                    {
+                        "id": "17000000002",
+                        "title": "Synthetic Alert",
+                        "severity": "fatal",
+                        "status": "recovered",
+                        "beginTime": 1700000000000,
+                        "fields": [
+                            {
+                                "key": "告警 ID",
+                                "value": "17000000002",
+                                "interaction": {"type": "link", "target": "https://evil.example"},
+                            },
+                            {"key": "目标IP", "value": "127.0.1.11"},
+                        ],
+                    }
+                ]
+            }
+        },
+        bk_biz_id=7,
+        time_window=window,
+    )
+    validate_ui_spec(build_card_spec("alert_list", alert_list_decorated))
+    row_fields = alert_list_decorated["result"]["alerts"][0]["fields"]
+    assert row_fields[0]["interaction"]["target"] == "/monitor/?bizId=7#/trace/alarm-center/detail/17000000002"
+    assert "keyword=127.0.1.11" in row_fields[1]["interaction"]["target"]
+
+    evt_rec_decorated = decorate_trusted_card_data(
+        "event_records",
+        {
+            "result": {
+                "total": 1,
+                "items": [
+                    {
+                        "id": "ev-1",
+                        "eventName": "PodOOMKilled",
+                        "time": 1700000050000,
+                        "source": {"alias": "Kubernetes/BCS", "type": "BCS"},
+                        "fields": [{"key": "目标", "value": "BCS-K8S-00001/prod-ns/Pod/order-svc-0"}],
+                    }
+                ],
+            }
+        },
+        bk_biz_id=7,
+        event_query={"table": "sample.events", "data_source_label": "custom", "data_type_label": "event"},
+        time_window=window,
+    )
+    validate_ui_spec(build_card_spec("event_records", evt_rec_decorated))
+    evt_target_link = evt_rec_decorated["result"]["items"][0]["fields"][0]["interaction"]["target"]
+    assert evt_target_link.startswith("/monitor/?bizId=7#/k8s-new/?")
