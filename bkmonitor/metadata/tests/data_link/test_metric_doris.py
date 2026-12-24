@@ -997,6 +997,85 @@ def test_rollup_excludes_normalized_callee_method(mocker):
         query_table_id="original.__default__",
     )
     agg = SimpleNamespace(source=None, layout=option.layout(ingest), result_table=MagicMock(table_id=AGG))
-    rule = metric_rollup.build_rule(agg, option)
+    (rule,) = metric_rollup.build_rules(agg, option)
     assert rule["rewrite"]["dimensions"]["mapping"] == {"le": "le"}
     assert rule["exclude_dimensions"] == ["callee_method"]
+
+
+@pytest.mark.parametrize("fallback,expected", [(False, (28, 3)), (True, (127, 4))])
+def test_mixed_job_filters_before_windows_and_groups_once(mocker, fallback, expected):
+    import sqlite3
+
+    from metadata.service import metric_aggregate
+    from metadata.service.doris_job_config import render_configs
+
+    source = MetricIngestOption(metrics=["requests"], dimensions={"service": "service"})
+    option = MetricAggregateOption(
+        source_table_id=RAW,
+        without=["service"],
+        rules=[
+            {"filters": [{"field": "service", "operator": "in", "value": ["a'b"]}], "time_function": "increase"},
+            {
+                "filters": [
+                    {"field": "service", "operator": "not_in", "value": ["skip"]},
+                    {"field": "target", "operator": "in", "value": ["x"]},
+                ]
+            },
+            *([{}] if fallback else []),
+        ],
+    )
+    mocker.patch.object(metric_aggregate, "day_number", return_value="1")
+    mocker.patch.object(metric_aggregate, "window_date", return_value="window_end")
+    (job,) = render_configs(
+        {
+            "template_key": "sum_without",
+            "sources": {"raw": {"database": "main", "table": "raw"}},
+            "targets": {"aggregate": {"database": "main", "table": "agg"}},
+            "params": {**option.layout(source), "lookback_minutes": 1},
+        }
+    )
+    sql = job["insert_sql"].replace(" DIV ", " / ")
+    assert sql.count("INSERT INTO") == sql.count("UNION ALL") == 1
+    with sqlite3.connect(":memory:") as db:
+        db.create_function("UNIX_TIMESTAMP", 0, lambda: 120)
+        db.create_function("NOW", 0, lambda: 120)
+        db.create_function("DATE_FORMAT", 2, lambda value, fmt: value)
+        db.create_function("CONCAT", 2, lambda a, b: a + b)
+        db.execute("CREATE TABLE raw (metric_name, target, service, dtEventTimeStamp INTEGER, metric_value, thedate)")
+        db.execute(
+            "CREATE TABLE agg (thedate, dtEventTimeStamp, metric_name, target, metric_value, source_sample_count, refreshed_at, dtEventTime)"
+        )
+        db.executemany(
+            "INSERT INTO raw VALUES ('requests', 'x', ?, ?, ?, 1)",
+            [("a'b", 60000, 100), ("a'b", 120000, 107), ("b", 70000, 10), ("b", 120000, 11), ("skip", 90000, 99)],
+        )
+        db.execute(sql)
+        assert db.execute("SELECT metric_value, source_sample_count FROM agg").fetchall() == [expected]
+
+
+def test_mixed_routes_replace_both_candidates(original_table, mocker):
+    from metadata.service import metric_rollup
+
+    create(RAW)
+    modify(RAW, option={"metric_ingest": {**INGEST, "dimension_filters": {}}})
+    create(AGG)
+    base = {**AGGREGATE, "query_table_id": original_table}
+    rules = [
+        {"filters": [{"field": "service_name", "operator": "in", "value": ["a"]}], "time_function": "increase"},
+        {},
+    ]
+    modify(AGG, option={"metric_aggregate": {**base, "rules": rules}})
+    agg = pipeline(AGG)
+    mocker.patch.object(metric_rollup, "_stage_ready", return_value=True)
+    assert metric_rollup.register(agg) == "publish"
+    metric_rollup.register(agg)
+    candidates = metric_rollup.source_options(agg).get().get_value()
+    assert [r["target_table_id"] for r in candidates] == [AGG, AGG]
+    for metric in INGEST["metrics"]:
+        counter, normal = [r["rewrite"]["metrics"][metric] for r in candidates]
+        assert counter == {**normal, "time_function": "increase"}
+    modify(AGG, option={"metric_aggregate": base})
+    updated = pipeline(AGG)
+    assert updated.output_id != agg.output_id
+    metric_rollup.register(updated)
+    assert metric_rollup.source_options(updated).get().get_value() == candidates[1:]
