@@ -105,22 +105,17 @@ class QueryStringGenerator:
         self.query_string_list = []
 
     @staticmethod
-    def _process_values_by_wildcard(values: list, is_wildcard: bool) -> list:
-        """根据是否使用通配符预处理值"""
-
-        result_values = []
-        for v in values:
-            c_list = []
-            for c in v:
-                # 如果使用通配符，* 和 ? 不转义
-                if c in QueryStringCharacters.SUPPORTED_WILDCARDS_CHARACTERS and is_wildcard:
-                    c_list.append(c)
-                elif c in QueryStringCharacters.ES_RESERVED_CHARACTERS:
-                    c_list.append(f"\\{c}")
-                else:
-                    c_list.append(c)
-            result_values.append(f"*{''.join(c_list)}*")
-        return result_values
+    def wildcard_value(value: str, is_wildcard: bool = False) -> str:
+        """转义查询值并在两端添加通配符。"""
+        chars = []
+        for c in value:
+            if is_wildcard and c in QueryStringCharacters.SUPPORTED_WILDCARDS_CHARACTERS:
+                chars.append(c)
+            elif c in QueryStringCharacters.ES_RESERVED_CHARACTERS:
+                chars.append(f"\\{c}")
+            else:
+                chars.append(c)
+        return f"*{''.join(chars)}*"
 
     @staticmethod
     def _process_values_by_add_double_quotation(values: list) -> list:
@@ -142,7 +137,7 @@ class QueryStringGenerator:
             if isinstance(v, bool):
                 values[i] = str(v).lower()
         if query_string_operator in QueryStringOperators.NEED_WILDCARD_OPERATORS:
-            values = self._process_values_by_wildcard(values, is_wildcard)
+            values = [self.wildcard_value(v, is_wildcard) for v in values]
         elif query_string_operator in QueryStringOperators.NEED_ADD_DOUBLE_QUOTATION_OPERATORS:
             values = self._process_values_by_add_double_quotation(values)
         return values

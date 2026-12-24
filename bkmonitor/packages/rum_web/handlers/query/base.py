@@ -28,6 +28,7 @@ from bkmonitor.data_source.utils import types
 from bkmonitor.data_source.utils.apm import APMQueryFilterMixin, FilterOperator, TraceDatasourceTarget, TraceQueryGuard
 from bkmonitor.data_source.utils.base import sort_fields
 from bkmonitor.data_source.utils.query import BaseQuery
+from bkmonitor.utils.elasticsearch.handler import QueryStringGenerator
 from constants.data_source import DataSourceLabel, DataTypeLabel
 from constants.apm import OperatorGroupRelation
 from constants.otel_query import FIELD_OPERATIONS, EnabledStatisticsDimension, FieldTypeEnum
@@ -47,14 +48,23 @@ def equal_filter(field: str, values: types.FilterValue) -> types.Filter:
 
 
 def full_text_expression(values: types.FilterValue) -> str:
-    """将全文条件渲染为无字段短语，查询和复制语句共用相同的转义与分组。"""
-    phrases = []
+    """UI 全文条件按字面量匹配，查询和复制语句共用。"""
+    terms = []
     for value in values:
         text = str(value).lower() if isinstance(value, bool) else str(value)
-        escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-        phrases.append(f'"{escaped}"')
-    expression = " OR ".join(phrases)
-    return f"({expression})" if len(phrases) > 1 else expression
+        terms.append(QueryStringGenerator.wildcard_value(text) if text else '""')
+    expression = " OR ".join(terms)
+    return f"({expression})" if len(terms) > 1 else expression
+
+
+def fuzzy_query_string(query_string: str) -> str:
+    """只增强普通关键词，保留显式语法、纯数字和链路 ID。"""
+    keyword = query_string.strip()
+    if not re.fullmatch(r"[\w.]+(?: +[\w.]+)*", keyword):
+        return query_string
+    if re.search(r"\b(?:AND|OR|NOT|TO)\b", keyword) or re.fullmatch(r"\d+|[0-9a-f]{16}|[0-9a-f]{32}", keyword):
+        return query_string
+    return QueryStringGenerator.wildcard_value(keyword)
 
 
 class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
@@ -205,6 +215,7 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
 
     @classmethod
     def build_query_q(cls, q: QueryConfigBuilder, filters: list[types.Filter] | None, query_string: str = ""):
+        query_string = fuzzy_query_string(query_string)
         field_filters = []
         expressions = []
         for item in filters or []:

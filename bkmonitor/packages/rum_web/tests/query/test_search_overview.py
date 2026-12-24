@@ -90,7 +90,7 @@ def test_overview_uses_list_scope_and_storage_count(mocker, mode, precomputed, c
         ("session", False, "view-1785999600000-abc", ()),
         ("span", False, " 0123456789abcdef ", ("span_id",)),
         ("view", False, "0123456789abcdef", ()),
-        ("span", False, "checkout", ()),
+        ("span", False, '"checkout"', ()),
         ("view", True, 'attributes.view.id:"x" OR span_name:"checkout"', ()),
     ],
 )
@@ -160,22 +160,25 @@ def test_full_text_preserves_field_filters_and_query_grouping(mocker, applicatio
     assert RumRecordsResource().request(request) == {"list": []}
     config = execute.call_args.kwargs["query_body"]["query_configs"][0]
     assert config["filter_dict"] == original["filter_dict"]
-    assert config["query_string"] == '(x:1 OR y:2) AND ("alpha" OR "beta") AND "gamma"'
+    assert config["query_string"] == "(x:1 OR y:2) AND (*alpha* OR *beta*) AND *gamma*"
     assert RumGenerateQueryStringResource().request(request) == (
-        '("alpha" OR "beta") AND attributes.user.id: "u1" AND "gamma"'
+        '(*alpha* OR *beta*) AND attributes.user.id: "u1" AND *gamma*'
     )
 
 
 @pytest.mark.parametrize(
     "operator,values,expected",
     [
-        ("include", ['a[id="b"]:nth-child(1) > c\\'], r'"a[id=\"b\"]:nth-child(1) > c\\"'),
-        ("not_like", ["a OR b", "*?"], '("a OR b" OR "*?")'),
-        ("equal", [True, 123], '("true" OR "123")'),
-        ("contains match phrase", ["0123456789abcdef"], '"0123456789abcdef"'),
+        ("include", ['a[id="b"]:nth-child(1) > c\\'], r"*a\[id\=\"b\"\]\:nth\-child\(1\)\ \>\ c\\*"),
+        ("not_like", ["a OR b", "*?"], r"(*a\ OR\ b* OR *\*\?*)"),
+        ("equal", [True, 123], "(*true* OR *123*)"),
+        ("contains match phrase", ["0123456789abcdef"], "*0123456789abcdef*"),
+        ("like", ["div > " * 16 + "span"], "*" + r"div\ \>\ " * 16 + "span*"),
+        ("like", ["/items?q=a&n=1"], r"*\/items\?q\=a&n\=1*"),
+        ("like", [""], '""'),
     ],
 )
-def test_full_text_search_and_copy_use_same_phrases(mocker, application, operator, values, expected):
+def test_full_text_search_and_copy_use_same_patterns(mocker, application, operator, values, expected):
     execute = mocker.patch(
         "bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[{"_result_": 0}]
     )
@@ -184,6 +187,28 @@ def test_full_text_search_and_copy_use_same_phrases(mocker, application, operato
     assert RumTotalResource().request(request) == {"total": 0}
     assert execute.call_args.kwargs["query_body"]["query_configs"][0]["query_string"] == expected
     assert RumGenerateQueryStringResource().request(request) == expected
+
+    assert RumTotalResource().request({**REQUEST, "query_string": expected}) == {"total": 0}
+    assert execute.call_args.kwargs["query_body"]["query_configs"][0]["query_string"] == expected
+
+
+@pytest.mark.parametrize(
+    "query_string,expected",
+    [
+        ("checkout", "*checkout*"),
+        ("ERROR", "*ERROR*"),
+        ("页面 加载", r"*页面\ 加载*"),
+        ("404", "404"),
+        ("checkout OR login", "checkout OR login"),
+        ("span_name:checkout", "span_name:checkout"),
+        ("checkout*", "checkout*"),
+        ('"checkout"', '"checkout"'),
+    ],
+)
+def test_query_string_only_expands_plain_keywords(mocker, application, query_string, expected):
+    execute = mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[])
+    RumRecordsResource().request({**REQUEST, "query_string": query_string})
+    assert execute.call_args.kwargs["query_body"]["query_configs"][0]["query_string"] == expected
 
 
 @pytest.mark.parametrize("mode,group_by", [("span", ["attributes.span_type"]), ("view", []), ("session", [])])
