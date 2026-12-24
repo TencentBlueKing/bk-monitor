@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, ref } from 'vue';
+import { defineComponent, nextTick, onMounted, ref } from 'vue';
 
 import AIBlueking from '@blueking/ai-blueking';
 import { configureNativeSdkComponent } from '@/platform/compat/native-sdk-vue';
@@ -100,6 +100,7 @@ export default defineComponent({
     const aiBlueking = ref<NativeAiInstance | null>(null);
 
     let openSeq = 0;
+    let needsNewSession = false;
 
     const isShow = ref(false);
 
@@ -121,7 +122,24 @@ export default defineComponent({
     const aiAssitantOptions = ref<IAssitantOptions>({ ...defaultOptions });
 
     const apiUrl = `${window.AJAX_URL_PREFIX || '/api/v1'}ai_assistant`;
+    // 初始先传空字符串，挂载后再切到 apiUrl，利用 SDK 的 watch(url) 在空闲期静默预热 initSession（不弹出面板）
+    const activeApiUrl = ref('');
     const shortcuts = ref<any[]>([...AI_BLUEKING_SHORTCUTS]);
+
+    const ensureApiUrlReady = async () => {
+      if (!activeApiUrl.value) {
+        activeApiUrl.value = apiUrl;
+        await nextTick();
+      }
+    };
+
+    onMounted(() => {
+      nextTick(() => {
+        if (!activeApiUrl.value) {
+          activeApiUrl.value = apiUrl;
+        }
+      });
+    });
 
     // 固定 requestOptions 对象引用，避免每次重渲染触发 SDK 内部 deep watch 重置配置
     const requestOptions = {
@@ -196,22 +214,40 @@ export default defineComponent({
       return shortcut;
     };
 
+    const hasVisibleSessionMessages = () => {
+      const instance = aiBlueking.value as (NativeAiInstance & { sessionContents?: unknown }) | null;
+      const contents = instance?.sessionContents as { value?: unknown[] } | unknown[] | undefined;
+      const list = Array.isArray(contents)
+        ? contents
+        : contents && typeof contents === 'object' && Array.isArray(contents.value)
+          ? contents.value
+          : [];
+      return list.length > 0;
+    };
+
     /**
-     * 打开面板。handleShow 内部会对当前 session 执行 stop/abort，
-     * 无进行中请求时也会抛出 AbortError，需吞掉后继续后续 shortcut。
+     * 秒开面板：走 handleShow() 默认快分支（第 0ms 同步显示面板），
+     * 避免 handleShow(undefined, { isTemporary: true }) 把面板显示压在 7 个串行接口之后导致 5s+ 白等。
+     * 若当前会话已有过对话或历史消息，则在面板已可见状态下新建独立空会话，确保上下文 0 污染。
      */
-    const safeHandleShow = () => {
+    const safeHandleShow = async (requireFreshSession = true) => {
+      await ensureApiUrlReady();
       try {
-        return Promise.resolve(aiBlueking.value?.handleShow(undefined, { isTemporary: true })).catch(error => {
-          if (!isIgnorableAiBluekingError(error)) {
-            throw error;
-          }
-        });
+        await Promise.resolve(aiBlueking.value?.handleShow?.());
       } catch (error) {
         if (!isIgnorableAiBluekingError(error)) {
           throw error;
         }
-        return Promise.resolve();
+      }
+      if (requireFreshSession && (needsNewSession || hasVisibleSessionMessages())) {
+        try {
+          await aiBlueking.value?.addNewSession?.();
+          needsNewSession = false;
+        } catch (error) {
+          if (!isIgnorableAiBluekingError(error)) {
+            console.warn('[bklog-ai-assistant] addNewSession failed', error);
+          }
+        }
       }
     };
 
@@ -248,6 +284,7 @@ export default defineComponent({
       await safeHandleShow();
       if (seq !== openSeq) return;
       const shortcut = buildShortcut(AI_BLUEKING_SHORTCUTS[0], args as Record<string, any>);
+      needsNewSession = true;
       aiBlueking.value?.handleShortcutClick?.({
         shortcut,
         source: 'popup',
@@ -267,11 +304,13 @@ export default defineComponent({
         const seq = ++openSeq;
         safeHandleShow().then(() => {
           if (seq !== openSeq) return;
+          needsNewSession = true;
           aiBlueking.value?.handleSendMessage(msg);
         });
         return;
       }
 
+      needsNewSession = true;
       aiBlueking.value?.handleSendMessage(msg);
     };
 
@@ -371,6 +410,7 @@ export default defineComponent({
       if (seq !== openSeq) return;
       const shortcut = buildShortcut(AI_BLUEKING_QUERY_STRING[0], args as Record<string, any>);
       try {
+        needsNewSession = true;
         aiBlueking.value?.handleShortcutClick?.({
           shortcut,
           source: 'popup',
@@ -406,7 +446,7 @@ export default defineComponent({
           shortcutFilter={handleShortcutFilter}
           shortcuts={shortcuts.value}
           showHistoryIcon={false}
-          url={apiUrl}
+          url={activeApiUrl.value}
           onClose={handleClose}
           onShow={handleShow}
           extCls='bklog-ai-blueking-container'

@@ -104,11 +104,14 @@ test('BklogAiAssitant reuses SDK instance, isolates context, blocks stale clicks
         handleStop: async () => {
           events.push(['stop']);
         },
-        handleShow: (_code, opts) => {
-          events.push(['show', opts]);
+        handleShow: (...args) => {
+          events.push(['show', args]);
           return new Promise(resolve => {
             showResolvers.push(resolve);
           });
+        },
+        addNewSession: async () => {
+          events.push(['addNewSession']);
         },
         handleClose: () => {
           events.push(['close']);
@@ -164,11 +167,17 @@ test('BklogAiAssitant reuses SDK instance, isolates context, blocks stale clicks
   // Only rowB should emit shortcut, retaining template default context_count=10 so SDK autoSubmit triggers.
   const p1 = exposed.open(true, { index_set_id: '100', index: 3, log: { msg: '<mark>rowA</mark>' } });
   const p2 = exposed.open(true, { index_set_id: '100', index: 0, log: { msg: '<mark>rowB</mark>' } });
+  await Vue.nextTick();
   await Promise.resolve();
   await Promise.resolve();
   // Resolve both pending handleShow promises (rowA resolves after rowB).
   while (showResolvers.length) showResolvers.shift()();
   await Promise.all([p1, p2]);
+
+  // Fast-show branch: handleShow must be called without { isTemporary: true } so panel opens immediately.
+  const showCalls = events.filter(([type]) => type === 'show');
+  assert.ok(showCalls.length >= 1);
+  assert.deepEqual(showCalls[0][1], []);
 
   assert.deepEqual(sessionContents.value, []);
   const shortcuts = events.filter(([type]) => type === 'shortcut');
@@ -184,4 +193,12 @@ test('BklogAiAssitant reuses SDK instance, isolates context, blocks stale clicks
     shortcuts[0][1].every(([, val]) => val !== undefined && val !== null && val !== ''),
     true,
   );
+
+  // Subsequent open must call addNewSession to isolate context from previous conversation.
+  const p3 = exposed.open(true, { index_set_id: '100', index: 1, log: { msg: 'rowC' } });
+  await Vue.nextTick();
+  await Promise.resolve();
+  while (showResolvers.length) showResolvers.shift()();
+  await p3;
+  assert.ok(events.some(([type]) => type === 'addNewSession'));
 });
