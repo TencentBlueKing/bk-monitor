@@ -28,15 +28,25 @@ from monitor_web.commons.cc.resources.backend_resources import (
 
 
 class TestCMDBSupplierAccountCompat(TestCase):
-    def test_cmdb_base_resource_does_not_inject_supplier_account(self):
+    def test_cmdb_base_resource_does_not_inject_default_supplier_account(self):
         resource = cmdb_client.SearchObjectAttribute()
         with mock.patch("api.cmdb.client.get_backend_username", return_value="admin"), mock.patch(
             "api.cmdb.client.validate_bk_biz_id", side_effect=lambda x: x
         ):
-            data = resource.full_request_data({"bk_obj_id": "host", "bk_biz_id": 2})
+            for value in ("", "0"):
+                with override_settings(BK_SUPPLIER_ACCOUNT=value):
+                    data = resource.full_request_data({"bk_obj_id": "host", "bk_biz_id": 2})
+                self.assertNotIn("bk_supplier_account", data)
+                self.assertEqual(data["bk_biz_id"], 2)
 
-        self.assertNotIn("bk_supplier_account", data)
-        self.assertEqual(data["bk_biz_id"], 2)
+    def test_cmdb_base_resource_preserves_custom_supplier_account(self):
+        resource = cmdb_client.SearchBusiness()
+        with mock.patch("api.cmdb.client.get_backend_username", return_value="admin"), override_settings(
+            BK_SUPPLIER_ACCOUNT="custom_vendor"
+        ):
+            data = resource.full_request_data({})
+
+        self.assertEqual(data.get("bk_supplier_account"), "custom_vendor")
 
     def test_get_topo_tree_does_not_pass_supplier_account(self):
         captured = {}
@@ -94,7 +104,7 @@ class TestCMDBSupplierAccountCompat(TestCase):
             result = resource.perform_request({"bk_biz_id": 2, "ip_list": [{"ip": "127.0.0.1", "bk_cloud_id": 0}]})
 
         self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["bk_supplier_id"], "")
+        self.assertEqual(result[0]["bk_supplier_id"], "0")
 
     def test_collecting_resources_tolerate_missing_supplier_account(self):
         instance = {

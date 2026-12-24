@@ -57,6 +57,8 @@ class CMDBBaseResource(six.with_metaclass(abc.ABCMeta, APIResource)):
     def full_request_data(self, validated_request_data):
         setattr(self, "bk_username", get_backend_username())
         validated_request_data = super(CMDBBaseResource, self).full_request_data(validated_request_data)
+        if settings.BK_SUPPLIER_ACCOUNT and settings.BK_SUPPLIER_ACCOUNT != "0":
+            validated_request_data["bk_supplier_account"] = settings.BK_SUPPLIER_ACCOUNT
         # 业务id判定
         if "bk_biz_id" not in validated_request_data:
             return validated_request_data
