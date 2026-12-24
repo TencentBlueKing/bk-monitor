@@ -2665,9 +2665,9 @@ def create_single_tenant_heartbeat_datalink():
         bk_tenant_id=datasource.bk_tenant_id, is_default_cluster=True, cluster_type=ClusterInfo.TYPE_VM
     )
 
-    # 注册到BKDATA并创建数据链路，VM接入记录在下发成功后写入，中途失败时重新执行即可
+    # 注册到BKDATA并创建数据链路，下发成功前不切换数据源来源，中途失败时旧transfer不受影响，重新执行即可
     bk_biz_id = settings.DEFAULT_BKDATA_BIZ_ID
-    datasource.register_to_bkbase(bk_biz_id=bk_biz_id)
+    datasource.register_to_bkbase(bk_biz_id=bk_biz_id, update_created_from=False)
     create_bkbase_data_link(
         bk_biz_id=bk_biz_id,
         data_source=datasource,
@@ -2675,8 +2675,18 @@ def create_single_tenant_heartbeat_datalink():
         storage_cluster_name=vm_cluster.cluster_name,
     )
 
-    # 链路下发成功后再删除consul配置，停止transfer任务
-    datasource.delete_consul_config()
+    # 链路下发成功后再切换数据源来源，并删除consul配置停止transfer任务
+    datasource.created_from = DataIdCreatedFromSystem.BKDATA.value
+    datasource.save()
+    try:
+        datasource.delete_consul_config()
+    except Exception as e:  # pylint: disable=broad-except
+        # 清理失败不阻断路由刷新，残留配置由周期任务 check_and_delete_ds_consul_config 清理
+        logger.exception(
+            "create_single_tenant_heartbeat_datalink: delete consul config failed, data_id->[%s], error->[%s]",
+            datasource.bk_data_id,
+            e,
+        )
 
     # 刷新结果表详情路由数据
     SpaceTableIDRedis().push_table_id_detail(

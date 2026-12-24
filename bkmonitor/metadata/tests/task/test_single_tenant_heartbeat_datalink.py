@@ -119,7 +119,7 @@ def test_connected_heartbeat_is_left_unchanged(heartbeat_records, created_from):
 
 
 def test_failed_apply_keeps_transfer_and_retry_reuses_components(heartbeat_records, mocker):
-    _, _, _, delete_consul, push_router = heartbeat_records
+    datasource, _, _, delete_consul, push_router = heartbeat_records
     failed_step = mocker.patch.object(
         models.DataLink, "apply_data_link_with_retry", side_effect=RuntimeError("apply failed")
     )
@@ -127,6 +127,9 @@ def test_failed_apply_keeps_transfer_and_retry_reuses_components(heartbeat_recor
     with pytest.raises(RuntimeError, match="apply failed"):
         create_single_tenant_heartbeat_datalink()
 
+    # 来源保持 bkgse，周期任务不会提前清理旧 transfer 的 consul 配置
+    datasource.refresh_from_db()
+    assert datasource.created_from == DataIdCreatedFromSystem.BKGSE.value
     delete_consul.assert_not_called()
     push_router.assert_not_called()
     assert not models.AccessVMRecord.objects.filter(result_table_id=TABLE_ID).exists()
@@ -145,6 +148,20 @@ def test_failed_apply_keeps_transfer_and_retry_reuses_components(heartbeat_recor
         models.AccessVMRecord,
     ):
         assert model.objects.count() == 1
+
+
+def test_failed_consul_cleanup_does_not_block_router(heartbeat_records):
+    datasource, _, _, delete_consul, push_router = heartbeat_records
+    delete_consul.side_effect = RuntimeError("consul unavailable")
+
+    create_single_tenant_heartbeat_datalink()
+
+    delete_consul.assert_called_once_with()
+    push_router.assert_called_once_with(bk_tenant_id=DEFAULT_TENANT_ID, table_id_list=[TABLE_ID], is_publish=True)
+    assert models.AccessVMRecord.objects.filter(result_table_id=TABLE_ID).exists()
+    # 来源已切换，残留的 consul 配置由周期任务清理
+    datasource.refresh_from_db()
+    assert datasource.created_from == DataIdCreatedFromSystem.BKDATA.value
 
 
 def test_heartbeat_creation_skips_multi_tenant_mode(settings, mocker):
