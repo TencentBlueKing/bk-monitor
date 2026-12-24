@@ -33,6 +33,9 @@ class RelationDiscover(CachedDiscoverMixin, DiscoverBase):
     MAX_COUNT = 100000
     model = TopoRelation
     RELATION_SPLIT = ":"
+    SPAN_FIELDS: tuple[str, ...] = tuple(
+        OtlpKey.get_attributes_key(key) for key in TraceDataSource.SERVICE_CATEGORY_KIND
+    )
 
     @classmethod
     def _get_cache_type(cls) -> str:
@@ -124,7 +127,7 @@ class RelationDiscover(CachedDiscoverMixin, DiscoverBase):
 
         else:
             # 组件类
-            match_rule = next((r for r in component_rules if exists_field(r.predicate_key, from_span)), None)
+            match_rule = self.get_match_rule(from_span, component_rules)
             if match_rule:
                 to_key = get_topo_instance_key(
                     match_rule.instance_keys,
@@ -151,13 +154,13 @@ class RelationDiscover(CachedDiscoverMixin, DiscoverBase):
         return found_keys
 
     def is_match_component_rule(self, component_rules, from_span):
-        return bool(next((r for r in component_rules if exists_field(r.predicate_key, from_span)), None))
+        return self.get_match_rule(from_span, component_rules) is not None
 
     def find_async_relation(self, rules, other_rules, from_key, from_span, to_spans, kind, service_edges):
         found_keys = set()
 
         component_rules = [r for r in rules + [other_rules] if r.topo_kind == ApmTopoDiscoverRule.TOPO_COMPONENT]
-        match_rule = next((r for r in component_rules if exists_field(r.predicate_key, from_span)), None)
+        match_rule = self.get_match_rule(from_span, component_rules)
         if not match_rule:
             return found_keys
 
