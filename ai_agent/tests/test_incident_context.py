@@ -1,9 +1,9 @@
-"""独立分析优先，关联故障线索只在授权的结论卡片中展示。"""
+"""独立分析优先，按授权范围展示故障分析面板或关联摘要。"""
 
 import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from rest_framework.exceptions import PermissionDenied
@@ -11,7 +11,13 @@ from rest_framework.exceptions import PermissionDenied
 from ai_agent.services import observability_tools
 from ai_agent.services.alert_diagnosis_cards import _fetch_standalone_alert_analysis, project_alert_analysis_result
 from ai_agent.services.direct_diagnosis import diagnosis_events
-from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, TurnPublicationCollector, hydrate_history_records
+from ai_agent.services.generative_ui import (
+    GENERATIVE_UI_EXTRA_KEY,
+    TurnPublicationCollector,
+    build_card_spec,
+    hydrate_history_records,
+    validate_ui_spec,
+)
 from ai_agent.services.tool_presentation import build_generative_ui_tools
 from ai_agent.tests.test_generative_ui import _install_fake_hermes
 from kernel_api.unified_mcp import permissions, registry
@@ -102,8 +108,8 @@ def test_independent_report_never_merges_related_evidence(fetch):
     fetch.assert_called_once()
 
 
-@pytest.mark.parametrize("case", ["granted", "denied", "unavailable", "other_tenant"])
-def test_incident_card_is_scoped_across_direct_answer_and_history(fetch, settings, monkeypatch, case):
+@pytest.fixture
+def authorized_alert(settings, monkeypatch):
     _install_fake_hermes(monkeypatch)
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
     user = SimpleNamespace(username="reader", tenant_id="tenant")
@@ -120,14 +126,23 @@ def test_incident_card_is_scoped_across_direct_answer_and_history(fetch, setting
     )
     monkeypatch.setattr(observability_tools, "capture_user_context", lambda: user)
     monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda *a: nullcontext("request"))
-    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": "alert-tool"})
     monkeypatch.setattr(
-        permissions, "session_permission_state", lambda *a, **kw: {"authorized": True, "state": "granted"}
+        registry, "get_tool_registry", lambda: {k: k for k in ("get_alert_info", "search_spans", "search_logs")}
     )
-    check = Mock(
-        side_effect={"denied": PermissionDenied(), "unavailable": permissions.AuthorizationUnavailable()}.get(case)
+    monkeypatch.setattr(
+        permissions,
+        "session_permission_state",
+        lambda *a, **kw: {"authorized": True, "state": "granted", "authorization_source": "native"},
     )
+    check = Mock()
     monkeypatch.setattr(permissions, "ensure_session_monitor_business_permission", check)
+    return check
+
+
+@pytest.mark.parametrize("case", ["granted", "denied", "unavailable", "other_tenant"])
+def test_incident_card_is_scoped_across_direct_answer_and_history(fetch, authorized_alert, case):
+    check = authorized_alert
+    check.side_effect = {"denied": PermissionDenied(), "unavailable": permissions.AuthorizationUnavailable()}.get(case)
     collector = TurnPublicationCollector(**SCOPE, tenant_id="other" if case == "other_tenant" else "tenant")
     tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
     args = {"alert_id": ALERT, "components": ["report"]}
@@ -168,3 +183,228 @@ def test_incident_card_is_scoped_across_direct_answer_and_history(fetch, setting
     hidden = hydrate_history_records(replay, **SCOPE)
     assert "sample" not in str(hidden) and "关联故障 83" not in str(hidden)
     assert "extra" not in hidden[0]["property"]
+
+
+@pytest.fixture
+def incident():
+    return {
+        "schema_version": "1.0",
+        "status": "succeeded",
+        "subject": {"type": "alert", "alert_id": ALERT},
+        "is_mock": False,
+        "source": {
+            "type": "incident_analysis",
+            "reuse_incident": True,
+            "mode": 1,
+            "incident_id": "2",
+            "workspace_version_id": 1,
+        },
+        "analysis": {
+            "incident_summary": "合成结论",
+            "incident_root_cause": " 合成结论 ",
+            "incident_handling_suggestions": "合成建议",
+            "alert_summary": {"alert_cause_reason": "单告警原因"},
+            "alert_group": {"count": 2, "alert_ids": [ALERT, "3"]},
+            "trace_summary": " T ",
+            "logs_summary": " L ",
+            "events_summary": " E ",
+            "tool_call_results": {
+                "alerts_analysis": {"dimension_drill": [{"dimensions": {"k": "v"}}]},
+                "trace_analysis": {"trace_messages_analysis": [{"app_name": "app-a", "pattern": "trace-only"}]},
+                "logs_analysis": {"logs_from_alerts": [{"index_set_id": 1, "pattern": "log-only"}]},
+                "events_analysis": {"group": {"items": [{"title": "合成事件"}]}},
+            },
+        },
+    }
+
+
+def test_incident_report_projects_authorized_panels_in_order(fetch, incident, settings):
+    settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
+    fetch.return_value = incident
+    permission = Mock(return_value="granted")
+    lookup = Mock()
+    result = _fetch_standalone_alert_analysis(
+        alert_id=ALERT,
+        bk_biz_id=7,
+        components=["report"],
+        username="reader",
+        resource_permission=permission,
+        member_lookup=lookup,
+    )
+    lookup.assert_not_called()
+    assert permission.call_args_list == [
+        call("search_spans", {"app_name": "app-a"}),
+        call("search_logs", {"index_set_id": 1}),
+    ]
+    assert result["status"] == "ready" and result["source_type"] == "incident_analysis" and result["is_mock"] is False
+    assert result["missing_panels"] == [] and not result.get("panel_errors")
+    assert result["summary"] == {
+        "incident_id": "2",
+        "workspace_version_id": 1,
+        "dimension_count": 1,
+        "trace_count": 1,
+        "log_count": 1,
+        "event_groups": 1,
+    }
+    cards = result["cards"]
+    assert [c["card_type"] for c in cards] == [
+        "alert_conclusion",
+        "alert_dimension",
+        "alert_trace",
+        "alert_log",
+        "alert_event",
+    ]
+    for card in cards:
+        validate_ui_spec(build_card_spec(card["card_type"], card["data"], block_id="test"))
+    assert cards[0]["data"]["variant"] == "linked"
+    assert [f["value"] for f in cards[0]["data"]["fields"]] == [
+        "合成结论",
+        "合成建议",
+        "关联故障 #2 的已有分析，结论适用于整个故障。",
+    ]
+    assert cards[1]["data"]["items"][0]["dimensions"] == {"k": "v"}
+    assert cards[2]["query_context"] == {"app_name": "app-a"}
+    assert cards[3]["query_context"] == {"index_set_id": 1}
+    assert [c["data"]["summary"] for c in cards[2:]] == ["T", "L", "E"]
+
+
+def test_incident_report_with_only_dimensions_and_conclusion(incident):
+    tools = incident["analysis"]["tool_call_results"]
+    incident["analysis"]["tool_call_results"] = {"alerts_analysis": tools["alerts_analysis"]}
+    permission = Mock()
+    result = project_alert_analysis_result(
+        incident, components=["report"], alert_id=ALERT, resource_permission=permission
+    )
+    assert result["status"] == "ready"
+    assert [c["card_type"] for c in result["cards"]] == ["alert_conclusion", "alert_dimension"]
+    assert result["missing_panels"] == ["trace", "log", "event"]
+    assert not result.get("panel_errors")
+    permission.assert_not_called()
+
+
+@pytest.mark.parametrize("components", [["conclusion"], ["event", "log", "trace", "dimension"]])
+def test_incident_projects_only_requested_panels_without_empty_summaries(incident, components):
+    incident["analysis"].update(logs_summary=" ", trace_summary=None, events_summary=[])
+    permission = Mock(return_value="granted")
+    result = project_alert_analysis_result(
+        incident, components=components, alert_id=ALERT, resource_permission=permission
+    )
+    assert [c["card_type"] for c in result["cards"]] == [f"alert_{name}" for name in components]
+    assert not result["missing_panels"] and all("summary" not in c["data"] for c in result["cards"])
+    if components == ["conclusion"]:
+        permission.assert_not_called()
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_incident_panels_require_unambiguous_resources(incident, conflict):
+    tools = incident["analysis"]["tool_call_results"]
+    if conflict:
+        tools["trace_analysis"]["app_name"] = "app-b"
+        tools["logs_analysis"]["index_set_id"] = 2
+    else:
+        del tools["trace_analysis"]["trace_messages_analysis"][0]["app_name"]
+        del tools["logs_analysis"]["logs_from_alerts"][0]["index_set_id"]
+    permission = Mock(return_value="granted")
+    result = project_alert_analysis_result(
+        incident, components=["trace", "log"], alert_id=ALERT, resource_permission=permission
+    )
+    assert not result["cards"] and result["missing_panels"] == ["trace", "log"]
+    assert "trace-only" not in str(result) and "log-only" not in str(result)
+    permission.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "panel,decision,hint",
+    [
+        ("trace", "permission_denied", "无权"),
+        ("log", "authorization_unavailable", "无法核实"),
+        ("log", "unsupported_log_index_set", "不支持"),
+        ("trace", None, "无法核实"),
+    ],
+)
+@pytest.mark.parametrize("partial", [True, False])
+def test_incident_panel_failure_never_exposes_data_or_triggers_raw_lookup(incident, panel, decision, hint, partial):
+    analysis = incident["analysis"]
+    analysis.update(trace_summary="hidden", logs_summary="hidden")
+    if not partial:
+        for key in ("incident_summary", "incident_root_cause", "incident_handling_suggestions"):
+            del analysis[key]
+    components = ["conclusion", panel]
+    result = project_alert_analysis_result(
+        incident,
+        components=components,
+        alert_id=ALERT,
+        resource_permission=Mock(return_value=decision) if decision else None,
+    )
+    error = decision or "authorization_unavailable"
+    assert result["panel_errors"] == {panel: error} and hint in result["hint"]
+    assert "hidden" not in str(result) and "-only" not in str(result) and "app-a" not in str(result)
+    if partial:
+        assert result["status"] == "ready" and result["missing_panels"] == []
+        assert [c["card_type"] for c in result["cards"]] == ["alert_conclusion"]
+        assert f"{panel}_count" not in result["summary"]
+    else:
+        assert result["status"] == error and not result["cards"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("schema_version", "2.0"),
+        ("is_mock", True),
+        ("is_mock", 0),
+        ("reuse_incident", 1),
+        ("reuse_incident", False),
+        ("mode", True),
+        ("mode", 2),
+        ("incident_id", "0"),
+        ("workspace_version_id", True),
+        ("workspace_version_id", 0),
+        ("workspace_version_id", "1"),
+    ],
+)
+def test_incident_invalid_contract_never_projects_panels(incident, field, value):
+    target = incident if field in {"schema_version", "is_mock"} else incident["source"]
+    target[field] = value
+    permission = Mock(return_value="granted")
+    result = project_alert_analysis_result(
+        incident, components=["report"], alert_id=ALERT, resource_permission=permission
+    )
+    assert result["status"] == "alert_analysis_upstream_error" and not result.get("cards")
+    permission.assert_not_called()
+
+
+def test_unsolicited_incident_panel_is_rejected_before_resource_lookup(fetch, incident):
+    fetch.return_value = incident
+    permission = Mock(return_value="granted")
+    result = _fetch_standalone_alert_analysis(
+        alert_id=ALERT, bk_biz_id=7, components=["trace"], username="reader", resource_permission=permission
+    )
+    assert "include_incident" not in fetch.call_args.kwargs
+    assert result["status"] == "alert_analysis_upstream_error" and "trace-only" not in str(result)
+    permission.assert_not_called()
+
+
+@pytest.mark.parametrize("denied", [False, True])
+def test_incident_direct_report_never_supplements_denied_panels(fetch, incident, authorized_alert, monkeypatch, denied):
+    if denied:
+        tools = incident["analysis"]["tool_call_results"]
+        incident["analysis"] = {"tool_call_results": {"logs_analysis": tools["logs_analysis"]}}
+        monkeypatch.setattr(
+            permissions, "session_permission_state", Mock(side_effect=[{"authorized": True}, PermissionDenied()])
+        )
+    fetch.return_value = incident
+    collector = TurnPublicationCollector(**SCOPE, tenant_id="tenant")
+    tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
+    reads = Mock(side_effect=AssertionError("unexpected live read"))
+    args = {"alert_id": ALERT, "components": ["report"]}
+    events = list(diagnosis_events(tool, args, f"分析告警{ALERT}", None, observations=reads, collector=collector))
+    reads.assert_not_called()
+    fetch.assert_called_once()
+    if denied:
+        assert not collector.refs and "log-only" not in str(events)
+        assert "无权" in events[-1]["content"] and "日志索引集" in events[-1]["content"]
+        return
+    authorized_alert.assert_called_once_with("request", 7, ("view_business_v2",))
+    assert len(collector.refs) == 5 and "整个故障" in events[-1]["content"]
+    assert "trace-only" in str(collector.fences) and "log-only" in str(collector.fences)
