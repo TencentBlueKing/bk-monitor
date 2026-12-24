@@ -181,15 +181,16 @@ export default defineComponent({
       }
     };
 
-    /** 构造全量覆写后的 shortcut，缺省字段显式置空防止遗留脏值 */
-    const buildShortcut = (template: (typeof AI_BLUEKING_SHORTCUTS)[number] | (typeof AI_BLUEKING_QUERY_STRING)[number], args: Record<string, any>) => {
+    /** 构造 shortcut：从静态模板深拷贝，仅在入参有效时覆写，保留模板预设必填默认值（如 context_count: 10） */
+    const buildShortcut = (
+      template: (typeof AI_BLUEKING_SHORTCUTS)[number] | (typeof AI_BLUEKING_QUERY_STRING)[number],
+      args: Record<string, any>,
+    ) => {
       const shortcut = structuredClone(template);
       shortcut.components.forEach(comp => {
         const value = args?.[comp.key];
         if (value !== undefined && value !== null && value !== '') {
           comp.default = typeof value === 'object' ? JSON.stringify(value).replace(/<\/?mark>/gim, '') : String(value);
-        } else {
-          comp.default = '';
         }
       });
       return shortcut;
@@ -238,8 +239,10 @@ export default defineComponent({
      */
     const showAiAssistant = async (sendMsg = false, args: IRowSendData) => {
       const seq = ++openSeq;
-      await handleStop();
-      if (seq !== openSeq) return;
+      if (isShow.value) {
+        await handleStop();
+        if (seq !== openSeq) return;
+      }
       clearTransientState();
       if (!sendMsg) return;
       await safeHandleShow();
@@ -359,8 +362,10 @@ export default defineComponent({
      */
     const queryStringShowAiAssistant = async (args: IQueryStringSendData) => {
       const seq = ++openSeq;
-      await handleStop();
-      if (seq !== openSeq) return;
+      if (isShow.value) {
+        await handleStop();
+        if (seq !== openSeq) return;
+      }
       clearTransientState();
       await safeHandleShow();
       if (seq !== openSeq) return;

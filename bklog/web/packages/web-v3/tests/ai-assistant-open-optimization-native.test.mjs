@@ -46,8 +46,10 @@ const loadAiComponent = mockSdk =>
             id: 'log_analysis',
             name: 'log_analysis',
             components: [
-              { key: 'log', default: 'stale-log' },
-              { key: 'query', default: 'stale-query' },
+              { key: 'index_set_id', required: true, hide: true },
+              { key: 'context_count', default: 10, required: true, hide: true },
+              { key: 'index', required: true, hide: true },
+              { key: 'log', required: true },
             ],
           },
         ],
@@ -158,9 +160,10 @@ test('BklogAiAssitant reuses SDK instance, isolates context, blocks stale clicks
   assert.deepEqual(events.at(-1), ['geometry', 100, 40, 520, 700]);
   assert.strictEqual(Vue.toRaw(exposed.aiBluekingInstance.value), sdkInstance);
 
-  // Rapid consecutive clicks: rowA and rowB. Only rowB should emit shortcut; stale rowA is discarded.
-  const p1 = exposed.open(true, { log: { msg: '<mark>rowA</mark>' }, query: 'qA' });
-  const p2 = exposed.open(true, { log: { msg: '<mark>rowB</mark>' } });
+  // Rapid consecutive clicks: rowA and rowB (with index=0 and omitted context_count).
+  // Only rowB should emit shortcut, retaining template default context_count=10 so SDK autoSubmit triggers.
+  const p1 = exposed.open(true, { index_set_id: '100', index: 3, log: { msg: '<mark>rowA</mark>' } });
+  const p2 = exposed.open(true, { index_set_id: '100', index: 0, log: { msg: '<mark>rowB</mark>' } });
   await Promise.resolve();
   await Promise.resolve();
   // Resolve both pending handleShow promises (rowA resolves after rowB).
@@ -171,7 +174,14 @@ test('BklogAiAssitant reuses SDK instance, isolates context, blocks stale clicks
   const shortcuts = events.filter(([type]) => type === 'shortcut');
   assert.equal(shortcuts.length, 1);
   assert.deepEqual(shortcuts[0][1], [
+    ['index_set_id', '100'],
+    ['context_count', 10],
+    ['index', '0'],
     ['log', '{"msg":"rowB"}'],
-    ['query', ''],
   ]);
+  // Mirror @blueking/ai-blueking autoSubmit check: every required component must have a non-empty default.
+  assert.equal(
+    shortcuts[0][1].every(([, val]) => val !== undefined && val !== null && val !== ''),
+    true,
+  );
 });
