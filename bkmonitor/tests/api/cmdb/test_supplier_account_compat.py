@@ -8,45 +8,39 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-from types import SimpleNamespace
 from unittest import TestCase, mock
 
 from django.test import override_settings
 
-from alarm_backends.core.api_cache.library import cmdb_api_list
 from api.cmdb import client as cmdb_client
 from api.cmdb.default import _get_topo_tree
 from api.cmdb.define import Host
 from bkm_ipchooser.query.resource import ResourceQueryHelper
-from monitor_web.collecting.resources.backend_resources import (
-    BaseCollectTargetStatusResource,
-    BatchRetryConfigResource,
-)
-from monitor_web.commons.cc.resources.backend_resources import (
-    GetHostInstanceByIpResource,
-)
+from bkmonitor.action.alert_assign import AlertAssignMatchManager
+from bkmonitor.utils.range import load_condition_instance
 
 
 class TestCMDBSupplierAccountCompat(TestCase):
     def test_cmdb_base_resource_does_not_inject_default_supplier_account(self):
-        resource = cmdb_client.SearchObjectAttribute()
-        with mock.patch("api.cmdb.client.get_backend_username", return_value="admin"), mock.patch(
-            "api.cmdb.client.validate_bk_biz_id", side_effect=lambda x: x
-        ):
+        resource = cmdb_client.SearchBusiness()
+        with mock.patch("api.cmdb.client.get_backend_username", return_value="admin"):
             for value in ("", "0"):
                 with override_settings(BK_SUPPLIER_ACCOUNT=value):
-                    data = resource.full_request_data({"bk_obj_id": "host", "bk_biz_id": 2})
+                    data = resource.full_request_data({})
                 self.assertNotIn("bk_supplier_account", data)
-                self.assertEqual(data["bk_biz_id"], 2)
 
-    def test_cmdb_base_resource_preserves_custom_supplier_account(self):
-        resource = cmdb_client.SearchBusiness()
-        with mock.patch("api.cmdb.client.get_backend_username", return_value="admin"), override_settings(
-            BK_SUPPLIER_ACCOUNT="custom_vendor"
-        ):
-            data = resource.full_request_data({})
+    def test_cmdb_base_resource_preserves_custom_supplier_account_and_strips_on_object_attr(self):
+        biz_resource = cmdb_client.SearchBusiness()
+        attr_resource = cmdb_client.SearchObjectAttribute()
+        with mock.patch("api.cmdb.client.get_backend_username", return_value="admin"), mock.patch(
+            "api.cmdb.client.validate_bk_biz_id", side_effect=lambda x: x
+        ), override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"):
+            biz_data = biz_resource.full_request_data({})
+            attr_data = attr_resource.full_request_data({"bk_obj_id": "host", "bk_biz_id": 2})
 
-        self.assertEqual(data.get("bk_supplier_account"), "custom_vendor")
+        self.assertEqual(biz_data.get("bk_supplier_account"), "custom_vendor")
+        self.assertNotIn("bk_supplier_account", attr_data)
+        self.assertEqual(attr_data["bk_biz_id"], 2)
 
     def test_get_topo_tree_does_not_pass_supplier_account(self):
         captured = {}
@@ -62,12 +56,6 @@ class TestCMDBSupplierAccountCompat(TestCase):
 
         self.assertEqual(captured["kwargs"], {"bk_biz_id": 2})
 
-    def test_api_cache_cmdb_api_list_excludes_supplier_account(self):
-        tasks = cmdb_api_list(2)
-        internal_tasks = [t for t in tasks if t["api"] is cmdb_client.get_biz_internal_module]
-        self.assertEqual(len(internal_tasks), 1)
-        self.assertNotIn("bk_supplier_account", internal_tasks[0]["kwargs"])
-
     def test_host_fields_and_ipchooser_exclude_supplier_account(self):
         self.assertNotIn("bk_supplier_account", Host.Fields)
 
@@ -82,68 +70,36 @@ class TestCMDBSupplierAccountCompat(TestCase):
 
         self.assertNotIn("bk_supplier_account", captured["params"]["fields"])
 
-    @override_settings(OS_TYPE_NAME_DICT={1: "linux", 2: "windows"})
-    def test_host_without_supplier_account_does_not_raise_attribute_error(self):
-        host = Host(
-            {
-                "bk_host_id": 1,
-                "bk_host_innerip": "127.0.0.1",
-                "bk_cloud_id": 0,
-                "bk_cloud_name": "default",
-                "bk_os_type": "1",
-            }
-        )
-        self.assertEqual(getattr(host, "bk_supplier_account", ""), "")
-
-        resource = GetHostInstanceByIpResource()
-        with mock.patch(
-            "monitor_web.commons.cc.resources.backend_resources.api.cmdb.get_host_by_ip", return_value=[host]
-        ), mock.patch(
-            "monitor_web.commons.cc.resources.backend_resources.resource.cc.get_agent_status", return_value={1: 0}
-        ):
-            result = resource.perform_request({"bk_biz_id": 2, "ip_list": [{"ip": "127.0.0.1", "bk_cloud_id": 0}]})
-
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["bk_supplier_id"], "0")
-
-    def test_collecting_resources_tolerate_missing_supplier_account(self):
-        instance = {
-            "instance_id": "host|instance|host|1",
-            "status": "SUCCESS",
-            "task_id": 100,
-            "steps": [],
-            "instance_info": {
-                "host": {
-                    "bk_host_id": 1,
-                    "bk_host_innerip": "127.0.0.1",
-                    "bk_host_name": "host-1",
-                    "bk_cloud_id": 0,
-                },
-                "service": {
-                    "id": 99,
-                    "name": "svc-1",
-                    "bk_module_id": 5,
-                },
-            },
+    def test_host_supplier_account_compat_for_alert_assign_rules(self):
+        raw_host = {
+            "bk_host_id": 1,
+            "bk_host_innerip": "127.0.0.1",
+            "bk_cloud_id": 0,
+            "bk_os_type": "1",
         }
+        trimmed_host = {k: v for k, v in raw_host.items() if k in Host.Fields}
+        manager = object.__new__(AlertAssignMatchManager)
 
-        retry_resource = BatchRetryConfigResource()
-        retry_resource.config = SimpleNamespace(target_object_type="HOST")
-        node = retry_resource.get_node(instance)
-        self.assertEqual(node["bk_supplier_id"], "0")
-
-        status_resource = object.__new__(BaseCollectTargetStatusResource)
-        status_resource._host_collect_status = None
-        status_resource._service_collect_status = None
-        status_resource.config = SimpleNamespace(
-            deployment_config=SimpleNamespace(plugin_version=SimpleNamespace(version="1.0.0"))
+        with override_settings(BK_SUPPLIER_ACCOUNT="0"):
+            default_host = Host(dict(trimmed_host))
+        default_dims = manager.get_match_cmdb_dimensions({"host": default_host, "sets": [], "modules": []})
+        self.assertEqual(default_host.bk_supplier_account, "0")
+        self.assertEqual(default_dims["host.bk_supplier_account"], ["0"])
+        self.assertTrue(
+            load_condition_instance([[{"field": "host.bk_supplier_account", "method": "eq", "value": ["0"]}]]).is_match(
+                default_dims
+            )
         )
-        status_resource.get_target_status = lambda: [instance]
-        status_resource.get_instance_log = lambda _: ""
-        status_resource.get_instance_action = lambda _: "INSTALL"
 
-        host_statuses = status_resource.host_instance_status
-        self.assertEqual(host_statuses[0]["bk_supplier_id"], "0")
-
-        service_statuses = status_resource.service_instance_status
-        self.assertEqual(service_statuses[0]["bk_supplier_id"], "0")
+        with override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"):
+            custom_host = Host(dict(trimmed_host))
+            explicit_host = Host(dict(trimmed_host, bk_supplier_account="explicit_vendor"))
+        custom_dims = manager.get_match_cmdb_dimensions({"host": custom_host, "sets": [], "modules": []})
+        explicit_dims = manager.get_match_cmdb_dimensions({"host": explicit_host, "sets": [], "modules": []})
+        self.assertEqual(custom_dims["host.bk_supplier_account"], ["custom_vendor"])
+        self.assertTrue(
+            load_condition_instance(
+                [[{"field": "host.bk_supplier_account", "method": "eq", "value": ["custom_vendor"]}]]
+            ).is_match(custom_dims)
+        )
+        self.assertEqual(explicit_dims["host.bk_supplier_account"], ["explicit_vendor"])

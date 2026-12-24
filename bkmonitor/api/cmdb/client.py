@@ -159,6 +159,14 @@ class SearchObjectAttribute(CMDBBaseResource):
     action = "search_object_attribute"
     method = "POST"
 
+    def full_request_data(self, validated_request_data):
+        """
+        这个接口传入bk_supplier_account会使用该字段进行过滤，在某些环境数据下会有问题，因此需要移除该字段
+        """
+        result = super(SearchObjectAttribute, self).full_request_data(validated_request_data)
+        result.pop("bk_supplier_account", None)
+        return result
+
 
 class SearchBusiness(CMDBBaseResource):
     """
