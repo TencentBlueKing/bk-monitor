@@ -43,7 +43,7 @@ export const modeIcons: Record<Mode, string> = {
   noise: 'icon-jiangzao',
 };
 
-export const ModeBadge = defineComponent({
+const ModeBadge = defineComponent({
   name: 'GovernanceModeBadge',
   props: {
     /** 处理方式，必传；决定图标样式与展示文案 */
@@ -74,6 +74,8 @@ export default defineComponent({
     rule: { type: Object as PropType<Rule>, required: true },
     /** 是否紧凑展示，紧凑时隐藏处理方式徽标 */
     compact: Boolean,
+    /** 全局调试分派聚合按设计顺序呈现等级和附加标签。 */
+    groupedDispatch: Boolean,
     /** 仅展示指定处理方式的分组，不传则展示全部分组 */
     mode: String as PropType<Mode>,
     /** 详情提供只读字典，配置页沿用编辑仓库。 */
@@ -95,6 +97,14 @@ export default defineComponent({
     const upgrade = rule.notice?.upgrade;
     const tags = label('追加标签', rule.tags.map(tagText));
     const severity = severityField(rule.severity);
+    const upgradeSummary =
+      rule.notice?.enabled &&
+      upgrade?.enabled &&
+      label(
+        '通知升级',
+        teamNames(upgrade.teams),
+        t('告警时长超过 {minutes} 分钟，逐个通知', { minutes: upgrade.interval })
+      );
     /**
      * 按处理方式渲染分组摘要
      * @description 指定 mode 且与当前分组不匹配时不渲染，紧凑模式下省略徽标
@@ -124,15 +134,7 @@ export default defineComponent({
                 (directory.processes.get(rule.process.id) ?? rule.process.id) +
                   (rule.process.enabled ? '' : t('（已停用）')),
               ]),
-            tags,
-            rule.notice?.enabled &&
-              upgrade?.enabled &&
-              label(
-                '通知升级',
-                teamNames(upgrade.teams),
-                t('告警时长超过 {minutes} 分钟，逐个通知', { minutes: upgrade.interval })
-              ),
-            severity,
+            ...(this.groupedDispatch ? [upgradeSummary, severity, tags] : [tags, upgradeSummary, severity]),
           ])}
         {rule.ai &&
           group(

@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { batchUpdateV2, matchDebugV2 } from 'monitor-api/modules/assign';
+import { batchUpdateV2, matchDebugV2, matchHistoryV2 } from 'monitor-api/modules/assign';
 import {
   createAssignGroup,
   destroyAssignGroup,
@@ -33,11 +33,21 @@ import {
   retrieveAssignGroup,
 } from 'monitor-api/modules/model';
 
-import { readGroup, readMatches, readRule, writeDraft } from '../transform';
+import { readGroup, readHistoryGroups, readMatches, readRule, writeDraft } from '../transform';
 import { governanceReference, validRule } from './reference';
 import { useMatchRuleFields } from '@/hooks/use-match-rule-fields';
 
-import type { DebugAlertDTO, DebugGroupDTO, GovernanceSource, GroupDTO, SavedRuleDTO, Translate } from '../typings';
+import type {
+  DebugAlertDTO,
+  DebugGroupDTO,
+  GovernanceSource,
+  GroupDTO,
+  HistoryAlertDTO,
+  HistoryGroupDTO,
+  HistoryResultDTO,
+  SavedRuleDTO,
+  Translate,
+} from '../typings';
 
 /**
  * 构造真实接口数据源
@@ -205,6 +215,36 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
       if (!Array.isArray(groups) || !groups.every(validDebugGroup)) throw new Error(t('调试结果不可用'));
       return readMatches(groups, draft);
     },
+    /**
+     * 查询当前业务在指定窗口内的历史命中
+     * @description 全局历史入口查询业务内各规则组的建档快照。切换业务、切换查询窗口或关闭抽屉均可取消请求。
+     * @param {TimeWindow} range - 左闭右开的秒级查询窗口
+     * @param {AbortSignal} requestSignal - 当前抽屉查询的取消信号
+     * @returns 按历史配置版本归集的规则组与窗口完整性
+     */
+    async history([start, end], requestSignal) {
+      const result: HistoryResultDTO = await matchHistoryV2(
+        { ...context, start_time: start, end_time: end, max_alert_count: 1000 },
+        { ...options, signal: AbortSignal.any([signal, requestSignal]) }
+      );
+      // 完整性和窗口回显是判断空结果的依据。缺失字段或窗口不一致时按查询失败处理。
+      const meta = result?.meta;
+      if (
+        !Array.isArray(result?.groups) ||
+        !result.groups.every(validHistoryGroup) ||
+        meta?.start_time !== start ||
+        meta?.end_time !== end ||
+        !Number.isSafeInteger(meta.returned_alert_count) ||
+        !Number.isSafeInteger(meta.scanned_alert_count) ||
+        typeof meta.history_complete !== 'boolean' ||
+        typeof meta.truncated !== 'boolean' ||
+        !Array.isArray(meta.partial_reasons) ||
+        !meta.partial_reasons.every(reason => typeof reason === 'string')
+      ) {
+        throw new Error(t('历史命中结果不可用'));
+      }
+      return { groups: readHistoryGroups(result.groups), meta };
+    },
     /** 提交由 writeDraft 生成的整组载荷，回读核验由调用方负责 */
     save: body => batchUpdateV2(body, options),
   };
@@ -227,5 +267,57 @@ function validDebugGroup(group: DebugGroupDTO) {
         (rule.suppressed_alerts === undefined ||
           (Array.isArray(rule.suppressed_alerts) && rule.suppressed_alerts.every(validSample)))
     )
+  );
+}
+
+/**
+ * 校验历史规则组及其命中记录
+ * @description 允许历史组名、优先级及条件缺失，要求规则归属一致且三类样本列表结构齐全。
+ * @param {HistoryGroupDTO} group - 接口返回的历史规则组
+ * @returns {boolean} 该组可用于历史结果转换
+ */
+function validHistoryGroup(group: HistoryGroupDTO) {
+  return (
+    Number.isSafeInteger(group?.group_id) &&
+    (group.group_name === null || typeof group.group_name === 'string') &&
+    (group.priority === null || Number.isSafeInteger(group.priority)) &&
+    Array.isArray(group.rules) &&
+    group.rules.every(
+      rule =>
+        Number.isSafeInteger(rule?.id) &&
+        rule.assign_group_id === group.group_id &&
+        (rule.conditions == null ||
+          (Array.isArray(rule.conditions) &&
+            rule.conditions.every(
+              condition => typeof condition?.field === 'string' && Array.isArray(condition.value)
+            ))) &&
+        [rule.alerts, rule.suppressed_alerts, rule.unknown_alerts].every(
+          rows => Array.isArray(rows) && rows.every(validHistorySample)
+        )
+    )
+  );
+}
+
+/**
+ * 校验历史样本的必需字段
+ * @description 检查列表展示和命中分类所需的字段。
+ * @param {HistoryAlertDTO} sample - 接口返回的单条告警样本
+ * @returns {boolean} 样本基本结构符合历史契约
+ */
+function validHistorySample(sample: HistoryAlertDTO) {
+  return (
+    typeof sample?.id === 'string' &&
+    typeof sample.alert_name === 'string' &&
+    typeof sample.content === 'string' &&
+    Number.isSafeInteger(sample.time) &&
+    typeof sample.history_complete === 'boolean' &&
+    Array.isArray(sample.action_types) &&
+    Array.isArray(sample.noise_scopes) &&
+    !!sample.suppressed_actions &&
+    typeof sample.suppressed_actions === 'object' &&
+    !Array.isArray(sample.suppressed_actions) &&
+    !!sample.suppressed_noise_scopes &&
+    typeof sample.suppressed_noise_scopes === 'object' &&
+    !Array.isArray(sample.suppressed_noise_scopes)
   );
 }

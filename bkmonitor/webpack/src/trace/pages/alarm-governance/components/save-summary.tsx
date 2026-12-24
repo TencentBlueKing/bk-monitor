@@ -119,7 +119,7 @@ export default defineComponent({
                       <div class='ag-save-preview-title'>
                         <b>{group.name}</b>
                         <PriorityBadge value={group.priority} />
-                        <span class={['ag-preview-state', state]}>{t(labels[state])}</span>
+                        {state !== 'ready' && <span class={['ag-preview-state', state]}>{t(labels[state])}</span>}
                       </div>
                     </ValidationField>
                     {/* 表单级反馈和通用请求错误直接显示在摘要顶部。 */}

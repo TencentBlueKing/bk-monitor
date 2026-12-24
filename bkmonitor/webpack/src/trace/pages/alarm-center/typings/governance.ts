@@ -3,7 +3,6 @@ import type {
   ActionType,
   AnalysisDTO,
   ConditionDTO,
-  DispatchResultDTO,
   NoiseScope,
   SavedRuleDTO,
 } from '@/pages/alarm-governance/typings';
@@ -49,7 +48,12 @@ export interface RuleSnapshot extends Omit<Partial<SavedRuleDTO>, 'actions' | 'd
 export interface IMatchedRuleInfo {
   history_complete?: boolean;
   matched_rules?: MatchedRule[];
-  dispatch_result?: DispatchResultDTO;
+  /** 建档时整条告警的最终裁决，和单条命中规则的生效动作分别记录。 */
+  dispatch_result?: {
+    ai_analysis?: AnalysisDTO | null;
+    noise?: boolean;
+    noise_scopes?: NoiseScope[];
+  };
   rule_snaps?: Record<string, RuleSnapshot>;
   additional_tags?: SavedRuleDTO['additional_tags'];
   follow_groups?: number[];

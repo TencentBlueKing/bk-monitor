@@ -1,4 +1,4 @@
-import { severityNames } from '../utils/rules';
+import { severityIcons, severityNames } from '../utils/rules';
 
 import type { Translate } from '../typings';
 
@@ -30,7 +30,7 @@ export function summaryFields(t: Translate, names: SummaryNames, fatalIcon?: str
       <span class={`ag-summary-severity level-${level}`}>
         {level === 1 && fatalIcon ? <img alt='' src={fatalIcon} /> : (
           <i
-            class={['icon-monitor', 'ag-summary-severity-icon', level === 1 ? 'icon-ERROR' : 'icon-mc-alarm-abnormal']}
+            class={['icon-monitor', 'ag-summary-severity-icon', severityIcons[level] ?? 'icon-mc-alarm-abnormal']}
             aria-hidden='true'
           />
         )}

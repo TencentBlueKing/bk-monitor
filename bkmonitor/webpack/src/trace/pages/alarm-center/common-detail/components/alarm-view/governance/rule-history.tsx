@@ -6,10 +6,9 @@ import { useI18n } from 'vue-i18n';
 import { scopeLabels } from './action-result';
 import Conditions from './conditions';
 import { useDetailGovernance } from './hooks/use-governance';
-import { editorUrl, effectLabels, groupTitle, matchTime, ruleReasons } from './presentation';
+import { actionLabels, editorUrl, effectLabels, groupTitle, matchTime, ruleReasons } from './presentation';
 import ActionSummary from '@/pages/alarm-governance/components/action-summary';
 import PriorityBadge from '@/pages/alarm-governance/components/priority-badge';
-import { actionLabels } from '@/pages/alarm-governance/utils/matches';
 
 import type { RuleGroupResult, RuleRow } from './model';
 import type { Rule } from '@/pages/alarm-governance/typings';

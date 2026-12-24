@@ -40,7 +40,6 @@ export default defineComponent({
   emits: KV_TAG_EMITS,
   setup(props, { emit }) {
     const { t } = useI18n();
-    const hoveringDelete = shallowRef(false);
     const localValue = shallowRef<IFilterItem>(null);
     const hideCount = shallowRef(0);
     const isSetting = shallowRef(false);
@@ -75,7 +74,7 @@ export default defineComponent({
       const options =
         props.tooltipType === 'tippy'
           ? {
-              content: hoveringDelete.value ? t('移除该筛选项') : tipContent.value,
+              content: tipContent.value,
               theme: 'dark text-wrap',
               allowHTML: false,
               maxWidth: 600,
@@ -91,6 +90,37 @@ export default defineComponent({
               ),
             };
       return withDirectives(tag, [[resolveDirective(props.tooltipType), options]]);
+    }
+
+    // 悬停删除按钮时关闭整条标签的提示，否则它会盖住按钮自己的提示。
+    function toggleTagTooltip(event: MouseEvent, enabled: boolean) {
+      if (props.tooltipType !== 'tippy') return;
+      const wrap = (event.currentTarget as HTMLElement).closest('.retrieval-filter__kv-tag-component-wrap') as
+        | (HTMLElement & { _tippy?: { disable: () => void; enable: () => void; hide: () => void } })
+        | null;
+      const tip = wrap?._tippy;
+      if (!tip) return;
+      if (enabled) tip.enable();
+      else {
+        tip.hide();
+        tip.disable();
+      }
+    }
+
+    function withDeleteTooltip(btn: VNode) {
+      if (props.tooltipType !== 'tippy') return btn;
+      return withDirectives(btn, [
+        [
+          resolveDirective('tippy'),
+          {
+            content: t('移除该筛选项'),
+            theme: 'dark',
+            placement: 'top',
+            allowHTML: false,
+            delay: [300, 0],
+          },
+        ],
+      ]);
     }
 
     watch(
@@ -160,7 +190,8 @@ export default defineComponent({
     return {
       localValue,
       withTooltip,
-      hoveringDelete,
+      withDeleteTooltip,
+      toggleTagTooltip,
       isSetting,
       isHide,
       hideCount,
@@ -236,20 +267,17 @@ export default defineComponent({
                 </div>
               )}
 
-              {this.hasTagDelete && (
-                <div
-                  class='delete-btn'
-                  onClick={this.handleDelete}
-                  onMouseenter={() => {
-                    this.hoveringDelete = this.tooltipType === 'tippy';
-                  }}
-                  onMouseleave={() => {
-                    this.hoveringDelete = false;
-                  }}
-                >
-                  <span class='icon-monitor icon-mc-close-fill' />
-                </div>
-              )}
+              {this.hasTagDelete &&
+                this.withDeleteTooltip(
+                  <div
+                    class='delete-btn'
+                    onClick={this.handleDelete}
+                    onMouseenter={(event: MouseEvent) => this.toggleTagTooltip(event, false)}
+                    onMouseleave={(event: MouseEvent) => this.toggleTagTooltip(event, true)}
+                  >
+                    <span class='icon-monitor icon-mc-close-fill' />
+                  </div>
+                )}
             </div>
           </div>
         )}

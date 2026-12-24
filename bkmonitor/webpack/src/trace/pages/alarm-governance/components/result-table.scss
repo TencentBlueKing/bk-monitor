@@ -4,27 +4,85 @@
 .ag-result-table {
   @include table.table-appearance;
 
-  .ag-alert-name {
-    @include severity.severity-colors;
+  // 选择器需压过 TDesign 的尺寸类，按设计稿保持 36px 行高与 12px 横向内边距。
+  .t-table thead th {
+    box-sizing: border-box;
+    height: 36px;
+    padding: 8px 12px 7px;
+    color: #232529 !important;
+    background: #f7f9fc;
+  }
 
+  .t-table tbody td {
+    box-sizing: border-box;
+    height: 36px;
+    padding: 5px 12px 6px;
+    vertical-align: middle;
+    color: #49576b;
+  }
+
+  .ag-result-time {
+    white-space: nowrap;
+  }
+
+  > .ag-result-load-more {
+    position: sticky;
+    inset-inline-start: 0;
+  }
+
+  &.has-inner-scroll {
+    .t-table .t-table__content {
+      overflow: auto;
+    }
+
+    // 滚动占位的过渡会在初始化时暂时缩短可滚动范围。
+    .t-table__virtual-scroll-cursor {
+      transition: none;
+    }
+  }
+
+  &.is-grouped-debug {
+    .t-table thead th:first-child,
+    .t-table tbody td:first-child {
+      padding-inline-start: 34px;
+    }
+  }
+
+  // 历史表格有独立的匹配规则列，收紧横向内边距以容纳设计中的并排条件标签。
+  &.is-history {
+    .t-table td {
+      &:last-child {
+        padding-inline-end: 4px;
+      }
+    }
+
+    /* stylelint-disable-next-line selector-class-pattern */
+    .ag-conditions .retrieval-filter__kv-tag-component-wrap {
+      padding-inline: 6px;
+    }
+  }
+
+  .ag-alert-name {
     position: relative;
     display: block;
     min-width: 0;
+    padding-left: 7px;
     overflow: hidden;
     text-overflow: ellipsis;
+    color: #3974ff;
     white-space: nowrap;
-    padding-left: 8px;
-    color: #3069f0;
+
+    @include severity.severity-colors;
 
     &::before {
       position: absolute;
-      top: 4px;
-      bottom: 4px;
+      top: 50%;
       left: 0;
       width: 3px;
+      height: 11px;
       content: '';
       background: var(--ag-severity);
-      border-radius: 2px;
+      transform: translateY(-50%);
     }
 
     &:hover {
@@ -38,47 +96,5 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .ag-outcome {
-    summary {
-      display: flex;
-      gap: 4px;
-      align-items: center;
-      cursor: pointer;
-
-      .ag-result-content-preview {
-        display: block;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        text-decoration: underline dotted #7b8ba8;
-        text-underline-offset: 3px;
-      }
-
-      .ag-suppressed {
-        flex: none;
-        color: #af6600;
-      }
-    }
-
-    .ag-outcome-detail {
-      padding: 8px;
-      margin-top: 8px;
-      overflow-wrap: anywhere;
-      white-space: normal;
-      background: #f7f9fc;
-      border-radius: 4px;
-
-      p {
-        margin: 2px 0;
-      }
-
-      .ag-result-suppression-reason {
-        color: #af6600;
-        overflow-wrap: anywhere;
-      }
-    }
   }
 }

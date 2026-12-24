@@ -69,6 +69,13 @@ export const methodNames = {
 };
 /** 等级调整选项的展示名称，下标即等级值，0 表示不调整 */
 export const severityNames = ['不调整', '致命', '预警', '提醒'];
+
+/** 等级调整选项和处理方式摘要共用的图标映射，不调整等级时无需图标。 */
+export const severityIcons: Partial<Record<number, string>> = {
+  1: 'icon-ERROR',
+  2: 'icon-mind-fill',
+  3: 'icon-tips',
+};
 /**
  * 取规则当前启用的处理方式
  * @description 按固定的展示顺序返回，用于互斥校验与结果分组
@@ -585,8 +592,7 @@ function validateTags(tags: Rule['tags'], t: Translate) {
   /** 已出现的标签键集合，用于查重 */
   const keys = new Set<string>();
   for (const { key, value } of tags) {
-    if (!key.trim() || !value.trim() || /[<>&"'`]/.test(key + value))
-      return t('标签格式应为 key:value 或 key=value');
+    if (!key.trim() || !value.trim() || /[<>&"'`]/.test(key + value)) return t('标签格式应为 key:value 或 key=value');
     if (keys.has(key)) return t('标签键不能重复');
     keys.add(key);
   }

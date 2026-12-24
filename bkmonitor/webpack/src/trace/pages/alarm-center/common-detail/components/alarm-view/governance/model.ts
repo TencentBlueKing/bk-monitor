@@ -1,5 +1,5 @@
 import { readSnapshot } from './snapshot';
-import { actionTypes, resolveNoiseScopes } from '@/pages/alarm-governance/utils/matches';
+import { actionTypes } from '@/pages/alarm-governance/utils/matches';
 import { modes } from '@/pages/alarm-governance/utils/rules';
 
 import type { AlarmDetail, INotice } from '@/pages/alarm-center/typings/detail';
@@ -47,6 +47,13 @@ interface Notification {
 
 const sources = new Set(['strategy', 'dispatch', 'none', 'suppressed']);
 const statuses = new Set(['matched', 'unmatched', 'failed', 'not_executed']);
+
+/** 方向优先于旧全局标志。缺少裁决时不能用规则配置推断是否拦截。 */
+function resolveNoiseScopes(result: IMatchedRuleInfo['dispatch_result']): NoiseScope[] | 'all' | undefined {
+  if (!result) return undefined;
+  if (result.noise_scopes?.length) return result.noise_scopes;
+  return result.noise ? 'all' : [];
+}
 
 function notificationFor(
   evaluation: DispatchEvaluation,

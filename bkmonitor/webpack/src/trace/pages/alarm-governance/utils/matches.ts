@@ -25,7 +25,7 @@
  */
 import { matchesRule } from './rules';
 
-import type { ActionType, MatchGroup, MatchRow, Mode, NoiseScope, Rule, Sample } from '../typings';
+import type { ActionType, HistoryGroup, HistoryRow, MatchGroup, MatchRow, Mode, ResultRow, Rule } from '../typings';
 
 /** 各处理方式对应的动作类型，用于判定行的生效与压制 */
 export const actionTypes: Record<Mode, ActionType[]> = {
@@ -34,32 +34,28 @@ export const actionTypes: Record<Mode, ActionType[]> = {
   noise: ['noise'],
 };
 
-export const actionLabels = { notice: '告警通知', itsm: '流程套餐', ai_analysis: 'AI 分析', noise: '标记为噪声' };
-
-/** 后端压制原因枚举到中文展示文案的映射 */
-export const reasonKeys = {
-  higher_priority_same_type: '更高优先级的同类动作已生效',
-  higher_priority_ordinary: '更高优先级的非噪声动作已放行该方向',
-  ordinary_at_same_priority: '同级非噪声动作优先',
-  noise_won: '更高优先级的噪声已拦截该方向',
-  strategy_only_notice: '策略仅使用默认通知，不参与分派方向裁决',
-};
-
-/** 方向优先于旧全局标志。没有裁决、没有阻断、旧版全局阻断分别展示，不能用规则配置补猜。 */
-export function resolveNoiseScopes(result: Sample['result']): NoiseScope[] | 'all' | undefined {
-  if (!result) return undefined;
-  if (result.noise_scopes?.length) return result.noise_scopes;
-  return result.noise ? 'all' : [];
-}
-
 /**
  * 统计生效行涉及的告警数
  * @description 按样本 ID 去重，同一告警被多条规则命中只计一次
- * @param {MatchRow[]} rows - 结果行集合
+ * @param {ResultRow[]} rows - 历史或调试的结果行集合
  * @returns {number} 受影响的告警数
  */
-export function countAlerts(rows: MatchRow[]) {
+export function countAlerts(rows: ResultRow[]) {
   return new Set(rows.filter(row => row.effective).map(row => row.sample.id)).size;
+}
+
+/** 分派服务维护的降噪标记，排除在规则属性配置之外。 */
+const reservedHistoryTags = new Set(['is_noise', 'is_dispatch_suppressed', 'is_ai_suppressed']);
+
+/**
+ * 按告警时间、告警 ID 依次比较历史样本
+ * @description 同一秒内按字符串 ID 排序，保留长 ID 精度。
+ * @param {HistorySample} a - 左侧样本
+ * @param {HistorySample} b - 右侧样本
+ * @returns {number} 升序比较结果，调用方按所需顺序使用
+ */
+export function compareHistoryAlerts(a: HistoryRow['sample'], b: HistoryRow['sample']) {
+  return a.time - b.time || (a.id === b.id ? 0 : a.id < b.id ? -1 : 1);
 }
 
 /**
@@ -70,7 +66,7 @@ export function countAlerts(rows: MatchRow[]) {
  * @param {MatchRow[]} rows - 已生成的结果行
  * @param {Mode} mode - 当前处理方式
  * @param {string} search - 当前搜索关键字，非空时不补充空明细占位
- * @returns 附带行集合的结果组列表
+ * @returns 附带行集合及与展开区一致的命中记录数的结果组列表
  */
 export function groupMatches(groups: MatchGroup[], rows: MatchRow[], mode: Mode, search: string) {
   // resultRows 保留了样本所属规则的对象引用。按引用聚合可区分同一草稿中多条尚无 ID 的规则。
@@ -87,15 +83,16 @@ export function groupMatches(groups: MatchGroup[], rows: MatchRow[], mode: Mode,
           rows: byRule.get(match.rule) ?? [],
         }))
         .filter(match => match.rows.length || (!search.trim() && match.rule[mode] && !match.samples.length));
-      return { ...group, rules };
+      const rowCount = rules.reduce((total, match) => total + match.rows.length, 0);
+      return { ...group, rules, rowCount };
     })
     .filter(group => group.rules.length);
 }
 
 /**
  * 按处理方式生成结果列表行并判定单行生效与压制
- * @description 行级只依据生效动作或压制原因分类，不重新计算整条告警的裁决与优先级；规则或样本名称命中关键字时保留；
- *              仅调整等级或追加标签算作分派生效，噪声模式下存在降噪方向即视为生效
+ * @description 按生效动作和压制原因分类。搜索匹配规则或样本名称的行。
+ * 仅调整等级或追加标签也算分派生效，降噪方向生效的记录计入降噪页签。
  * @param {MatchGroup[]} groups - 调试预览的规则组集合
  * @param {Mode} mode - 当前处理方式
  * @param {string} [search] - 搜索关键字，默认空串
@@ -165,4 +162,87 @@ export function sampleStats(groups: MatchGroup[]) {
     }
   }
   return { count, unique: ids.size, suppressed };
+}
+
+/**
+ * 按历史命中记录派生各页签的结果行
+ * @description 生效按样本中的动作、降噪方向或属性入选记录判断。压制与属性未知也可形成展示行。
+ * @param {HistoryGroup[]} groups - 当前窗口的历史规则组
+ * @param {string} search - 告警名称、规则组名称或 ID、规则 ID、条件的搜索词
+ * @param {Parameters<typeof matchesRule>[3]} labels - 条件字段和值的展示名称映射
+ * @returns 各页签的排序结果，以及当前窗口中是否存在无法归类的样本
+ */
+export function selectHistoryRows(groups: HistoryGroup[], search: string, labels: Parameters<typeof matchesRule>[3]) {
+  const rows: Record<Mode, HistoryRow[]> = { dispatch: [], ai: [], noise: [] };
+  const tabs = Object.keys(rows) as Mode[];
+  const keyword = search.trim().toLowerCase();
+  const contains = (value?: number | string) =>
+    String(value ?? '')
+      .toLowerCase()
+      .includes(keyword);
+  // 完整性提示针对整个查询窗口。是否无法归类独立于搜索结果判断。
+  let unclassified = false;
+
+  groups.forEach((group, groupIndex) => {
+    const groupMatchesSearch = contains(group.name) || contains(group.id);
+    group.matches.forEach((rule, ruleIndex) => {
+      const ruleMatchesSearch =
+        groupMatchesSearch ||
+        contains(rule.id) ||
+        rule.conditions?.some(
+          item =>
+            contains(item.field) ||
+            contains(item.method) ||
+            contains(labels?.fieldMap.get(item.field)?.alias) ||
+            item.values.some(value => contains(value) || contains(labels?.valueNames.get(item.field)?.get(value)))
+        );
+      const hasAttributes = hasHistoryAttributes(rule);
+      rule.samples.forEach((sample, sampleIndex) => {
+        let classified = false;
+        const searchHit = ruleMatchesSearch || contains(sample.name);
+        for (const tab of tabs) {
+          const types = actionTypes[tab];
+          const selected =
+            types.some(type => sample.actions.includes(type)) ||
+            (tab === 'dispatch' && sample.attributesSelected === true) ||
+            (tab === 'noise' && !!sample.noiseScopes.length);
+          const suppressed =
+            types.some(type => !!sample.suppressed[type]) ||
+            (tab === 'noise' && !!Object.keys(sample.blockedScopes).length);
+          // 只用历史属性配置识别需展示的旧样本，是否入选仍由 attributesSelected 决定。
+          const unresolvedAttributes =
+            tab === 'dispatch' &&
+            (sample.attributesSelected === false || (sample.attributesSelected === undefined && hasAttributes));
+          if (!selected && !suppressed && !unresolvedAttributes) continue;
+          classified = true;
+          if (searchHit) {
+            rows[tab].push({
+              history: true,
+              // 同一个组 ID 或规则 ID 可以有多个历史版本，用响应下标区分行键。
+              key: [group.id, groupIndex, rule.id, ruleIndex, sample.id, sampleIndex].join('/'),
+              groupId: group.id,
+              groupName: group.name,
+              priority: group.priority,
+              rule,
+              sample,
+              effective: selected && sample.state === 'effective',
+            });
+          }
+        }
+        if (!classified) unclassified = true;
+      });
+    });
+  });
+  for (const tab of tabs) rows[tab].sort((a, b) => compareHistoryAlerts(b.sample, a.sample));
+  return { rows, unclassified };
+}
+
+/**
+ * 判断历史规则是否配置等级调整或业务标签
+ * @param {HistoryGroup['matches'][number]} match - 历史规则版本及其匹配记录
+ * @returns {boolean} 快照包含可用于归类的属性调整配置
+ */
+function hasHistoryAttributes(match: HistoryGroup['matches'][number]) {
+  const { snapshot } = match;
+  return !!snapshot?.alert_severity || !!snapshot?.additional_tags?.some(tag => !reservedHistoryTags.has(tag.key));
 }

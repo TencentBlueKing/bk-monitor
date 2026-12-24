@@ -4,6 +4,22 @@
 .ag-results {
   @include drawer.drawer-frame;
 
+  // Sideslider 会在内容容器写入内联滚动样式。固定这段高度链，把滚动交给结果区。
+  .bk-modal-content {
+    height: calc(100% - 52px) !important;
+    overflow: hidden !important;
+    scrollbar-gutter: auto !important;
+
+    > div {
+      height: 100%;
+      vertical-align: top;
+    }
+  }
+
+  .bk-sideslider-content {
+    height: 100%;
+  }
+
   .ag-results-title {
     display: flex;
     gap: 8px;
@@ -25,6 +41,7 @@
   }
 
   .ag-results-body {
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -177,14 +194,18 @@
           }
 
           b {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 18px;
             padding: 0 8px;
             font:
-              700 12px/18px Arial,
+              700 12px/20px Arial,
               sans-serif;
             color: #7b8ba8;
             text-align: center;
             background: #edf1f7;
-            border-radius: 12px;
+            border-radius: 999px;
           }
         }
 
@@ -239,12 +260,7 @@
           background: #edf1f7;
         }
 
-        .bk-collapse-icon {
-          top: 9px;
-        }
-
         .bk-collapse-title {
-          display: block;
           min-width: 0;
         }
 
@@ -256,16 +272,13 @@
         .ag-panel-title {
           display: grid;
           flex: 1;
-          grid-template-columns: minmax(0, max-content) auto 1fr 1fr;
-          gap: 8px;
           align-items: center;
           width: 100%;
           min-width: 0;
-          padding-right: 8px;
           font-size: 12px;
           color: #7b8ba8;
 
-          > b.ag-result-group-label {
+          .ag-result-group-label {
             display: block;
             min-width: 0;
             max-width: 310px;
@@ -279,20 +292,16 @@
           .ag-panel-rule-count {
             display: inline-block;
             max-width: 100%;
-            padding: 0 8px;
             font-size: 12px;
             line-height: 18px;
-            color: #49576b;
             overflow-wrap: anywhere;
             background: white;
-            border-radius: 10px;
           }
 
           .ag-panel-priority {
             display: inline-flex;
             gap: 6px;
             align-items: center;
-            justify-self: center;
           }
 
           > span:last-child {
@@ -303,15 +312,6 @@
         .ag-result-table {
           border: 0;
           border-radius: 0;
-
-          .t-table th {
-            height: 38px;
-            background: white;
-          }
-
-          .t-table td {
-            padding: 8px 12px;
-          }
         }
 
         .ag-panel-content {
@@ -329,10 +329,6 @@
 
               .ag-summary-label {
                 flex-basis: auto;
-              }
-
-              .ag-summary-value {
-                background: #fff;
               }
             }
 
@@ -358,9 +354,184 @@
       align-items: center;
     }
 
+    .ag-history-notices {
+      display: grid;
+      gap: 4px;
+      justify-items: start;
+      padding: 8px 12px;
+      margin-bottom: 12px;
+      line-height: 20px;
+      color: #8b5700;
+      background: #fff8e8;
+      border-radius: 4px;
+    }
+
     .ag-result-skeleton .trace-cell-skeleton {
       height: 42px;
     }
+  }
+
+  &.is-grouped-debug {
+    .ag-results-title {
+      min-width: 0;
+
+      > span:first-child {
+        flex: none;
+        line-height: 24px;
+      }
+
+      > span + span {
+        position: relative;
+        min-width: 0;
+        padding-inline-start: 9px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: 14px;
+        line-height: 22px;
+        white-space: nowrap;
+        border: 0;
+
+        &::before {
+          position: absolute;
+          inset-block-start: 5px;
+          inset-inline-start: 0;
+          width: 1px;
+          height: 12px;
+          content: '';
+          background: #dde3f0;
+        }
+      }
+    }
+
+    .ag-results-body .ag-result-content .ag-panels {
+      .bk-collapse-header {
+        padding-inline: 16px;
+
+        .bk-collapse-title {
+          display: flex;
+          align-items: center;
+          height: 100%;
+          margin-inline-start: 0;
+        }
+      }
+
+      .bk-collapse-item-active .bk-collapse-header {
+        height: 39px;
+        border-bottom: 1px solid #dde3f0;
+      }
+
+      .bk-collapse-icon {
+        visibility: hidden;
+      }
+
+      .ag-panel-title {
+        grid-template-columns: minmax(0, 1fr) minmax(max-content, 28%) minmax(max-content, 13.5%);
+        gap: 0;
+        padding-inline-end: 0;
+        line-height: 20px;
+
+        .ag-panel-group-name {
+          display: flex;
+          gap: 6px;
+          align-items: center;
+          min-width: 0;
+          padding-inline-end: 8px;
+        }
+
+        .ag-panel-arrow {
+          flex: none;
+          width: 12px;
+          font-size: 12px;
+          line-height: 12px;
+          color: #7b8ba8;
+          text-align: center;
+        }
+
+        .ag-result-group-label {
+          font-weight: 500;
+          line-height: 22px;
+        }
+
+        .ag-panel-rule-count {
+          flex: none;
+          min-width: 18px;
+          padding: 0 5px;
+          font-weight: 700;
+          color: #7b8ba8;
+          text-align: center;
+          border-radius: 4px;
+        }
+
+        .ag-panel-priority {
+          justify-self: start;
+          white-space: nowrap;
+        }
+
+        > span:last-child {
+          color: #49576b;
+          white-space: nowrap;
+
+          b {
+            font-weight: 700;
+            color: #000;
+          }
+        }
+      }
+
+      .ag-panel-content .ag-match-line {
+        padding-inline-end: 8px;
+
+        .ag-summary-line {
+          position: relative;
+          align-items: center;
+        }
+
+        .ag-summary-line + .ag-summary-line::before {
+          position: absolute;
+          inset-block-start: 5px;
+          inset-inline-start: -8px;
+          width: 1px;
+          height: 12px;
+          content: '';
+          background: #dde3f0;
+        }
+
+        .ag-summary-label {
+          line-height: 20px;
+        }
+
+        .ag-summary-value {
+          background: #f7f9fc;
+        }
+
+        .ag-summary-severity.level-1 .ag-summary-severity-icon {
+          --icon-size: 16px;
+        }
+      }
+
+      .ag-panel-content > :first-child > .ag-match-line {
+        border-block-start: 0;
+      }
+    }
+  }
+}
+
+// 浮层内容挂载到 body，在抽屉滚动区外定位。
+.ag-result-alert-popover {
+  width: min(480px, calc(100vw - 24px));
+  max-height: min(480px, 60vh);
+  overflow: hidden;
+  scrollbar-gutter: stable;
+
+  .ag-result-alert-popover-status {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 12px;
+  }
+
+  &:hover {
+    overflow-y: auto;
   }
 }
 
@@ -377,6 +548,11 @@
           width: 100%;
         }
       }
+    }
+
+    &.is-grouped-debug .ag-results-body .ag-result-content .ag-panels .ag-panel-title {
+      grid-template-columns: minmax(0, 1fr) max-content max-content;
+      column-gap: 8px;
     }
   }
 }

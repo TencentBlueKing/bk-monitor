@@ -1,9 +1,22 @@
 import dayjs from 'dayjs';
 
-import { actionLabels, reasonKeys } from '@/pages/alarm-governance/utils/matches';
-
 import type { Effect, RuleGroupResult, RuleRow } from './model';
-import type { Translate } from '@/pages/alarm-governance/typings';
+import type { ActionType, Translate } from '@/pages/alarm-governance/typings';
+
+export const actionLabels: Record<ActionType, string> = {
+  notice: '告警通知',
+  itsm: '流程套餐',
+  ai_analysis: 'AI 分析',
+  noise: '标记为噪声',
+};
+
+const reasonKeys = {
+  higher_priority_same_type: '更高优先级的同类动作已生效',
+  higher_priority_ordinary: '更高优先级的非噪声动作已放行该方向',
+  ordinary_at_same_priority: '同级非噪声动作优先',
+  noise_won: '更高优先级的噪声已拦截该方向',
+  strategy_only_notice: '策略仅使用默认通知，不参与分派方向裁决',
+};
 
 export const effectLabels: Record<Effect, string> = {
   active: '生效', inactive: '未生效', partial: '部分生效', unknown: '状态未知',
