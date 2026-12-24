@@ -4,6 +4,7 @@ from django.conf import settings
 from django.db.transaction import atomic
 
 from apps.log_clustering.constants import SIGNATURE_FIELD, StrategiesType
+from apps.log_clustering.exceptions import ClusteringGroupPartialResultException
 from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext, group_config
 from apps.log_clustering.handlers.pattern import PatternHandler
 from apps.log_clustering.handlers.quix.adapter import build_store_targets
@@ -78,8 +79,10 @@ class GroupPatternHandler(PatternHandler):
     def _get_pattern_aggs_result(self, index_set_id, query, comparison=False):
         handler = result_query(index_set_id, GROUP_QUERY_CONFIG, {**query, "agg_field": SIGNATURE_FIELD})
         raw = handler._pattern_unify_query(handler.base_dict, query.get("size", 10000))
-        if comparison and is_partial_result(raw):
-            return None
+        if is_partial_result(raw):
+            if comparison:
+                return None
+            raise ClusteringGroupPartialResultException()
         return sorted(handler.handle_result_formats(raw), key=lambda row: row["doc_count"], reverse=True)
 
     def _get_comparison_buckets(self, query):

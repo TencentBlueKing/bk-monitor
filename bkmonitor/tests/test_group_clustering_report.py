@@ -1,6 +1,8 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -20,6 +22,7 @@ def group_report():
             "year_on_year_hour": 1,
             "generate_attachment": False,
             "log_col_show_type": "log",
+            "group_by": ["host"],
         }
     )
     serializer.is_valid(raise_exception=True)
@@ -60,6 +63,9 @@ def test_group_mail_with_partial_comparison_and_distinct_samples(group_report, s
     ]
     params = handler.render(handler.get_render_params())
     assert search.search_pattern.call_args.args[0]["include_origin_log"] is True
+    assert search.search_pattern.call_args.args[0]["group_by"] == params["group_by"] == ["host"]
+    route = parse_qs(params["log_search_url"].split("?", 1)[1])["clusterRouteParams"][0]
+    assert json.loads(route)["requestData"]["group_by"] == ["host"]
     search.search_index_set_log.assert_not_called()
     assert params["clustering_fields"] == ""
     template = (

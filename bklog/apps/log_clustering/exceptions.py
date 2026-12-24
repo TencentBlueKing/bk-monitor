@@ -181,3 +181,8 @@ class ClusteringGroupLockException(BaseClusteringException):
 class ClusteringGroupOperationNotSupportedException(BaseClusteringException):
     ERROR_CODE = "039"
     MESSAGE = _("索引组不支持该单索引集聚类操作")
+
+
+class ClusteringGroupPartialResultException(BaseClusteringException):
+    ERROR_CODE = "040"
+    MESSAGE = _("索引组当前时段的聚类统计结果不完整，请稍后重试")

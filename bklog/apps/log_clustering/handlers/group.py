@@ -182,22 +182,19 @@ def sync_group_clustering_routes(group_id):
     space = {"space_type": space_type, "space_id": space_id}
     context = GroupClusteringContext(group)
     label = BaseIndexSetHandler.get_data_label(group_id)
-    if not group.is_deleted:
-        if context.runtimes:
-            for kind in ("clustered", "pattern"):
-                TransferApi.bulk_create_or_update_log_router(
-                    {
-                        **space,
-                        "data_label": f"{label}_{kind}",
-                        "table_info": [context.table_info(rt, kind) for rt in context.runtimes.values()],
-                    },
-                    bk_tenant_id=context.tenant_id,
-                )
-            return
-        # 过渡期保留策略；若成员超出纳管范围，先撤下可能仍包含该成员的旧路由。
-        if context.transitioning and not context.excluded_count:
-            return
+    if not group.is_deleted and context.runtimes:
+        for kind in ("clustered", "pattern"):
+            TransferApi.bulk_create_or_update_log_router(
+                {
+                    **space,
+                    "data_label": f"{label}_{kind}",
+                    "table_info": [context.table_info(rt, kind) for rt in context.runtimes.values()],
+                },
+                bk_tenant_id=context.tenant_id,
+            )
+        return
 
+    # 过渡期保留策略和订阅，但旧路由可能仍指向已移出的成员。
     if group.is_deleted or not context.transitioning:
         ClusteringAlertCleaner(group_id, is_group=True).run()
     labels = [f"{label}_clustered", f"{label}_pattern"]

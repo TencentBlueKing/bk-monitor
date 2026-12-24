@@ -180,7 +180,7 @@ class ClusteringReportHandler(BaseReportHandler):
                     "pattern_level": config.get("pattern_level", "09"),
                     "year_on_year_hour": config.get("year_on_year_hour", 0),
                     "show_new_pattern": config.get("is_show_new_pattern", False),
-                    "group_by": [],
+                    "group_by": config.get("group_by", []),
                     "size": 10000,
                 },
             },

@@ -15,7 +15,7 @@ from apps.log_clustering.constants import (
     QUIX_CLUSTERED_LOG_AGG_CONDITION,
     StrategiesType,
 )
-from apps.log_clustering.exceptions import ClusteringOwnersNotExistException
+from apps.log_clustering.exceptions import ClusteringGroupPartialResultException, ClusteringOwnersNotExistException
 from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHandler
 from apps.log_clustering.handlers.group import GroupClusteringContext, sync_group_clustering_routes
 from apps.log_clustering.handlers.group_pattern import GroupPatternHandler
@@ -26,7 +26,7 @@ from apps.log_clustering.models import (
     LogClusteringRuntime,
     SignatureStrategySettings,
 )
-from apps.log_clustering.serializers import ScenarioConfigSerializer
+from apps.log_clustering.serializers import CreateOrUpdateReportSerializer, SendReportSerializer
 from apps.log_clustering.tasks.group import sync_group_routes
 from apps.log_search.constants import IndexSetDataType
 from apps.log_search.exceptions import GetAllFieldsException
@@ -143,6 +143,35 @@ class TestGroupClustering(TestCase):
         cleaner.assert_not_called()
         self.assertEqual(api.clean_log_router.call_count, 2)
 
+    @patch("apps.log_clustering.handlers.quix.cleanup.ClusteringAlertCleaner")
+    @patch("apps.log_clustering.handlers.group.TransferApi")
+    def test_removed_member_during_reopen_is_not_routed(self, api, cleaner):
+        remaining = LogClusteringRuntime.objects.filter(index_set_id=2)
+        remaining.update(phase="reopening")
+        sync_group_clustering_routes(10)
+        self.assertEqual(api.bulk_create_or_update_log_router.call_count, 2)
+        api.reset_mock()
+
+        LogIndexSetData.objects.filter(index_set_id=10, result_table_id="1").delete()
+        sync_group_clustering_routes(10)
+        api.bulk_create_or_update_log_router.assert_not_called()
+        self.assertCountEqual(
+            [call.args[0]["data_label"] for call in api.clean_log_router.call_args_list],
+            ["bklog_index_set_10_pattern", "bklog_index_set_10_clustered"],
+        )
+        cleaner.assert_not_called()
+
+        remaining.update(phase="running")
+        sync_group_clustering_routes(10)
+        self.assertCountEqual(
+            [
+                table["origin_table_id"]
+                for call in api.bulk_create_or_update_log_router.call_args_list
+                for table in call.args[0]["table_info"]
+            ],
+            ["test.index_set_2_clustered", "test.index_set_2_pattern"],
+        )
+
     @patch("bkm_space.api.SpaceApi.get_space_detail", return_value=SimpleNamespace(id=3))
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi.save_alarm_strategy_v3", return_value={"id": 7})
     def test_non_bkcc_group_shares_quix_remark_and_strategy_scope(self, save, _):
@@ -160,10 +189,12 @@ class TestGroupClustering(TestCase):
         )
         self.assertEqual(save.call_args.kwargs["params"]["bk_biz_id"], -3)
 
-    def test_report_serializer_keeps_log_display_mode(self):
-        serializer = ScenarioConfigSerializer(data={"log_col_show_type": "log"}, partial=True)
-        self.assertTrue(serializer.is_valid(), serializer.errors)
-        self.assertEqual(serializer.validated_data["log_col_show_type"], "log")
+    def test_report_serializers_keep_log_display_mode_and_group_by(self):
+        config = {"log_col_show_type": "log", "group_by": ["host", "service"]}
+        for serializer_class in (CreateOrUpdateReportSerializer, SendReportSerializer):
+            serializer = serializer_class(data={"scenario_config": config}, partial=True)
+            self.assertTrue(serializer.is_valid(), serializer.errors)
+            self.assertEqual(serializer.validated_data["scenario_config"], config)
 
     @patch("apps.log_clustering.handlers.group.TransferApi")
     @patch.object(UnifyQueryMappingHandler, "get_fields_by_table_id")
@@ -263,7 +294,7 @@ class TestGroupClustering(TestCase):
 
     @patch("apps.log_clustering.handlers.group.TransferApi")
     @patch("apps.log_clustering.handlers.quix.cleanup.MonitorApi")
-    def test_transition_defers_cleanup_then_only_removes_group_bindings(self, monitor, api):
+    def test_transition_clears_routes_and_defers_group_binding_cleanup(self, monitor, api):
         remark = ClusteringRemark.objects.create(bk_biz_id=2, signature="a", strategy_id=4, strategy_enabled=True)
         for key in (10, 11):
             SignatureStrategySettings.objects.create(
@@ -278,7 +309,8 @@ class TestGroupClustering(TestCase):
             LogClusteringRuntime.objects.update(phase=phase)
             sync_group_clustering_routes(10)
         monitor.delete_alarm_strategy_v3.assert_not_called()
-        api.clean_log_router.assert_not_called()
+        self.assertEqual(api.clean_log_router.call_count, 6)
+        api.clean_log_router.reset_mock()
         LogClusteringRuntime.objects.update(phase="stopped")
         monitor.delete_alarm_strategy_v3.side_effect = ValueError
         with self.assertRaises(RuntimeError):
@@ -449,15 +481,12 @@ class TestGroupClustering(TestCase):
         self.addCleanup(del_local_param, "time_zone")
         handler = GroupPatternHandler(self.group, self.query)
 
-        def run(tasks):
+        def run(tasks, return_exception=False):
             for task in tasks.task_list:
-                task.run(return_exception=True)
-            for value in tasks.results.values():
-                if isinstance(value, Exception):
-                    raise value
+                task.run(return_exception=return_exception)
             return tasks.results
 
-        handler._run_multi_execute = run
+        self.enterContext(patch("apps.log_clustering.handlers.pattern.MultiExecuteFunc.run", run))
         handler._get_new_class = lambda: {("a",)}
         series = [{"group_keys": ["signature"], "group_values": ["a"], "values": [[0, 3]]}]
         for show_new in (False, True):
@@ -484,6 +513,18 @@ class TestGroupClustering(TestCase):
             lookup = raw.call_args_list[-2].args[0]["query_list"][0]
             self.assertEqual(lookup["table_id"], "bklog_index_set_10_pattern")
             self.assertCountEqual(lookup["conditions"]["field_list"][0]["value"], ["1", "2"])
+            partial = {"is_partial": True} if show_new else {"status": {"code": "QUERY_TS_PARTIAL"}}
+            reference.side_effect = [{"series": series, **partial}, {"series": series}]
+            raw.reset_mock()
+            with self.assertRaises(ClusteringGroupPartialResultException):
+                handler.pattern_search()
+            raw.assert_not_called()
+        handler._get_new_class = lambda: {("a",), ("b",)}
+        reference.side_effect = [{"series": series}, {"is_partial": True}, {}, {}]
+        with patch("apps.log_clustering.handlers.pattern.NEW_CLASS_SIGNATURE_CHUNK_SIZE", 1):
+            with self.assertRaises(ClusteringGroupPartialResultException):
+                handler.pattern_search()
+        raw.assert_not_called()
         self.assertIsNone(handler._merge_year_on_year_results([{"a": 1}, None]))
 
     @patch(

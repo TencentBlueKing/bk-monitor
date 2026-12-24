@@ -18,6 +18,7 @@ import pytest
 from alarm_backends.core.cache import strategy as module
 from alarm_backends.core.cache.cmdb import TopoManager
 from alarm_backends.core.cache.strategy import StrategyCacheManager as Manager
+from alarm_backends.core.control.item import Item
 from bkmonitor.models import MetricListCache, StrategyModel
 from constants.strategy import TargetFieldType
 
@@ -47,6 +48,47 @@ def strategy_config():
             }
         ],
     }
+
+
+def test_group_clustering_waits_for_route_without_affecting_regular_log_queries(monkeypatch, strategy_config):
+    item = strategy_config["items"][0]
+    item.update(
+        target=[],
+        expression="a",
+        query_configs=[
+            {
+                "data_source_label": "bk_log_search",
+                "data_type_label": "log",
+                "index_set_id": 1,
+                "agg_dimension": ["signature"],
+                "query_string": "*",
+                "alias": "a",
+            }
+        ],
+    )
+    ordinary = copy.deepcopy(strategy_config)
+    strategy_config["labels"] = ["LogClustering/Group/1"]
+    Manager.handle_strategy(ordinary)
+    Manager.handle_strategy(strategy_config)
+    assert item["query_md5"] != ordinary["items"][0]["query_md5"]
+
+    route = Mock(return_value=False)
+    monkeypatch.setattr("bkmonitor.data_source.data_source.has_log_clustered_route", route)
+    monkeypatch.setattr("bkmonitor.data_source.data_source.bk_biz_id_to_bk_tenant_id", lambda _: "system")
+    query = Mock(return_value=[])
+    monkeypatch.setattr("alarm_backends.core.control.item.UnifyQuery.query_data", query)
+    strategy = Mock(config=strategy_config, bk_tenant_id="system", bk_biz_id=strategy_config["bk_biz_id"])
+    group_item = Item(item, strategy)
+    assert group_item.query_record(0, 60) == []
+    query.assert_not_called()
+    route.assert_called_with("1")
+    route.return_value = True
+    group_item.query_record(60, 120)
+    query.assert_called_once_with(60000, 120000)
+    route.return_value = False
+    strategy.config = ordinary
+    Item(ordinary["items"][0], strategy).query_record(0, 60)
+    query.assert_called_with(0, 60000)
 
 
 @pytest.mark.parametrize("invalid_type", [value for value, _ in StrategyModel.InvalidType.Choices])
