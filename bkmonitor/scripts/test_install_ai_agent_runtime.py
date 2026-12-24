@@ -6,8 +6,16 @@ from . import check_ai_agent_runtime as check
 from . import install_ai_agent_runtime as runtime
 
 
-@pytest.mark.parametrize("version,has_ui,expected", [("0.8.2.dev1", True, 1), ("0.8.2", False, 1), ("0.8.2", True, 0)])
-def test_required_runtime_checks_generative_ui(monkeypatch, version, has_ui, expected):
+@pytest.mark.parametrize(
+    "version,has_ui,has_whale,expected",
+    [
+        ("0.8.3", True, True, 1),
+        ("0.8.4", False, True, 1),
+        ("0.8.4", True, False, 1),
+        ("0.8.4", True, True, 0),
+    ],
+)
+def test_required_runtime_checks_generative_ui_and_whale(monkeypatch, version, has_ui, has_whale, expected):
     packages = {"bkai-hermes-core": version, "bkai-otel-hermes": "1.3.0"}
     modules = {
         "hermes_core": SimpleNamespace(
@@ -15,9 +23,19 @@ def test_required_runtime_checks_generative_ui(monkeypatch, version, has_ui, exp
         ),
         "bkai_otel_hermes": SimpleNamespace(instrument_sdk=object),
         "hermes_core.generative_ui": SimpleNamespace(ComponentCatalog=object, GenerativeUITurn=object),
+        "hermes_core.whale": SimpleNamespace(
+            sanitize_agent_info=object,
+            fork_chat_session=object,
+            upload_pv_files=object,
+            SteerMailbox=object,
+            resolve_turn_model_settings=object,
+            SessionModelPreferenceStore=object,
+        ),
     }
     if has_ui:
         modules["hermes_core.generative_ui"].GenerativeUIError = ValueError
+    if has_whale:
+        modules["hermes_core.whale"].narrow_agent_resources = object
     monkeypatch.setattr(check.importlib.metadata, "version", packages.__getitem__)
     monkeypatch.setattr(check.importlib, "import_module", modules.__getitem__)
     assert check.check_runtime(required=True) == expected
@@ -25,8 +43,8 @@ def test_required_runtime_checks_generative_ui(monkeypatch, version, has_ui, exp
 
 def test_parse_packages_accepts_pinned_specs_and_verified_direct_urls():
     url = "https://packages.example.org/pkg-1.0-py3-none-any.whl#sha256=" + "a" * 64
-    specs = runtime.parse_packages(f'bkai-hermes-core[generative-ui]==0.8.2 "bkai-otel-hermes @ {url}"')
-    assert specs == ["bkai-hermes-core[generative-ui]==0.8.2", f"bkai-otel-hermes @ {url}"]
+    specs = runtime.parse_packages(f'bkai-hermes-core[generative-ui]==0.8.4 "bkai-otel-hermes @ {url}"')
+    assert specs == ["bkai-hermes-core[generative-ui]==0.8.4", f"bkai-otel-hermes @ {url}"]
 
 
 @pytest.mark.parametrize(

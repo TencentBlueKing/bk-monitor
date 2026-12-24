@@ -183,13 +183,31 @@ def _checked_turn(records, access):
     yield {"role": "assistant", "content": "请重新查询告警分析以确认关联范围。"}
 
 
+def find_latest_user_record(records):
+    for record in reversed(records or ()):
+        if not isinstance(record, dict):
+            continue
+        role = str(record.get("role") or "").removeprefix("hidden-")
+        if role in ("user", "user-image", "hidden"):
+            return record
+    return None
+
+
 def convert_session_context(records, *, session_code="", username="", bk_biz_id=None):
-    system_parts, turns = [], []
+    system_parts, turns, binary_flags = [], [], []
     access = HistoryPublicationAccess(session_code, username, bk_biz_id)
     for record in _model_history(records or [], access):
         role = str(record.get("role") or "").removeprefix("hidden-")
         role = {"ai": "assistant", "pause": "assistant", "hidden": "user", "user-image": "user"}.get(role, role)
-        content = record.get("content") or ""
+        raw_content = record.get("content")
+        if isinstance(raw_content, list):
+            from ai_agent.services.whale_capabilities import extract_plain_text
+
+            content = extract_plain_text(raw_content)
+            has_binary = any(isinstance(b, dict) and b.get("type") != "text" for b in raw_content)
+        else:
+            content = raw_content or ""
+            has_binary = False
         if role == "system":
             if content:
                 system_parts.append(content)
@@ -199,11 +217,19 @@ def convert_session_context(records, *, session_code="", username="", bk_biz_id=
             turn = {"role": role, "content": content}
             if role == "assistant" and (calls := normalize_tool_calls(record)):
                 turn["tool_calls"] = calls
-            if content or turn.get("tool_calls"):
+            if content or has_binary or turn.get("tool_calls"):
                 turns.append(turn)
+                binary_flags.append(bool(role == "user" and has_binary))
         elif role == "tool" and (call_id := protocol_field(record, "tool_call_id")):
             turns.append({"role": "tool", "tool_call_id": str(call_id), "content": content})
+            binary_flags.append(False)
     for index in range(len(turns) - 1, -1, -1):
         if turns[index]["role"] == "user":
-            return "\n".join(system_parts) or None, repair_tool_pairs(turns[:index]), turns[index]["content"]
+            prior_turns = []
+            for idx, item in enumerate(turns[:index]):
+                if item["role"] == "user" and not item.get("content") and binary_flags[idx]:
+                    prior_turns.append({**item, "content": "[用户在本轮上传了图片或附件]"})
+                else:
+                    prior_turns.append(item)
+            return "\n".join(system_parts) or None, repair_tool_pairs(prior_turns), turns[index]["content"]
     raise ValueError("会话中没有用户消息")

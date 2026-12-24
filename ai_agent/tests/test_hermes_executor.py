@@ -171,7 +171,9 @@ def test_real_sdk_tool_roundtrip(
     executor, tmp_path, monkeypatch, tracing_runtime, streaming, async_tool, tracing, agui
 ):
     """回环 HTTP 固定模型响应，实际 SDK 执行工具并完成第二轮请求。"""
-    if importlib.util.find_spec("hermes_core") is None:
+    if importlib.util.find_spec("hermes_core") is None or (
+        tracing and importlib.util.find_spec("bkai_otel_hermes") is None
+    ):
         pytest.skip("可选 SDK 未安装；私有运行时验收必须执行本项")
     from hermes_core import HermesTool
     from opentelemetry.trace import SpanKind

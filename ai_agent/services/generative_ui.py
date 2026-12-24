@@ -1054,6 +1054,8 @@ class GenerativeUIPublicationStore:
     @classmethod
     def save(cls, **kwargs) -> dict:
         """Backward-compatible helper that immediately binds a single publication."""
+        assistant_msg_id = str(kwargs.pop("assistant_message_id", "") or "")
+        kwargs.pop("component", None)
         ref = cls.stage(**kwargs)
         cls.bind_publications(
             [ref["publication_id"]],
@@ -1061,7 +1063,7 @@ class GenerativeUIPublicationStore:
             username=str(kwargs["username"]),
             bk_biz_id=kwargs.get("bk_biz_id"),
             turn_id=str(kwargs.get("turn_id") or ""),
-            assistant_message_id=str(kwargs.get("assistant_message_id") or f"msg-{ref['publication_id']}"),
+            assistant_message_id=assistant_msg_id or f"msg-{ref['publication_id']}",
         )
         return ref
 
@@ -1165,6 +1167,31 @@ class GenerativeUIPublicationStore:
             return None
 
     @classmethod
+    def _fork_alias_key(cls, session_code: str, username: str, source_publication_id: str) -> str:
+        digest = hashlib.sha256(f"{username}\0{session_code}\0{source_publication_id}".encode()).hexdigest()
+        return f"ai_agent:genui:fork_alias:{digest}"
+
+    @classmethod
+    def register_fork_alias(
+        cls,
+        *,
+        session_code: str,
+        username: str,
+        source_publication_id: str,
+        cloned_publication_id: str,
+    ) -> None:
+        if not (session_code and username and source_publication_id and cloned_publication_id):
+            return
+        try:
+            cache.set(
+                cls._fork_alias_key(str(session_code), str(username), str(source_publication_id)),
+                str(cloned_publication_id),
+                timeout=cls._ttl(),
+            )
+        except Exception:
+            pass
+
+    @classmethod
     def get_authorized(cls, publication_id: str, *, session_code: str, username: str, bk_biz_id=None) -> dict | None:
         """Fail-closed lookup: only returns bound records matching exact (session, user, signed bk_biz_id)."""
         if not publication_id or not session_code or not username:
@@ -1173,6 +1200,13 @@ class GenerativeUIPublicationStore:
         if req_biz is None:
             return None
         record = cls._load_record(str(publication_id))
+        if not isinstance(record, dict) or str(record.get("session_code") or "") != str(session_code):
+            try:
+                aliased_id = cache.get(cls._fork_alias_key(str(session_code), str(username), str(publication_id)))
+            except Exception:
+                aliased_id = None
+            if isinstance(aliased_id, str) and aliased_id:
+                record = cls._load_record(aliased_id)
         if not isinstance(record, dict):
             return None
         if record.get("status") != "bound":

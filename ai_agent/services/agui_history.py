@@ -318,6 +318,7 @@ class AguiSessionHistory:
         self.followup_context = None
         self.has_input_context = False
         self.is_temporary: bool | None = None
+        self.session_data: dict | None = None
         self.user_input = ""
         self.previous_exchange = None
         self.alert_context = None
@@ -500,6 +501,40 @@ class AguiSessionHistory:
             error=status == "error",
             additional_kwargs={"duration": duration},
         )
+
+    def write_steered_user_message(self, input_id: str, content: str, property_data: dict | None = None) -> str:
+        """Persist a mid-run steered user message independently of assistant text buffers."""
+        if callable(self.write_guard) and not self.write_guard():
+            self.failed = True
+            return str(input_id)
+        dedup_key = f"steer-user:{input_id}"
+        if dedup_key in self.written:
+            return str(input_id)
+        self.written.add(dedup_key)
+        prop: dict = {
+            "turn_id": self.turn_id,
+            "builtin_property": {"message_id": str(input_id)},
+        }
+        if isinstance(property_data, dict):
+            if "docSchema" in property_data:
+                prop["docSchema"] = property_data["docSchema"]
+            if isinstance(property_data.get("extra"), dict):
+                prop["extra"] = dict(property_data["extra"])
+        payload = {
+            "session_code": self.session_code,
+            "role": "user",
+            "content": content,
+            "status": "complete",
+            "property": prop,
+        }
+        try:
+            response = self.api.create_chat_session_content(json=payload, headers={"X-BKAIDEV-USER": self.username})
+            data = response.get("data") if isinstance(response, dict) else None
+            if isinstance(data, dict) and data.get("id") is not None:
+                return str(data["id"])
+        except Exception as error:
+            logger.warning("AG-UI steered user message write unconfirmed, error_type=%s", type(error).__name__)
+        return str(input_id)
 
     def record(self, event):
         kind = event["type"]
