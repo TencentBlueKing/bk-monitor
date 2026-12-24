@@ -103,6 +103,7 @@ export default defineComponent({
     let needsNewSession = false;
 
     const isShow = ref(false);
+    const isAutoSubmitting = ref(false);
 
     const defaultOptions = {
       defaultWidth: 400,
@@ -111,7 +112,7 @@ export default defineComponent({
       defaultLeft: undefined,
       draggable: true,
       title: undefined,
-      defaultChatInputPosition: undefined,
+      defaultChatInputPosition: 'bottom' as const,
       maxWidth: 1000,
       showCompressionIcon: true,
       showMoreIcon: true,
@@ -259,8 +260,13 @@ export default defineComponent({
     const handleClose = () => {
       openSeq += 1;
       isShow.value = false;
+      isAutoSubmitting.value = false;
       clearTransientState();
       emit('close');
+    };
+
+    const clearAutoSubmitting = () => {
+      isAutoSubmitting.value = false;
     };
 
     const handleShow = () => {
@@ -281,6 +287,7 @@ export default defineComponent({
       }
       clearTransientState();
       if (!sendMsg) return;
+      isAutoSubmitting.value = true;
       await safeHandleShow();
       if (seq !== openSeq) return;
       const shortcut = buildShortcut(AI_BLUEKING_SHORTCUTS[0], args as Record<string, any>);
@@ -449,7 +456,11 @@ export default defineComponent({
           url={activeApiUrl.value}
           onClose={handleClose}
           onShow={handleShow}
-          extCls='bklog-ai-blueking-container'
+          onReceiveStart={clearAutoSubmitting}
+          onReceiveText={clearAutoSubmitting}
+          onReceiveEnd={clearAutoSubmitting}
+          onStop={clearAutoSubmitting}
+          extCls={`bklog-ai-blueking-container${isAutoSubmitting.value ? ' is-auto-submitting' : ''}`}
           defaultWidth={aiAssitantOptions.value.defaultWidth}
           defaultHeight={aiAssitantOptions.value.defaultHeight}
           defaultTop={aiAssitantOptions.value.defaultTop}
