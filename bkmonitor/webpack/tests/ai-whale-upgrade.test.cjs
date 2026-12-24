@@ -1027,6 +1027,27 @@ test('多选只提取当前可见问答，移除卡片协议与内部标记，�
   assert.equal(tools.userMessageTools, undefined);
 });
 
+test('多选清除嵌套、拼接及未闭合注释，保留正文、引用和普通箭头', t => {
+  const { load } = setup(t);
+  const { collectVisibleTurns } = load('./selection-tools');
+  const question = {
+    id: 1,
+    role: 'user',
+    content: [{ type: 'text', text: '前<!--外层<!--内层-->隐藏-->后' }],
+    property: { extra: { cite: '引用<!--<!-- -->-->内容' } },
+  };
+  const items = [
+    question,
+    { role: 'assistant', content: '开始<!<!--注释-->--隐藏-->结束' },
+    { role: 'assistant', content: '**A** --> B，x < y<!--未闭合\n隐藏' },
+    { id: 2, role: 'user', content: '<!--仅注释' },
+    { role: 'assistant', content: '不应归入上一轮' },
+  ];
+  assert.deepEqual(collectVisibleTurns(items, [question, items[3]]), [
+    { question: '前后\n引用内容', answer: '开始结束\n**A** --> B，x < y' },
+  ]);
+});
+
 test('分页外显式定位核对详情编号，错回其他空间时保留原会话且不加载其历史', async t => {
   const { chat, state, calls, rows, errors } = setup(t, { sessions: [session(1)] });
   await chat.session.init();

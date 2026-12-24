@@ -151,12 +151,11 @@ test('切换业务时按需重新获取客服，迟到的旧请求不能覆盖�
   assert.equal(requests.length, 2);
 });
 
-test('客服配置缺失或请求失败时不影响会话，同一业务重开不重复拉取', async () => {
-  for (const result of [null, { link: {} }, { link: [null, { icon_name: 'icon-book' }] }, new Error('unavailable')]) {
+test('客服配置缺失时不影响会话，同一业务重开不重复拉取', async () => {
+  for (const result of [null, { link: {} }, { link: [null, { icon_name: 'icon-book' }] }]) {
     let count = 0;
     const host = bridge(async () => {
       count++;
-      if (result instanceof Error) throw result;
       return result;
     });
     host.setAiWhaleEntryEnabled(true);
@@ -171,6 +170,51 @@ test('客服配置缺失或请求失败时不影响会话，同一业务重开�
     assert.deepEqual(host.calls, ['mount', ['open', undefined]]);
     assert.equal(host.store.showAIBlueking, true);
   }
+});
+
+test('客服请求失败不影响会话，下次打开才重试，成功后继续复用', async () => {
+  let count = 0;
+  const host = bridge(async () => {
+    count++;
+    if (count === 1) throw new Error('unavailable');
+    return { link: [{ icon_name: 'icon-kefu', link: 'https://example.com/support' }] };
+  });
+  host.setAiWhaleEntryEnabled(true);
+  await host.handle.open();
+  const { onVisibleChange } = host.getOptions();
+  onVisibleChange(true);
+  await flush();
+  assert.equal(count, 1);
+  assert.deepEqual(host.calls, ['mount', ['open', undefined]]);
+  assert.equal(host.store.showAIBlueking, true);
+  onVisibleChange(false);
+  onVisibleChange(true);
+  await flush();
+  assert.equal(count, 2);
+  assert.deepEqual(host.calls.at(-1), ['assistant', 'https://example.com/support']);
+  onVisibleChange(false);
+  onVisibleChange(true);
+  await flush();
+  assert.equal(count, 2);
+});
+
+test('旧业务客服请求迟到的失败不会清除当前业务的请求', async () => {
+  const requests = [];
+  const host = bridge(() => new Promise((resolve, reject) => requests.push({ resolve, reject })));
+  host.setAiWhaleEntryEnabled(true);
+  await host.handle.open();
+  const { onVisibleChange } = host.getOptions();
+  onVisibleChange(true);
+  host.switchBiz(34);
+  onVisibleChange(true);
+  requests[0].reject(new Error('unavailable'));
+  await flush();
+  onVisibleChange(false);
+  onVisibleChange(true);
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ link: [{ icon_name: 'icon-kefu', link: 'https://example.com/current' }] });
+  await flush();
+  assert.deepEqual(host.calls.at(-1), ['assistant', 'https://example.com/current']);
 });
 
 test('主站路由随页面读取，停用时不下发返回的客服配置或触发新请求', async () => {

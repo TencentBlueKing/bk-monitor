@@ -76,13 +76,39 @@ export const getMessageTools = (
   };
 };
 
-const visibleText = (value: unknown) => typeof value === 'string'
-  ? value
+/** 多选只提取可见文本。注释可嵌套，未闭合时忽略其后的内容。 */
+const stripComments = (text: string) => {
+  if (!text.includes('<!--')) return text;
+  const visible: string[] = [];
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (depth > 0) {
+      if (text.startsWith('<!--', i)) {
+        depth++;
+        i += 3;
+      } else if (text.startsWith('-->', i)) {
+        depth--;
+        i += 2;
+      }
+      continue;
+    }
+    visible.push(text[i]);
+    // 删除注释后，两侧的文本可能拼成新的起始标记，按输出末尾判断。
+    if (text[i] === '-' && visible.slice(-4).join('') === '<!--') {
+      visible.length -= 4;
+      depth = 1;
+    }
+  }
+  return visible.join('');
+};
+
+const visibleText = (value: unknown) => {
+  if (typeof value !== 'string') return '';
+  const text = value
     .replace(/^[ \t]*(`{3,}|~{3,})[ \t]*(?:generative[_-]ui|bk-monitor-ui|agui-card|json-render)\b[\s\S]*?(?:^[ \t]*\1[ \t]*$|(?![\s\S]))/gim, '')
-    .replace(/\[([^\]]*)\]\(#whale-(context|followup)=[^)]+\)/g, (_match, label, kind) => kind === 'followup' ? label : '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .trim()
-  : '';
+    .replace(/\[([^\]]*)\]\(#whale-(context|followup)=[^)]+\)/g, (_match, label, kind) => kind === 'followup' ? label : '');
+  return stripComments(text).trim();
+};
 
 /** 确认事件只有用户行。按当前展示顺序重新定位，不接受事件传入的正文、工具结果或卡片原始数据。 */
 export const collectVisibleTurns = (messages: Message[], selected: Message[]) => {

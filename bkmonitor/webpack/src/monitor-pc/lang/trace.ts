@@ -528,6 +528,7 @@ export default {
   '重发未完成，{message}': 'Resend incomplete — {message}',
   重试并替换后续对话: 'Retry and replace later messages',
   重试发送: 'Retry sending',
+  请求失败: 'Request failed',
   '小鲸初始化失败，请重试': 'Failed to initialize the assistant. Please retry.',
   重新加载小鲸: 'Reload assistant',
   历史会话: 'Chat history',

@@ -70,17 +70,23 @@ const publish: AiWhaleEventListener = event => {
 let getRouteName = () => '';
 const getBizId = () => store.getters.bizId || window.cc_biz_id;
 
-// 接口会记录告警拉取时间。只在当前业务首次打开小鲸时查询，预加载、重开和并发打开不重复请求。
+// 接口会记录告警拉取时间。同一业务复用请求和成功结果（含空配置），失败后等下次打开再重试。
 let assistantLinkRequest: null | Promise<string> = null;
 const loadAssistantLink = async () => {
   if (!enabled()) return;
   const version = entryVersion;
-  assistantLinkRequest ??= fetchRobotInfo({ bk_biz_id: getBizId() }, { needMessage: false, reject403: true })
-    .then(data => {
-      const links: { icon_name?: string; link?: string }[] = Array.isArray(data?.link) ? data.link : [];
-      return links.find(item => item?.icon_name === 'icon-kefu')?.link || '';
-    })
-    .catch(() => '');
+  if (!assistantLinkRequest) {
+    const request: Promise<string> = fetchRobotInfo({ bk_biz_id: getBizId() }, { needMessage: false, reject403: true })
+      .then(data => {
+        const links: { icon_name?: string; link?: string }[] = Array.isArray(data?.link) ? data.link : [];
+        return links.find(item => item?.icon_name === 'icon-kefu')?.link || '';
+      })
+      .catch(() => {
+        if (assistantLinkRequest === request) assistantLinkRequest = null;
+        return '';
+      });
+    assistantLinkRequest = request;
+  }
   const link = await assistantLinkRequest;
   if (link && version === entryVersion && enabled()) instance?.setAssistantLink(link);
 };
