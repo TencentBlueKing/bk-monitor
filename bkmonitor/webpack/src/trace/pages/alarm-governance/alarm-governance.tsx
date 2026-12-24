@@ -32,7 +32,6 @@ import { useRoute } from 'vue-router';
 import BatchEdit from './components/batch-edit';
 import ResultsDrawer from './components/results-drawer';
 import RuleEditor from './components/rule-editor';
-import SaveSummary from './components/save-summary';
 import { useWorkflow } from './hooks/use-workflow';
 import { useGovernanceStore } from './store/governance';
 import GroupConfig from './views/group-config';
@@ -57,7 +56,7 @@ export default defineComponent({
     const readonly = useAppReadonlyInject() ?? false;
     /** 治理页面共享状态 store，管理数据源、权限、目录与加载状态 */
     const store = useGovernanceStore();
-    /** 编辑流程 hook，管理面板、保存摘要、错误与提交状态 */
+    /** 编辑流程 hook，管理面板、错误与提交状态 */
     const flow = useWorkflow();
     /** 是否处于规则组配置页（新建或编辑） */
     const config = computed(() => route.name !== 'alarm-governance');
@@ -263,7 +262,6 @@ export default defineComponent({
             onSave={flow.saveBatch}
           />
         )}
-        {flow.entries.value.length > 0 && <SaveSummary flow={flow} />}
         {flow.results.value && (
           <ResultsDrawer
             request={flow.results.value}

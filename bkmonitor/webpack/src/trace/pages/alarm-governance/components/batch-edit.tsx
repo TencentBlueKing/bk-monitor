@@ -318,7 +318,7 @@ export default defineComponent({
           footer: () => (
             <div class='ag-batch-footer'>
               <Button
-                disabled={!this.targets.length}
+                disabled={!this.targets.length || this.busy}
                 loading={this.busy}
                 theme='primary'
                 onClick={this.save}
@@ -327,6 +327,7 @@ export default defineComponent({
               </Button>
               <Button
                 disabled={this.busy}
+                loading={this.busy}
                 onClick={() => this.$emit('cancel')}
               >
                 {t('取消')}

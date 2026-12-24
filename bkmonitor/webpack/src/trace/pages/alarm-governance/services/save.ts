@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { cloneDeep, isEqual } from 'lodash';
+import { cloneDeep, isEqual, omit } from 'lodash';
 
 import { writeDraft, writeRule } from '../transform';
 import { canEdit, validateChange } from '../utils/rules';
@@ -209,6 +209,24 @@ export async function previewEntry(ctx: SaveContext, entry: SaveEntry, range: Ti
     if (debugging) entry.fieldErrors = readFieldErrors(error, entry.change.draft);
     entry.error = errorText(error, ctx.t('调试失败，请重试'), entry.change.draft, ctx.t);
   }
+}
+
+/**
+ * 为变更集挑选保存条目
+ * @description 上次结果未知的组复用原条目，由 checkBase 先回读核验是否已写入；
+ * 以服务端组标识（含建组后分配的标识）与可写草稿内容匹配，忽略建组前后草稿组标识的差异
+ * @param {SaveEntry[]} retained - 上次结果未知的条目
+ * @param {ChangeSet} change - 本次待写入的变更集
+ * @returns {SaveEntry} 可复用的原条目，没有匹配时为新建条目
+ */
+export function reuseEntry(retained: SaveEntry[], change: ChangeSet) {
+  const body = (draft: ChangeSet['draft']) => omit(writeDraft(draft), 'assign_group_id');
+  const found = retained.find(
+    entry =>
+      (entry.change.base.group.id ?? entry.createdId) === change.base.group.id &&
+      isEqual(body(entry.change.draft), body(change.draft))
+  );
+  return found ?? createEntry(change);
 }
 
 /**

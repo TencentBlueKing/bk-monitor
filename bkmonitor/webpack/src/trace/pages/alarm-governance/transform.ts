@@ -306,6 +306,7 @@ export function readSample(raw: DebugAlertDTO, inactive: boolean): Sample {
     noiseScopes: raw.noise_scopes ?? [],
     blockedScopes: raw.suppressed_noise_scopes ?? {},
     inactive,
+    time: raw.time,
   };
 }
 
