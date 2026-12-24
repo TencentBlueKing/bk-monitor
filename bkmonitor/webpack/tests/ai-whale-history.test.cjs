@@ -25,6 +25,20 @@ const dependencies = {
 const component = {};
 new Function('require', 'exports', 'h', compile(file))(id => dependencies[id], component, vue.h);
 
+test('会话按监控时区分组，跨日及夏令时边界以当地日历为准', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-03-09T06:30:00Z') });
+  const rows = [
+    { createdAt: '2026-03-09T01:00:00Z', sessionCode: 'a' },
+    { createdAt: '2026-03-08T07:45:00Z', sessionCode: 'b' },
+    { createdAt: 'invalid', sessionCode: 'c' },
+  ];
+  const grouped = zone => component.groupSessions(rows, key => key, zone)
+    .map(bucket => [bucket.key, bucket.sessions.map(item => item.sessionCode)]);
+  assert.deepEqual(grouped('Asia/Shanghai'), [['today', ['a']], ['yesterday', ['b']], ['before', ['c']]]);
+  assert.deepEqual(grouped('America/Los_Angeles'), [['today', ['a']], ['yesterday', ['b']], ['before', ['c']]]);
+  assert.deepEqual(grouped('America/New_York'), [['yesterday', ['a', 'b']], ['before', ['c']]]);
+});
+
 function mountPanel(t, height, props) {
   let loads = 0;
   const input = vue.shallowReactive({ sessions: [], hasMore: true, loadingMore: false, ...props });
