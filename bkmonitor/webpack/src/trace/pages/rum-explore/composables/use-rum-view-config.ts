@@ -84,26 +84,42 @@ export function useRumViewConfig(enabled: MaybeRef<boolean> = true) {
   const searchableFields = computed(() => viewConfig.value.fields.filter(field => field.is_searched));
 
   /** 检索条件区需要的字段结构 */
-  const retrievalFields = computed<IFilterField[]>(() =>
-    searchableFields.value.map(field => {
-      const type = toFilterFieldType(field);
-      return {
-        name: field.name,
-        alias: field.alias,
-        /** 不支持聚合（is_agg=false）的字符串字段没有候选值可聚合，改用无需下拉的 tag 输入框 */
-        type: !field.is_dimensions && type === EFieldType.keyword ? EFieldType.keywordInput : type,
-        /** 字节量字段的单位统一归一成 B，供范围输入组件作为数值的基础单位 */
-        unit: field.field_unit === 'vital' ? '' : field.field_unit === 'bytes' ? 'B' : field.field_unit,
-        isEnableOptions: field.is_dimensions || field.type === 'boolean',
-        methods: (field.supported_operations || []).map(operation => ({
-          alias: operation.label,
-          value: operation.operator,
-          placeholder: operation.placeholder,
-          wildcardValue: operation.wildcard_operator || '',
-        })),
-      };
-    })
-  );
+  const retrievalFields = computed<IFilterField[]>(() => {
+    /** 全文检索固定作为首项，key 固定为 `*`，操作符用 `like`（由后端识别 `*` 后单独处理） */
+    const fullTextField: IFilterField = {
+      name: '*',
+      alias: t('全文检索'),
+      type: EFieldType.all,
+      isEnableOptions: false,
+      methods: [
+        {
+          alias: t('包含'),
+          value: 'like',
+        },
+      ],
+    };
+    return [
+      fullTextField,
+      ...searchableFields.value.map(field => {
+        const type = toFilterFieldType(field);
+        return {
+          name: field.name,
+          alias: field.alias,
+          /** 不支持聚合（is_agg=false）的字符串字段没有候选值可聚合，改用无需下拉的 tag 输入框 */
+          type: !field.is_dimensions && type === EFieldType.keyword ? EFieldType.keywordInput : type,
+          /** 字节量字段的单位统一归一成 B，供范围输入组件作为数值的基础单位 */
+          unit: field.field_unit === 'vital' ? '' : field.field_unit === 'bytes' ? 'B' : field.field_unit,
+          isEnableOptions: field.is_dimensions || field.type === 'boolean',
+          methods: (field.supported_operations || []).map(operation => ({
+            alias: operation.label,
+            value: operation.operator,
+            placeholder: operation.placeholder,
+            wildcardValue: operation.wildcard_operator || '',
+          })),
+        };
+      }),
+    ];
+  });
 
   async function fetchViewConfig() {
     abortController?.abort();

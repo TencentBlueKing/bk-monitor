@@ -57,6 +57,11 @@ export default defineComponent({
     const updateActive = shallowRef(-1);
     const inputValue = shallowRef('');
     const inputFocus = shallowRef(false);
+    /**
+     * 面板是否禁止自动聚焦内部字段搜索框：聚焦主输入框唤起时为 true，点击「添加条件」时为 false。
+     * 仅当调用方开启 fieldSearchAutoFocus（如 RUM）时才有此行为，避免其它依赖「默认预选第一个字段」的入口回归
+     */
+    const suppressSearchFieldFocus = shallowRef(false);
     let cleanup = () => {};
 
     init();
@@ -133,6 +138,7 @@ export default defineComponent({
     function handleAdd(event: MouseEvent) {
       event.stopPropagation();
       updateActive.value = -1;
+      suppressSearchFieldFocus.value = false;
       const customEvent = {
         ...event,
         target: event.currentTarget,
@@ -207,6 +213,7 @@ export default defineComponent({
       event?.stopPropagation();
       updateActive.value = -1;
       inputFocus.value = true;
+      suppressSearchFieldFocus.value = !!props.fieldSearchAutoFocus;
       const el = elRef.value.querySelector('.kv-placeholder');
       const customEvent = {
         ...event,
@@ -258,12 +265,14 @@ export default defineComponent({
       if (inputValue.value) {
         const allItem = props.fields.find(item => item.type === EFieldType.all);
         const methodItem = allItem?.methods?.[0];
+        /** 与面板内全文输入保持一致：调用方限制了字数上限时，主输入框回车也按同一上限截断 */
+        const input = props.fullTextMaxlength ? inputValue.value.slice(0, props.fullTextMaxlength) : inputValue.value;
         localValue.value.push({
           key: {
             id: allItem?.name || '*',
             name: allItem?.alias || t('全文'),
           },
-          value: [{ id: inputValue.value, name: inputValue.value }],
+          value: [{ id: input, name: input }],
           method: { id: methodItem?.value || EMethod.include, name: methodItem?.alias || t('包含') },
           condition: { id: ECondition.and, name: 'AND' },
         });
@@ -332,6 +341,7 @@ export default defineComponent({
       localValue,
       updateActive,
       inputFocus,
+      suppressSearchFieldFocus,
       handleBlur,
       handleEnter,
       handleInput,
@@ -405,6 +415,8 @@ export default defineComponent({
             <UiSelectorOptions
               fields={this.fields}
               fieldSearchAutoFocus={this.fieldSearchAutoFocus}
+              suppressSearchFieldFocus={this.suppressSearchFieldFocus}
+              fullTextMaxlength={this.fullTextMaxlength}
               getValueFn={this.getValueFn}
               keyword={this.inputValue}
               limit={this.limit}
