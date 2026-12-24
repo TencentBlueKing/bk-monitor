@@ -91,6 +91,8 @@ export default defineComponent({
     const { alarmId, actionId, alarmType, bizId } = storeToRefs(alarmCenterDetailStore);
     /** 告警详情中打开的 Issue 详情侧滑 */
     const followUpIssueDetailShow = shallowRef(false);
+    /** 是否已挂载跟进 Issue 详情侧滑（首次打开后保持挂载，关闭只切换 show） */
+    const followUpIssueDetailMounted = shallowRef(false);
     /** 告警详情中查看详情的 Issue ID */
     const followUpIssueDetailId = shallowRef('');
     /** 告警详情中查看详情的 Issue 所属业务 ID */
@@ -115,6 +117,7 @@ export default defineComponent({
           ? Number(props.alarmBizId)
           : parsedBizId;
       followUpIssueDetailId.value = String(issueId);
+      followUpIssueDetailMounted.value = true;
       followUpIssueDetailShow.value = true;
     });
 
@@ -215,6 +218,7 @@ export default defineComponent({
     return {
       isFullscreen,
       followUpIssueDetailShow,
+      followUpIssueDetailMounted,
       followUpIssueDetailId,
       followUpIssueDetailBizId,
       handlePreviousDetail,
@@ -239,7 +243,7 @@ export default defineComponent({
         render-directive='if'
         onUpdate:isShow={this.handleShowChange}
       />,
-      this.followUpIssueDetailShow ? (
+      this.followUpIssueDetailMounted ? (
         <IssuesDetailSideSlider
           key='follow-up-issue-detail'
           issueBizId={this.followUpIssueDetailBizId}

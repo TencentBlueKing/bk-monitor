@@ -66,6 +66,8 @@ export default defineComponent({
 
     /** 告警详情页中打开的 Issue 详情侧滑 */
     const followUpIssueDetailShow = shallowRef(false);
+    /** 是否已挂载跟进 Issue 详情侧滑（首次打开后保持挂载，关闭只切换 show） */
+    const followUpIssueDetailMounted = shallowRef(false);
     /** 告警详情页中查看详情的 Issue ID */
     const followUpIssueDetailId = shallowRef('');
     /** 告警详情页中查看详情的 Issue 所属业务 ID */
@@ -79,6 +81,7 @@ export default defineComponent({
           ? Number(bizId.value)
           : parsedBizId;
       followUpIssueDetailId.value = String(issueId);
+      followUpIssueDetailMounted.value = true;
       followUpIssueDetailShow.value = true;
     });
 
@@ -115,6 +118,7 @@ export default defineComponent({
       alarmDetail,
       aiWhaleSidebar,
       followUpIssueDetailShow,
+      followUpIssueDetailMounted,
       followUpIssueDetailId,
       followUpIssueDetailBizId,
       handleFollowUpIssueDetailShowChange,
@@ -135,7 +139,7 @@ export default defineComponent({
           <DetailCommon />
           {this.aiWhaleSidebar.docked.value && <DiagnosticAnalysis onClose={this.aiWhaleSidebar.closeSidebar} />}
         </div>
-        {this.followUpIssueDetailShow ? (
+        {this.followUpIssueDetailMounted ? (
           <IssuesDetailSideSlider
             issueBizId={this.followUpIssueDetailBizId}
             issueId={this.followUpIssueDetailId}

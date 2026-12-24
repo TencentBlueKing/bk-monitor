@@ -31,13 +31,8 @@ import { useI18n } from 'vue-i18n';
 
 import { IssueStatusEnum } from '../../../../../alarm-issues/constant';
 
-import type {
-  AlertIssueItem,
-  FollowMode,
-  FollowUpDialogProps,
-  LinkExistingIssueItem,
-  ViewMode,
-} from '../types';
+import type { LinkExistingIssueItem } from '../../../../../components/link-existing-issue/link-existing-issue';
+import type { AlertIssueItem, FollowMode, FollowUpDialogProps, ViewMode } from '../types';
 import type { useFollowUpLinkSubmit } from './use-follow-up-link-submit';
 import type { useFollowUpRelatedIssues } from './use-follow-up-related-issues';
 import type { useFollowUpShields } from './use-follow-up-shields';
@@ -260,7 +255,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     bannerVisible.value = false;
   }
 
-  /** 摘要态点击已关联 Issue：切换当前展示的跟进信息 */
+  /** 摘要态点击已关联 Issue：切换当前展示并打开 Issue 详情 */
   function handleSummaryIssueClick(issue: AlertIssueItem) {
     if (summaryLinkMode.value) return;
     const id = String(issue.id);
@@ -269,6 +264,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     if (!related.readPartial.value && (changed || shields.shieldsError.value)) {
       shields.fetchShields(id);
     }
+    dependencies.onOpenIssueDetail(id);
   }
 
   /** 摘要态点击「查看 Issue 详情」：打开当前展示 Issue 的详情侧滑 */

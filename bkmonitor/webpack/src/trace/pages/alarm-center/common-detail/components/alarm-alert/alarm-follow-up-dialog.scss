@@ -313,7 +313,7 @@
     &__icon {
       flex: 0 0 auto;
       font-size: 16px;
-      color: #3a84ff;
+      color: #3974ff;
     }
 
     &__label {
@@ -325,7 +325,7 @@
       display: flex;
       flex: 1;
       flex-wrap: wrap;
-      gap: 4px 24px;
+      gap: 4px 33px;
       align-items: center;
       min-width: 0;
     }
@@ -338,10 +338,14 @@
     &__close {
       flex: 0 0 auto;
       margin-left: auto;
-      font-size: 12px;
+      font-size: 14px;
       line-height: 1;
       color: #63656e;
       cursor: pointer;
+    }
+
+    & + .follow-up-mode {
+      margin-top: -2px;
     }
   }
 

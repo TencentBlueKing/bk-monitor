@@ -28,12 +28,12 @@ import { onScopeDispose } from 'vue';
 
 import { searchAction } from 'monitor-api/modules/alert_v2';
 
-import { useAlarmCenterDetailStore } from '../../../store/modules/alarm-center-detail';
+import { useAlarmCenterDetailStoreContext } from '../common-detail/composables/use-alarm-center-detail-context';
 
 import type { ActionTableItem, AlertActionOverview } from '../typings';
 
 export function useAlarmBasicInfo() {
-  const alarmCenterDetailStore = useAlarmCenterDetailStore();
+  const alarmCenterDetailStore = useAlarmCenterDetailStoreContext();
 
   /** 告警状态 */
   const alarmStatusOverview = shallowRef<AlertActionOverview>(null);

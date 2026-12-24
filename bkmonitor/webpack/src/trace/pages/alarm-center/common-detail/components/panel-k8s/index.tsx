@@ -30,13 +30,13 @@ import { K8sNewTabEnum, K8sTableColumnKeysEnum } from 'monitor-pc/pages/monitor-
 import { storeToRefs } from 'pinia';
 
 import { handleTransformToTimestampMs } from '../../../../../components/time-range/utils';
-import DetailLoading, { DetailLoadStatus } from '../../detail-loading';
-import { useAlarmCenterDetailStore } from '../../../../../store/modules/alarm-center-detail';
 // import AiHighlightCard from '../../../components/ai-highlight-card/ai-highlight-card';
 import AlarmDashboardGroup from '../../../components/alarm-dashboard-group/alarm-dashboard-group';
 import { useAlertK8s } from '../../../composables/use-alert-k8s';
 import { useK8sChartPanel } from '../../../composables/use-k8s-chart-panel';
 import { useTraceSpanK8s } from '../../../composables/use-trace-span-k8s';
+import { useAlarmCenterDetailStoreContext } from '../../composables/use-alarm-center-detail-context';
+import DetailLoading, { DetailLoadStatus } from '../../detail-loading';
 import PanelEmpty from '../panel-host/components/panel-empty/panel-empty';
 import K8SCustomChart from './components/k8s-custom-chart/k8s-custom-chart';
 import K8sSceneSelector from './components/k8s-scene-selector/k8s-scene-selector';
@@ -76,7 +76,7 @@ export default defineComponent({
         timeRange: DateValue;
       }>
     >('traceSpanInfo');
-    const { timeRange, bizId } = traceSpanInfo?.value ? traceSpanInfo.value : storeToRefs(useAlarmCenterDetailStore());
+    const { timeRange, bizId } = traceSpanInfo?.value ? traceSpanInfo.value : storeToRefs(useAlarmCenterDetailStoreContext());
     // TODO: 当 span 详情时使用专用的hook，返回的内容要保持一致
     const targetState = traceSpanInfo?.value
       ? useTraceSpanK8s(traceSpanInfo.value)

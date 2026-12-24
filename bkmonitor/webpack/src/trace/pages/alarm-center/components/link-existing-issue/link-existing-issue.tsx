@@ -30,7 +30,6 @@ import { Select } from 'bkui-vue';
 import dayjs from 'dayjs';
 import { debounce } from 'lodash';
 import { issueSearch } from 'monitor-api/modules/issue';
-import { getReceiver } from 'monitor-api/modules/notice_group';
 import { useI18n } from 'vue-i18n';
 
 import { ISSUES_STATUS_MAP, IssueStatusEnum } from '../../alarm-issues/constant';
@@ -116,10 +115,6 @@ export default defineComponent({
     const selected = shallowRef<LinkExistingIssueItem | null>(null);
     /** 已加载 Issue 映射表，用于回显选中项与回传完整对象 */
     const issueMap = new Map<string, LinkExistingIssueItem>();
-    /** 用户组名称映射表，用于提醒人名称兜底 */
-    const groupNameMap = shallowRef(new Map<string, string>());
-    /** 用户组名称是否已请求 */
-    const groupLoaded = shallowRef(false);
     /** 请求序号，用于丢弃过期响应 */
     let requestId = 0;
 
@@ -157,15 +152,12 @@ export default defineComponent({
       return item.status !== IssueStatusEnum.RESOLVED && item.status !== IssueStatusEnum.ARCHIVED;
     });
 
-    /** 选中项超时通知提醒人展示列表 */
+    /** 选中项超时通知提醒人展示列表（直接展示 id，图标区分用户/用户组） */
     const remindReceiverList = computed(() => {
       return (selected.value?.remind_receivers || []).map(item => ({
         key: `${item.type}-${item.id}`,
         type: item.type,
-        name:
-          item.display_name ||
-          (item.type === 'group' ? groupNameMap.value.get(String(item.id)) : '') ||
-          String(item.id),
+        name: String(item.id),
       }));
     });
 
@@ -195,29 +187,6 @@ export default defineComponent({
      */
     function isRelated(item: LinkExistingIssueItem) {
       return relatedIdSet.value.has(String(item.id));
-    }
-
-    /**
-     * @description 加载用户组名称，用于提醒人名称兜底；失败时降级展示 ID
-     * @returns {void}
-     */
-    function loadReceiverGroup() {
-      if (groupLoaded.value) return;
-      groupLoaded.value = true;
-      getReceiver()
-        .then((data: Array<{ children?: Array<Record<string, unknown>>; id: string }>) => {
-          const children = data?.find(item => item.id === 'group')?.children || [];
-          const map = new Map<string, string>();
-          for (const item of children) {
-            const name = (item.display_name || item.name) as string;
-            map.set(String(item.id), name || String(item.id));
-          }
-          groupNameMap.value = map;
-        })
-        .catch(() => {
-          // 允许下次展开时重试
-          groupLoaded.value = false;
-        });
     }
 
     /**
@@ -300,7 +269,6 @@ export default defineComponent({
       if (val) {
         errMsg.value = '';
         fetchList(false);
-        loadReceiverGroup();
       } else {
         // 收起时取消防抖并清空关键词，避免重新展开仍按上次搜索词请求
         handleSearchDebounce.cancel();
@@ -475,7 +443,7 @@ export default defineComponent({
                         key={name}
                         class='link-existing-issue-tag'
                       >
-                        <i class='icon-monitor icon-mc-user-group link-existing-issue-tag-icon' />
+                        <i class='icon-monitor icon-mc-user-one link-existing-issue-tag-icon' />
                         {name}
                       </span>
                     ))
@@ -501,7 +469,13 @@ export default defineComponent({
                         key={item.key}
                         class='link-existing-issue-tag'
                       >
-                        <i class='icon-monitor icon-mc-user-group link-existing-issue-tag-icon' />
+                        <i
+                          class={[
+                            'icon-monitor',
+                            item.type === 'user' ? 'icon-mc-user-one' : 'icon-mc-user-group',
+                            'link-existing-issue-tag-icon',
+                          ]}
+                        />
                         {item.name}
                       </span>
                     ))

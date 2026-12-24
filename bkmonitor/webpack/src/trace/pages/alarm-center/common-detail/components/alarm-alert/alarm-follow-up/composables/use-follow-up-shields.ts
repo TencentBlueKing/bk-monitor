@@ -29,12 +29,8 @@ import { issueShields } from 'monitor-api/modules/issue';
 import { getReceiver } from 'monitor-api/modules/notice_group';
 import { useI18n } from 'vue-i18n';
 
-import type {
-  AlertCoverageItem,
-  FollowUpDialogProps,
-  IssueShieldsResponse,
-  LinkExistingIssueRemindReceiver,
-} from '../types';
+import type { LinkExistingIssueRemindReceiver } from '../../../../../components/link-existing-issue/link-existing-issue';
+import type { AlertCoverageItem, FollowUpDialogProps, IssueShieldsResponse } from '../types';
 
 export function useFollowUpShields(props: FollowUpDialogProps) {
   const { t } = useI18n();
