@@ -2625,6 +2625,67 @@ test('跨组批改部分成功后超时组实际已写入，重试复用原变�
   assert.ok(originals.every(row => !store.data.rules.find(item => item.id === row.id).enabled));
 });
 
+test('批改超时关闭窗口后对同组单行启停不复用未确认批改变更', async () => {
+  const { ctx, flow, flush, store } = await workflowHarness({ routeName: 'alarm-governance' });
+  const rows = [ctx.rules[0], ctx.rules[1]];
+  const writes = [];
+  const save = expectWrite(
+    ctx,
+    1,
+    ctx.rules.filter(row => row.groupId === 1).map(row => (row.id === rows[0].id ? { ...row, enabled: false } : row))
+  );
+  ctx.source.save = async body => {
+    writes.push(body);
+    if (writes.length === 1) throw new Error('timeout');
+    return save(body);
+  };
+  flow.openBatch('enabled', rows);
+  flow.saveBatch(
+    rows,
+    rows.map(row => ({ ...row, enabled: false }))
+  );
+  await flush();
+  assert.equal(flow.batch.value.rows.length, 2);
+  flow.closePanels();
+  assert.equal(flow.batch.value, undefined);
+  assert.equal(flow.dirty.value, false);
+  await flow.confirmRow('toggle', rows[0]);
+  await flush();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].rules.find(row => row.id === rows[0].id).is_enabled, false);
+  assert.equal(writes[1].rules.find(row => row.id === rows[1].id).is_enabled, true);
+  assert.equal(store.data.rules.find(row => row.id === rows[1].id).enabled, true);
+});
+
+test('批改超时关闭窗口后只重选同组部分行批量保存不复用未确认批改变更', async () => {
+  const { ctx, flow, flush, store } = await workflowHarness({ routeName: 'alarm-governance' });
+  const rows = [ctx.rules[0], ctx.rules[1]];
+  const writes = [];
+  const save = expectWrite(
+    ctx,
+    1,
+    ctx.rules.filter(row => row.groupId === 1).map(row => (row.id === rows[0].id ? { ...row, enabled: false } : row))
+  );
+  ctx.source.save = async body => {
+    writes.push(body);
+    if (writes.length === 1) throw new Error('timeout');
+    return save(body);
+  };
+  flow.openBatch('enabled', rows);
+  flow.saveBatch(
+    rows,
+    rows.map(row => ({ ...row, enabled: false }))
+  );
+  await flush();
+  flow.closePanels();
+  flow.openBatch('enabled', [rows[0]]);
+  flow.saveBatch([rows[0]], [{ ...rows[0], enabled: false }]);
+  await flush();
+  assert.equal(writes.length, 2);
+  assert.equal(writes[1].rules.find(row => row.id === rows[1].id).is_enabled, true);
+  assert.equal(store.data.rules.find(row => row.id === rows[1].id).enabled, true);
+});
+
 test('全局调试按草稿展示后端字段反馈，普通故障和无草稿的调试不产生错误标记', async ctx => {
   const { store, useResults, useGroupEditor, flow, flush, unmount } = await workflowHarness();
   ctx.after(unmount);

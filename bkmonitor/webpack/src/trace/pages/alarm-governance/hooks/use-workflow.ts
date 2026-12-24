@@ -491,9 +491,9 @@ export function useWorkflow() {
 }
 
 /**
- * 判断行级请求是否为上次未确认请求去掉已确认组后的子集
- * @description 剩余请求涉及的组必须都在保留的变更集内，且原始行与编辑行都能按行键在保留请求中找到内容一致的项；
- * 用于跨组批改部分成功后只重提剩余组的重试
+ * 判断行级请求是否为上次未确认请求去掉已确认组后的组级子集
+ * @description 当前请求涉及的规则组必须都在保留的变更集内，且每个涉及组的原始行与编辑行集合、内容都与上次请求完全一致；
+ * 仅允许去掉整个已确认组，不允许只重选组内部分行，用于跨组批改部分成功后只重提剩余组
  * @param {RowsRequest} request - 本次行级请求
  * @param {RowsRequest | undefined} stored - 上次结果未知时保存的行级请求
  * @param {Set<number>} groups - 上次未确认变更集涉及的规则组标识
@@ -503,9 +503,16 @@ function isSubsetRetry(request: RowsRequest, stored: RowsRequest | undefined, gr
   if (!stored || !isEqual(request.deleted, stored.deleted)) return false;
   const rows = [...request.originals, ...request.updates];
   if (!rows.length || rows.some(row => !groups.has(row.groupId))) return false;
-  const matches = (current: Rule[], previous: Rule[]) => {
-    const byKey = new Map(previous.map(row => [row.key, row]));
-    return current.every(row => isEqual(row, byKey.get(row.key)));
+  const retryGroups = new Set(rows.map(row => row.groupId));
+  const sameRows = (current: Rule[], previous: Rule[]) => {
+    const expected = previous.filter(row => retryGroups.has(row.groupId));
+    if (current.length !== expected.length) return false;
+    const byKey = new Map(expected.map(row => [row.key, row]));
+    return (
+      byKey.size === expected.length &&
+      new Set(current.map(row => row.key)).size === current.length &&
+      current.every(row => isEqual(row, byKey.get(row.key)))
+    );
   };
-  return matches(request.originals, stored.originals) && matches(request.updates, stored.updates);
+  return sameRows(request.originals, stored.originals) && sameRows(request.updates, stored.updates);
 }
