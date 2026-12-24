@@ -84,4 +84,4 @@ export type { DraftErrors, GroupErrors, RuleCellErrors, RuleErrors, SearchLabels
 export type { SaveContext, SaveEntry } from './save';
 export type { Access, GovernanceSource, MatchFields } from './source';
 export type { MenuItem, RowOperation } from './ui';
-export type { Workflow } from './workflow';
+export type { RowsRequest, UnsettledSave, Workflow } from './workflow';

@@ -128,6 +128,8 @@ export interface DebugAlertDTO {
   suppressed_actions?: Partial<Record<ActionType, string>>;
   /** 按降噪方向记录的压制原因 */
   suppressed_noise_scopes?: Partial<Record<NoiseScope, string>>;
+  /** 告警发生时间，单位为秒，旧版本后端可能缺失 */
+  time?: number;
 }
 
 /**

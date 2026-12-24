@@ -627,6 +627,7 @@ A2、A9 读取规则。A5-v2 和 A6-v2 的 `rules[]` 只提交下表的草稿字
 | `id` | string | 告警 ID，点击跳转到告警中心。区别于规则、规则组的整数 ID |
 | `alert_name` / `content` | string | 告警名、事件描述，缺少描述时可为空 |
 | `origin_severity` / `severity` | int | 匹配前与重算后的严重级别 |
+| `time?` | int | 告警发生时间，Unix 秒。旧版本后端可能缺失 |
 | `metrics` | object[] | `id: string` 为指标标识，`name?: string 或 null` 为翻译出的名称，展示时可回退到 ID |
 | `assign_mode` | string[] | 样本策略允许的通知来源。有策略但未指定时按 `only_notice`，无策略按 `by_rule`。它不能替代 D1 的 `notification.source` 或 D3 的执行结果 |
 | `action_types` | string[] | 本条生效的 `notice`、`itsm`、`ai_analysis`、`noise`。仅调整属性或兼容旧规则时可为空，空数组不能证明普通通知已被分派接管 |

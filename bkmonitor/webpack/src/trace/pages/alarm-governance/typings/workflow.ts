@@ -24,9 +24,37 @@
  * IN THE SOFTWARE.
  */
 import type { useWorkflow } from '../hooks/use-workflow';
+import type { ChangeSet, Rule } from './models';
+import type { SaveEntry } from './save';
 
 /**
  * 工作流 composable 的返回值类型
  * @description 由 useWorkflow 的返回结构推导，供编辑器等消费方引用
  */
 export type Workflow = ReturnType<typeof useWorkflow>;
+
+/**
+ * 行级变更请求的入参
+ * @description 用于判断结果未知后的重试是否为同一次请求
+ */
+export interface RowsRequest {
+  /** 需要删除的已保存行标识 */
+  deleted: number[];
+  /** 编辑器打开时的原始行快照 */
+  originals: Rule[];
+  /** 编辑后的行，含新增行 */
+  updates: Rule[];
+}
+
+/**
+ * 上次写入结果未知的保存状态
+ * @description 重试时复用其中的条目先回读核验，避免重复追加规则或重复建组
+ */
+export interface UnsettledSave {
+  /** 上次未确认成功的全部变更集，同一请求重试时沿用，不再重读基线 */
+  changes: ChangeSet[];
+  /** 结果未知的条目 */
+  entries: SaveEntry[];
+  /** 产生这些条目的行级请求，配置页整组保存时为空 */
+  request?: RowsRequest;
+}
