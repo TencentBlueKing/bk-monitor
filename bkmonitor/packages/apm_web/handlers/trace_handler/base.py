@@ -394,6 +394,7 @@ class TraceHandler:
             "time_error": False,
         }
         error_count = 0
+        has_llm_span = False
         llm_errors = {SpanType.AGENT: 0, SpanType.LLM: 0, SpanType.TOOL: 0}
         service_pair = defaultdict(lambda: {"left": None, "right": None})
         time_service_pair = defaultdict(lambda: {"left": None, "right": []})
@@ -430,10 +431,15 @@ class TraceHandler:
                 service_pair[span_id]["left"] = span
 
             durations.append(span[OtlpKey.ELAPSED_TIME])
-            if span[OtlpKey.STATUS]["code"] == StatusCode.ERROR.value:
+            is_error = span[OtlpKey.STATUS]["code"] == StatusCode.ERROR.value
+            if is_error:
                 error_count += 1
-                span_type = (span.get("llm_detail") or {}).get("span_type")
-                if span_type in llm_errors:
+
+            # 正常执行节点也标识 LLM Trace，此时模型执行错误数可以为零。
+            span_type = (span.get("llm_detail") or {}).get("span_type")
+            if span_type in llm_errors:
+                has_llm_span = True
+                if is_error:
                     llm_errors[span_type] += 1
 
             if parent_span_id:
@@ -535,8 +541,8 @@ class TraceHandler:
             )
 
         span_classify = list(service_classify.values())
-        if error_count:
-            span_classify.append(cls._classify_error(error_count, llm_errors))
+        if error_count or has_llm_span:
+            span_classify.append(cls._classify_error(error_count, llm_errors if has_llm_span else None))
 
         return {
             **res,
@@ -562,7 +568,7 @@ class TraceHandler:
         }
 
     @staticmethod
-    def _classify_error(count: int, llm_errors: dict[str, int]) -> dict[str, Any]:
+    def _classify_error(count: int, llm_errors: dict[str, int] | None) -> dict[str, Any]:
         error: dict[str, Any] = {
             "type": "error",
             "filter_key": "status.code",
@@ -573,8 +579,8 @@ class TraceHandler:
             "color": "",
             "children": [],
         }
-        llm_count = sum(llm_errors.values())
-        if llm_count:
+        if llm_errors is not None:
+            llm_count = sum(llm_errors.values())
             # 在父项的错误范围内互补筛选，缺少执行类型的 Span 也属于其他调用。
             span_types = list(llm_errors)
             error["children"] = [

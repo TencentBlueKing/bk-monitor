@@ -66,6 +66,7 @@ class TraceErrorClassificationTests(TestCase):
                     "reduce_span_details": True,
                 }
             )
+        self.assertEqual(result["trace_info"]["error"], any(status == 2 for _, status in operations))
         return [card for card in result["span_classify"] if card["type"] == "error"]
 
     def test_trace_errors_split_into_model_and_other_calls(self):
@@ -98,18 +99,30 @@ class TraceErrorClassificationTests(TestCase):
         self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 1})
         self.assertEqual(other["count"], 0)
 
-    def test_no_model_errors_keep_only_clickable_total(self):
-        for operations in [(("", 2),), (("chat", 1), ("", 2))]:
-            with self.subTest(operations=operations):
-                (error,) = self.error_cards(*operations)
-                self.assertEqual(error["name"], "总错误")
-                self.assertEqual(error["count"], 1)
-                self.assertEqual(error["filter_key"], "status.code")
-                self.assertEqual(error["filter_value"], 2)
-                self.assertEqual(error["children"], [])
+    def test_successful_llm_trace_keeps_zero_error_counts(self):
+        for operation in ("invoke_agent", "chat", "execute_tool"):
+            with self.subTest(operation=operation):
+                (error,) = self.error_cards((operation, 1))
+                self.assertEqual(error["count"], 0)
+                model, other = error["children"]
+                self.assertEqual(model["count"], 0)
+                self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 0})
+                self.assertEqual(other["count"], 0)
 
-    def test_successful_trace_omits_error_card(self):
-        self.assertEqual(self.error_cards(("chat", 1)), [])
+    def test_llm_trace_with_only_other_errors_keeps_model_count(self):
+        (error,) = self.error_cards(("chat", 1), ("", 2))
+        self.assertEqual(error["count"], 1)
+        model, other = error["children"]
+        self.assertEqual(model["count"], 0)
+        self.assertEqual(other["count"], 1)
+
+    def test_regular_trace_only_shows_clickable_total_on_error(self):
+        (error,) = self.error_cards(("", 2))
+        self.assertEqual(error["name"], "总错误")
+        self.assertEqual(error["count"], 1)
+        self.assertEqual(error["filter_key"], "status.code")
+        self.assertEqual(error["filter_value"], 2)
+        self.assertEqual(error["children"], [])
         self.assertEqual(self.error_cards(("", 1)), [])
 
 
