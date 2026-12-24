@@ -28,7 +28,7 @@ from bkmonitor.aiops.incident.models import (
     IncidentSnapshot,
 )
 from bkmonitor.aiops.incident.operation import IncidentOperationManager
-from bkmonitor.aiops.incident.ownership import format_host_detail, format_host_reason
+from bkmonitor.aiops.incident.ownership import format_host_detail, restore_host_annotation
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.base import BulkActionType
 from bkmonitor.documents.incident import (
@@ -1552,11 +1552,10 @@ class EditIncidentResource(IncidentBaseResource):
         incident_api = self.get_remote_incident_api(incident)
         incident_info = incident_api.get_incident_detail(incident_id=incident_id)
         remote_incident_info = self.get_remote_incident_update_params(incident_info, validated_request_data)
-        # 编辑和关闭故障时页面会回传展示值，未编辑的根因仍按原格式存储，供短信提取。
         if self.is_bkfara_incident(incident) and "incident_reason" in validated_request_data:
-            original = incident_info.get("incident_reason")
-            if validated_request_data["incident_reason"] == format_host_reason(original):
-                remote_incident_info["incident_reason"] = original
+            remote_incident_info["incident_reason"] = restore_host_annotation(
+                incident_info.get("incident_reason"), validated_request_data["incident_reason"]
+            )
         updated_incident = incident_api.update_incident_detail(**remote_incident_info)
 
         incident_info.update(remote_incident_info)

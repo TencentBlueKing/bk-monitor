@@ -878,14 +878,18 @@ class TestOwnershipRevocationOrder(SimpleTestCase):
 
 
 class TestHostReasonEdit(SimpleTestCase):
-    def test_only_unchanged_bkfara_display_reason_is_restored_on_close(self):
+    def test_only_unchanged_bkfara_host_annotation_is_restored_on_close(self):
         from monitor_web.incident.resources import EditIncidentResource
 
         original = "timeout\n主机负责人：192.0.2.1（user1）"
         display = "timeout\n主机：192.0.2.1（user1）"
+        changed_mapping = "updated\n主机：192.0.2.1（user2）"
         resource = EditIncidentResource()
         for source, submitted, expected in (
             (BKFARA_NOTICE_SOURCE, display, original),
+            (BKFARA_NOTICE_SOURCE, "updated\r\n主机：192.0.2.1（user1）", "updated\r\n主机负责人：192.0.2.1（user1）"),
+            (BKFARA_NOTICE_SOURCE, changed_mapping, changed_mapping),
+            (BKFARA_NOTICE_SOURCE, None, None),
             (BKFARA_NOTICE_SOURCE, "updated", "updated"),
             (BKFARA_NOTICE_SOURCE, "", ""),
             ("other", display, display),

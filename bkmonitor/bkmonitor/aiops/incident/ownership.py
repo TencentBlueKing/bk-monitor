@@ -25,6 +25,17 @@ def format_host_reason(reason):
     return f"{body}{newline}主机：{mapping}"
 
 
+def restore_host_annotation(original, submitted):
+    """编辑或关闭故障时，只还原未改动的归属行，供短信提取。"""
+    if not isinstance(original, str) or not isinstance(submitted, str):
+        return submitted
+    annotation = original.rpartition("\n")[2]
+    body, newline, last_line = submitted.rpartition("\n")
+    if last_line != annotation and last_line == format_host_reason(annotation):
+        return f"{body}{newline}{annotation}"
+    return submitted
+
+
 def format_host_detail(incident):
     """只格式化详情响应，保留存档和短信模板使用的原始归属行。"""
     if "incident_reason" in incident:
