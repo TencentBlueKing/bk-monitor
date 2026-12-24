@@ -28,7 +28,10 @@ import { type PropType, defineComponent } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { ISSUES_STATUS_MAP } from '../../../../alarm-issues/constant';
-import LinkExistingIssue, { type LinkExistingIssueItem } from '../../../../components/link-existing-issue/link-existing-issue';
+import LinkExistingIssue, {
+  type LinkExistingIssueItem,
+  type LinkExistingIssueRemindReceiver,
+} from '../../../../components/link-existing-issue/link-existing-issue';
 import { toFollowUpValidationHandle } from './validation';
 
 import type { AlertIssueItem, FollowUpValidationHandleRef } from './types';
@@ -102,9 +105,9 @@ export default defineComponent({
       default: () => [],
     },
     /** 超时通知提醒人 */
-    summaryRemindReceiverNames: {
-      type: String,
-      default: '',
+    summaryRemindReceivers: {
+      type: Array as PropType<LinkExistingIssueRemindReceiver[]>,
+      default: () => [],
     },
   },
   emits: {
@@ -269,9 +272,25 @@ export default defineComponent({
             <span class='follow-up-summary__label'>{this.t('超时通知提醒人')}</span>
             <span
               class='follow-up-summary__value follow-up-summary__value--remind'
-              title={this.summaryRemindReceiverNames}
+              title={this.summaryRemindReceivers.map(item => String(item.id)).join('、')}
             >
-              {this.summaryRemindReceiverNames || this.t('未设置')}
+              {this.summaryRemindReceivers.length
+                ? this.summaryRemindReceivers.map(item => (
+                    <span
+                      key={`${item.type}-${item.id}`}
+                      class='follow-up-summary__tag'
+                    >
+                      <i
+                        class={[
+                          'icon-monitor',
+                          item.type === 'user' ? 'icon-mc-user-one' : 'icon-mc-user-group',
+                          'follow-up-summary__tag-icon',
+                        ]}
+                      />
+                      {String(item.id)}
+                    </span>
+                  ))
+                : this.t('未设置')}
             </span>
           </div>
         </div>

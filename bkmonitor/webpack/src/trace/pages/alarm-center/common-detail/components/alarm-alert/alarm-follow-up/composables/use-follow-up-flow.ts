@@ -68,7 +68,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
   const expectedResolveTimeText = computed(() => {
     const timestamp = related.activeSummaryIssue.value?.expected_resolve_time;
     if (!timestamp) return t('未设置');
-    return dayjs.tz(timestamp * 1000, window.timezone).format('YYYY-MM-DD HH:mm ZZ');
+    return dayjs.tz(timestamp * 1000, window.timezone).format('YYYY-MM-DD HH:mm Z');
   });
 
   /** 摘要态是否超时 */
@@ -84,10 +84,8 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     return Array.isArray(assignee) ? assignee.map(item => String(item)) : [];
   });
 
-  /** 摘要态超时通知提醒人名称 */
-  const summaryRemindReceiverNames = computed(() =>
-    shields.buildRemindReceiverNames(related.activeSummaryIssue.value?.remind_receivers || [])
-  );
+  /** 摘要态超时通知提醒人 */
+  const summaryRemindReceivers = computed(() => related.activeSummaryIssue.value?.remind_receivers || []);
 
   /** 表单顶部已关联提示条是否展示 */
   const showBanner = computed(
@@ -170,7 +168,6 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
   /** 打开弹窗时初始化并拉取数据 */
   function openDialog() {
     resetDialogState();
-    shields.loadReceiverGroup();
     fetchAlertIssues();
   }
 
@@ -369,7 +366,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     expectedResolveTimeText,
     summaryIsOverdue,
     summaryAssigneeList,
-    summaryRemindReceiverNames,
+    summaryRemindReceivers,
     currentShieldView: shields.currentShieldView,
     showBanner,
     submitLoading: submit.submitLoading,

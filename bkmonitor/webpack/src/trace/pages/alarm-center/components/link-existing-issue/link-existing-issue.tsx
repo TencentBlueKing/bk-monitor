@@ -142,7 +142,7 @@ export default defineComponent({
     const expectedResolveTimeText = computed(() => {
       const timestamp = selected.value?.expected_resolve_time;
       if (!timestamp) return t('未设置');
-      return dayjs.tz(timestamp * 1000, window.timezone).format('YYYY-MM-DD HH:mm ZZ');
+      return dayjs.tz(timestamp * 1000, window.timezone).format('YYYY-MM-DD HH:mm Z');
     });
 
     /** 选中项是否已超时：仅未解决 / 待审核状态展示，已解决与已归档不展示 */

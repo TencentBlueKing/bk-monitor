@@ -152,7 +152,7 @@ export default defineComponent({
                 summaryAssigneeList={this.summaryAssigneeList}
                 summaryIsOverdue={this.summaryIsOverdue}
                 summaryLinkMode={this.summaryLinkMode}
-                summaryRemindReceiverNames={this.summaryRemindReceiverNames}
+                summaryRemindReceivers={this.summaryRemindReceivers}
                 onSelectChange={this.handleSelectedIssueChange}
                 onSummaryIssueClick={this.handleSummaryIssueClick}
                 onUpdate:selectedId={this.handleSelectedIdChange}
