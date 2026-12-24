@@ -24,7 +24,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, defineComponent } from 'vue';
+import { type PropType, defineComponent, shallowRef } from 'vue';
 
 import { Button, Checkbox, Input, Select, Switcher } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
@@ -37,7 +37,7 @@ import RuleTagInput from './rule-tag-input';
 import { selectPopoverOptions, selectSlots } from './select-options';
 import ValidationField from './validation-field';
 
-import type { BatchKey, Candidate, NoiseScope, Rule, RuleErrors, Upgrade } from '../typings';
+import type { BatchKey, Candidate, Mode, NoiseScope, Rule, RuleErrors, Upgrade } from '../typings';
 
 import './rule-fields.scss';
 
@@ -46,14 +46,30 @@ export const ModePicker = defineComponent({
   props: {
     /** 当前编辑的规则数据，各处理方式勾选状态取自 rule[mode] */
     rule: { type: Object as PropType<Rule>, required: true },
+    /** 打开编辑时的规则快照，重新开启处理方式时据此恢复初始配置 */
+    origin: Object as PropType<Rule>,
   },
   emits: {
     /** 携带切换处理方式后的规则 */
     change: (_row: Rule) => true,
   },
-  setup() {
+  setup(props, { emit }) {
     const { t } = useI18n();
-    return { t };
+    /** 本次编辑中最后一次被清除的降噪方向与备注，重新标噪时优先恢复 */
+    const noise = shallowRef<Pick<NonNullable<Rule['noise']>, 'remark' | 'scopes'>>();
+    /**
+     * 切换处理方式并派发结果
+     * @description 降噪配置被清除前记录当前方向与备注，重新标噪时覆盖 origin 中的降噪配置
+     * @param {Mode} mode - 要切换的处理方式
+     * @param {boolean} active - 是否启用该方式
+     */
+    function toggle(mode: Mode, active: boolean) {
+      const { noise: current } = props.rule;
+      if (current) noise.value = { scopes: [...current.scopes], remark: current.remark };
+      const origin = noise.value ? { ...props.origin, noise: noise.value } : props.origin;
+      emit('change', toggleMode(props.rule, mode, active, origin as Rule));
+    }
+    return { t, toggle };
   },
   render() {
     return (
@@ -62,7 +78,7 @@ export const ModePicker = defineComponent({
           <Checkbox
             key={mode}
             modelValue={!!this.rule[mode]}
-            onChange={v => this.$emit('change', toggleMode(this.rule, mode, !!v))}
+            onChange={v => this.toggle(mode, !!v)}
           >
             {this.t(modeNames[mode])}
             {mode === 'noise' && (

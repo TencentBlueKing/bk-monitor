@@ -737,6 +737,45 @@ test('R3 取消标噪只恢复编辑中的动作，不覆盖其间的状态或�
   assert.equal(toggleMode(noise, 'dispatch', true).ai, undefined);
 });
 
+test('编辑时取消再重新开启告警分派或 AI 分析，恢复打开编辑时的初始配置', () => {
+  const { rules } = context();
+  const row = rules[0];
+  const cleared = toggleMode(toggleMode(row, 'dispatch', false, row), 'ai', false, row);
+  assert.equal(cleared.dispatch, false);
+  assert.deepEqual(cleared.teams, []);
+  assert.equal(cleared.ai, undefined);
+  const dispatch = toggleMode(cleared, 'dispatch', true, row);
+  assert.deepEqual(writeRule(dispatch).actions, writeRule(row).actions);
+  assert.deepEqual(dispatch.teams, row.teams);
+  assert.equal(dispatch.ai, undefined);
+  const restored = toggleMode(dispatch, 'ai', true, row);
+  assert.deepEqual(writeRule(restored), writeRule(row));
+  restored.teams.push(9);
+  restored.ai.alertChatIds.push('x');
+  assert.deepEqual(row.teams, [1]);
+  assert.deepEqual(row.ai.alertChatIds, ['a']);
+  const created = newRule(1);
+  assert.deepEqual(toggleMode(created, 'dispatch', true, created).notice, { enabled: true });
+  assert.deepEqual(toggleMode(created, 'ai', true, created).ai, toggleMode(created, 'ai', true).ai);
+});
+
+test('重新标噪时沿用快照中的降噪方向与备注，快照缺失时使用默认值', () => {
+  const { rules } = context();
+  const row = { ...rules[0], noise: undefined };
+  const origin = { ...row, noise: { scopes: ['ai'], remark: '历史备注' } };
+  const noise = toggleMode(row, 'noise', true, origin);
+  assert.deepEqual(noise.noise.scopes, ['ai']);
+  assert.equal(noise.noise.remark, '历史备注');
+  noise.noise.scopes.push('dispatch');
+  assert.deepEqual(origin.noise.scopes, ['ai']);
+  const restored = toggleMode(noise, 'noise', false, origin);
+  assert.equal(restored.noise, undefined);
+  assert.deepEqual(writeRule(restored), writeRule(row));
+  const fallback = toggleMode(row, 'noise', true, { ...origin, noise: { scopes: [], remark: '' } });
+  assert.deepEqual(fallback.noise.scopes, ['dispatch', 'ai']);
+  assert.equal(toggleMode(row, 'noise', true).noise.remark, '');
+});
+
 test('仅 ITSM 的草稿保留普通组，恢复后不偷偷开启普通通知，禁用的通知不参与升级校验', () => {
   const row = readRule({
     user_groups: [1],
