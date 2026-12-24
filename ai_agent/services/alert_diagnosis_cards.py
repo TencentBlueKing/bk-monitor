@@ -883,13 +883,89 @@ def normalize_log_records_data(
     return data, {"match_count": data["result"]["matchCount"], "sample_count": len(norm_samples)}
 
 
+def _unwrap_event_cell(cell: Any, *, prefer_alias: bool = True) -> Any:
+    if isinstance(cell, dict):
+        primary, secondary = ("alias", "value") if prefer_alias else ("value", "alias")
+        val = cell.get(primary)
+        return val if val not in (None, "") else cell.get(secondary)
+    return cell
+
+
+def _project_search_event_log_items(rows: list[Any], *, limit: int = 20) -> list[dict[str, Any]]:
+    """Project nested EventLogsResource rows into normalize_event_records_data inputs."""
+    projected: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows[: max(1, limit)]):
+        if not isinstance(row, dict):
+            raise CardNormalizationError(f"items[{idx}]", "事件项必须是对象")
+        if (
+            all(k in row for k in ("event_name", "time"))
+            and not isinstance(row.get("time"), dict)
+            and not isinstance(row.get("event_name"), dict)
+            and (
+                "source_type" in row
+                or "source_alias" in row
+                or (isinstance(row.get("source"), dict) and "type" in row["source"])
+            )
+        ):
+            projected.append(row)
+            continue
+        meta = row.get("_meta") if isinstance(row.get("_meta"), dict) else {}
+        origin = row.get("origin_data") if isinstance(row.get("origin_data"), dict) else {}
+        eid = str(row.get("id") or meta.get("__doc_id") or f"evt-{idx + 1}").strip() or f"evt-{idx + 1}"
+        raw_name = _unwrap_event_cell(
+            row.get("event_name") if row.get("event_name") is not None else row.get("eventName"),
+            prefer_alias=True,
+        )
+        event_name = str(raw_name or "").strip()
+        raw_time = _unwrap_event_cell(row.get("time"), prefer_alias=False)
+        if raw_time in (None, "", 0):
+            raw_time = meta.get("_time_") or origin.get("time")
+        src = row.get("source")
+        if isinstance(src, dict):
+            raw_src_type = src.get("type") if src.get("type") not in (None, "") else src.get("value")
+            src_type = str(raw_src_type or meta.get("__source") or "DEFAULT").strip()
+            raw_alias = str(src.get("alias") or "").strip()
+            src_alias = raw_alias if raw_alias and raw_alias != "/" else src_type
+        else:
+            src_alias = str(
+                row.get("source_alias") or row.get("source_type") or meta.get("__source") or "DEFAULT"
+            ).strip()
+            src_type = str(row.get("source_type") or meta.get("__source") or src_alias).strip()
+
+        if "fields" in row:
+            fields: Any = row.get("fields")
+        else:
+            kv_fields: list[dict[str, str]] = []
+            level_val = str(_unwrap_event_cell(row.get("type"), prefer_alias=True) or "").strip()
+            if level_val and level_val != "Default":
+                kv_fields.append({"key": "事件等级", "value": level_val[:100]})
+            target_val = str(_unwrap_event_cell(row.get("target"), prefer_alias=True) or "").strip()
+            if target_val:
+                kv_fields.append({"key": "目标", "value": target_val[:300]})
+            content_val = str(_unwrap_event_cell(row.get("event.content"), prefer_alias=True) or "").strip()
+            if content_val:
+                kv_fields.append({"key": "事件内容", "value": content_val[:500]})
+            fields = kv_fields
+
+        projected.append(
+            {
+                "id": eid,
+                "event_name": event_name,
+                "time": raw_time,
+                "source": {"alias": src_alias, "type": src_type},
+                "fields": fields,
+            }
+        )
+    return projected
+
+
 def normalize_event_records_data(
     *,
     total: Any,
     items: list[dict],
     reference_ids: list[str] | None = None,
 ) -> tuple[dict, dict]:
-    """Build 0.1.3-valid alert.event_records data with real total and explicit source semantics."""
+    """Build 0.1.4-valid alert.event_records data with real total and explicit source semantics."""
     if isinstance(total, bool) or not isinstance(total, int | float) or not math.isfinite(total) or total < 0:
         raise CardNormalizationError("total", "必须提供真实查询得到的事件总数 total（截断时勿用当前页条数冒充）")
     if not isinstance(items, list) or not items:
@@ -900,14 +976,23 @@ def normalize_event_records_data(
         if not isinstance(item, dict):
             raise CardNormalizationError(f"items[{idx}]", "事件项必须是对象")
         eid = str(item.get("id") or f"evt-{idx + 1}").strip()
-        event_name = str(item.get("event_name") or item.get("eventName") or "").strip()
+        event_name = str(
+            _unwrap_event_cell(
+                item.get("event_name") if item.get("event_name") is not None else item.get("eventName"),
+                prefer_alias=True,
+            )
+            or ""
+        ).strip()
         if not event_name:
             raise CardNormalizationError(f"items[{idx}].event_name", "缺少事件名称 event_name")
-        time_ms = _to_timestamp_ms(item.get("time"), field_path=f"items[{idx}].time")
+        time_ms = _to_timestamp_ms(
+            _unwrap_event_cell(item.get("time"), prefer_alias=False), field_path=f"items[{idx}].time"
+        )
         src = item.get("source")
         if isinstance(src, dict):
-            src_alias = str(src.get("alias") or src.get("type") or "").strip()
-            src_type = str(src.get("type") or src_alias).strip()
+            raw_src_type = src.get("type") if src.get("type") not in (None, "") else src.get("value")
+            src_alias = str(src.get("alias") or raw_src_type or "").strip()
+            src_type = str(raw_src_type or src_alias).strip()
         else:
             src_alias = str(item.get("source_alias") or item.get("source_type") or "").strip()
             src_type = str(item.get("source_type") or src_alias).strip()
@@ -1067,11 +1152,22 @@ def extract_observability_from_evidence(
         )
 
     if card_type == "event_records":
+        if payload.get("host_filtered") is True:
+            raise CardNormalizationError(
+                "result_ref", "row_keyword 仅过滤当前页样本，无法确认全量事件总数，请用文字列出匹配样本，不要重试。"
+            )
         if evidence_entry.get("tool_name") == "search_event_log" and payload.get("total") is None:
             raise CardNormalizationError(
                 "result_ref", "未返回事件总数，无法生成卡片。请用文字列出当前页样本，不要重试。"
             )
-        items = payload.get("items") if isinstance(payload.get("items"), list) else payload.get("events")
+        if isinstance(payload.get("items"), list):
+            items = payload["items"]
+        elif isinstance(payload.get("events"), list):
+            items = payload["events"]
+        elif isinstance(payload.get("list"), list):
+            items = _project_search_event_log_items(payload["list"])
+        else:
+            items = None
         total = payload.get("total")
         if total is None or not isinstance(items, list) or not items:
             raise CardNormalizationError("result_ref", "引用的结果缺少真实 total 或 items，无法自动生成事件卡")
