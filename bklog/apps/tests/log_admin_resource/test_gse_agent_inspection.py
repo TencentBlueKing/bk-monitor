@@ -574,6 +574,156 @@ class GseAgentShellProbeAndParserTest(SimpleTestCase):
             files_by_name = {item["name"]: item for item in probe["evidence"]["files"]}
             self.assertIn("127.0.0.22:28625", files_by_name["info"]["content"])
 
+    def test_shell_probe_is_strictly_read_only_and_never_invokes_discovered_binaries(self):
+        script_text = GSE_AGENT_PROBE_SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("version_bin", script_text)
+        self.assertNotIn("gse_agent_version", script_text)
+        self.assertNotIn("/data/*/gse*/agent/etc/gse_agent.conf", script_text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "binary_invoked"
+            bin_dir = root / "usr/local/gse2_demo/agent/bin"
+            conf_dir = root / "usr/local/gse2_demo/agent/etc"
+            log_dir = root / "var/log/gse2_demo"
+            bin_dir.mkdir(parents=True)
+            conf_dir.mkdir(parents=True)
+            log_dir.mkdir(parents=True)
+
+            fake_bin = bin_dir / "gse_agent"
+            fake_bin.write_text(f"#!/bin/sh\necho invoked > '{marker}'\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+            (conf_dir / "gse_agent.conf").write_text('{"log": "/var/log/gse2_demo", "cloud_id": 1}\n', encoding="utf-8")
+            (log_dir / "bk-gse-agent-system.WARN").write_text(
+                "[W1217 14:06:51.000 1001-1001 test.cc:1] sample line\n", encoding="utf-8"
+            )
+
+            proc = _run_shell_probe_against_temp_root(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertFalse(marker.exists())
+            probe = build_gse_agent_probe_evidence(parse_and_validate_gse_agent_probe_output(proc.stdout))
+            self.assertEqual(probe["status"], "success")
+            self.assertIsNone(probe["evidence"]["gse_agent_version"])
+
+    def test_shell_probe_skips_non_root_proc_entries_when_proc_init_is_present(self):
+        if os.geteuid() == 0:
+            self.skipTest("test requires non-root euid to validate non-root /proc entry filtering")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "proc/1").mkdir(parents=True)
+            (root / "proc/200").mkdir(parents=True)
+            (root / "proc/200/comm").write_text("gse_agent\n", encoding="utf-8")
+            (root / "proc/200/cmdline").write_bytes(
+                b"/custom_unowned/bin/gse_agent\x00-f\x00/custom_unowned/etc/gse_agent.conf\x00"
+            )
+            (root / "proc/200/status").write_text("Name:\tgse_agent\nUid:\t1000\t1000\t1000\t1000\n", encoding="utf-8")
+
+            other_conf = root / "custom_unowned/etc"
+            other_conf.mkdir(parents=True)
+            (other_conf / "gse_agent.conf").write_text('{"cloud_id": 999}\n', encoding="utf-8")
+
+            fallback_conf = root / "usr/local/gse2_demo/agent/etc"
+            fallback_conf.mkdir(parents=True)
+            (fallback_conf / "gse_agent.conf").write_text('{"cloud_id": 11}\n', encoding="utf-8")
+
+            proc = _run_shell_probe_against_temp_root(root)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            probe = build_gse_agent_probe_evidence(parse_and_validate_gse_agent_probe_output(proc.stdout))
+
+            self.assertEqual(probe["status"], "success")
+            self.assertIsNone(probe["evidence"]["discovery"]["gse_agent_pid"])
+            self.assertEqual(probe["evidence"]["discovery"]["conf_source"], "fallback_scan")
+            self.assertEqual(probe["evidence"]["config"]["safe_projection"]["cloud_id"], 11)
+
+    def test_shell_probe_validates_status_uids_and_mount_namespace_helpers(self):
+        script_text = GSE_AGENT_PROBE_SCRIPT_PATH.read_text(encoding="utf-8")
+        helper_block = script_text.split('emit_kv "protocol"', 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc_root_ok = root / "proc_ok"
+            proc_mixed_uid = root / "proc_mixed"
+            proc_wrong_ns = root / "proc_wrong_ns"
+            for directory in (proc_root_ok, proc_mixed_uid, proc_wrong_ns):
+                (directory / "ns").mkdir(parents=True)
+
+            (proc_root_ok / "status").write_text("Name:\tgse_agent\nUid:\t0\t0\t0\t0\n", encoding="utf-8")
+            os.symlink("mnt:[4026531840]", proc_root_ok / "ns/mnt")
+
+            (proc_mixed_uid / "status").write_text("Name:\tgse_agent\nUid:\t0\t1000\t1000\t1000\n", encoding="utf-8")
+            os.symlink("mnt:[4026531840]", proc_mixed_uid / "ns/mnt")
+
+            (proc_wrong_ns / "status").write_text("Name:\tgse_agent\nUid:\t0\t0\t0\t0\n", encoding="utf-8")
+            os.symlink("mnt:[4026539999]", proc_wrong_ns / "ns/mnt")
+
+            # Override only path_owner_uid in the subshell to isolate /proc/<pid>/status and ns/mnt checks.
+            harness = "\n".join(
+                [
+                    helper_block.replace('if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then\n    exit 64\nfi', "").replace(
+                        "HOST_ROOT=$1", "HOST_ROOT=/"
+                    ),
+                    "path_owner_uid() { printf '0'; }",
+                    f"is_host_root_process '{proc_root_ok}' 'mnt:[4026531840]' && echo OK_ROOT || echo FAIL_ROOT",
+                    f"is_host_root_process '{proc_mixed_uid}' 'mnt:[4026531840]' && echo OK_MIXED || echo FAIL_MIXED",
+                    f"is_host_root_process '{proc_wrong_ns}' 'mnt:[4026531840]' && echo OK_NS || echo FAIL_NS",
+                ]
+            )
+            proc = subprocess.run(
+                ["/bin/sh", "-s"],
+                input=harness,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+            self.assertEqual(lines, ["OK_ROOT", "FAIL_MIXED", "FAIL_NS"])
+
+    def test_shell_probe_enforces_root_ownership_on_files_and_symlinks_when_enabled(self):
+        if os.geteuid() == 0:
+            self.skipTest("test requires non-root euid to validate ownership rejection")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_dir = root / "var/log/gse2_demo"
+            log_dir.mkdir(parents=True)
+            (log_dir / "bk-gse-agent-system.WARN").write_text(
+                "[W1217 14:06:51.000 1001-1001 test.cc:1] sample\n", encoding="utf-8"
+            )
+
+            script_text = GSE_AGENT_PROBE_SCRIPT_PATH.read_text(encoding="utf-8")
+            root_str = str(root.resolve())
+            patched = script_text.replace("/|/var/host)", f"/|/var/host|{root_str})").replace(
+                "require_root_ownership=false",
+                "require_root_ownership=true",
+                1,
+            )
+            proc = subprocess.run(
+                ["/bin/sh", "-s", "--", root_str],
+                input=patched,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            parsed = parse_and_validate_gse_agent_probe_output(proc.stdout)
+            probe = build_gse_agent_probe_evidence(parsed)
+            self.assertEqual(probe["status"], "warning")
+            self.assertNotIn("sample", str(probe))
+
+    def test_build_evidence_maps_unexpected_ownership_to_structured_warning(self):
+        raw = _sample_gse_agent_probe_output(host_root="/")
+        parsed = parse_and_validate_gse_agent_probe_output(raw)
+        parsed["streams"] = {}
+        parsed["values"]["gse_agent_conf.unavailable"] = "unexpected_ownership"
+        parsed["values"]["gse_agent_warn_log.unavailable"] = "unexpected_ownership"
+        parsed["values"]["gse_agent_info_log.unavailable"] = "not_found"
+
+        probe = build_gse_agent_probe_evidence(parsed)
+        self.assertEqual(probe["status"], "warning")
+        self.assertEqual(probe["code"], "gse_agent_unexpected_ownership")
+        self.assertIn("gse_agent_unexpected_ownership", {item["code"] for item in probe["warnings"]})
+
 
 @override_settings(CACHES=TEST_CACHES)
 class K8sAndHostGseAgentIntegrationTest(SimpleTestCase):
