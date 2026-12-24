@@ -1,0 +1,71 @@
+import { getAssignConditionKeys } from 'monitor-api/modules/assign';
+import { retrieveAssignGroup, retrieveAssignRule } from 'monitor-api/modules/model';
+
+import { compareRule, type Comparison } from './snapshot';
+import { isDetailForbidden } from '@/pages/alarm-center/services/detail-error';
+import { governanceReference, validRule } from '@/pages/alarm-governance/services/reference';
+import { readGroup, readRule } from '@/pages/alarm-governance/transform';
+import { canEdit } from '@/pages/alarm-governance/utils/rules';
+
+import type { RuleRow } from './model';
+import type { Access, AssignConditionKey, GroupDTO, Rule, RuleGroup, SavedRuleDTO } from '@/pages/alarm-governance/typings';
+
+export type CurrentRule =
+  | { state: 'deleted' | 'forbidden' | 'loading' | 'unavailable' }
+  | { state: 'ready'; group: RuleGroup; rule: Rule; comparison: Comparison; editable: boolean };
+
+/** 每次打开告警使用独立的请求作用域，不复用其他业务或配置编辑器的可变目录。 */
+export function createDetailService(bizId: number, signal: AbortSignal) {
+  const options = { needMessage: false, needBiz: false, reject403: true, signal };
+  const groups = new Map<number, Promise<RuleGroup>>();
+  const reference = governanceReference(bizId, signal);
+
+  async function fetchGroup(id: number) {
+    const data: GroupDTO = await retrieveAssignGroup(id, { bk_biz_id: bizId }, options);
+    if (data?.id !== id || (data.bk_biz_id !== bizId && data.bk_biz_id !== 0) || !data.name) {
+      throw new Error('Invalid group');
+    }
+    return readGroup(data);
+  }
+
+  return {
+    ...reference,
+    async fields() {
+      const data: AssignConditionKey[] = await getAssignConditionKeys({ bk_biz_id: bizId }, options);
+      return new Map(data.map(item => [item.key, item.display_key]));
+    },
+    async current(row: RuleRow, access: Access): Promise<CurrentRule> {
+      if (!access?.view) return { state: 'forbidden' };
+      const id = row.hit.rule_id;
+      try {
+        const data: SavedRuleDTO = await retrieveAssignRule(id, { bk_biz_id: bizId }, options);
+        if (signal.aborted || data?.id !== id || !Number.isSafeInteger(data.assign_group_id) ||
+          data.assign_group_id <= 0 || !validRule(data, [data.assign_group_id], bizId)) {
+          return { state: 'unavailable' };
+        }
+        // 规则换组后以当前归属查组。并发查看同一组只请求一次，失败时允许下次重试。
+        const groupId = data.assign_group_id;
+        if (!groups.has(groupId)) {
+          groups.set(groupId, fetchGroup(groupId).catch(error => {
+            groups.delete(groupId);
+            throw error;
+          }));
+        }
+        const group = await groups.get(groupId);
+        if (group.bizId !== data.bk_biz_id) return { state: 'unavailable' };
+        return {
+          state: 'ready',
+          rule: readRule(data),
+          group,
+          comparison: compareRule(row.snapshot, data, row.hit, group),
+          editable: access.manage && canEdit(group, bizId),
+        };
+      } catch (error) {
+        if (isDetailForbidden(error)) return { state: 'forbidden' };
+        // 404 可能表示业务归属不匹配，只有明确的 Gone 才能断言已删除。
+        const gone = typeof error === 'object' && error && 'status' in error && error.status === 410;
+        return { state: gone ? 'deleted' : 'unavailable' };
+      }
+    },
+  };
+}

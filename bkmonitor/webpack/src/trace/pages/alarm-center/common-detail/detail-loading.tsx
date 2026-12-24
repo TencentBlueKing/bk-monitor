@@ -1,3 +1,4 @@
+/** @jsxImportSource vue */
 import { type PropType, defineComponent } from 'vue';
 
 import { PrimaryTable, type TdPrimaryTableProps } from '@blueking/tdesign-ui';
@@ -14,7 +15,7 @@ const trend = '0,64 35,62 70,48 105,51 140,43 175,50 210,47 245,27 280,32 315,37
 
 export const DetailLoadStatus = defineComponent({
   name: 'DetailLoadStatus',
-  props: { loading: Boolean, error: Boolean },
+  props: { loading: Boolean, error: Boolean, message: String },
   emits: { retry: () => true },
   setup(props, { emit }) {
     const { t } = useI18n();
@@ -22,7 +23,7 @@ export const DetailLoadStatus = defineComponent({
       <div class='detail-refresh-progress' role='status' aria-label={t('加载中...')} />
     ) : props.error ? (
       <div class='detail-load-error' role='alert'>
-        <span>{t('加载失败')}</span>
+        <span>{props.message || t('加载失败')}</span>
         <Button text onClick={() => emit('retry')}>{t('重试')}</Button>
       </div>
     ) : null;

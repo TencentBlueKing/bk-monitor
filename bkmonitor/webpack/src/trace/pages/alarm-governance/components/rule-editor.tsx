@@ -327,6 +327,7 @@ export default defineComponent({
               </div>
               <div class='ag-drawer-footer'>
                 <Button
+                  disabled={this.busy}
                   loading={this.busy}
                   theme='primary'
                   onClick={this.submit}
@@ -335,6 +336,7 @@ export default defineComponent({
                 </Button>
                 <Button
                   disabled={this.busy}
+                  loading={this.busy}
                   onClick={() => this.$emit('cancel')}
                 >
                   {t('取消')}

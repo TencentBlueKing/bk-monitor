@@ -52,13 +52,11 @@ import type { RequestOptions } from './base';
 import type { SceneEnum } from 'monitor-pc/pages/monitor-k8s/typings/k8s-new';
 
 export const fetchAlarmDetail = (id: string, bk_biz_id: number): Promise<AlarmDetail | null> => {
-  if (!id) return Promise.resolve(null);
+  if (!id || !Number.isSafeInteger(bk_biz_id) || !bk_biz_id) return Promise.resolve(null);
   return alertDetail<{ bk_biz_id: number; id: string }, IAlarmDetail>({
     id,
     bk_biz_id,
-  })
-    .then(res => new AlarmDetail(res))
-    .catch(() => null);
+  }, { needBiz: false, reject403: true }).then(res => res ? new AlarmDetail(res) : null);
 };
 
 export const fetchActionDetail = (id: string, bk_biz_id: number): Promise<ActionDetail | null> => {
