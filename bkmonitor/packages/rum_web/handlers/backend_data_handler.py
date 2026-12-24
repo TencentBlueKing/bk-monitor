@@ -138,6 +138,7 @@ class RumBackendHandler(TelemetryBackendHandler):
     """
 
     TIME_FORMAT_LEN = 11
+    DATA_COUNT_METRIC = "view_count"
 
     def storage_info(self):
         """查询存储配置信息"""
@@ -260,7 +261,7 @@ class RumBackendHandler(TelemetryBackendHandler):
             "data_type_label": DataTypeLabel.TIME_SERIES,
             "data_source_label": DataSourceLabel.CUSTOM,
             "table_name": metric_table,
-            "metric_field": "browser_web_vital_duration_bucket",  # TODO: 实际还是要用另一个代表数量的指标
+            "metric_field": self.DATA_COUNT_METRIC,
             "method_method": "SUM",
         }
         kwargs.update(view_params)
@@ -279,11 +280,14 @@ class RumBackendHandler(TelemetryBackendHandler):
         return count
 
     def get_no_data_strategy_config(self, **kwargs):
-        promql = f'sum(sum_over_time({{__name__="custom:{self.app.metric_result_table_id}:browser_web_vital_duration_bucket"}}[1m])) or vector(0)'
+        promql = (
+            f'sum(sum_over_time({{__name__="custom:{self.app.metric_result_table_id}:{self.DATA_COUNT_METRIC}"}}[1m])) '
+            f"or vector(0)"
+        )
         return {
             "result_table_id": self.app.span_result_table_id,
             "metric_id": promql,
-            "metric_field": "browser_web_vital_duration_bucket",
+            "metric_field": self.DATA_COUNT_METRIC,
             "name": f"BKRUM-{_('无数据告警')}-{self.app.app_name}",
             "data_source_label": DataSourceLabel.PROMETHEUS,
             "data_type_label": DataTypeLabel.TIME_SERIES,
