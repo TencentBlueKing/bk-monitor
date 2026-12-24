@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.exceptions import ValidationError as SerializerError
 from rest_framework.parsers import JSONParser
@@ -38,6 +38,11 @@ def field(name, **kwargs):
     return {"field_name": name, "field_type": "keyword", "field_operator": [{"operator": "="}], **kwargs}
 
 
+@override_settings(
+    CACHES={
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "default-filter-fields"}
+    }
+)
 class DefaultFilterFieldsTests(TestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
