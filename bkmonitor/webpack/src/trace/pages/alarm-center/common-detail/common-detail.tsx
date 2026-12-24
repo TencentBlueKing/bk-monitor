@@ -32,9 +32,9 @@ import { useAlarmCenterDetailStore } from '../../../store/modules/alarm-center-d
 import { useAlarmBasicInfo } from '../composables/use-alarm-baseinfo';
 import { AlarmDetail } from '../typings';
 import { ALARM_CENTER_PANEL_TAB_MAP } from '../utils/constant';
-import DetailLoading, { DetailLoadStatus } from './detail-loading';
 import AlarmAlert from './components/alarm-alert/alarm-alert';
 import AlarmConfirmDialog from './components/alarm-alert/alarm-confirm-dialog';
+import AlarmFollowUpDialog from './components/alarm-alert/alarm-follow-up-dialog';
 import QuickShieldDialog from './components/alarm-alert/quick-shield-dialog';
 import AlarmDispatchDialog from './components/alarm-info/alarm-dispatch-dialog';
 import AlarmInfo from './components/alarm-info/alarm-info';
@@ -50,6 +50,8 @@ import PanelLog from './components/panel-log';
 // import PanelMetric from './components/panel-metric';
 import PanelProcess from './components/panel-process';
 import PanelTrace from './components/panel-trace';
+import { useOpenIssueDetail } from './composables/use-issue-detail-opener';
+import DetailLoading, { DetailLoadStatus } from './detail-loading';
 
 import type { AlarmCenterPanelTabType } from '@/pages/alarm-center/utils/constant';
 import type { IAuthority } from '@/typings/authority';
@@ -78,6 +80,7 @@ export default defineComponent({
     const { alarmStatusOverview, alarmStatusActions, alarmStatusTotal, loading: statusLoading, error: statusError, retry: retryStatus } = useAlarmBasicInfo();
 
     const authority = inject<IAuthority>('authority');
+    const openIssueDetail = useOpenIssueDetail();
     const judgeOperateAuthority = () => {
       const actionIds = ['MANAGE_EVENT_V2_AUTH', 'MANAGE_ACTION_CONFIG'];
       const isAuth = actionIds.some(key => authority.auth[key]);
@@ -91,6 +94,8 @@ export default defineComponent({
     const alarmConfirmShow = shallowRef(false);
     /** 快速屏蔽弹窗 */
     const quickShieldShow = shallowRef(false);
+    /** 告警跟进主弹窗 */
+    const followUpDialogShow = shallowRef(false);
 
     const relatedEventsParams = shallowRef({
       start_time: 0,
@@ -203,6 +208,7 @@ export default defineComponent({
       manualProcessShow.value = false;
       alarmDispatchShow.value = false;
       manualDebugShow.value = false;
+      followUpDialogShow.value = false;
     });
 
     const getPanelComponent = () => {
@@ -261,12 +267,15 @@ export default defineComponent({
         ref={'boxWrap'}
         class='alarm-center-detail-box'
       >
-        <DetailLoadStatus loading={loading.value} error={alertError.value} onRetry={alarmCenterDetailStore.getAlertDetailData} />
+        <DetailLoadStatus error={alertError.value} loading={loading.value} onRetry={alarmCenterDetailStore.getAlertDetailData} />
         <AlarmAlert
           key='alarm-alert'
           data={alarmDetail.value}
           onAlarmConfirm={() => {
             handleShowAlarmConfirm(true);
+          }}
+          onFollowUp={() => {
+            followUpDialogShow.value = true;
           }}
           onQuickShield={() => {
             handleShowQuickShield(true);
@@ -275,15 +284,15 @@ export default defineComponent({
         <AlarmInfo
           key='alarm-info'
           alertActionOverview={alarmStatusOverview.value}
-          statusLoading={statusLoading.value}
-          statusError={statusError.value}
-          onStatusRetry={retryStatus}
           data={alarmDetail.value}
+          statusError={statusError.value}
+          statusLoading={statusLoading.value}
           onAlarmDispatch={handleAlarmDispatch}
           onAlarmStatusDetailShow={() => {
             alarmStatusDetailShow.value = true;
           }}
           onManualProcess={handleManualProcess}
+          onStatusRetry={retryStatus}
         />
         <Tab
           class='panel-tab'
@@ -338,6 +347,17 @@ export default defineComponent({
           actionIds={actionIds.value}
           alarmBizId={bizId.value}
           mealInfo={mealInfo.value}
+        />
+        <AlarmFollowUpDialog
+          alertId={alarmId.value}
+          bizId={bizId.value}
+          isShow={followUpDialogShow.value}
+          onOpenIssueDetail={(issueId: string) => {
+            openIssueDetail(String(issueId), bizId.value);
+          }}
+          onUpdate:isShow={(v: boolean) => {
+            followUpDialogShow.value = v;
+          }}
         />
       </div>
     );

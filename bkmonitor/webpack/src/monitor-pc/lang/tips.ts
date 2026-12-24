@@ -535,6 +535,21 @@ export default {
 
   '选择或填写拆分依据后，再确认拆分为新 Issue。':
     'After selecting or filling in the split basis, confirm the split as a new Issue.',
+
+  // 告警跟进
+  功能建设中: 'Under construction',
+  '{name} 的跟进信息': 'Follow-up information of {name}',
+  '查看 {name} 详情': 'View {name} details',
+  待核验: 'Pending verification',
+  未屏蔽: 'Not shielded',
+  '部分已有 Issue 信息无法读取，可能存在其他跟进。':
+    'Some existing Issue information cannot be read. There may be other follow-ups.',
+  关联信息读取不完整: 'Link information read is incomplete',
+  '有权限时可继续新建或关联。': 'You can continue to create or link if you have permission.',
+  关联成功: 'Linked successfully',
+  关联失败: 'Link failed',
+  当前告警已关联: 'The current alert has been linked to',
+  '该 Issue 已合并，请关联主 Issue': 'This Issue has been merged. Please link the main Issue.',
   合并后保留: 'After merging, retain',
   合并后隐藏: 'After merging, hide',
   '由执行合并的用户指定，合并后会沉淀到主 Issue 的合并来源种，便于后续复盘。':

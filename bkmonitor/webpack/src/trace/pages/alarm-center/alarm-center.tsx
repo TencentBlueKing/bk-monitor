@@ -53,6 +53,7 @@ import useUserConfig from '../../hooks/useUserConfig';
 import { getDefaultTimezone } from '../../i18n/dayjs';
 import TraceExploreLayout from '../trace-explore/components/trace-explore-layout';
 import AlarmCenterDetail from './alarm-detail/alarm-detail-sideslider';
+import { provideOpenIssueDetail } from './common-detail/composables/use-issue-detail-opener';
 import AlarmAnalysis from './components/alarm-analysis/alarm-analysis';
 import AlarmCenterHeader from './components/alarm-center-header';
 import AlarmRetrievalFilter from './components/alarm-retrieval-filter/alarm-retrieval-filter';
@@ -735,6 +736,17 @@ export default defineComponent({
       setActiveDetail('', undefined);
       alarmDetailDefaultTab.value = '';
     }
+
+    /** 复用根级 Issue 详情侧滑打开 Issue 详情 */
+    provideOpenIssueDetail((issueId, issueBizId) => {
+      const parsedBizId = Number(issueBizId);
+      const targetBizId =
+        issueBizId === undefined || issueBizId === null || issueBizId === '' || Number.isNaN(parsedBizId)
+          ? detailBizId.value
+          : parsedBizId;
+      setActiveDetail(String(issueId), targetBizId);
+      handleDetailShowChange(true);
+    });
 
     /**
      * @description 表格 -- 处理分页变化

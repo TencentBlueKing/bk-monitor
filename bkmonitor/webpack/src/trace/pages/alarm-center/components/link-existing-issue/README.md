@@ -1,10 +1,10 @@
-# IssuesSelect（选择 Issues 模块）
+# LinkExistingIssue（选择 Issues 模块）
 
 告警跟进弹窗「关联已有 Issue」使用的可复用选择模块：远程搜索 Issue 列表、已关联项置灰、选中后展示 Issue 原配置与关联提示。
 
-- 组件：`issues-select.tsx`
-- 样式：`issues-select.scss`
-- 图标：`src/trace/static/img/issues/user-group.svg`（设计稿群组图标）
+- 组件：`link-existing-issue.tsx`
+- 样式：`link-existing-issue.scss`
+- 图标：直接使用 iconfont 自带样式 `icon-monitor icon-mc-user-group`（`\ue607`），不额外加圆底或改色
 
 ## 1. 对外接口
 
@@ -22,7 +22,7 @@
 | 事件 | 载荷 | 说明 |
 |---|---|---|
 | `update:modelValue` | `string` | 选中项变化（清空时为 `''`） |
-| `change` | `IssueSelectItem \| null` | 回传完整对象，提交时用于组装 `{ bk_biz_id, alert_id, issue_id }` |
+| `change` | `LinkExistingIssueItem \| null` | 回传完整对象，提交时用于组装 `{ bk_biz_id, alert_id, issue_id }` |
 
 ### 暴露方法
 
@@ -31,26 +31,26 @@
 ### 导出类型
 
 ```ts
-import IssuesSelect, { type IssueSelectItem, type IssueRemindReceiver } from '.../issues-select';
+import LinkExistingIssue, { type LinkExistingIssueItem, type LinkExistingIssueRemindReceiver } from '.../link-existing-issue';
 ```
 
-- `IssueSelectItem`：`IssueItem` + `expected_resolve_time` / `is_overdue` / `remind_receivers`
-- `IssueRemindReceiver`：`{ type: 'user' | 'group'; id: string | number; display_name?: string }`
+- `LinkExistingIssueItem`：`IssueItem` + `expected_resolve_time` / `is_overdue` / `remind_receivers`
+- `LinkExistingIssueRemindReceiver`：`{ type: 'user' | 'group'; id: string | number; display_name?: string }`
 
 ### 最小接入示例
 
 ```tsx
 const selectedId = shallowRef('');
-const selectedIssue = shallowRef<IssueSelectItem | null>(null);
+const selectedIssue = shallowRef<LinkExistingIssueItem | null>(null);
 const selectRef = shallowRef<{ validate: () => boolean } | null>(null);
 
-<IssuesSelect
+<LinkExistingIssue
   ref={el => (selectRef.value = el)}
   modelValue={selectedId.value}
   bizId={bizId}
   relatedIssueIds={relatedIssueIds}
   onUpdate:modelValue={(v: string) => (selectedId.value = v)}
-  onChange={(v: IssueSelectItem | null) => (selectedIssue.value = v)}
+  onChange={(v: LinkExistingIssueItem | null) => (selectedIssue.value = v)}
 />;
 
 // 提交前
@@ -64,7 +64,7 @@ if (!selectRef.value?.validate()) return;
 | 候选列表 | `POST fta/issue/issue/search/`（`monitor-api/modules/issue.js` → `issueSearch`） | `bk_biz_ids: [bizId]`、`conditions`、`page`、`page_size: 20`、`show_aggs/show_dsl/show_trend: false` |
 | 关键词搜索 | 同上 | `conditions: [{ key: 'name', method: 'include', value: [keyword] }]`（后端映射到 `name.raw`，大小写不敏感包含） |
 | 提醒人名称兜底 | `GET rest/v2/notice_group/get_receiver/`（`getReceiver`） | 用户组名称；展开下拉时拉一次并缓存 |
-| 已关联 Issue | `GET fta/issue/issue/alert_issues/`（`alertIssues`，本次新增） | **由弹窗调用**，把结果 ID 传给 `relatedIssueIds` |
+| 已关联 Issue | `GET fta/issue/issue/alert_issues/`（`alertIssues`） | **由弹窗调用**，把结果 ID 传给 `relatedIssueIds` |
 
 组件内不请求 `alert_issues`，避免与弹窗顶部「已关联 Issue」提示条重复请求。
 
@@ -82,12 +82,10 @@ if (!selectRef.value?.validate()) return;
 
 | 节点 | 规格 |
 |---|---|
-| `445-5443` 选择框 | border `1px #c1cde5`、圆角 4px、高 32px、左右内边距 8px、占位 `#8f9fbd` |
+| `445-5443` 选择框 | border `1px #c1cde5`、圆角 4px、高 32px、左右内边距 8px、占位 `#979ba5` |
 | `445-5398` 下拉面板 | 圆角 4px、无阴影、选项 hover `#f0f4fa`、已关联项 `#c4c6cc` 且 hover 不变色 |
-| `642-11571` / `642-11643` Issue 原配置 | 背景 `#f5f7fa`、边框 `1px #dcdee5`、圆角 2px；行间距固定 14px、行高最小 24px（单行时四行等距，多标签换行时卡片高度自适应） |
+| `642-11571` / `642-11643` Issue 原配置 | 背景 `#f5f7fa`、边框 `1px #dcdee5`、圆角 2px；内边距 `16px 24px 20px`；label 列宽 126px（`642-11576` 状态 x=48、`445-5446` 未解决 x=174）；label/value 14px、行高 17px；四项之间间距固定 14px；人员标签高 24px 不撑开行距 |
 | `445-5434` 人员标签 | 背景 `#f0f4fa`、圆角 4px、高 24px、内边距 `0 8px 0 4px`、图标 20×20 |
-
-> 卡片内部内边距（`12px 24px`）、label 列宽（116px）、行距（14px）为按截图换算值（该节点无子层数据），如与设计稿有出入需按精确坐标再校。
 
 ## 5. i18n
 
@@ -103,7 +101,7 @@ if (!selectRef.value?.validate()) return;
 
 ## 6. 样式注意
 
-- 选择框/下拉面板基于 bkui-vue `Select` 默认结构覆盖（`.bk-select-trigger .bk-select-tag` / `.bk-input`、`.bk-popover.bk-pop2-content.bk-select-popover.issues-select-popover`）。
+- 选择框/下拉面板基于 bkui-vue `Select` 默认结构覆盖（`.bk-select-trigger .bk-select-tag` / `.bk-input`、`.bk-popover.bk-pop2-content.bk-select-popover.link-existing-issue-popover`）。
 - 同一目标选择器的多条规则必须按 **优先级从低到高** 排列，否则触发 stylelint `no-descending-specificity`。
 - 属性顺序遵循 `stylelint-config-recess-order`（如 `min-width` 在 `height` 前、`gap` 在 `align-items` 前）。
 
@@ -137,4 +135,4 @@ if (!selectRef.value?.validate()) return;
 - 未做：合并子 Issue 置灰/提示（`merge_status`）、`followup_api_version` 判版、选中后调 `issueDetail` 兜底（detail 返回层级为 `reminder.remind_receivers`）。
 - 「已超时」依赖后端 `is_overdue` 字段；字段缺失时不展示标记。
 - 设计稿中「超时通知提醒人」为纯文本，当前实现为标签形态，待确认。
-- 人员标签图标统一使用群组 svg（`user-group.svg`），未按 `type` 区分单用户。
+- 人员标签图标统一使用 iconfont 群组图标 `icon-mc-user-group`，未按 `type` 区分单用户。
