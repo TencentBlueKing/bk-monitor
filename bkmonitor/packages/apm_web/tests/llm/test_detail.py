@@ -68,34 +68,49 @@ class TraceErrorClassificationTests(TestCase):
             )
         return [card for card in result["span_classify"] if card["type"] == "error"]
 
-    def test_trace_errors_include_model_execution_subset(self):
+    def test_trace_errors_split_into_model_and_other_calls(self):
         (error,) = self.error_cards(
             ("invoke_agent", 1), ("invoke_agent", 2), ("chat", 2), ("execute_tool", 2), ("execute_tool", 2), ("", 2)
         )
+        self.assertEqual(error["name"], "总错误")
         self.assertEqual(error["count"], 5)
-        trace, model = error["children"]
-        self.assertEqual(trace["type"], "trace_error")
-        self.assertEqual(trace["count"], error["count"])
-        self.assertEqual(trace["filter_key"], "status.code")
-        self.assertEqual(trace["filter_value"], 2)
+        self.assertEqual(error["filter_key"], "status.code")
+        self.assertEqual(error["filter_value"], 2)
+        model, other = error["children"]
         self.assertEqual(model["type"], "llm_error")
+        self.assertEqual(model["name"], "模型执行错误")
         self.assertEqual(model["count"], 4)
         self.assertEqual(model["filter_key"], "llm_detail.span_type")
+        self.assertEqual(model["filter_operator"], "in")
         self.assertEqual(model["filter_value"], ["AGENT", "LLM", "TOOL"])
         self.assertEqual(model["distribution"], {"AGENT": 1, "LLM": 1, "TOOL": 2})
+        self.assertEqual(other["type"], "other_error")
+        self.assertEqual(other["name"], "其他调用错误")
+        self.assertEqual(other["count"], 1)
+        self.assertEqual(other["filter_key"], model["filter_key"])
+        self.assertEqual(other["filter_operator"], "not_in")
+        self.assertEqual(other["filter_value"], model["filter_value"])
 
-    def test_normal_model_call_keeps_zero_distribution(self):
-        (error,) = self.error_cards(("chat", 1), ("", 2))
-        trace, model = error["children"]
-        self.assertEqual(trace["count"], 1)
-        self.assertEqual(model["count"], 0)
-        self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 0})
+    def test_only_model_errors_keep_zero_other_count(self):
+        (error,) = self.error_cards(("execute_tool", 2), ("", 1))
+        model, other = error["children"]
+        self.assertEqual(model["count"], 1)
+        self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 1})
+        self.assertEqual(other["count"], 0)
 
-    def test_normal_trace_and_successful_llm_trace_keep_original_cards(self):
-        (error,) = self.error_cards(("", 2))
-        self.assertEqual(error["count"], 1)
-        self.assertNotIn("children", error)
+    def test_no_model_errors_keep_only_clickable_total(self):
+        for operations in [(("", 2),), (("chat", 1), ("", 2))]:
+            with self.subTest(operations=operations):
+                (error,) = self.error_cards(*operations)
+                self.assertEqual(error["name"], "总错误")
+                self.assertEqual(error["count"], 1)
+                self.assertEqual(error["filter_key"], "status.code")
+                self.assertEqual(error["filter_value"], 2)
+                self.assertEqual(error["children"], [])
+
+    def test_successful_trace_omits_error_card(self):
         self.assertEqual(self.error_cards(("chat", 1)), [])
+        self.assertEqual(self.error_cards(("", 1)), [])
 
 
 class AttachLLMDetailTests(TestCase):
