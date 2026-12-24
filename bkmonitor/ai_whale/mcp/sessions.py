@@ -198,11 +198,23 @@ def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
             "uid",
             "dashboard_uid",
             "table_id",
+            "table",
+            "data_source_label",
+            "data_type_label",
         ):
             if key in args:
                 if type(args[key]) not in (str, int):
                     return False
                 context[key] = args[key]
+        if tool_name in {"search_event_log", "get_event_view_config"}:
+            for field in ("app_name", "service_name"):
+                val = context.get(field)
+                if val is not None and (not isinstance(val, str) or (val and not val.strip()) or val != val.strip()):
+                    return False
+            if not (context.get("app_name") and context.get("service_name")):
+                table = context.get("table")
+                if not isinstance(table, str) or not table.strip() or table != table.strip():
+                    return False
         if tool_name in {"search_logs", "analyze_field"}:
             mode = args.get("target_type", "index_set")
             if mode == "scene":
@@ -319,6 +331,11 @@ def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int, *, check_tool=No
             context = artifact.get("query_context") or {}
             if not isinstance(context, dict):
                 return False
+            if card_type == "event_records" and (
+                context.get("source_tool") == "search_event_log"
+                or any(context.get(k) not in (None, "") for k in ("table", "app_name", "service_name"))
+            ):
+                required_tool = "search_event_log"
             if context.get("requires_alert_view") is True and card_type in _DIAGNOSIS_CARD_TOOL_MAP:
                 if not source_alert_id:
                     return False
