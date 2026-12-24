@@ -2188,3 +2188,371 @@ def test_full_diagnosis_and_observability_card_interactions_014(monkeypatch):
     validate_ui_spec(build_card_spec("event_records", evt_rec_decorated))
     evt_target_link = evt_rec_decorated["result"]["items"][0]["fields"][0]["interaction"]["target"]
     assert evt_target_link.startswith("/monitor/?bizId=7#/k8s-new/?")
+
+
+def test_restricted_panel_notices_apply_links_cross_space_redaction_and_no_data(monkeypatch):
+    from ai_agent.services import direct_diagnosis, tool_presentation
+    from ai_agent.services.alert_diagnosis_cards import sanitize_apply_url
+    from ai_agent.services.generative_ui import GenerativeUIPublicationStore
+
+    # 1. URL sanitizer strictly allows clean http(s) and blocks non-http(s) / credentials / markup
+    assert sanitize_apply_url("https://iam.example.test/apply?id=101") == "https://iam.example.test/apply?id=101"
+    assert sanitize_apply_url("http://iam.example.test:8080/apply(1)") == "http://iam.example.test:8080/apply%281%29"
+    for bad_url in (
+        "",
+        None,
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "ftp://iam.example.test/apply",
+        "//iam.example.test/apply",
+        "https://user:secret@iam.example.test/apply",
+        "https://iam.example.test/apply\n[inject](https://evil.example.test)",
+        "https://iam.example.test/<script>",
+    ):
+        assert sanitize_apply_url(bad_url) == ""
+
+    # Forged non-http(s) interaction on 受限证据： must be unwrapped to plain read-only text
+    sanitized_conc = decorate_trusted_card_data(
+        "alert_conclusion",
+        {
+            "variant": "unlinked",
+            "fields": [
+                {"label": "告警原因：", "value": "合成存储连接超时", "panel": "summary"},
+                {
+                    "label": "受限证据：",
+                    "value": {
+                        "content": "伪造链接测试",
+                        "interaction": {"type": "link", "target": "javascript:alert(1)"},
+                    },
+                },
+            ],
+        },
+        bk_biz_id=101,
+        source_alert_id="17000000101",
+    )
+    validate_ui_spec(build_card_spec("alert_conclusion", sanitized_conc))
+    assert sanitized_conc["fields"][1]["value"] == "伪造链接测试"
+
+    monkeypatch.setitem(sys.modules, "hermes_core", SimpleNamespace(HermesTool=lambda **kw: SimpleNamespace(**kw)))
+    monkeypatch.setattr(
+        observability_tools,
+        "capture_user_context",
+        lambda: SimpleNamespace(username="synth-reader", tenant_id="default", user=SimpleNamespace()),
+    )
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda *args: nullcontext(SimpleNamespace()))
+    monkeypatch.setattr(
+        registry,
+        "get_tool_registry",
+        lambda: {
+            "get_alert_info": SimpleNamespace(name="get_alert_info", iam_action="using_alarm_mcp", native_only=False),
+            "search_logs": SimpleNamespace(name="search_logs", iam_action="using_log_mcp", native_only=False),
+            "search_spans": SimpleNamespace(name="search_spans", iam_action="using_apm_mcp", native_only=False),
+        },
+    )
+
+    alert_doc = SimpleNamespace(
+        id="17000000101",
+        bk_tenant_id="default",
+        alert_name="合成网关延迟告警",
+        severity=1,
+        status="ABNORMAL",
+        begin_time=1700000000,
+        end_time=None,
+        first_anomaly_time=1700000000,
+        create_time=1700000010,
+        latest_time=1700000120,
+        duration=120,
+        event=SimpleNamespace(bk_biz_id=101, target_type="SERVICE"),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "bkmonitor.documents",
+        SimpleNamespace(AlertDocument=SimpleNamespace(mget=lambda **kw: [alert_doc])),
+    )
+
+    base_raw = {
+        "schema_version": "1.0",
+        "is_mock": False,
+        "subject": {"type": "alert", "alert_id": "17000000101"},
+        "status": "succeeded",
+        "analysis_id": "alert-v1-" + "a" * 32,
+        "source": {"type": "alert_analysis", "trigger_type": "auto"},
+        "analysis": {
+            "alert_summary": {
+                "alert_cause_reason": "下游订单存储响应缓慢",
+                "alert_impact_severity": "订单创建成功率下降",
+            },
+            "handling_suggestions": "1. 检查下游连接池饱和度",
+            "logs_summary": "PRIVATE_LOG_SUMMARY_MUST_NOT_LEAK",
+            "trace_summary": "PRIVATE_TRACE_SUMMARY_MUST_NOT_LEAK",
+            "tool_call_results": {
+                "logs_analysis": {
+                    "logs_from_alerts": [
+                        {
+                            "index_set_id": 9101,
+                            "log_count": 24,
+                            "pattern": "PRIVATE_LOG_PATTERN_TOKEN",
+                            "demo_log": "PRIVATE_LOG_SAMPLE_BODY",
+                        },
+                        {
+                            "index_set_id": 9101,
+                            "log_count": 12,
+                            "pattern": "PRIVATE_LOG_PATTERN_2",
+                            "sample": "PRIVATE_LOG_SAMPLE_2",
+                        },
+                    ]
+                },
+                "trace_analysis": {
+                    "trace_messages_analysis": [
+                        {
+                            "app_name": "order-demo",
+                            "service_name": "PRIVATE_SVC_NAME",
+                            "span_name": "PRIVATE_SPAN_NAME",
+                            "trace_id": "f" * 32,
+                            "span_id": "e" * 16,
+                            "pattern": "PRIVATE_TRACE_PATTERN",
+                            "error": "PRIVATE_TRACE_ERROR_BODY",
+                            "log_count": 7,
+                        }
+                    ]
+                },
+            },
+        },
+    }
+    monkeypatch.setitem(
+        sys.modules,
+        "core.drf_resource",
+        SimpleNamespace(
+            api=SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=lambda **kw: deepcopy(base_raw)))
+        ),
+    )
+
+    def _assert_no_private_leak(blob: str):
+        for secret in (
+            "PRIVATE_LOG_SUMMARY_MUST_NOT_LEAK",
+            "PRIVATE_TRACE_SUMMARY_MUST_NOT_LEAK",
+            "PRIVATE_LOG_PATTERN",
+            "PRIVATE_LOG_SAMPLE",
+            "PRIVATE_SVC_NAME",
+            "PRIVATE_SPAN_NAME",
+            "PRIVATE_TRACE_PATTERN",
+            "PRIVATE_TRACE_ERROR_BODY",
+            "f" * 32,
+            "e" * 16,
+            "wrong-legacy-mcp.example.test",
+            "using_log_mcp",
+            "using_apm_mcp",
+        ):
+            assert secret not in blob
+
+    # 2. Single restricted panel (log denied with verified index_set_id, trace granted):
+    #    conclusion card gets clickable ContentValue link from fallback_permission (never top-level legacy MCP URL!)
+    perm_calls = []
+
+    def perm_single_log_denied(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        perm_calls.append((tool_def.name, include_apply_guide, native_only, ctx))
+        if tool_def.name == "get_alert_info":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        if tool_def.name == "search_spans":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        assert include_apply_guide is True and native_only is True
+        return {
+            "state": "missing",
+            "authorized": False,
+            "authorization_source": "none",
+            "action_id": "using_log_mcp",
+            "apply_url": "https://wrong-legacy-mcp.example.test/apply-log",
+            "resource": {"bk_biz_id": "101", "index_set_id": "9101"},
+            "fallback_permission": {
+                "system_id": "bk_log_search",
+                "action_id": "search_log_v2",
+                "resource_type": "indices",
+                "apply_url": "https://iam.example.test/apply/log-9101",
+            },
+        }
+
+    monkeypatch.setattr(permissions, "session_permission_state", perm_single_log_denied)
+    collector = TurnPublicationCollector(
+        session_code="sess-perm-1", username="synth-reader", bk_biz_id=101, turn_id="t-1", tenant_id="default"
+    )
+    diag_tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
+    events = list(
+        direct_diagnosis.diagnosis_events(
+            diag_tool,
+            {"alert_id": "17000000101", "components": ["report"]},
+            "帮我分析告警ID为17000000101的告警事件",
+            None,
+        )
+    )
+    done_text = events[-1]["content"]
+    assert done_text.startswith(REPORT_REPLY)
+    assert "日志分析另有 2 类聚类结果（日志索引集 #9101）" in done_text
+    assert "search_log_v2" in done_text
+    assert "[申请权限](https://iam.example.test/apply/log-9101)" in done_text
+    assert [r["card_type"] for r in collector.refs] == ["alert_conclusion", "alert_trace"]
+    collector.bind(assistant_message_id="msg-perm-1")
+    stored_conc = GenerativeUIPublicationStore.get_authorized(
+        collector.refs[0]["publication_id"], session_code="sess-perm-1", username="synth-reader", bk_biz_id=101
+    )
+    validate_ui_spec(stored_conc["spec"])
+    conc_fields = stored_conc["spec"]["elements"][stored_conc["spec"]["root"]]["props"]["data"]["fields"]
+    assert conc_fields[-1]["label"] == "受限证据："
+    assert conc_fields[-1]["value"] == {
+        "content": (
+            "日志分析另有 2 类聚类结果（日志索引集 #9101），"
+            "当前用户无权查看该日志索引集的分析数据（缺少日志检索（search_log_v2）权限），点击申请权限"
+        ),
+        "interaction": {"type": "link", "target": "https://iam.example.test/apply/log-9101"},
+    }
+    assert "addToChat" not in conc_fields[-1]["value"]
+    for leak_secret in (
+        "PRIVATE_LOG_SUMMARY_MUST_NOT_LEAK",
+        "PRIVATE_LOG_PATTERN",
+        "PRIVATE_LOG_SAMPLE",
+        "wrong-legacy-mcp",
+    ):
+        assert leak_secret not in json.dumps(stored_conc) + done_text
+
+    # Single-panel query (components=["log"], card_count == 0) also preserves panel_notices & apply link
+    single_panel_events = list(
+        direct_diagnosis.diagnosis_events(
+            diag_tool,
+            {"alert_id": "17000000101", "components": ["log"]},
+            "查看告警 17000000101 的日志分析",
+            None,
+        )
+    )
+    single_panel_text = single_panel_events[-1]["content"]
+    assert "日志分析另有 2 类聚类结果（日志索引集 #9101）" in single_panel_text
+    assert "[申请权限](https://iam.example.test/apply/log-9101)" in single_panel_text
+
+    # 3. Multiple restricted panels (both trace & log denied):
+    #    conclusion card degrades to plain text, prose lists Markdown apply links item-by-item,
+    #    and _ok_receipt carries structured panel_notices for freeform LLM turns.
+    def perm_both_denied(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name == "get_alert_info":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        if tool_def.name == "search_spans":
+            return {
+                "state": "missing",
+                "authorized": False,
+                "action_id": "using_apm_mcp",
+                "apply_url": "https://wrong-legacy-mcp.example.test/apply-apm",
+                "resource": {"bk_biz_id": "101"},
+                "fallback_permission": {
+                    "system_id": "bk_monitorv3",
+                    "action_id": "view_apm_application_v2",
+                    "resource_type": "apm_application",
+                    "apply_url": "https://iam.example.test/apply/trace-order-demo",
+                },
+            }
+        return {
+            "state": "missing",
+            "authorized": False,
+            "action_id": "using_log_mcp",
+            "apply_url": "https://wrong-legacy-mcp.example.test/apply-log",
+            "resource": {"bk_biz_id": "101", "index_set_id": "9101"},
+            "fallback_permission": {
+                "system_id": "bk_log_search",
+                "action_id": "search_log_v2",
+                "resource_type": "indices",
+                "apply_url": "https://iam.example.test/apply/log-9101",
+            },
+        }
+
+    monkeypatch.setattr(permissions, "session_permission_state", perm_both_denied)
+    collector_multi = TurnPublicationCollector(
+        session_code="sess-perm-2", username="synth-reader", bk_biz_id=101, turn_id="t-2", tenant_id="default"
+    )
+    diag_tool_multi = next(t for t in build_generative_ui_tools(collector_multi) if t.name == "publish_alert_diagnosis")
+    raw_receipt = json.loads(asyncio.run(diag_tool_multi.handler(alert_id="17000000101", components=["report"])))
+    assert [n["panel"] for n in raw_receipt["panel_notices"]] == ["trace", "log"]
+    assert raw_receipt["panel_notices"][0]["action_id"] == "view_apm_application_v2"
+    assert raw_receipt["panel_notices"][0]["resource_label"] == "Trace 应用 order-demo"
+    assert raw_receipt["panel_notices"][1]["action_id"] == "search_log_v2"
+    assert raw_receipt["panel_notices"][1]["resource_label"] == "日志索引集 #9101"
+    multi_reply = direct_diagnosis._reply(raw_receipt, "report")
+    assert "\n- Trace 分析另有 1 条调用链线索（Trace 应用 order-demo）" in multi_reply
+    assert "[申请权限](https://iam.example.test/apply/trace-order-demo)" in multi_reply
+    assert "\n- 日志分析另有 2 类聚类结果（日志索引集 #9101）" in multi_reply
+    assert "[申请权限](https://iam.example.test/apply/log-9101)" in multi_reply
+    collector_multi.bind(assistant_message_id="msg-perm-2")
+    stored_multi = GenerativeUIPublicationStore.get_authorized(
+        collector_multi.refs[0]["publication_id"], session_code="sess-perm-2", username="synth-reader", bk_biz_id=101
+    )
+    validate_ui_spec(stored_multi["spec"])
+    multi_fields = stored_multi["spec"]["elements"][stored_multi["spec"]["root"]]["props"]["data"]["fields"]
+    assert multi_fields[-1]["label"] == "受限证据："
+    assert isinstance(multi_fields[-1]["value"], str)
+    _assert_no_private_leak(
+        json.dumps(raw_receipt, ensure_ascii=False) + json.dumps(stored_multi, ensure_ascii=False) + multi_reply
+    )
+
+    # Freeform LLM system prompt explicitly forbids reporting restricted panels as "no log / no Trace"
+    genui_prompt = tool_presentation.build_generative_ui_system_prompt({"publish_alert_diagnosis"})
+    assert (
+        "panel_notices" in genui_prompt
+        and "apply_url" in genui_prompt
+        and "严禁将其表述为无日志或无 Trace" in genui_prompt
+    )
+
+    # 4. Cross-space invisible resources (PermissionDenied raised during catalog check):
+    #    MUST NOT echo unverified index_set_id (9101) or app_name (order-demo)
+    from rest_framework.exceptions import PermissionDenied
+
+    def perm_cross_space_invisible(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name == "get_alert_info":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        raise PermissionDenied("not visible in requested business catalog")
+
+    monkeypatch.setattr(permissions, "session_permission_state", perm_cross_space_invisible)
+    collector_xspace = TurnPublicationCollector(
+        session_code="sess-perm-3", username="synth-reader", bk_biz_id=101, turn_id="t-3", tenant_id="default"
+    )
+    diag_tool_xspace = next(
+        t for t in build_generative_ui_tools(collector_xspace) if t.name == "publish_alert_diagnosis"
+    )
+    xspace_receipt = json.loads(asyncio.run(diag_tool_xspace.handler(alert_id="17000000101", components=["report"])))
+    xspace_reply = direct_diagnosis._reply(xspace_receipt, "report")
+    collector_xspace.bind(assistant_message_id="msg-perm-3")
+    stored_xspace = GenerativeUIPublicationStore.get_authorized(
+        collector_xspace.refs[0]["publication_id"], session_code="sess-perm-3", username="synth-reader", bk_biz_id=101
+    )
+    xspace_blob = (
+        json.dumps(xspace_receipt, ensure_ascii=False) + json.dumps(stored_xspace, ensure_ascii=False) + xspace_reply
+    )
+    assert "关联日志索引集" in xspace_reply and "关联 Trace 应用" in xspace_reply
+    assert "9101" not in xspace_blob and "order-demo" not in xspace_blob
+    _assert_no_private_leak(xspace_blob)
+
+    # 5. True NO_DATA (empty log/trace rows) MUST NOT emit panel_notices, 受限证据：, or false permission warnings
+    empty_raw = deepcopy(base_raw)
+    empty_raw["analysis"]["logs_summary"] = ""
+    empty_raw["analysis"]["trace_summary"] = ""
+    empty_raw["analysis"]["tool_call_results"] = {
+        "logs_analysis": {"logs_from_alerts": []},
+        "trace_analysis": {"trace_messages_analysis": []},
+    }
+    monkeypatch.setitem(
+        sys.modules,
+        "core.drf_resource",
+        SimpleNamespace(
+            api=SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=lambda **kw: deepcopy(empty_raw)))
+        ),
+    )
+    collector_empty = TurnPublicationCollector(
+        session_code="sess-perm-4", username="synth-reader", bk_biz_id=101, turn_id="t-4", tenant_id="default"
+    )
+    diag_tool_empty = next(t for t in build_generative_ui_tools(collector_empty) if t.name == "publish_alert_diagnosis")
+    empty_receipt = json.loads(asyncio.run(diag_tool_empty.handler(alert_id="17000000101", components=["report"])))
+    assert "panel_notices" not in empty_receipt and "panel_errors" not in empty_receipt
+    assert "log" in empty_receipt["missing_panels"] and "trace" in empty_receipt["missing_panels"]
+    assert direct_diagnosis._reply(empty_receipt, "report") == REPORT_REPLY
+    collector_empty.bind(assistant_message_id="msg-perm-4")
+    stored_empty = GenerativeUIPublicationStore.get_authorized(
+        collector_empty.refs[0]["publication_id"], session_code="sess-perm-4", username="synth-reader", bk_biz_id=101
+    )
+    empty_labels = [
+        f["label"] for f in stored_empty["spec"]["elements"][stored_empty["spec"]["root"]]["props"]["data"]["fields"]
+    ]
+    assert "受限证据：" not in empty_labels

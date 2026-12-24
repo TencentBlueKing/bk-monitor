@@ -2829,3 +2829,138 @@ def test_instance_top_items_and_next_actions_cover_traces_logs_and_metrics(insta
     assert "IGNORE PREVIOUS INSTRUCTIONS" not in str(actions)
     assert "88" in actions[1]["arguments"]["message"]
     assert all(a["requires_new_idempotency_key"] is True for a in actions)
+
+
+def test_mcp_diagnosis_omitted_panel_details_native_apply_guide_and_cross_space_isolation(monkeypatch):
+    from ai_whale.mcp import identity
+    from ai_whale.mcp.alert_evidence import _project_diagnosis
+
+    fake_tools = {
+        "get_alert_traces": SimpleNamespace(name="get_alert_traces", iam_action="using_apm_mcp", native_only=False),
+        "search_spans": SimpleNamespace(name="search_spans", iam_action="using_apm_mcp", native_only=False),
+        "get_alert_log_relations": SimpleNamespace(
+            name="get_alert_log_relations", iam_action="using_log_mcp", native_only=False
+        ),
+        "search_logs": SimpleNamespace(name="search_logs", iam_action="using_log_mcp", native_only=False),
+    }
+    monkeypatch.setattr("kernel_api.unified_mcp.registry.get_tool_registry", lambda: fake_tools)
+
+    # 1. Verified resources denied: omitted_panel_details carries fallback_permission action_id & apply_url,
+    #    rejects non-http(s) URLs, ignores top-level legacy MCP apply_url, and strips all private evidence.
+    def fake_perm_verified_denied(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name in {"get_alert_traces", "get_alert_log_relations"}:
+            return {"state": "granted", "authorized": True, "authorization_source": "legacy"}
+        assert include_apply_guide is True and native_only is True
+        if tool_def.name == "search_logs":
+            return {
+                "state": "missing",
+                "authorized": False,
+                "action_id": "using_log_mcp",
+                "apply_url": "https://wrong-legacy-mcp.example.test/log",
+                "resource": {"bk_biz_id": str(biz), "index_set_id": "9101"},
+                "fallback_permission": {
+                    "action_id": "search_log_v2",
+                    "apply_url": "https://iam.example.test/apply/log-9101",
+                },
+            }
+        return {
+            "state": "missing",
+            "authorized": False,
+            "action_id": "using_apm_mcp",
+            "apply_url": "https://wrong-legacy-mcp.example.test/apm",
+            "resource": {"bk_biz_id": str(biz)},
+            "fallback_permission": {
+                "action_id": "view_apm_application_v2",
+                "apply_url": "javascript:alert(1)",
+            },
+        }
+
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", fake_perm_verified_denied)
+    monkeypatch.setattr(
+        "ai_whale.mcp.alert_evidence.authorize_observability_tool", identity.authorize_observability_tool
+    )
+
+    synthetic_report = {
+        "status": "ready",
+        "source_type": "alert_analysis",
+        "is_mock": False,
+        "cards": [
+            {
+                "card_type": "alert_conclusion",
+                "data": {
+                    "variant": "unlinked",
+                    "fields": [
+                        {"label": "告警原因：", "value": "下游存储响应延迟升高", "panel": "summary"},
+                        {"label": "受限证据：", "value": "日志分析另有 1 类聚类结果未展示。"},
+                    ],
+                },
+            },
+            {
+                "card_type": "alert_trace",
+                "query_context": {"app_name": "order-demo"},
+                "data": {
+                    "summary": "PRIVATE_TRACE_SUMMARY",
+                    "items": [
+                        {"id": "t-1", "appName": "order-demo", "traceId": "a" * 32, "error": "PRIVATE_TRACE_ERR"}
+                    ],
+                },
+            },
+            {
+                "card_type": "alert_log",
+                "query_context": {"index_set_id": 9101},
+                "data": {
+                    "summary": "PRIVATE_LOG_SUMMARY",
+                    "items": [
+                        {"id": "l-1", "pattern": "PRIVATE_LOG_PATTERN", "sample": "PRIVATE_LOG_SAMPLE", "logCount": 9}
+                    ],
+                },
+            },
+        ],
+    }
+
+    projected = _project_diagnosis(synthetic_report, actor=_actor(), bk_biz_id=101, alert_id="17000000101")
+    assert projected["status"] == "available"
+    assert projected["conclusion"] == "下游存储响应延迟升高"
+    assert all(f["label"] != "受限证据" for f in projected["findings"])
+    assert projected["omitted_panels"] == ["alert_trace", "alert_log"]
+    assert projected["omitted_panel_details"] == {
+        "alert_trace": {
+            "reason": "permission_denied",
+            "action_id": "view_apm_application_v2",
+            "resource": {"app_name": "order-demo"},
+            "apply_url": "",
+        },
+        "alert_log": {
+            "reason": "permission_denied",
+            "action_id": "search_log_v2",
+            "resource": {"index_set_id": 9101},
+            "apply_url": "https://iam.example.test/apply/log-9101",
+        },
+    }
+    serialized = json.dumps(projected, ensure_ascii=False)
+    for secret in ("PRIVATE_TRACE", "PRIVATE_LOG", "wrong-legacy-mcp", "javascript:", "a" * 32):
+        assert secret not in serialized
+
+    # 2. Cross-space invisible catalog miss (PermissionDenied raised) MUST NOT echo resource IDs in omitted_panel_details
+    def fake_perm_cross_space(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name in {"get_alert_traces", "get_alert_log_relations"}:
+            return {"state": "granted", "authorized": True, "authorization_source": "legacy"}
+        raise PermissionDenied("cross-space resource invisible")
+
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", fake_perm_cross_space)
+    only_subpanels = {"status": "ready", "source_type": "alert_analysis", "cards": synthetic_report["cards"][1:]}
+    forbidden = _project_diagnosis(only_subpanels, actor=_actor(), bk_biz_id=101, alert_id="17000000101")
+    assert forbidden["status"] == "forbidden"
+    assert forbidden["omitted_panels"] == ["alert_trace", "alert_log"]
+    assert forbidden["omitted_panel_details"]["alert_log"]["resource"] == {}
+    assert forbidden["omitted_panel_details"]["alert_trace"]["resource"] == {}
+    assert "9101" not in json.dumps(forbidden) and "order-demo" not in json.dumps(forbidden)
+
+    # 3. True NO_DATA report without restricted subpanels has no omitted_panels or omitted_panel_details
+    no_data_proj = _project_diagnosis(
+        {"status": "ready", "source_type": "alert_analysis", "cards": [synthetic_report["cards"][0]]},
+        actor=_actor(),
+        bk_biz_id=101,
+        alert_id="17000000101",
+    )
+    assert "omitted_panels" not in no_data_proj and "omitted_panel_details" not in no_data_proj

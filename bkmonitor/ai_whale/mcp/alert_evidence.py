@@ -20,6 +20,7 @@ from ai_agent.services.alert_diagnosis_cards import (
     ROUTE_PARAMETER,
     decode_json_containers,
     load_and_project_alert_diagnosis,
+    sanitize_apply_url,
 )
 from ai_agent.services.alert_instances import InstanceQuery
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError
@@ -350,7 +351,7 @@ def _project_strategy_snapshot(raw: Any, severity: int | None) -> dict[str, Any]
 
 
 _NUMBERED_PREFIX_RE = re.compile(r"^\s*\d+(?:\.(?!\d)|[、)）])\s*")
-_SOURCE_LABELS = frozenset({"数据来源", "结论来源"})
+_SOURCE_LABELS = frozenset({"数据来源", "结论来源", "受限证据"})
 _SUGGESTION_LABELS = frozenset({"处理建议"})
 _CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论"})
 _CONCLUSION_METADATA = frozenset({"告警问题", "分析范围", "数据范围", "分析方式", "已核验关联告警", "恢复中"})
@@ -633,24 +634,30 @@ def _is_linked_diagnosis(raw: dict[str, Any], cards: list[Any]) -> bool:
     return False
 
 
-def _authorize_diagnosis_panel(
+def _authorize_diagnosis_panel_detail(
     actor: WhaleActor | None,
     bk_biz_id: int | None,
     alert_id: str,
     card_type: str,
     query_context: Any,
-) -> str:
-    """Return one of 'allowed', 'denied', 'unavailable', 'unscoped'."""
+) -> tuple[str, dict[str, Any]]:
+    """Return (decision_bucket, structured_detail) where bucket is allowed|denied|unsupported|unavailable|unscoped."""
     if card_type in {"alert_conclusion", "alert_dimension", "report", "diagnosis"}:
-        return "allowed"
+        return "allowed", {}
+    unscoped_detail = {"reason": "unscoped", "action_id": "", "resource": {}, "apply_url": ""}
     if actor is None or bk_biz_id is None:
-        return "unscoped"
+        return "unscoped", unscoped_detail
     ctx = query_context if isinstance(query_context, dict) else {}
+    default_action = {
+        "alert_log": "search_log_v2",
+        "alert_trace": "view_apm_application_v2",
+        "alert_event": "view_event_v2",
+    }.get(card_type, "")
     try:
         if card_type == "alert_trace":
             app_name = ctx.get("app_name")
             if not isinstance(app_name, str) or not app_name.strip() or app_name != app_name.strip():
-                return "unscoped"
+                return "unscoped", unscoped_detail
             trace_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
             if alert_id:
                 trace_ctx["alert_id"] = alert_id
@@ -658,11 +665,11 @@ def _authorize_diagnosis_panel(
             authorize_observability_tool(
                 actor, bk_biz_id, "search_spans", resource_context={"bk_biz_id": bk_biz_id, "app_name": app_name}
             )
-            return "allowed"
+            return "allowed", {}
         if card_type == "alert_log":
             index_set_id = ctx.get("index_set_id")
             if type(index_set_id) is not int or index_set_id <= 0:
-                return "unscoped"
+                return "unscoped", unscoped_detail
             rel_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
             if alert_id:
                 rel_ctx["alert_id"] = alert_id
@@ -673,18 +680,50 @@ def _authorize_diagnosis_panel(
                 "search_logs",
                 resource_context={"bk_biz_id": bk_biz_id, "index_set_id": index_set_id},
             )
-            return "allowed"
+            return "allowed", {}
         if card_type == "alert_event":
             resource_ctx: dict[str, Any] = {"bk_biz_id": bk_biz_id}
             if alert_id:
                 resource_ctx["alert_id"] = alert_id
             authorize_observability_tool(actor, bk_biz_id, "get_alert_events", resource_context=resource_ctx)
-            return "allowed"
-    except PermissionDenied:
-        return "denied"
+            return "allowed", {}
+    except PermissionDenied as exc:
+        reason = str(getattr(exc, "reason", "") or "permission_denied")
+        raw_action = getattr(exc, "action_id", "")
+        action_id = (
+            raw_action.strip()
+            if isinstance(raw_action, str) and raw_action.strip()
+            else (default_action if reason == "permission_denied" else "")
+        )
+        raw_res = getattr(exc, "resource", None)
+        res_dict = dict(raw_res) if isinstance(raw_res, dict) else {}
+        apply_url = sanitize_apply_url(getattr(exc, "apply_url", "")) if reason == "permission_denied" else ""
+        bucket = "unsupported" if reason == "unsupported_log_index_set" else "denied"
+        return bucket, {
+            "reason": reason,
+            "action_id": action_id,
+            "resource": res_dict,
+            "apply_url": apply_url,
+        }
     except (AuthorizationUnavailable, Exception):
-        return "unavailable"
-    return "unscoped"
+        return "unavailable", {
+            "reason": "authorization_unavailable",
+            "action_id": "",
+            "resource": {},
+            "apply_url": "",
+        }
+    return "unscoped", unscoped_detail
+
+
+def _authorize_diagnosis_panel(
+    actor: WhaleActor | None,
+    bk_biz_id: int | None,
+    alert_id: str,
+    card_type: str,
+    query_context: Any,
+) -> str:
+    """Return one of 'allowed', 'denied', 'unsupported', 'unavailable', 'unscoped'."""
+    return _authorize_diagnosis_panel_detail(actor, bk_biz_id, alert_id, card_type, query_context)[0]
 
 
 def _extract_plain_diagnosis_summary(raw: dict[str, Any]) -> str:
@@ -767,6 +806,7 @@ def _project_diagnosis(
     authorized_card_types: list[str] = []
     omitted_panels: list[str] = []
     omitted_panel_reasons: dict[str, str] = {}
+    omitted_panel_details: dict[str, dict[str, Any]] = {}
     has_conclusion_card = False
     skipped_by_caller = False
     conclusion = ""
@@ -795,10 +835,11 @@ def _project_diagnosis(
             skipped_by_caller = True
             continue
         qctx = card.get("query_context") if isinstance(card.get("query_context"), dict) else {}
-        decision = _authorize_diagnosis_panel(actor, bk_biz_id, alert_id, card_type, qctx)
+        decision, panel_detail = _authorize_diagnosis_panel_detail(actor, bk_biz_id, alert_id, card_type, qctx)
         if decision != "allowed":
             omitted_panels.append(card_type)
             omitted_panel_reasons[card_type] = decision
+            omitted_panel_details[card_type] = panel_detail
             continue
         authorized_card_types.append(card_type)
         data = card.get("data") if isinstance(card.get("data"), dict) else {}
@@ -960,6 +1001,7 @@ def _project_diagnosis(
                 "raw_status": status,
                 "source_type": source_type,
                 "omitted_panels": omitted_panels,
+                "omitted_panel_details": omitted_panel_details,
                 "message": "当前账号缺少查看诊断面板所需的观测权限。",
             }
         if "unavailable" in reasons:
@@ -973,6 +1015,7 @@ def _project_diagnosis(
             "raw_status": status,
             "source_type": source_type,
             "omitted_panels": omitted_panels,
+            "omitted_panel_details": omitted_panel_details,
             "message": msg,
         }
 
@@ -1009,6 +1052,7 @@ def _project_diagnosis(
         out["event_groups"] = event_groups
     if omitted_panels:
         out["omitted_panels"] = omitted_panels
+        out["omitted_panel_details"] = omitted_panel_details
     if alert_summary.get("report_note"):
         out["report_note"] = _sanitize_evidence_text(alert_summary["report_note"], max_length=240)
     return out

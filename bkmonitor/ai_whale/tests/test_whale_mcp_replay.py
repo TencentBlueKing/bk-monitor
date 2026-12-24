@@ -287,7 +287,11 @@ def test_manual_group_replay_uses_native_alert_access_for_web_and_model(monkeypa
     frames = _web_answer(interface, "重新分析告警 42", allow_manual_alert_submission=True)
     assert load.call_args.kwargs["manual"]
     assert checked == ({"search_logs", "search_spans"} if scoped else set())
-    assert "受限" not in str(frames) + str(interface.rows)
+    combined_output = str(frames) + str(interface.rows)
+    for secret in ("受限应用元数据", "受限日志", "受限链路"):
+        assert secret not in combined_output
+    if scoped:
+        assert "受限证据：" in str(frames)
     visible = ("关联成员", "合成结论", "合成事件")
     assert all(text in str(frames) for text in visible)
     web = _web_history(interface)
