@@ -68,9 +68,9 @@ export default defineComponent({
       if (target.basic) focusFirstError(basic.value);
       else await table.value?.focusError(target.rowKey);
     }
-    // 等摘要或调试抽屉关闭后再定位后端返回的字段错误，避免焦点落在遮罩下面。
+    // 等调试抽屉关闭后再定位后端返回的字段错误，避免焦点落在遮罩下面。
     watch(
-      () => !!props.flow.entries.value.length || !!props.flow.results.value,
+      () => !!props.flow.results.value,
       open => {
         if (open || !props.flow.fieldErrors.value) return;
         void reveal(
@@ -82,7 +82,7 @@ export default defineComponent({
     );
     /**
      * 确认保存并在接口字段校验失败时定位首个错误
-     * @description 直接保存明确失败时字段错误已带回本地草稿，立即滚动聚焦；结果未知时由保存摘要接管回读核验
+     * @description 直接保存明确失败时字段错误已带回本地草稿，立即滚动聚焦；结果未知时按接口返回信息提示
      * @returns {Promise<SaveEntry | undefined>} 本次写入条目，未发起写入时为 undefined
      */
     async function confirmSave() {
@@ -172,7 +172,9 @@ export default defineComponent({
                 disabled={busy || !selected.length}
                 onSelect={field => flow.openBatch(field, this.checked, this.update)}
               />
-              {!!selected.length && <span class='ag-config-selection-count'>{t('已选 {n} 条', { n: selected.length })}</span>}
+              {!!selected.length && (
+                <span class='ag-config-selection-count'>{t('已选 {n} 条', { n: selected.length })}</span>
+              )}
             </div>
           </div>
           <RuleTable
@@ -198,13 +200,11 @@ export default defineComponent({
           <footer class='ag-config-footer'>
             <PopConfirm
               cancelText={t('取消')}
+              confirmText={t('确认保存')}
               content={t('保存后将更新该规则组及全部规则配置。')}
               placement='top-start'
-              popoverOptions={
-                { isShow: this.confirming, trigger: 'manual' } as InstanceType<typeof PopConfirm>['$props']['popoverOptions']
-              }
+              popoverOptions={{ isShow: this.confirming, trigger: 'manual' }}
               title={t('确认保存？')}
-              confirmText={t('确认保存')}
               onAfter-hidden={() => this.cancelSave()}
               onCancel={this.cancelSave}
               onConfirm={this.confirmSave}

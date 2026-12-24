@@ -24,15 +24,15 @@
  * IN THE SOFTWARE.
  */
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
+
 import { InfoBox, Message } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 
-import { commitEntry, commitEntryDirect, createEntry, mergeRows, previewEntry } from '../services/save';
+import { commitEntryDirect, createEntry, mergeRows } from '../services/save';
 import { errorText, readGroupData, sameSnapshot } from '../services/source';
 import { useGovernanceStore } from '../store/governance';
 import { batchErrorField, changedRules, validateChange } from '../utils/rules';
-import { handleTransformToTimestamp } from '@/components/time-range/utils';
 
 import type {
   BatchKey,
@@ -43,7 +43,6 @@ import type {
   RuleErrors,
   RuleGroup,
   SaveEntry,
-  TimeWindow,
 } from '../typings';
 
 /**
@@ -73,8 +72,8 @@ export function confirmAction(title: string, subTitle: string, confirmText: stri
 }
 
 /**
- * 串联列表页与配置页共用的编辑、预览、确认与离开保护流程
- * @description 维护编辑器、批量编辑、结果抽屉与保存摘要状态，并统一处理路由守卫、空间切换与关闭页面前的确认；
+ * 串联列表页与配置页共用的编辑、保存与离开保护流程
+ * @description 维护编辑器、批量编辑与结果抽屉状态，并统一处理路由守卫、空间切换与关闭页面前的确认；
  * 单组写入与失败恢复由 services/save 负责
  * @returns 工作流状态引用与各类操作方法
  */
@@ -83,16 +82,14 @@ export function useWorkflow() {
   const store = useGovernanceStore();
   const route = useRoute();
   const router = useRouter();
-  // 两种入口共用编辑器。配置页提供 apply，只更新组内草稿。列表页省略 apply，进入整组预览流程。
+  // 两种入口共用编辑器。配置页提供 apply，只更新组内草稿。列表页省略 apply，直接写入整组。
   /** 当前打开的单行编辑器状态 */
   const editor = shallowRef<{ apply?: (row: Rule) => void; row: Rule; showErrors?: boolean }>();
   /** 当前打开的批量编辑状态 */
   const batch = shallowRef<{ apply?: (rows: Rule[]) => void; field: BatchKey; rows: Rule[] }>();
   /** 结果抽屉的请求参数 */
   const results = shallowRef<ResultRequest>();
-  /** 待确认的分组保存条目 */
-  const entries = shallowRef<SaveEntry[]>([]);
-  /** 是否存在进行中的写入或预览任务 */
+  /** 是否存在进行中的写入任务 */
   const busy = shallowRef(false);
   /** 全局错误信息 */
   const error = shallowRef('');
@@ -103,16 +100,7 @@ export function useWorkflow() {
   /** 列表结构修订号，用于触发依赖刷新 */
   const revision = shallowRef(0);
   /** 是否存在任何未保存的改动或待确认任务 */
-  const dirty = computed(() => groupDirty.value || !!editor.value || !!batch.value || !!entries.value.length);
-  /** 结果未知的写入必须先回读，校验拒绝才可以携原草稿直接返回。 */
-  const canRevise = computed(
-    () =>
-      !!(editor.value || batch.value || route.name !== 'alarm-governance') &&
-      entries.value.some(entry => entry.state === 'failed' && entry.fieldErrors) &&
-      !entries.value.some(entry => entry.state === 'uncertain')
-  );
-  /** 本批预览共享的采样时间窗口 */
-  let range: TimeWindow;
+  const dirty = computed(() => groupDirty.value || !!editor.value || !!batch.value);
   /** 复用中的离开确认结果，避免重复弹窗 */
   let leavePrompt: Promise<boolean>;
   /** 建组成功后的回调，用于把本地草稿绑定到新组 */
@@ -143,12 +131,11 @@ export function useWorkflow() {
 
   /**
    * 重置工作流状态
-   * @description 关闭面板并清空保存条目、结果抽屉、脏标记与建组回调，递增修订号使列表重新挂载
+   * @description 关闭面板并清空结果抽屉、脏标记与建组回调，递增修订号使列表重新挂载
    */
   function reset() {
     closePanels();
     fieldErrors.value = undefined;
-    entries.value = [];
     results.value = undefined;
     groupDirty.value = false;
     busy.value = false;
@@ -217,61 +204,9 @@ export function useWorkflow() {
   }
 
   /**
-   * 按顺序执行各组的预览或确认
-   * @description 每次 A5 只替换一个组，各组共享一个采样窗口，但结果不能相加作为联合模拟；
-   * 服务在原对象上更新状态，故在请求前后分别替换条目数组以驱动摘要进度，全部确认后收尾
-   * @param {'commit' | 'preview'} phase - 执行阶段，预览阶段初始化共享采样窗口
-   */
-  async function run(phase: 'commit' | 'preview') {
-    if (busy.value || !entries.value.length) return;
-    const ctx = store.saveContext();
-    const pending = entries.value;
-    busy.value = true;
-    if (phase === 'preview') range = handleTransformToTimestamp(['now-7d', 'now']);
-    try {
-      for (const entry of pending) {
-        if (!active || !ctx.active()) return;
-        if (entry.state === 'confirmed') continue;
-        const task = phase === 'preview' ? previewEntry(ctx, entry, range) : commitEntry(ctx, entry);
-        // 服务在原对象上更新状态。shallowRef 需要在请求发起和结束时分别替换数组，摘要才能逐组显示进度。
-        entries.value = [...pending];
-        await task;
-        if (!active || !ctx.active()) return;
-        if (entry.createdGroup) allocated?.(entry.createdGroup);
-        entries.value = [...pending];
-      }
-      if (pending.every(entry => entry.state === 'confirmed')) await complete();
-    } finally {
-      if (active && ctx.source === store.source) busy.value = false;
-    }
-  }
-
-  /**
-   * 发起整组保存流程
-   * @description 空闲且具备管理权限时校验各变更集，通过后创建保存条目并进入预览阶段
-   * @param {ChangeSet[]} changes - 待写入的变更集列表
-   * @param {(group: RuleGroup) => void} [onCreated] - 建组成功后的回调，用于回填本地草稿
-   */
-  function requestSave(changes: ChangeSet[], onCreated?: (group: RuleGroup) => void) {
-    if (busy.value || !changes.length || !store.access.manage) return;
-    fieldErrors.value = undefined;
-    for (const change of changes) {
-      const issue = validateChange(change, store.bizId, store.data.groups, t);
-      if (issue) {
-        error.value = `${change.draft.group.name} · ${issue}`;
-        return;
-      }
-    }
-    error.value = '';
-    allocated = onCreated;
-    entries.value = changes.map(createEntry);
-    void run('preview');
-  }
-
-  /**
    * 直接发起整组保存
-   * @description 跳过调试预览与保存摘要，校验通过后直接写入并回读核验；失败或结果未知时按接口返回信息弹出错误提示，并停留在当前页面
-   * @param {ChangeSet[]} changes - 待写入的变更集列表（配置页一次仅提交一组）
+   * @description 校验通过后直接写入并回读核验，成功后收尾；失败或结果未知时按接口返回信息弹出错误提示，并停留在当前页面（保持编辑面板打开）
+   * @param {ChangeSet[]} changes - 待写入的变更集列表
    * @param {(group: RuleGroup) => void} [onCreated] - 建组成功后的回调，用于回填本地草稿
    * @returns {Promise<SaveEntry | undefined>} 本次写入条目，未发起写入时为 undefined
    */
@@ -299,11 +234,21 @@ export function useWorkflow() {
       }
       const failed = pending.find(entry => entry.state === 'failed' || entry.state === 'uncertain');
       if (failed) {
-        entries.value = [];
         if (failed.fieldErrors) fieldErrors.value = failed.fieldErrors;
         const message = revisionMessage(failed) || failed.error || t('保存失败，请重试');
         error.value = message;
         Message({ theme: 'error', message });
+        // 跨组批改中已成功的组不能再次提交：退出本次选择并刷新列表，保留批改窗口继续修正失败的组。
+        const confirmed = new Set(
+          pending.filter(entry => entry.state === 'confirmed').map(entry => entry.saved.group.id)
+        );
+
+        if (confirmed.size) {
+          if (batch.value)
+            batch.value = { ...batch.value, rows: batch.value.rows.filter(row => !confirmed.has(row.groupId)) };
+          revision.value++;
+          await store.refresh();
+        }
         return failed;
       }
       await complete();
@@ -321,41 +266,22 @@ export function useWorkflow() {
 
   /**
    * 确认列表气泡中的单行启停或删除
-   * @description 仅在空闲、草稿无改动、列表未刷新且规则组可编辑时执行；保留整组调试与回读核验，
-   * 预览就绪后直接写入，失败时把条目交给保存摘要继续核验或重试
+   * @description 仅在空闲、草稿无改动、列表未刷新且规则组可编辑时执行；气泡确认后按整组直接写入并回读核验，
+   * 失败时按接口返回信息提示
    * @param {'remove' | 'toggle'} action - 行操作类型
    * @param {Rule} row - 操作目标行
    */
   async function confirmRow(action: 'remove' | 'toggle', row: Rule) {
     if (busy.value || dirty.value || store.refreshing || !row.id || !store.editable(store.groupMap.get(row.groupId)))
       return;
-    const ctx = store.saveContext();
-    busy.value = true;
-    error.value = '';
-    try {
-      const [change] =
-        action === 'remove'
-          ? await mergeRows(ctx, [row], [], [row.id])
-          : await mergeRows(ctx, [row], [{ ...row, enabled: !row.enabled }]);
-      if (!active || !ctx.active()) return;
-      const entry = createEntry(change);
-      range = handleTransformToTimestamp(['now-7d', 'now']);
-      await previewEntry(ctx, entry, range);
-      if (!active || !ctx.active()) return;
-      if (entry.state === 'ready') await commitEntry(ctx, entry);
-      if (!active || !ctx.active()) return;
-      if (entry.state === 'confirmed') await complete();
-      else entries.value = [entry];
-    } catch (e) {
-      if (active && ctx.active()) error.value = errorText(e, t('规则加载失败'));
-    } finally {
-      if (active && ctx.source === store.source) busy.value = false;
-    }
+    await (action === 'remove'
+      ? requestRows([row], [], [row.id])
+      : requestRows([row], [{ ...row, enabled: !row.enabled }]));
   }
 
   /**
    * 发起行级批量变更
-   * @description 先按组重读并合并出变更集，再交由整组保存流程处理；转交前释放合并期间的忙状态
+   * @description 先按组重读并合并出变更集，再交由整组直接保存流程处理；转交前释放合并期间的忙状态
    * @param {Rule[]} originals - 原始行快照
    * @param {Rule[]} updates - 编辑后的行
    * @param {number[]} [deleted] - 需要删除的已保存行标识
@@ -369,7 +295,7 @@ export function useWorkflow() {
       const changes = await mergeRows(ctx, originals, updates, deleted);
       if (!active || !ctx.active()) return;
       busy.value = false;
-      requestSave(changes);
+      await requestSaveDirect(changes);
     } catch (e) {
       if (active && ctx.source === store.source) {
         busy.value = false;
@@ -396,63 +322,6 @@ export function useWorkflow() {
       }
     }
     return feedback.form;
-  }
-
-  /**
-   * 关闭保存摘要
-   * @description 只要有一组可能已写入，就要求确认并刷新列表；仅未发生写入时把字段级错误带回仍在编辑的草稿
-   */
-  async function dismissSummary() {
-    if (busy.value) return;
-    if (canRevise.value) {
-      const issues = entries.value.filter(entry => entry.fieldErrors);
-      const confirmed = new Set(entries.value.filter(entry => entry.state === 'confirmed').map(entry => entry.saved.group.id));
-      // 在原批改窗口中继续修正，已成功组退出本次选择，不能再次写入。
-      if (batch.value && confirmed.size) {
-        batch.value = { ...batch.value, rows: batch.value.rows.filter(row => !confirmed.has(row.groupId)) };
-      }
-      fieldErrors.value = {
-        group: issues[0].fieldErrors.group,
-        rows: new Map(issues.flatMap(entry => [...entry.fieldErrors.rows])),
-      };
-      error.value = entries.value
-        .filter(entry => entry.state === 'failed')
-        .map(entry => {
-          const message = revisionMessage(entry);
-          if (!message) return '';
-          return batch.value || editor.value ? `${entry.change.draft.group.name} · ${message}` : message;
-        })
-        .filter(Boolean)
-        .join(' / ');
-      entries.value = [];
-      // 建组回调已将真实组 ID 写入配置草稿。仅刷新已完成的批次结果，保留正在编辑的面板。
-      if (confirmed.size) {
-        revision.value++;
-        await store.refresh();
-      }
-      return;
-    }
-    // 只要有一组可能已写入，关闭摘要就要重新拉取列表，不能把关闭当成整批撤销。
-    /** 是否存在任何一组可能已写入，关闭摘要时需刷新列表 */
-    const partial = entries.value.some(
-      entry => entry.state === 'confirmed' || entry.state === 'uncertain' || entry.createdId
-    );
-    if (
-      partial &&
-      !(await confirmAction(
-        t('退出保存确认？'),
-        t('已写入的配置不会撤销。请核对最新结果后再编辑。'),
-        t('退出并刷新'),
-        t('取消')
-      ))
-    )
-      return;
-    entries.value = [];
-    if (partial) {
-      closePanels();
-      revision.value++;
-      await store.refresh();
-    }
   }
 
   /**
@@ -541,21 +410,6 @@ export function useWorkflow() {
     }
   }
 
-  /**
-   * 展开指定保存条目的预览结果
-   * @description 以已有初始样本和预览窗口还原确认前看到的结果，新建组用已分配的组标识补齐草稿与聚焦目标
-   * @param {SaveEntry} entry - 待展示预览的保存条目
-   */
-  function showPreview(entry: SaveEntry) {
-    const { draft } = entry.change;
-    results.value = {
-      draft: entry.createdId ? { ...draft, group: { ...draft.group, id: entry.createdId } } : draft,
-      initial: entry.preview,
-      range,
-      focus: draft.group.id ?? entry.createdId ?? null,
-    };
-  }
-
   return {
     /** 当前打开的单行编辑器状态 */
     editor,
@@ -563,9 +417,7 @@ export function useWorkflow() {
     batch,
     /** 结果抽屉的请求参数 */
     results,
-    /** 待确认的分组保存条目 */
-    entries,
-    /** 是否存在进行中的写入或预览任务 */
+    /** 是否存在进行中的写入任务 */
     busy,
     /** 全局错误信息 */
     error,
@@ -577,7 +429,6 @@ export function useWorkflow() {
     revision,
     /** 是否存在任何未保存的改动或待确认任务 */
     dirty,
-    canRevise,
     /** 打开单行编辑器 */
     openEditor,
     /** 打开批量编辑面板 */
@@ -596,16 +447,8 @@ export function useWorkflow() {
     confirmRow,
     /** 发起行级批量变更 */
     requestRows,
-    /** 发起整组保存流程 */
-    requestSave,
-    /** 直接发起整组保存（跳过预览与保存摘要） */
+    /** 直接发起整组保存 */
     requestSaveDirect,
-    /** 按顺序执行各组的预览或确认 */
-    run,
-    /** 关闭保存摘要 */
-    dismissSummary,
-    /** 展开指定保存条目的预览结果 */
-    showPreview,
     /** 删除规则组 */
     removeGroup,
   };

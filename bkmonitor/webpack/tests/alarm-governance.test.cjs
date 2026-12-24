@@ -66,7 +66,8 @@ function load(filename, dependencies = {}, cache = modules) {
   return exports;
 }
 
-const { cloneRule, parseTags, readMatches, readRule, tagText, writeDraft, writeRule, newRule } = load('transform');
+const { cloneRule, parseTags, readMatches, readRule, readSample, tagText, writeDraft, writeRule, newRule } =
+  load('transform');
 const { batchReason, patchRule, ruleErrors, toggleMode, validateChange, validateGroup, validateRule } =
   load('utils/rules');
 const { countAlerts, groupMatches, resultRows, sampleStats } = load('utils/matches');
@@ -1263,7 +1264,7 @@ test('new unknown actions between preview and commit invalidate the snapshot wit
 
 test('preview distinguishes hit count, distinct alerts and partially or fully suppressed actions', async () => {
   const ctx = context();
-  const sample = { id: '90071992547409931234', alert_name: 'Critical CPU', severity: 2, content: 'CPU' };
+  const sample = { id: '90071992547409931234', alert_name: 'Critical CPU', severity: 2, content: 'CPU', time: 1796601620 };
   const first = {
     ...writeRule(ctx.rules[0]),
     alerts: [
@@ -1304,7 +1305,8 @@ test('preview distinguishes hit count, distinct alerts and partially or fully su
   assert.equal(countAlerts(resultRows(groups, 'ai', 'cpu')), 1);
   assert.equal(resultRows(groups, 'ai', 'missing').length, 0);
   assert.equal(resultRows(groups, 'noise')[0].sample.id, sample.id);
-  assert.equal(resultRows(groups, 'noise')[0].sample.time, undefined);
+  assert.equal(resultRows(groups, 'noise')[0].sample.time, 1796601620);
+  assert.equal(readSample({ ...sample, action_types: [], time: undefined }, false).time, undefined);
   assert.deepEqual(resultRows(groups, 'noise')[0].sample.blockedScopes, { ai: 'ordinary_at_same_priority' });
   const rows = resultRows(groups, 'dispatch');
   assert.equal(countAlerts(rows), 0);
@@ -2200,7 +2202,6 @@ test('新建组保存与调试标记同一批字段，空表、补全和调试�
   assert.deepEqual(editor.fields.value, {});
   editor.submit(true);
   assert.equal(flow.results.value.draft.rules.length, 1);
-  assert.equal(flow.entries.value.length, 0);
 });
 
 test('千行草稿按键定位多行错误，前插、删除、撤销不串行，重复提交能再次定位', async ctx => {
@@ -2224,19 +2225,19 @@ test('千行草稿按键定位多行错误，前插、删除、撤销不串行�
   editor.operate('undo', last);
   assert.equal(editor.rowErrors.value.size, 0);
   assert.equal(flow.error.value, '');
-  assert.equal(flow.entries.value.length, 0);
   assert.equal(flow.results.value, undefined);
 });
 
-test('预览字段错误返回原草稿，修正一项不抹掉其他提示，重试不残留旧错误', async ctx => {
-  const { flow, useGroupEditor, flush, unmount, store } = await workflowHarness();
+test('保存字段错误返回原草稿，修正一项不抹掉其他提示，重试不残留旧错误', async ctx => {
+  const { flow, useGroupEditor, flush, unmount, store, events } = await workflowHarness();
   ctx.after(unmount);
   const editor = useGroupEditor(1, flow);
   await flush();
   const first = editor.rows.value[0];
-  const debug = store.source.debug;
-  store.source.debug = async () => {
+  const save = store.source.save;
+  store.source.save = async () => {
     throw {
+      status: 400,
       data: {
         data: {
           group_name: ['已存在'],
@@ -2248,10 +2249,10 @@ test('预览字段错误返回原草稿，修正一项不抹掉其他提示，�
   };
   editor.editGroup({ name: '新名称' });
   editor.submit(false);
-  await flush();
-  assert.equal(flow.entries.value[0].state, 'failed');
-  assert.ok(flow.entries.value[0].fieldErrors);
-  await flow.dismissSummary();
+  const entry = await editor.confirmSave();
+  assert.equal(entry.state, 'failed');
+  assert.ok(entry.fieldErrors);
+  assert.equal(events.messages.at(-1).theme, 'error');
   assert.deepEqual(editor.fields.value, { name: '已存在', priority: '优先级冲突' });
   assert.equal(editor.rowErrors.value.get(first.key).actions, '组已失效');
   editor.editGroup({ name: '另一名称' });
@@ -2259,10 +2260,9 @@ test('预览字段错误返回原草稿，修正一项不抹掉其他提示，�
   editor.update([{ ...first, teams: [11] }]);
   assert.equal(editor.rowErrors.value.get(first.key).conditions, '字段冲突');
   assert.equal(editor.rowErrors.value.get(first.key).actions, '');
-  store.source.debug = debug;
+  store.source.save = save;
   editor.submit(false);
-  await flush();
-  assert.equal(flow.entries.value[0].state, 'ready');
+  assert.equal(editor.confirming.value, true);
   assert.deepEqual(editor.fields.value, {});
   assert.equal(editor.rowErrors.value.size, 0);
 });
@@ -2306,7 +2306,7 @@ test('group controller supports undo, insertion, cloning, unsaved leave and clea
   assert.equal(events.parentGuard, undefined);
 });
 
-test('列表单行气泡确认后只提交一次，先调试再整组保存并回读，保留其他规则', async testContext => {
+test('列表单行气泡确认后只提交一次，直接整组保存并回读且不再调试，保留其他规则', async testContext => {
   const { ctx, flow, store, events, unmount } = await workflowHarness({ routeName: 'alarm-governance' });
   testContext.after(unmount);
   const calls = [];
@@ -2328,11 +2328,10 @@ test('列表单行气泡确认后只提交一次，先调试再整组保存并�
     assert.equal(flow.busy.value, true);
     await flow.confirmRow(action, before);
     await task;
-    assert.deepEqual(calls.splice(0), ['debug', 'save']);
+    assert.deepEqual(calls.splice(0), ['save']);
     assert.equal(current()?.enabled, action === 'remove' ? undefined : !before.enabled);
     const remaining = store.data.rules.filter(item => item.groupId === 1 && item.id !== rule.id);
     assert.deepEqual(remaining.map(writeRule), others.map(writeRule));
-    assert.deepEqual(flow.entries.value, []);
     assert.equal(flow.busy.value, false);
   }
   assert.equal(events.messages.length, 3);
@@ -2340,11 +2339,10 @@ test('列表单行气泡确认后只提交一次，先调试再整组保存并�
   assert.deepEqual(events.dialogs, []);
 });
 
-test('气泡确认后调试失败不写入，重试需再次确认，写入超时回读成功后不重复删除', async testContext => {
+test('气泡确认后写入超时只提示错误并保持空闲，再次确认回读发现已删除时不重复写入', async testContext => {
   const { ctx, flow, store, events, unmount } = await workflowHarness({ routeName: 'alarm-governance' });
   testContext.after(unmount);
   const rule = ctx.rules[0];
-  const { debug } = ctx.source;
   const save = expectWrite(ctx, 1, ctx.rules.slice(1, 3), [rule.id]);
   let writes = 0;
   ctx.source.save = body => {
@@ -2352,27 +2350,22 @@ test('气泡确认后调试失败不写入，重试需再次确认，写入超�
     save(body);
     throw new Error('timeout');
   };
-  ctx.source.debug = async () => {
-    throw new Error('预览失败');
-  };
   await flow.confirmRow('remove', rule);
-  assert.equal(flow.entries.value[0].state, 'failed');
-  assert.equal(flow.busy.value, false);
-  ctx.source.debug = debug;
-  await flow.run('preview');
-  assert.equal(flow.entries.value[0].state, 'ready');
-  assert.equal(writes, 0);
-  await flow.run('commit');
-  assert.equal(flow.entries.value[0].state, 'uncertain');
-  await flow.confirmRow('remove', rule);
-  await flow.run('preview');
   assert.equal(writes, 1);
-  assert.equal(flow.entries.value.length, 0);
+  assert.equal(flow.busy.value, false);
+  assert.deepEqual(
+    events.messages.map(item => item.theme),
+    ['error']
+  );
+  await flow.confirmRow('remove', rule);
+  assert.equal(writes, 1);
+  assert.ok(flow.error.value.includes('规则已被其他人修改'));
+  assert.equal(flow.busy.value, false);
+  assert.equal(events.messages.length, 1);
   assert.equal(
     store.data.rules.some(item => item.id === rule.id),
-    false
+    true
   );
-  assert.equal(events.messages.length, 1);
 });
 
 test('R3 的双群联合错误定位到 AI 区域，顶层错误不冒充第一行，网关错误仍需回读', async () => {
@@ -2414,27 +2407,27 @@ test('错误详情优先展示，字段仍保留原始定位，网络异常不�
   assert.equal(errorText(timeout, 'error', draft, t), '网络超时');
 });
 
-test('整组校验指向未编辑行或非批改字段，返回时在顶部保留出错规则及原因', async testContext => {
+test('整组校验指向未编辑行或非批改字段，在顶部保留出错规则及原因并保持面板打开', async testContext => {
   const { ctx, flow, flush, unmount } = await workflowHarness();
   testContext.after(unmount);
   const [row, other] = ctx.rules;
-  ctx.source.debug = async () => {
-    throw { data: { rules: [{}, { conditions: ['匹配条件已失效'] }] } };
+  ctx.source.save = async () => {
+    throw { status: 400, data: { rules: [{}, { conditions: ['匹配条件已失效'] }] } };
   };
   flow.openEditor(row);
   flow.saveEditor({ ...row, enabled: false });
   await flush();
-  await flow.dismissSummary();
+  assert.ok(flow.editor.value);
   assert.ok(flow.error.value.includes(`第 2 行，#${other.id} · 匹配条件已失效`));
   assert.equal(flow.fieldErrors.value.rows.has(row.key), false);
   flow.closePanels();
-  ctx.source.debug = async () => {
-    throw { data: { rules: [{ user_groups: ['旧告警组无效'] }] } };
+  ctx.source.save = async () => {
+    throw { status: 400, data: { rules: [{ user_groups: ['旧告警组无效'] }] } };
   };
   flow.openBatch('enabled', [row]);
   flow.saveBatch([row], [{ ...row, enabled: false }]);
   await flush();
-  await flow.dismissSummary();
+  assert.ok(flow.batch.value);
   assert.ok(flow.error.value.includes(`第 1 行，#${row.id} · 旧告警组无效`));
   assert.equal(flow.fieldErrors.value.rows.get(row.key).enabled, undefined);
 });
@@ -2475,23 +2468,22 @@ test('建组后保存校验失败回到同一份草稿，纠正后沿用已分�
     throw { status: 400, data: { dispatch_config: ['请检查配置'] } };
   };
   editor.submit(false);
-  await flush();
-  await flow.run('commit');
-  const createdId = flow.entries.value[0].createdId;
+  await editor.confirmSave();
+  const createdId = editor.group.value.id;
   assert.ok(createdId);
-  assert.equal(flow.canRevise.value, true);
-  await flow.dismissSummary();
   assert.equal(flow.error.value, '请检查配置');
   assert.equal(editor.group.value.id, createdId);
   assert.equal(editor.rows.value[0].key, row.key);
   assert.equal(events.dialogs.length, 0);
   ctx.source.save = expectWrite(ctx, createdId, [{ ...editor.rows.value[0], groupId: createdId, bizId: 2, id: 5 }]);
   editor.submit(false);
-  await flush();
-  await flow.run('commit');
+  await editor.confirmSave();
   assert.equal(creates, 1);
   assert.equal((await ctx.source.rules([createdId])).length, 1);
-  assert.equal(events.messages.length, 1);
+  assert.deepEqual(
+    events.messages.map(item => item.theme),
+    ['error', 'success']
+  );
 });
 
 function expectDisabled(ctx, selected) {
@@ -2504,7 +2496,7 @@ function expectDisabled(ctx, selected) {
   };
 }
 
-test('跨组批改一组校验被拒后继续编辑，只重提未成功组', async testContext => {
+test('跨组批改一组校验被拒后保持窗口打开，只重提未成功组', async testContext => {
   const { ctx, flow, flush, unmount } = await workflowHarness({ routeName: 'alarm-governance' });
   testContext.after(unmount);
   const rows = [ctx.rules[0], ctx.rules[3]];
@@ -2512,7 +2504,7 @@ test('跨组批改一组校验被拒后继续编辑，只重提未成功组', as
   const save = expectDisabled(ctx, rows);
   ctx.source.save = async body => {
     saved.push(body.assign_group_id);
-    if (saved.length === 2) throw { result: false, data: { rules: [{ is_enabled: ['该规则暂时锁定'] }] } };
+    if (saved.length === 2) throw { status: 400, data: { rules: [{ is_enabled: ['该规则暂时锁定'] }] } };
     return save(body);
   };
   flow.openBatch('enabled', rows);
@@ -2521,21 +2513,16 @@ test('跨组批改一组校验被拒后继续编辑，只重提未成功组', as
     rows.map(row => ({ ...row, enabled: false }))
   );
   await flush();
-  await flow.run('commit');
-  assert.deepEqual(
-    flow.entries.value.map(item => item.state),
-    ['confirmed', 'failed']
-  );
-  await flow.dismissSummary();
+  assert.deepEqual(saved, [1, 2]);
   assert.deepEqual(flow.batch.value.rows, [rows[1]]);
   assert.equal(flow.fieldErrors.value.rows.get(rows[1].key).enabled, '该规则暂时锁定');
   flow.saveBatch(flow.batch.value.rows, [{ ...rows[1], enabled: false }]);
   await flush();
-  await flow.run('commit');
   assert.deepEqual(saved, [1, 2, 2]);
+  assert.equal(flow.batch.value, undefined);
 });
 
-test('cross-group workflow keeps successful groups, rechecks failed group and saves after confirmation only', async () => {
+test('cross-group batch keeps successful groups and retries only the timed-out group', async () => {
   const { ctx, flow, events, flush, store } = await workflowHarness({ routeName: 'alarm-governance' });
   const originals = [ctx.rules[0], ctx.rules[3]];
   const attempted = [];
@@ -2551,24 +2538,16 @@ test('cross-group workflow keeps successful groups, rechecks failed group and sa
     originals.map(row => ({ ...row, enabled: false }))
   );
   await flush();
-  assert.deepEqual(attempted, []);
-  assert.deepEqual(
-    flow.entries.value.map(row => row.state),
-    ['ready', 'ready']
-  );
-  flow.showPreview(flow.entries.value[0]);
-  assert.equal(flow.results.value.focus, 1);
-  flow.results.value = undefined;
-  await flow.run('commit');
-  assert.deepEqual(
-    flow.entries.value.map(row => row.state),
-    ['confirmed', 'uncertain']
-  );
-  await flow.run('preview');
   assert.deepEqual(attempted, [1, 2]);
-  await flow.run('commit');
+  assert.deepEqual(flow.batch.value.rows, [originals[1]]);
+  assert.equal(flow.dirty.value, true);
+  flow.saveBatch(flow.batch.value.rows, [{ ...originals[1], enabled: false }]);
+  await flush();
   assert.deepEqual(attempted, [1, 2, 2]);
-  assert.equal(events.messages.length, 1);
+  assert.deepEqual(
+    events.messages.map(item => item.theme),
+    ['error', 'success']
+  );
   assert.equal(flow.dirty.value, false);
   assert.ok(originals.every(row => !store.data.rules.find(item => item.id === row.id).enabled));
 });
@@ -2639,7 +2618,6 @@ test('debug controller focuses the current group, isolates history and ignores s
   await flush();
   editor.editGroup({ name: 'Draft group' });
   editor.submit(true);
-  assert.equal(flow.entries.value.length, 0);
   const request = flow.results.value;
   const initial = readMatches(
     [
