@@ -23,13 +23,14 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, defineComponent } from 'vue';
+import { type PropType, computed, defineComponent } from 'vue';
 
 import { useI18n } from 'vue-i18n';
 
 import { useGovernanceStore } from '../store/governance';
 import { tagText } from '../transform';
-import { modeNames, severityIcons, severityNames } from '../utils/rules';
+import { modeNames } from '../utils/rules';
+import { type SummaryNames, summaryFields } from './summary-fields';
 
 import type { Mode, Rule } from '../typings';
 
@@ -77,66 +78,25 @@ export default defineComponent({
     groupedDispatch: Boolean,
     /** 仅展示指定处理方式的分组，不传则展示全部分组 */
     mode: String as PropType<Mode>,
+    /** 详情提供只读字典，配置页沿用编辑仓库。 */
+    names: Object as PropType<SummaryNames>,
   },
-  setup() {
+  setup(props) {
     /** 国际化翻译函数 */
     const { t } = useI18n();
-    /** 告警治理状态仓库，用于查询告警组与流程名称 */
-    const store = useGovernanceStore();
-    return { t, store };
+    const store = props.names ? undefined : useGovernanceStore();
+    const directory = computed(() => props.names ?? store);
+    return { t, directory };
   },
   render() {
-    const { rule, t, store } = this;
-    /**
-     * 渲染一行摘要标签与取值列表
-     * @description 取值列表为空时不渲染该行，避免产生无内容的摘要项
-     * @param {string} name - 标签文案的国际化键
-     * @param {(number | string)[]} values - 以标签形式展示的取值列表
-     * @param {string} [prefix] - 可选的前置说明文案，默认空串
-     * @returns {VNode | false} 摘要行节点，无取值时为 false
-     */
-    const label = (name: string, values: (number | string)[], prefix = '') =>
-      values.length > 0 && (
-        <div class='ag-summary-line'>
-          <span class='ag-summary-label'>{t(name)}</span>
-          <div class='ag-values'>
-            {prefix && <span>{prefix}</span>}
-            {values.map((value, i) => (
-              <span
-                key={i}
-                class='ag-summary-value'
-              >
-                {value}
-              </span>
-            ))}
-          </div>
-        </div>
-      );
-    /** 通知升级配置，未配置通知或升级时可能不存在 */
+    const { rule, t, directory } = this;
+    const { label, severityField, teamNames } = summaryFields(t, directory);
+    const teamLabel = this.names && rule.userType
+      ? rule.userType === 'follower' ? '关注组' : '负责人告警组'
+      : '告警组';
     const upgrade = rule.notice?.upgrade;
-    /**
-     * 将告警组标识映射为展示名称
-     * @param {number[]} ids - 告警组标识列表
-     * @returns {(number | string)[]} 按原顺序返回名称，未匹配时回退为原始标识
-     */
-    const teamNames = (ids: number[]) => ids.map(id => store.teams.get(id) ?? id);
     const tags = label('追加标签', rule.tags.map(tagText));
-    const severity = !!rule.severity && (
-      <div class='ag-summary-line'>
-        <span class='ag-summary-label'>{t('等级调整')}</span>
-        <span class={`ag-summary-severity level-${rule.severity}`}>
-          <i
-            class={[
-              'icon-monitor',
-              'ag-summary-severity-icon',
-              severityIcons[rule.severity] ?? 'icon-mc-alarm-abnormal',
-            ]}
-            aria-hidden='true'
-          />
-          {t(severityNames[rule.severity])}
-        </span>
-      </div>
-    );
+    const severity = severityField(rule.severity);
     const upgradeSummary =
       rule.notice?.enabled &&
       upgrade?.enabled &&
@@ -167,11 +127,11 @@ export default defineComponent({
         {rule.unsupported && <span class='ag-summary-warning'>{t('规则含有暂不支持的动作')}</span>}
         {rule.dispatch &&
           group('dispatch', [
-            label('告警组', teamNames(rule.teams)),
+            label(teamLabel, teamNames(rule.teams)),
             rule.notice && !rule.notice.enabled && label('告警通知', [t('已停用')]),
             rule.process &&
               label('流程套餐', [
-                (store.processes.get(rule.process.id) ?? rule.process.id) +
+                (directory.processes.get(rule.process.id) ?? rule.process.id) +
                   (rule.process.enabled ? '' : t('（已停用）')),
               ]),
             ...(this.groupedDispatch ? [upgradeSummary, severity, tags] : [tags, upgradeSummary, severity]),
@@ -189,8 +149,9 @@ export default defineComponent({
                   ),
                 ]
               : [
-                  label('告警分析通知给', rule.ai.alertChatIds.length ? rule.ai.alertChatIds : [t('待填写')]),
-                  label('故障分析通知给', rule.ai.incidentChatIds.length ? rule.ai.incidentChatIds : [t('待填写')]),
+                  label('告警分析通知给', this.names || rule.ai.alertChatIds.length ? rule.ai.alertChatIds : [t('待填写')]),
+                  label('故障分析通知给', this.names || rule.ai.incidentChatIds.length ? rule.ai.incidentChatIds : [t('待填写')]),
+                  this.names && !rule.ai.alertChatIds.length && !rule.ai.incidentChatIds.length && <span>{t('分析群配置不可用')}</span>,
                 ]
           )}
         {rule.noise &&
@@ -199,6 +160,7 @@ export default defineComponent({
               '降噪范围',
               rule.noise.scopes.map(scope => (scope === 'dispatch' ? t('不执行告警分派') : t('不执行 AI 分析')))
             ),
+            this.names && !rule.noise.scopes.length && <span>{t('降噪范围未知')}</span>,
             rule.noise.remark && label('备注', [rule.noise.remark]),
           ])}
         {!this.mode && !rule.dispatch && (tags || severity) && (

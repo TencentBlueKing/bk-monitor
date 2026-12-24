@@ -24,18 +24,14 @@
  * IN THE SOFTWARE.
  */
 
-import { type PropType, computed, defineComponent, onScopeDispose, reactive, shallowRef, watch } from 'vue';
+import { type PropType, computed, defineComponent, reactive, shallowRef, watch } from 'vue';
 
 import { type TdPrimaryTableProps, PrimaryTable } from '@blueking/tdesign-ui';
 import { Dialog, Select } from 'bkui-vue';
 import dayjs from 'dayjs';
-import { random } from 'lodash';
-import { subActionDetail } from 'monitor-api/modules/alert_v2';
-import { getNoticeWay } from 'monitor-api/modules/notice_group';
 import { useI18n } from 'vue-i18n';
 
-import { DetailLoadStatus, DetailTableSkeleton } from '../../detail-loading';
-import NoticeStatusTable from './notice-status-table';
+import NoticeStatusDetail from './notice-status-detail';
 
 import type { ActionTableItem } from '../../../typings';
 
@@ -78,18 +74,8 @@ export default defineComponent({
       operateTargetString: '',
       statusTip: '',
     });
-    const loading = shallowRef(false);
-    const error = shallowRef(false);
-    let requestId = 0;
-    onScopeDispose(() => { ++requestId; });
     const checkedCount = shallowRef<number | string>(''); // 当前选中的
     const isNotice = shallowRef(false);
-    const noticeData = reactive({
-      // 通知类型表格数据
-      tableData: [],
-      tableColumns: [],
-      hasColumns: [],
-    });
 
     const list = computed(() => {
       return localActions.value.map((item, index) => ({
@@ -113,79 +99,15 @@ export default defineComponent({
     });
 
     const handleSelected = id => {
-      ++requestId;
-      loading.value = false;
-      error.value = false;
       checkedCount.value = id;
       const temp = localActions.value.find(item => item.id === id);
-      if (temp?.action_plugin_type === NOTICE) {
-        // 如果是通知数据需显示通知状态明细（流转记录的查看明细）
-        getNoticeStatusData(id);
-        return;
-      }
-      getCurHandleData();
-      isNotice.value = false;
-    };
-
-    // 获取通知状态明细
-    const getNoticeStatusData = async actionId => {
-      const current = ++requestId;
-      isNotice.value = true;
-      error.value = false;
-      noticeData.hasColumns = [];
-      try {
-      loading.value = true;
-      if (!noticeData.tableColumns.length) {
-        const columns = await getNoticeWay({ bk_biz_id: props.alarmBizId })
-          .then(res =>
-            res.map(item => ({
-              label: item.label,
-              prop: item.type,
-            }))
-          )
-          ;
-        if (current !== requestId) return;
-        noticeData.tableColumns = columns;
-      }
-      await subActionDetail({ parent_action_id: actionId, bk_biz_id: props.alarmBizId })
-        .then(data => {
-          if (current !== requestId) return;
-          noticeData.tableData = Object.keys(data || {}).map(key => {
-            const temp: any = { target: key, _id: random(3) };
-            for (const subKey of Object.keys(data[key] || {})) {
-              if (!noticeData.hasColumns.includes(subKey)) {
-                noticeData.hasColumns.push(subKey);
-              }
-              const statusData = data?.[key]?.[subKey] || {};
-              temp[subKey] = {
-                label: statusData?.status_display || '',
-                tip: statusData?.status_tips || '',
-              };
-            }
-            return temp;
-          });
-        })
-        ;
-      } catch {
-        if (current === requestId) error.value = true;
-      } finally {
-        if (current === requestId) loading.value = false;
-      }
-    };
-
-    const getCurHandleData = () => {
-      // 获取当前字段
-      const temp = localActions.value.find(item => item.id === checkedCount.value);
+      isNotice.value = temp?.action_plugin_type === NOTICE;
+      if (isNotice.value) return;
       curHandleData.operator = temp?.operator; // 负责人
       curHandleData.type = temp?.action_plugin.name; // 套餐类型
       curHandleData.check = temp?.status; // 执行状态   operate_target_string
       curHandleData.operateTargetString = temp?.operate_target_string; // 执行对象
       curHandleData.statusTip = temp?.status_tips || '';
-      if (temp?.action_plugin_type === NOTICE) {
-        getNoticeStatusData(temp.id);
-      } else {
-        isNotice.value = false;
-      }
     };
 
     const tableColumns = shallowRef<TdPrimaryTableProps['columns']>([
@@ -247,26 +169,22 @@ export default defineComponent({
       emit('update:show', val);
     };
 
-    watch(() => [props.show, props.actions, props.alarmBizId], () => {
-      ++requestId;
-      loading.value = false;
-      if (!props.show) return;
-      localActions.value = structuredClone(props.actions);
-      noticeData.tableColumns = [];
-      if (localActions.value.length) {
-        handleSelected(localActions.value[localActions.value.length - 1].id);
-      }
-    }, { immediate: true });
+    watch(
+      () => [props.show, props.actions, props.alarmBizId],
+      () => {
+        if (!props.show) return;
+        localActions.value = structuredClone(props.actions);
+        isNotice.value = false;
+        if (localActions.value.length) {
+          handleSelected(localActions.value[localActions.value.length - 1].id);
+        }
+      },
+      { immediate: true }
+    );
 
     return {
-      error, retry: () => handleSelected(checkedCount.value),
-      tableColumns,
-      localActions,
-      curHandleData,
-      loading,
       checkedCount,
       isNotice,
-      noticeData,
       list,
       handleShowChange,
       handleSelected,
@@ -299,15 +217,15 @@ export default defineComponent({
               />
             </div>
             <div class='handle-label mb16'>{this.$t('处理明细')}</div>
-            {this.loading ? <DetailTableSkeleton columns={this.noticeData.tableColumns.length ? [{ colKey: 'target', title: this.$t('通知方式') }, ...this.noticeData.tableColumns.map(item => ({ colKey: item.prop, title: item.label }))] : this.tableColumns} /> : this.error ? <DetailLoadStatus error onRetry={this.retry} /> : this.isNotice ? (
-              <NoticeStatusTable
-                hasColumns={this.noticeData.hasColumns}
-                tableColumns={this.noticeData.tableColumns}
-                tableData={this.noticeData.tableData}
-              />
-            ) : (
-              this.getTableComponent()
-            )}
+            {this.show &&
+              (this.isNotice ? (
+                <NoticeStatusDetail
+                  bizId={Number(this.alarmBizId)}
+                  parentId={String(this.checkedCount)}
+                />
+              ) : (
+                this.getTableComponent()
+              ))}
           </div>
         </div>
       </Dialog>

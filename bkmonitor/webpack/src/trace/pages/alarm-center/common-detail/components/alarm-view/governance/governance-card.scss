@@ -1,0 +1,116 @@
+.adg-card {
+  .adg-header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    align-items: center;
+    min-height: 38px;
+    padding: 8px;
+    background: #f2f6fc;
+    border-radius: 4px 4px 0 0;
+
+    &:only-child {
+      border-radius: 4px;
+    }
+
+    & + .adg-header {
+      border-top: 1px solid #e6ebf5;
+    }
+
+    .adg-header-main {
+      display: flex;
+      // 时间与下方的匹配规则列对齐，不随右侧未生效组入口的显隐而移动。
+      flex: 0 1 51.3%;
+      gap: 6px;
+      align-items: center;
+      min-width: min(100%, 240px);
+
+      strong {
+        flex: none;
+      }
+    }
+
+    .adg-time {
+      flex: 1 1 auto;
+      min-width: 0;
+      color: #7b8ba8;
+    }
+
+    .adg-reason {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      min-width: 0;
+      color: #7b8ba8;
+    }
+
+    .adg-more {
+      margin-left: auto;
+      color: #3974ff;
+    }
+  }
+
+  .adg-rule + .adg-rule {
+    margin-top: 12px;
+  }
+
+  .adg-rule-name {
+    margin-bottom: 4px;
+    color: #3974ff;
+  }
+}
+
+// 匹配组浮层由 Tippy 传送到 body，主题和内容都不能依赖 .adg-card 祖先。
+[data-tippy-root] .tippy-box[data-theme~='adg-popover'] {
+  color: #49576b;
+  background: #fff;
+  border-radius: 6px;
+  box-shadow: 0 2px 12px #2325291f;
+
+  .tippy-content {
+    padding: 0;
+  }
+
+  .tippy-arrow {
+    color: #fff;
+  }
+}
+
+.adg-popover-content {
+  min-width: min(254px, 100vw - 24px);
+  max-height: min(360px, 60vh);
+  padding: 12px 16px;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 22px;
+
+  strong {
+    display: block;
+    font-size: 14px;
+    font-weight: 500;
+    color: #232529;
+  }
+
+  ul {
+    padding: 0;
+    margin: 0;
+  }
+
+  li {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    margin-top: 4px;
+
+    &::before {
+      flex: none;
+      width: 18px;
+      text-align: center;
+      content: '•';
+    }
+  }
+
+  .adg-effect {
+    min-width: 42px;
+  }
+}

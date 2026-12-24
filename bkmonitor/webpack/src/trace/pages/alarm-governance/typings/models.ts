@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import type { ActionType, AnalysisDTO, DebugAlertDTO, Method, NoiseScope } from './api';
+import type { ActionType, AnalysisDTO, DebugAlertDTO, Method, NoiseScope, SavedRuleDTO } from './api';
 
 /**
  * AI 分析配置的前端结构
@@ -203,6 +203,8 @@ export interface Rule {
   tags: RuleTag[];
   /** 首次通知的告警组 ID 列表 */
   teams: number[];
+  /** 接口回读的通知角色，仅用于展示，不参与规则写入。 */
+  readonly userType?: SavedRuleDTO['user_type'];
   /** 是否含有暂不支持的多动作结构 */
   unsupported?: boolean;
   /** 降噪配置，含方向与备注 */

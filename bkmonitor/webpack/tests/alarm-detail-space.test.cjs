@@ -5,7 +5,7 @@ const pinia = require('../src/trace/node_modules/pinia');
 const vue = require('../src/trace/node_modules/vue');
 const { setup: setupDirectory, space, transpile } = require('./helpers/space-directory-harness.cjs');
 
-function setup(t, options = {}) {
+function setup(t, options = {}, fetchAlarmDetail = async (id, bk_biz_id) => ({ id, bk_biz_id })) {
   const known = { ...space(1, 'A'), id: 1, text: 'A' };
   const app = vue.reactive({ bizList: [known] });
   const window = { cc_biz_id: 1, space_list_page_supported: true, ...options };
@@ -16,8 +16,9 @@ function setup(t, options = {}) {
     pinia,
     '../../pages/alarm-center/typings': { AlarmType: { ALERT: 'alert', ACTION: 'action' } },
     './app': { useAppStore: () => app },
+    '@/pages/alarm-center/services/detail-error': transpile('trace/pages/alarm-center/services/detail-error.ts', {}, window),
     '@/pages/alarm-center/services/alarm-detail': {
-      fetchAlarmDetail: async (id, bk_biz_id) => ({ id, bk_biz_id }),
+      fetchAlarmDetail,
       fetchActionDetail: async id => ({ id }),
     },
     'monitor-common/utils/space-directory': directory,
@@ -104,4 +105,40 @@ test('action records, share tokens and legacy hosts do not request a directory',
     assert.equal(requests.length, 0);
   }
   assert.equal(loadSpaceDirectory.mock.callCount(), 0);
+});
+
+test('详情权限失败清除旧数据，重试可恢复，上一条告警的迟到响应不覆盖当前告警', async t => {
+  let failure;
+  let rejectPrevious;
+  const { detail, open } = setup(t, {}, async (id, bk_biz_id) => {
+    if (id === 'previous') return new Promise((_, reject) => { rejectPrevious = reject; });
+    if (failure) throw failure;
+    return { id, bk_biz_id };
+  });
+  await open(1);
+  for (const error of [{ status: 403 }, { status: 499 }, { data: { code: '9900403' } }]) {
+    failure = error;
+    await detail.getAlertDetailData();
+    assert.equal(detail.alertForbidden, true);
+    assert.equal(detail.alertError, true);
+    assert.equal(detail.alarmDetail, null);
+    failure = undefined;
+    await detail.getAlertDetailData();
+    assert.equal(detail.alertForbidden, false);
+    assert.equal(detail.alertError, false);
+    assert.equal(detail.alarmDetail.id, 'alarm-1');
+  }
+  detail.alarmId = 'previous';
+  await flush();
+  detail.alarmId = 'current';
+  await flush();
+  rejectPrevious({ status: 403 });
+  await flush();
+  assert.equal(detail.alarmDetail.id, 'current');
+  assert.equal(detail.alertForbidden, false);
+  failure = { status: 500 };
+  await detail.getAlertDetailData();
+  assert.equal(detail.alertError, true);
+  assert.equal(detail.alertForbidden, false);
+  assert.equal(detail.loading, false);
 });

@@ -1,0 +1,36 @@
+.adg-history {
+  padding: 12px 16px;
+  border-top: 1px solid #e6ebf5;
+
+  .adg-end {
+    margin-left: auto;
+  }
+
+  a {
+    color: #3974ff;
+  }
+
+  .adg-history-rule {
+    padding-top: 10px;
+    margin-top: 10px;
+    border-top: 1px dashed #dde3f0;
+  }
+
+  .adg-note {
+    margin-top: 4px;
+  }
+
+  .adg-current {
+    padding: 12px;
+    background: #f7f9fc;
+    border-radius: 4px;
+  }
+
+  .adg-columns > div {
+    min-height: 0;
+  }
+
+  .adg-columns > div:first-child {
+    padding-left: 0;
+  }
+}

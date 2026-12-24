@@ -60,6 +60,7 @@ export const AlarmCenterPanelTabList: { label: string; name: AlarmCenterPanelTab
 
 export const ALARM_CENTER_VIEW_TAB_MAP = {
   DIMENSION: 'dimension', // 维度分析
+  GOVERNANCE: 'governance',
   ALARM_RECORDS: 'alarm_records', // 告警流转记录
 } as const;
 

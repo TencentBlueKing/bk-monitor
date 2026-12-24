@@ -32,6 +32,10 @@ import {
   HIDDEN_TABS_MAP,
 } from '../utils/constant';
 
+import type { DispatchEvaluation, IMatchedRuleInfo } from './governance';
+
+export type { IMatchedRuleInfo } from './governance';
+
 /** 聚合条件 */
 export interface IAggCondition {
   _origin_method?: string;
@@ -231,7 +235,8 @@ export interface IExtendInfo {
 export interface IExtraInfo {
   agg_dimensions: string[];
   cycle_handle_record: Record<string, ICycleHandleRecordItem>;
-  matched_rule_info: IMatchedRuleInfo;
+  dispatch_evaluation?: DispatchEvaluation;
+  matched_rule_info?: IMatchedRuleInfo;
   origin_alarm: IOriginAlarm;
   strategy: IStrategy;
 }
@@ -302,18 +307,6 @@ export interface IGraphWhere {
   key: string;
   method: string;
   value: string[];
-}
-
-/** 匹配规则信息 */
-export interface IMatchedRuleInfo {
-  additional_tags: any[];
-  follow_groups: any[];
-  group_info: Record<string, any>;
-  itsm_actions: Record<string, any>;
-  notice_appointees: any[];
-  notice_upgrade_user_groups: any[];
-  rule_snaps: Record<string, any>;
-  severity: number;
 }
 
 /** 指标显示 */

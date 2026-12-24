@@ -41,9 +41,10 @@ import { useTippy } from 'vue-tippy';
 import { useInputIconTips } from '../hooks/use-input-icon-tips';
 import { usePopupTrigger } from '../hooks/use-popup-trigger';
 import { useGovernanceStore } from '../store/governance';
-import { methodNames, removeCondition, replaceCondition } from '../utils/rules';
+import { conditionTag } from '../utils/condition-tag';
+import { removeCondition, replaceCondition } from '../utils/rules';
 import KvTag from '@/components/retrieval-filter/kv-tag';
-import { type IFilterItem, type IGetValueFnParams, ECondition } from '@/components/retrieval-filter/typing';
+import type { IFilterItem, IGetValueFnParams } from '@/components/retrieval-filter/typing';
 import UiSelectorOptions from '@/components/retrieval-filter/ui-selector-options';
 import { toMatchField } from '@/hooks/use-match-rule-fields';
 
@@ -108,27 +109,8 @@ export default defineComponent({
         known.set('dynamic_group', { ...dynamic, methods: dynamic.methods.filter(method => method.value === 'eq') });
       return [...known.values()];
     });
-    // 展示标签可使用别名，编辑时必须用原始字段键查候选。group_relation 只描述同一字段内多个值的关系。
-    /**
-     * 将规则条件转换为检索标签所需的数据结构
-     * @description 展示态以字段别名作为标签键，编辑态使用原始字段键；issuperset 的组内关系为 AND，其余为 OR
-     * @param {Condition} item - 单条规则条件
-     * @param {boolean} [display] - 是否以字段别名作为标签键，默认 false 使用原始字段键
-     * @returns {IFilterItem} 检索标签数据
-     */
-    const asTag = (item: Condition, display = false): IFilterItem => {
-      const field = store.fieldMap.get(item.field);
-      const name = field?.alias || item.field;
-      const list = store.valueNames.get(item.field);
-      const join = item.join === 'or' ? ECondition.or : ECondition.and;
-      return {
-        key: { id: display ? name : item.field, name },
-        method: { id: item.method, name: methodNames[item.method] ?? item.method },
-        condition: { id: join, name: join.toUpperCase() },
-        value: item.values.map(id => ({ id, name: list?.get(id) ?? id })),
-        options: { group_relation: item.method === 'issuperset' ? 'AND' : 'OR' },
-      };
-    };
+    const asTag = (item: Condition, display = false) =>
+      conditionTag(item, store.fieldMap.get(item.field)?.alias, store.valueNames.get(item.field), display);
     /** 当前编辑条件对应的检索标签值，用于选择器回填，未编辑时为 undefined */
     const selected = computed(() => props.value[editing.value] && asTag(props.value[editing.value]));
     /**

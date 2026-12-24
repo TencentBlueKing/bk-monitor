@@ -24,94 +24,77 @@
  * IN THE SOFTWARE.
  */
 
+/** @jsxImportSource vue */
 import { type PropType, computed, defineComponent } from 'vue';
 
 import { type TdPrimaryTableProps, PrimaryTable } from '@blueking/tdesign-ui';
 import { useI18n } from 'vue-i18n';
 
+import type { NoticeRow, NoticeTable } from '../../../services/notice-detail';
+
 import './notice-status-table.scss';
-
-interface ITableColumn {
-  label?: string;
-  prop?: string;
-}
-
-interface ITableData {
-  label?: string;
-  target?: string;
-  tip?: string;
-}
 
 export default defineComponent({
   name: 'NoticeStatusTable',
   props: {
-    tableData: {
-      type: Array as PropType<ITableData[]>,
-      default: () => [],
-    },
-    tableColumns: {
-      type: Array as PropType<ITableColumn[]>,
-      default: () => [],
-    },
-    hasColumns: {
-      type: Array as PropType<string[]>,
-      default: () => [],
-    },
+    tableData: { type: Array as PropType<NoticeRow[]>, required: true },
+    tableColumns: { type: Array as PropType<NoticeTable['tableColumns']>, required: true },
   },
-  emits: {},
   setup(props) {
     const { t } = useI18n();
-    const classMap = {
-      失败: 'failed',
-      成功: 'success',
-    };
-
+    const statusIcons = new Map([
+      ['失败', 'notice-failed'],
+      ['成功', 'notice-success'],
+    ]);
     const columns = computed<TdPrimaryTableProps['columns']>(() => {
-      const showColumns = props.tableColumns.filter(item => props.hasColumns.includes(item.prop));
-      const columns = showColumns.map(item => ({
-        colKey: item.prop,
-        title: item.label,
+      const channels: TdPrimaryTableProps['columns'] = props.tableColumns.map(({ prop, label }) => ({
+        colKey: `channel-${prop}`,
+        title: label,
         align: 'center',
-        cell: (_h, { row }) => (
-          <div class='cell'>
-            {!Object.keys(classMap).includes(row?.[item.prop]?.label) ? (
+        cell: (_h, { row }) => {
+          const status: NoticeRow['channels'][string] = row.channels[prop];
+          const icon = statusIcons.get(status?.label);
+          const tip = status?.tip || (icon && status.label);
+          return (
+            <div class='cell'>
               <span
+                class={icon}
                 v-bk-tooltips={{
-                  extCls: 'notice-status-tooltips-w200',
-                  content: Array.isArray(row[item.prop]?.tip) ? row[item.prop]?.tip.join(',') : row[item.prop]?.tip,
-                  placements: ['top'],
-                  disabled: !row[item.prop]?.tip,
-                }}
-              >
-                {row?.[item.prop]?.label || '--'}
-              </span>
-            ) : (
-              <span
-                class={`notice-${classMap[row[item.prop].label]}`}
-                v-bk-tooltips={{
-                  allowHtml: false,
-                  html: false,
                   allowHTML: false,
-                  width: 200,
                   extCls: 'notice-status-tooltips-w200',
-                  content: Array.isArray(row[item.prop]?.tip) ? row[item.prop]?.tip.join(',') : row[item.prop]?.tip,
+                  content: tip,
                   placements: ['top'],
-                  disabled: !row[item.prop]?.tip,
+                  disabled: !tip,
                 }}
-              />
-            )}
-          </div>
-        ),
+                aria-label={icon ? status.label : undefined}
+                role={icon ? 'img' : undefined}
+              >
+                {!icon && (status?.label || '--')}
+              </span>
+            </div>
+          );
+        },
       }));
       return [
         {
           colKey: 'target',
           title: t('通知对象'),
           cell: (_h, { row }) => (
-            <div class='cell'>{row.target ? <bk-user-display-name user-id={row.target} /> : '--'}</div>
+            <div class='cell'>
+              {row.target
+                ? String(row.target)
+                    .split(',')
+                    .map((id, index) => (
+                      <span key={index}>
+                        {index > 0 && '、'}
+                        <bk-user-display-name user-id={id.trim()} />
+                      </span>
+                    ))
+                : '--'}
+            </div>
           ),
         },
-        ...columns,
+        ...channels,
       ];
     });
 
@@ -126,7 +109,7 @@ export default defineComponent({
           bordered={false}
           columns={this.columns}
           data={this.tableData}
-          rowKey='_id'
+          rowKey='target'
         />
       </div>
     );

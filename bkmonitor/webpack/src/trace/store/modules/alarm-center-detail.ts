@@ -35,6 +35,7 @@ import { AlarmType } from '../../pages/alarm-center/typings';
 import { createAutoTimeRange } from '../../plugins/charts/failure-chart/auto-time-range';
 import { useAppStore } from './app';
 import { fetchActionDetail, fetchAlarmDetail } from '@/pages/alarm-center/services/alarm-detail';
+import { isDetailForbidden } from '@/pages/alarm-center/services/detail-error';
 
 import type { AlarmDetail } from '../../pages/alarm-center/typings/detail';
 import type { ActionDetail } from '@/pages/alarm-center/typings/action-detail';
@@ -56,6 +57,7 @@ export const useAlarmCenterDetailStore = defineStore('alarmCenterDetail', () => 
   const alertLoading = shallowRef(false);
   const actionLoading = shallowRef(false);
   const alertError = shallowRef(false);
+  const alertForbidden = shallowRef(false);
   const actionError = shallowRef(false);
   const loading = computed(() => (alarmType.value === AlarmType.ALERT ? alertLoading.value : actionLoading.value));
   let alertRequestId = 0;
@@ -95,6 +97,7 @@ export const useAlarmCenterDetailStore = defineStore('alarmCenterDetail', () => 
       biz === bizId.value &&
       alarmType.value === AlarmType.ALERT;
     alertError.value = false;
+    alertForbidden.value = false;
     if (!id || alarmType.value !== AlarmType.ALERT) {
       alertLoading.value = false;
       alarmDetail.value = null;
@@ -112,8 +115,12 @@ export const useAlarmCenterDetailStore = defineStore('alarmCenterDetail', () => 
         return;
       }
       alarmDetail.value = data;
-    } catch {
-      if (isCurrent()) alertError.value = true;
+    } catch (error) {
+      if (isCurrent()) {
+        alertError.value = true;
+        alertForbidden.value = isDetailForbidden(error);
+        if (alertForbidden.value) alarmDetail.value = null;
+      }
       return;
     } finally {
       if (isCurrent()) alertLoading.value = false;
@@ -164,6 +171,7 @@ export const useAlarmCenterDetailStore = defineStore('alarmCenterDetail', () => 
     alertLoading.value = false;
     actionLoading.value = false;
     alertError.value = false;
+    alertForbidden.value = false;
     actionError.value = false;
   };
 
@@ -180,6 +188,7 @@ export const useAlarmCenterDetailStore = defineStore('alarmCenterDetail', () => 
     alarmType,
     loading,
     alertError,
+    alertForbidden,
     actionError,
     getAlertDetailData,
     getActionDetailData,

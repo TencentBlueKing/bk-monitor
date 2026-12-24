@@ -28,7 +28,7 @@ import { matchesRule } from './rules';
 import type { ActionType, HistoryGroup, HistoryRow, MatchGroup, MatchRow, Mode, ResultRow, Rule } from '../typings';
 
 /** 各处理方式对应的动作类型，用于判定行的生效与压制 */
-const actionTypes: Record<Mode, ActionType[]> = {
+export const actionTypes: Record<Mode, ActionType[]> = {
   dispatch: ['notice', 'itsm'],
   ai: ['ai_analysis'],
   noise: ['noise'],

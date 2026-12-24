@@ -23,10 +23,12 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, defineComponent, KeepAlive, shallowRef } from 'vue';
+import { type PropType, defineAsyncComponent, defineComponent, KeepAlive, shallowRef } from 'vue';
 
 import { Exception, Tab } from 'bkui-vue';
+import { useI18n } from 'vue-i18n';
 
+import DetailLoading, { DetailLoadStatus } from '../../detail-loading';
 import AlarmRecords from './alarm-records';
 import DimensionAnalysis from './dimension-analysis';
 import AlarmCharts from './echarts/alarm-charts';
@@ -56,7 +58,20 @@ export default defineComponent({
     relatedEventsTimeRange: (_val: string[]) => true,
   },
   setup(_props, { emit }) {
-    const activeTab = shallowRef('dimension');
+    const { t } = useI18n();
+    const activeTab = shallowRef<string>(ALARM_CENTER_VIEW_TAB_MAP.DIMENSION);
+    const loadGovernance = () => defineAsyncComponent({
+      loader: () => import('./governance/governance'),
+      loadingComponent: () => <DetailLoading variant='list' />,
+      errorComponent: () => (
+        <DetailLoadStatus
+          error
+          message={t('告警治理加载失败')}
+          onRetry={() => { governance.value = loadGovernance(); }}
+        />
+      ),
+    });
+    const governance = shallowRef(loadGovernance());
     const handleTabChange = (v: string) => {
       activeTab.value = v;
     };
@@ -64,12 +79,15 @@ export default defineComponent({
       emit('relatedEventsTimeRange', timeRange);
     };
     return {
+      t,
+      governance,
       activeTab,
       handleTabChange,
       handleRelatedEventsTimeRange,
     };
   },
   render() {
+    const Governance = this.governance;
     return (
       <div class='alarm-view'>
         {this.detail && (
@@ -77,7 +95,7 @@ export default defineComponent({
             {this.detail.hide_graph ? (
               <Exception
                 class='alarm-chart-empty'
-                description={this.$t('当前 PromQL 无法按本条告警的维度组合过滤')}
+                description={this.t('当前 PromQL 无法按本条告警的维度组合过滤')}
                 scene='part'
                 type='empty'
               />
@@ -97,16 +115,20 @@ export default defineComponent({
             onUpdate:active={this.handleTabChange}
           >
             <Tab.TabPanel
-              label={this.$t('维度分析')}
+              label={this.t('维度分析')}
               name={ALARM_CENTER_VIEW_TAB_MAP.DIMENSION}
             />
             <Tab.TabPanel
-              label={this.$t('告警流转记录')}
+              label={this.t('告警治理')}
+              name={ALARM_CENTER_VIEW_TAB_MAP.GOVERNANCE}
+            />
+            <Tab.TabPanel
+              label={this.t('告警流转记录')}
               name={ALARM_CENTER_VIEW_TAB_MAP.ALARM_RECORDS}
             />
           </Tab>
           <KeepAlive>
-            {this.activeTab === 'dimension' && (
+            {this.activeTab === ALARM_CENTER_VIEW_TAB_MAP.DIMENSION ? (
               <DimensionAnalysis
                 alertId={this.detail?.id}
                 bizId={this.bizId}
@@ -114,8 +136,9 @@ export default defineComponent({
                 detail={this.detail}
                 graphPanel={this.detail?.graph_panel}
               />
-            )}
-            {this.activeTab === 'alarm_records' && (
+            ) : this.activeTab === ALARM_CENTER_VIEW_TAB_MAP.GOVERNANCE ? (
+              <Governance detail={this.detail} />
+            ) : (
               <AlarmRecords
                 detail={this.detail}
                 onRelatedEventsTimeRange={this.handleRelatedEventsTimeRange}

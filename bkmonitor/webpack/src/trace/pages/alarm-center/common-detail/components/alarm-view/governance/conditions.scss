@@ -1,0 +1,75 @@
+.adg-conditions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  .adg-condition {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .adg-or {
+    color: #e58d05;
+  }
+
+  .vue3_retrieval-filter__kv-tag-component {
+    min-width: 0;
+    max-width: 100%;
+
+    .retrieval-filter__kv-tag-component-wrap {
+      flex-flow: row wrap;
+      gap: 4px;
+      justify-content: flex-start;
+      min-width: 0;
+      height: auto;
+      padding: 0;
+      margin: 0;
+      cursor: default;
+      background: transparent;
+
+      .key-wrap,
+      .value-wrap {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        align-items: center;
+        min-width: 0;
+        padding: 0;
+      }
+
+      .key-wrap .key-name,
+      .key-wrap .key-method,
+      .value-wrap .value-name,
+      .value-wrap .value-condition {
+        max-width: 100%;
+        padding: 0 8px;
+        margin: 0;
+        font-family: inherit;
+        font-weight: 400;
+        line-height: 22px;
+        color: #49576b;
+        overflow-wrap: anywhere;
+        white-space: normal;
+        background: #edf1f7;
+        border-radius: 4px;
+      }
+
+      .key-wrap .key-name {
+        color: #526d49;
+        background: #e7eee3;
+      }
+
+      .key-wrap .key-method {
+        color: #3069f0;
+        background: #e5edff;
+      }
+
+    }
+  }
+
+  .adg-condition-any .value-condition:not(:last-child) {
+    display: none;
+  }
+}
