@@ -199,3 +199,275 @@ def test_statistics_collector_identity(settings, mocker, monkeypatch, login, exp
 
     collect(None)
     assert lookup.call_count == int(expected == "metric-user")
+
+
+@pytest.mark.parametrize(
+    ("multi", "login", "assignee", "expected_user", "lookup_tenant"),
+    [
+        (False, "  sops-login  ", None, "virtual-sops-user", "default"),
+        (False, None, None, "legacy", None),
+        (False, "   ", None, "legacy", None),
+        (False, "sops-login", ["explicit-user"], "explicit-user", None),
+        (True, "sops-login", None, "virtual-sops-user", "tenant-a"),
+    ],
+)
+def test_sops_outbound_identity(
+    settings,
+    mocker,
+    monkeypatch,
+    multi,
+    login,
+    assignee,
+    expected_user,
+    lookup_tenant,
+):
+    from api.sops.default import CreateTaskResource, GetUserProjectDetailResource
+    from bkmonitor.utils.local import local
+    from bkmonitor.utils.user import _single_tenant_admin_username
+
+    settings.ENABLE_MULTI_TENANT_MODE = multi
+    settings.ESB_DISABLED = True
+    settings.BK_ADMIN_USERNAME = login
+    settings.COMMON_USERNAME = "legacy"
+    get_admin_username.cache_clear()
+    _single_tenant_admin_username.cache_clear()
+
+    request = mocker.Mock(user=mocker.Mock(username="origin-viewer", tenant_id="tenant-a"))
+    monkeypatch.setattr(local, "current_request", request, raising=False)
+    monkeypatch.setattr(local, "bk_tenant_id", "tenant-a", raising=False)
+
+    lookup = mocker.patch.object(
+        api.bk_login, "batch_lookup_virtual_user", return_value=[{"bk_username": "virtual-sops-user"}]
+    )
+    mocker.patch("api.sops.default.validate_bk_biz_id", side_effect=lambda biz_id: biz_id)
+    mocker.patch("core.drf_resource.contrib.api.SpaceApi.get_space_detail", return_value=None)
+
+    response = mocker.Mock()
+    response.json.return_value = {"result": True, "data": {"id": 1}}
+
+    if assignee is None:
+        resource = GetUserProjectDetailResource()
+        mocker.patch.object(resource, "report_api_request_count_metric")
+        send = mocker.patch.object(resource.session, "get", return_value=response)
+        resource.request(bk_biz_id=1)
+        outbound = send.call_args.kwargs
+        assert outbound["params"]["bk_username"] == expected_user
+        assert outbound["params"]["_origin_user"] == "origin-viewer"
+    else:
+        resource = CreateTaskResource()
+        mocker.patch.object(resource, "report_api_request_count_metric")
+        send = mocker.patch.object(resource.session, "request", return_value=response)
+        resource.request(bk_biz_id=1, template_id=10, name="demo", assignee=assignee)
+        outbound = send.call_args.kwargs
+        assert outbound["json"]["bk_username"] == expected_user
+        assert outbound["json"]["_origin_user"] == "origin-viewer"
+
+    assert json.loads(outbound["headers"]["x-bkapi-authorization"])["bk_username"] == expected_user
+    if lookup_tenant:
+        lookup.assert_called_once_with(bk_tenant_id=lookup_tenant, lookup_field="login_name", lookups=login.strip())
+    else:
+        lookup.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("multi", "login", "assignee", "expected_user", "lookup_tenant"),
+    [
+        (False, "  job-login  ", None, "virtual-job-user", "default"),
+        (False, "", None, "legacy", None),
+        (False, "job-login", ["explicit-user"], "explicit-user", None),
+        (True, "job-login", None, "virtual-job-user", "tenant-a"),
+    ],
+)
+def test_job_outbound_identity(
+    settings,
+    mocker,
+    monkeypatch,
+    multi,
+    login,
+    assignee,
+    expected_user,
+    lookup_tenant,
+):
+    from api.job.default import ExecuteJobPlanResource, GetJobInstanceStatusResource
+    from bkmonitor.utils.local import local
+    from bkmonitor.utils.user import _single_tenant_admin_username
+
+    settings.ENABLE_MULTI_TENANT_MODE = multi
+    settings.ESB_DISABLED = True
+    settings.BK_ADMIN_USERNAME = login
+    settings.COMMON_USERNAME = "legacy"
+    get_admin_username.cache_clear()
+    _single_tenant_admin_username.cache_clear()
+
+    request = mocker.Mock(user=mocker.Mock(username="origin-viewer", tenant_id="tenant-a"))
+    monkeypatch.setattr(local, "current_request", request, raising=False)
+    monkeypatch.setattr(local, "bk_tenant_id", "tenant-a", raising=False)
+
+    lookup = mocker.patch.object(
+        api.bk_login, "batch_lookup_virtual_user", return_value=[{"bk_username": "virtual-job-user"}]
+    )
+    mocker.patch("api.job.default.validate_bk_biz_id", side_effect=lambda biz_id: biz_id)
+    mocker.patch("core.drf_resource.contrib.api.SpaceApi.get_space_detail", return_value=None)
+
+    response = mocker.Mock()
+    response.json.return_value = {"result": True, "code": 0, "data": {"finished": True}}
+
+    if assignee is None:
+        resource = GetJobInstanceStatusResource()
+        mocker.patch.object(resource, "report_api_request_count_metric")
+        send = mocker.patch.object(resource.session, "get", return_value=response)
+        resource.request(bk_biz_id=1, job_instance_id=100)
+        outbound = send.call_args.kwargs
+        assert outbound["params"]["bk_username"] == expected_user
+        assert outbound["params"]["_origin_user"] == "origin-viewer"
+    else:
+        resource = ExecuteJobPlanResource()
+        mocker.patch.object(resource, "report_api_request_count_metric")
+        send = mocker.patch.object(resource.session, "request", return_value=response)
+        resource.request(bk_biz_id=1, job_plan_id=10, assignee=assignee, global_var_list=[])
+        outbound = send.call_args.kwargs
+        assert outbound["json"]["bk_username"] == expected_user
+        assert outbound["json"]["_origin_user"] == "origin-viewer"
+
+    assert json.loads(outbound["headers"]["x-bkapi-authorization"])["bk_username"] == expected_user
+    if lookup_tenant:
+        lookup.assert_called_once_with(bk_tenant_id=lookup_tenant, lookup_field="login_name", lookups=login.strip())
+    else:
+        lookup.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("multi", "login", "request_user", "expected_operator", "lookup_tenant"),
+    [
+        (False, "report-login", None, "virtual-report-user", "default"),
+        (False, "", None, "legacy", None),
+        (False, "report-login", "caller", "caller", None),
+        (True, "report-login", None, "virtual-report-user", "tenant-a"),
+    ],
+)
+def test_custom_report_operator_fallback_identity(
+    settings,
+    mocker,
+    monkeypatch,
+    multi,
+    login,
+    request_user,
+    expected_operator,
+    lookup_tenant,
+):
+    from contextlib import nullcontext
+
+    from bkmonitor.utils.local import local
+    from bkmonitor.utils.user import _single_tenant_admin_username
+    from monitor_web.custom_report.resources import event as event_resources
+    from monitor_web.custom_report.resources import metric as metric_resources
+
+    settings.ENABLE_MULTI_TENANT_MODE = multi
+    settings.BK_ADMIN_USERNAME = login
+    settings.COMMON_USERNAME = "legacy"
+    get_admin_username.cache_clear()
+    _single_tenant_admin_username.cache_clear()
+
+    request = mocker.Mock(user=mocker.Mock(username=request_user, tenant_id="tenant-a")) if request_user else None
+    monkeypatch.setattr(local, "current_request", request, raising=False)
+    monkeypatch.setattr(local, "bk_tenant_id", "tenant-a", raising=False)
+
+    lookup = mocker.patch.object(
+        api.bk_login, "batch_lookup_virtual_user", return_value=[{"bk_username": "virtual-report-user"}]
+    )
+
+    # 1. CreateCustomEventGroup
+    create_event = event_resources.CreateCustomEventGroup()
+    get_data_id = mocker.patch.object(create_event, "get_or_create_custom_event_data_id", return_value=1001)
+    create_event_group = mocker.patch.object(
+        event_resources.api.metadata,
+        "create_event_group",
+        return_value={
+            "event_group_id": 1,
+            "label": "os",
+            "event_group_name": "demo",
+            "bk_data_id": 1001,
+            "table_id": "demo.table",
+        },
+    )
+    mocker.patch.object(event_resources.transaction, "atomic", return_value=nullcontext())
+    mocker.patch.object(
+        event_resources.CustomEventGroup.objects, "create", return_value=mocker.Mock(bk_event_group_id=1)
+    )
+    create_event.perform_request(
+        {
+            "bk_tenant_id": "tenant-a",
+            "bk_biz_id": 2,
+            "name": "demo",
+            "scenario": "os",
+            "is_platform": False,
+            "data_label": "demo_label",
+        }
+    )
+    assert get_data_id.call_args.kwargs["operator"] == expected_operator
+    assert create_event_group.call_args.kwargs["operator"] == expected_operator
+
+    # 2. ModifyCustomEventGroup (platform toggle triggers modify_data_id)
+    group = mocker.Mock(bk_data_id=1001, bk_event_group_id=1)
+    mocker.patch.object(
+        event_resources.CustomEventGroup.objects, "filter", return_value=mocker.Mock(first=lambda: group)
+    )
+    mocker.patch.object(
+        event_resources.api.metadata,
+        "modify_event_group",
+        return_value={"label": "os", "event_group_name": "demo", "is_enable": True},
+    )
+    mocker.patch.object(
+        event_resources.api.metadata,
+        "get_data_id",
+        return_value={"is_platform_data_id": False},
+    )
+    modify_data_id = mocker.patch.object(event_resources.api.metadata, "modify_data_id")
+    event_resources.ModifyCustomEventGroup.perform_request.__wrapped__(
+        event_resources.ModifyCustomEventGroup(),
+        {"bk_biz_id": 2, "bk_event_group_id": 1, "is_platform": True},
+    )
+    assert modify_data_id.call_args.kwargs["operator"] == expected_operator
+
+    # 3. CreateCustomTimeSeries
+    create_metric = metric_resources.CreateCustomTimeSeries()
+    mocker.patch.object(create_metric, "get_space_uid", return_value="bkcc__2")
+    metric_get_data_id = mocker.patch.object(create_metric, "get_data_id", return_value=1002)
+    create_ts_group = mocker.patch.object(
+        metric_resources.api.metadata,
+        "create_time_series_group",
+        return_value={
+            "time_series_group_id": 10,
+            "table_id": "demo.ts",
+            "bk_data_id": 1002,
+            "label": "os",
+            "time_series_group_name": "demo_ts",
+            "is_split_measurement": True,
+        },
+    )
+    mocker.patch.object(
+        metric_resources.CustomTSTable.objects, "create", return_value=mocker.Mock(time_series_group_id=10)
+    )
+    metric_resources.CreateCustomTimeSeries.perform_request.__wrapped__(
+        create_metric,
+        {
+            "bk_biz_id": 2,
+            "name": "demo_ts",
+            "scenario": "os",
+            "is_platform": False,
+            "data_label": "demo_ts",
+            "protocol": "prometheus",
+            "desc": "",
+            "is_split_measurement": True,
+            "table_id": "",
+            "metric_info_list": [],
+            "auto_discover": True,
+        },
+    )
+    assert metric_get_data_id.call_args.kwargs["operator"] == expected_operator
+    assert create_ts_group.call_args.args[0]["operator"] == expected_operator
+
+    if lookup_tenant:
+        lookup.assert_called_once_with(bk_tenant_id=lookup_tenant, lookup_field="login_name", lookups=login)
+    else:
+        lookup.assert_not_called()
