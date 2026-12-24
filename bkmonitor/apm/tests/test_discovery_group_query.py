@@ -926,6 +926,105 @@ def test_endpoint_instance_and_root_endpoint_dedup_updated_instances_by_business
         assert spy.call_args.kwargs["created_db_instances"] == []
 
 
+def _stub_node_discovery_uq(
+    handler: TopoHandler,
+    mocker: MockerFixture,
+    trace_id_pages: list[list[str]],
+    spans: list[dict[str, Any]],
+) -> mock.MagicMock:
+    handler.TRACE_ID_SCAN_SLICES = 1
+    _patch_all_rules(mocker)
+    mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_space_uid", return_value="bkcc__2")
+    mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[NodeDiscover])
+    scroll_responses = [
+        {"list": [{"trace_id": tid} for tid in page], "total": len(page), "done": idx == len(trace_id_pages) - 1}
+        for idx, page in enumerate(trace_id_pages)
+    ]
+    mocker.patch("core.drf_resource.api.unify_query.query_raw_with_scroll", side_effect=scroll_responses)
+
+    flat_rows: list[dict[str, Any]] = []
+    for span in spans:
+        row = {k: v for k, v in span.items() if k not in ("resource", "attributes", "status")}
+        row.update({f"resource.{k}": v for k, v in span.get("resource", {}).items()})
+        row.update({f"attributes.{k}": v for k, v in span.get("attributes", {}).items()})
+        flat_rows.append(row)
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        query_cfg = kwargs["query_list"][0]
+        keep_columns = set(query_cfg["keep_columns"])
+        assert "end_time" in keep_columns
+        target_tids = set(
+            next(c["value"] for c in query_cfg["conditions"]["field_list"] if c["field_name"] == "trace_id")
+        )
+        ordered = sorted(
+            (row for row in flat_rows if row["trace_id"] in target_tids),
+            key=lambda row: (row["trace_id"], row["start_time"], -row["elapsed_time"], row["span_id"]),
+        )
+        return {"list": [{k: v for k, v in row.items() if k in keep_columns} for row in ordered], "total": len(ordered)}
+
+    return mocker.patch("core.drf_resource.api.unify_query.query_raw", side_effect=query_raw)
+
+
+@pytest.mark.parametrize("initial_category", [None, "other", "rpc"])
+@pytest.mark.parametrize("http_has_smaller_trace_id", [True, False])
+def test_discover_node_category_invariant_to_swapped_trace_ids_in_same_batch(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock],
+    mocker: MockerFixture,
+    settings: Any,
+    initial_category: str | None,
+    http_has_smaller_trace_id: bool,
+) -> None:
+    """同一服务较早结束的 HTTP SERVER 与较晚结束的未分类 CLIENT 同批回查（且兜底返回该 CLIENT）时，交换 Trace ID 均落为 http/GET。"""
+    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
+    handler, query = trace_discovery
+    if initial_category is not None:
+        pred = "grpc" if initial_category == "rpc" else None
+        extra = {"category": initial_category, "kind": "service", "predicate_value": pred, "service_language": "java"}
+        make_node("order-svc", extra_data=extra, source=["trace"])
+
+    http_tid, other_tid = ("trace-a", "trace-b") if http_has_smaller_trace_id else ("trace-b", "trace-a")
+    http_span = build_trace_span("order-svc", http_tid, "span-http", "", "GET /orders", 100_000_000, 150_000_000)
+    other_client = build_trace_span(
+        "order-svc", other_tid, "span-other", "", "tcp.dial", 160_000_000, 200_000_000, SpanKind.SPAN_KIND_CLIENT
+    )
+    other_client["attributes"] = {}
+    query_raw = _stub_node_discovery_uq(handler, mocker, [["trace-a", "trace-b"]], [http_span, other_client])
+    query.query_group_list.return_value = [other_client]
+
+    assert handler.discover() is True
+    query_raw.assert_called_once()
+    node = TopoNode.objects.get(bk_biz_id=2, app_name="app", topo_key="order-svc")
+    assert node.extra_data["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP
+    assert node.extra_data["predicate_value"] == "GET"
+
+
+@pytest.mark.parametrize("http_batch_first", [True, False])
+def test_discover_node_category_across_streamed_batches_semantics(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock],
+    mocker: MockerFixture,
+    settings: Any,
+    http_batch_first: bool,
+) -> None:
+    """真实分页跨批交付：http 与未分类 CLIENT 分两批交付时，任一批次顺序均收敛为 http/GET。"""
+    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
+    handler, query = trace_discovery
+    http_span = build_trace_span("cross-other-svc", "t-batch-a", "s-1", "", "GET /a", 100_000_000, 150_000_000)
+    other_client = build_trace_span(
+        "cross-other-svc", "t-batch-b", "s-2", "", "tcp.dial", 160_000_000, 200_000_000, SpanKind.SPAN_KIND_CLIENT
+    )
+    other_client["attributes"] = {}
+
+    pages = [["t-batch-a"], ["t-batch-b"]] if http_batch_first else [["t-batch-b"], ["t-batch-a"]]
+    query_raw = _stub_node_discovery_uq(handler, mocker, pages, [http_span, other_client])
+    query.query_group_list.return_value = [other_client]
+
+    assert handler.discover() is True
+    assert query_raw.call_count == 2
+    other_node = TopoNode.objects.get(bk_biz_id=2, app_name="app", topo_key="cross-other-svc")
+    assert other_node.extra_data["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP
+    assert other_node.extra_data["predicate_value"] == "GET"
+
+
 @pytest.mark.parametrize(
     "case_name",
     ["same_span_id_foreign_after", "same_span_id_foreign_before", "distinct_foreign_span_id"],

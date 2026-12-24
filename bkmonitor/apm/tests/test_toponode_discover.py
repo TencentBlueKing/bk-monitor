@@ -15,6 +15,7 @@ from unittest import mock
 import pytest
 
 from apm.constants import AIDEV_APP_PREFIX
+from apm.core.discover.base import exists_field
 from apm.core.discover.node import NodeDiscover
 from apm.models import ApmTopoDiscoverRule, TopoNode
 from constants.apm import TelemetryDataType
@@ -575,6 +576,57 @@ def test_llm_metadata_survives_component_span_in_same_batch():
     topo_node, _ = run_discover(existing_node, [build_llm_span({"gen_ai.span.kind": "AGENT"}), build_component_span()])
 
     assert topo_node["extra_data"]["llm"]["product"] == "agentlens"
+
+
+def test_node_discover_tie_breaks_equal_end_time_by_span_id_without_mutating_input() -> None:
+    """相同 end_time 时按 span_id 升序决胜（后聚合项覆盖前项），且不原地修改共享入参列表。"""
+    rpc_later_id = {
+        **build_other_span_without_platform(),
+        "span_id": "span-z",
+        "end_time": 150_000_000,
+        "attributes": {"rpc.system": "grpc"},
+    }
+    http_earlier_id = {
+        **build_other_span_without_platform(),
+        "span_id": "span-a",
+        "end_time": 150_000_000,
+        "attributes": {"http.method": "GET"},
+    }
+    origin_data = [rpc_later_id, http_earlier_id]
+
+    topo_node, _ = run_discover(None, origin_data, pods=[])
+
+    assert origin_data == [rpc_later_id, http_earlier_id]
+    assert topo_node["extra_data"]["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_RPC
+    assert topo_node["extra_data"]["predicate_value"] == "grpc"
+
+
+def test_exists_field_and_get_match_rule_semantics() -> None:
+    """exists_field 单键与多键真值判断，以及 get_match_rule 规则优先级/附加条件/兜底语义。"""
+    span = {
+        "attributes": {"http.method": "GET", "rpc.system": ""},
+        "resource": {"k8s.bcs.cluster.id": BCS_CLUSTER_ID, "k8s.pod.name": POD_NAME},
+    }
+    assert exists_field(("attributes", "http.method"), None) is False
+    assert exists_field(("attributes", "http.method"), span) is True
+    assert exists_field(("attributes", "rpc.system"), span) is False
+    assert exists_field([("resource", "k8s.bcs.cluster.id"), ("resource", "k8s.pod.name")], span) is True
+    assert (
+        exists_field(
+            [("resource", "k8s.bcs.cluster.id"), ("resource", "k8s.namespace.name"), ("resource", "k8s.pod.name")],
+            span,
+        )
+        is False
+    )
+
+    discoverer = NodeDiscover(BK_BIZ_ID, APP_NAME, build_rules())
+    rules, other_rule = discoverer.get_rules()
+    matched = discoverer.get_match_rule(span, rules, other_rule)
+    assert matched.category_id == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP
+    skipped_http = discoverer.get_match_rule(
+        span, rules, other_rule, extra_cond=lambda rule: rule.category_id != ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP
+    )
+    assert skipped_http == other_rule
 
 
 @pytest.mark.django_db(databases="__all__")

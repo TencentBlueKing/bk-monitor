@@ -40,6 +40,7 @@ class NodeDiscover(DiscoverBase):
     MAX_COUNT = 100000
     model = TopoNode
     SPAN_FIELDS: tuple[str, ...] = (
+        OtlpKey.END_TIME,
         OtlpKey.get_resource_key(ResourceAttributes.TELEMETRY_SDK_LANGUAGE),
         OtlpKey.get_attributes_key("gen_ai.operation.name"),
         OtlpKey.get_attributes_key("gen_ai.provider.name"),
@@ -118,7 +119,11 @@ class NodeDiscover(DiscoverBase):
         category_rules = (rules_map.pop(DiscoverRuleType.CATEGORY.value), other_rule)
         rules = list(rules_map.items())
 
-        instances_mapping, llm_products = self.batch_execute(origin_data, category_rules, rules)
+        # 回查按 trace_id 聚类返回；节点聚合恢复 (-end_time, span_id) 顺序，避免同批分类随 trace_id 顺序变化。
+        node_spans: list[dict[str, Any]] = sorted(
+            origin_data, key=lambda span: (-span[OtlpKey.END_TIME], span[OtlpKey.SPAN_ID])
+        )
+        instances_mapping, llm_products = self.batch_execute(node_spans, category_rules, rules)
         now: datetime = datetime.now()
         llm_updated_at: int = int(now.timestamp())
 

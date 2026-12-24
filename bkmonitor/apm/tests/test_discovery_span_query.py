@@ -549,7 +549,6 @@ def test_get_span_keep_columns_matches_projection_contract(handler: TopoHandler,
         "trace_state",
         "bk_biz_id",
         "app_name",
-        "end_time",
     ):
         assert removed_field not in regular_fields
     for base_field in (
@@ -559,6 +558,7 @@ def test_get_span_keep_columns_matches_projection_contract(handler: TopoHandler,
         "span_name",
         "kind",
         "start_time",
+        "end_time",
         "elapsed_time",
         "resource.service.name",
         "resource.bk.instance.id",

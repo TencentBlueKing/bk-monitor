@@ -75,20 +75,19 @@ def get_topo_instance_key(
     return ":".join(instance_keys)
 
 
-def exists_field(predicate_key: tuple[str, str] | list[tuple[str, str]], item) -> bool:
+def exists_field(predicate_key: tuple[str, str] | list[tuple[str, str]], item: dict[str, Any] | None) -> bool:
     if item is None:
         return False
 
     if isinstance(predicate_key, tuple):
-        predicate_key = [predicate_key]
+        first, second = predicate_key
+        return bool(item.get(first, item).get(second))
 
-    all_exists = []
-    for i in predicate_key:
-        first, second = i
+    for first, second in predicate_key:
+        if not item.get(first, item).get(second):
+            return False
 
-        all_exists.append(bool(item.get(first, item).get(second)))
-
-    return all(all_exists)
+    return True
 
 
 def extract_field_value(key: list[tuple[str, str]] | tuple[str, str], item):
@@ -244,11 +243,17 @@ class DiscoverBase(ABC):
         return extract_field_value((OtlpKey.RESOURCE, ResourceAttributes.SERVICE_NAME), span)
 
     def get_match_rule(
-        self, span, rules, other_rule=None, extra_cond: Callable[[ApmTopoDiscoverRuleCls], bool] = lambda x: True
-    ):
-        res = next((rule for rule in rules if exists_field(rule.predicate_key, span) and extra_cond(rule)), None)
+        self,
+        span: dict[str, Any] | None,
+        rules: list[ApmTopoDiscoverRuleCls],
+        other_rule: ApmTopoDiscoverRuleCls | None = None,
+        extra_cond: Callable[[ApmTopoDiscoverRuleCls], bool] | None = None,
+    ) -> ApmTopoDiscoverRuleCls | None:
+        for rule in rules:
+            if exists_field(rule.predicate_key, span) and (extra_cond is None or extra_cond(rule)):
+                return rule
 
-        return res if res else other_rule
+        return other_rule
 
     def clear_if_overflow(self):
         queryset = self.model.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
