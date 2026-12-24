@@ -1200,7 +1200,7 @@ class GenerativeUIPublicationStore:
         if req_biz is None:
             return None
         record = cls._load_record(str(publication_id))
-        if isinstance(record, dict) and str(record.get("session_code") or "") != str(session_code):
+        if not isinstance(record, dict) or str(record.get("session_code") or "") != str(session_code):
             try:
                 aliased_id = cache.get(cls._fork_alias_key(str(session_code), str(username), str(publication_id)))
             except Exception:

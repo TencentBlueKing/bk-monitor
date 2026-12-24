@@ -940,3 +940,163 @@ def test_chat_steer_409_when_ended_and_202_live_stream_continuation(monkeypatch,
     )
     assert post_end_resp.status_code == 409
     assert json.loads(post_end_resp.content)["code"] == "STEER_RUN_ENDED"
+
+
+def test_pr_review_regressions_optional_sdk_raw_binary_upload_and_expired_fork_source(monkeypatch):
+    """Cover default non-Hermes deployment without bkai-hermes-core, raw binary legacy upload, and expired fork source."""
+    import sys
+
+    session_code = "monitor-2-" + "f" * 32
+    monkeypatch.setattr(
+        resources.aidev_interface,
+        "retrieve_owned_chat_session",
+        lambda code, username, **kw: {
+            "result": True,
+            "data": {"session_code": code, "created_by": username, "is_temporary": False},
+        },
+    )
+
+    # 1. Raw binary upload (image/png & application/octet-stream) on SessionLegacyUploadView MUST NOT return 415
+    raw_png = _make_png_bytes(16, 16)
+    factory = APIRequestFactory()
+    match = resolve(f"/chat/session/{session_code}/upload/raw_shot.png/", urlconf="ai_whale.urls")
+    raw_req = factory.generic(
+        "POST",
+        f"/chat/session/{session_code}/upload/raw_shot.png/?bk_biz_id=2",
+        data=raw_png,
+        content_type="image/png",
+    )
+    force_authenticate(
+        raw_req,
+        user=SimpleNamespace(username="demo-user", is_authenticated=True, is_superuser=False, tenant_id="default"),
+    )
+    raw_req.biz_id = 2
+    raw_resp = match.func(raw_req, *match.args, **match.kwargs)
+    assert raw_resp.status_code == 200, f"Expected 200 on raw binary upload, got {raw_resp.status_code}"
+    raw_data = json.loads(raw_resp.render().content)["data"]
+    assert raw_data["session_code"] == session_code
+    assert raw_data["path"].startswith("files/raw_shot_")
+
+    match_bin = resolve(f"/chat/session/{session_code}/upload/trace.log/", urlconf="ai_whale.urls")
+    bin_req = factory.generic(
+        "POST",
+        f"/chat/session/{session_code}/upload/trace.log/?bk_biz_id=2",
+        data=b"SYNTHETIC-RAW-OCTET-STREAM\n",
+        content_type="application/octet-stream",
+    )
+    force_authenticate(
+        bin_req,
+        user=SimpleNamespace(username="demo-user", is_authenticated=True, is_superuser=False, tenant_id="default"),
+    )
+    bin_req.biz_id = 2
+    bin_resp = match_bin.func(bin_req, *match_bin.args, **match_bin.kwargs)
+    assert bin_resp.status_code == 200
+    bin_data = json.loads(bin_resp.render().content)["data"]
+    assert bin_data["session_code"] == session_code
+    assert bin_data["path"].startswith("files/trace_")
+    fetched_bin = _dispatch_url("GET", f"/chat/session/{session_code}/pv_files/content/?path={bin_data['path']}")
+    assert fetched_bin.status_code == 200
+    assert fetched_bin.content == b"SYNTHETIC-RAW-OCTET-STREAM\n"
+
+    # 2. Fork card alias resolution STILL works when the source session's publication record has expired/been evicted
+    from ai_agent.services.alert_diagnosis_cards import normalize_metric_series_data
+    from ai_agent.services.generative_ui import build_card_spec
+
+    metric_data, _ = normalize_metric_series_data(
+        title="CPU Usage",
+        unit="%",
+        dimensions=[{"key": "host", "value": "host-node-01"}],
+        series=[{"key": "cpu_total", "alias": "CPU 总使用率", "datapoints": [[42.5, 1730000000000]]}],
+    )
+    valid_spec = build_card_spec("metric_series", metric_data)
+
+    src_ref = GenerativeUIPublicationStore.save(
+        session_code="src-exp-1",
+        username="demo-user",
+        bk_biz_id=2,
+        tenant_id="",
+        turn_id="t1",
+        assistant_message_id="m1",
+        sequence=0,
+        card_type="metric_series",
+        block_id="b1",
+        title="CPU Usage",
+        spec=valid_spec,
+        query_context={},
+        fallback_text="fallback",
+    )
+    src_pub_id = src_ref["publication_id"]
+    cloned_ref = GenerativeUIPublicationStore.save(
+        session_code="forked-exp-2",
+        username="demo-user",
+        bk_biz_id=2,
+        tenant_id="",
+        turn_id="t1",
+        assistant_message_id="m1",
+        sequence=0,
+        card_type="metric_series",
+        block_id="b1",
+        title="CPU Usage",
+        spec=valid_spec,
+        query_context={},
+        fallback_text="fallback",
+    )
+    GenerativeUIPublicationStore.register_fork_alias(
+        session_code="forked-exp-2",
+        username="demo-user",
+        source_publication_id=src_pub_id,
+        cloned_publication_id=cloned_ref["publication_id"],
+    )
+    # Evict the source publication record so cls._load_record(src_pub_id) returns None
+    cache.delete(GenerativeUIPublicationStore._cache_key(src_pub_id))
+    assert GenerativeUIPublicationStore._load_record(src_pub_id) is None
+    resolved_after_evict = GenerativeUIPublicationStore.get_authorized(
+        src_pub_id, session_code="forked-exp-2", username="demo-user", bk_biz_id=2
+    )
+    assert isinstance(resolved_after_evict, dict)
+    assert resolved_after_evict["publication_id"] == cloned_ref["publication_id"]
+
+    # 3. Simulate default deployment where bkai-hermes-core is NOT installed (ImportError)
+    monkeypatch.setattr(django_settings, "AI_AGENT_BACKEND", "aidev", raising=False)
+    for mod_name in [k for k in list(sys.modules) if k == "hermes_core" or k.startswith("hermes_core.")]:
+        monkeypatch.setitem(sys.modules, mod_name, None)
+    monkeypatch.setitem(sys.modules, "hermes_core", None)
+    monkeypatch.setitem(sys.modules, "hermes_core.whale", None)
+
+    updated_calls: list[dict] = []
+    monkeypatch.setattr(
+        resources.aidev_interface,
+        "update_chat_session",
+        lambda session_code, params, username: updated_calls.append(dict(params))
+        or {"result": True, "data": {**params, "session_code": session_code}},
+    )
+
+    put_no_sdk = _dispatch_url(
+        "PUT",
+        f"/chat/session/{session_code}/",
+        data={"session_name": "默认镜像会话", "reasoning_effort": None},
+    )
+    assert put_no_sdk.status_code == 200
+    assert updated_calls and updated_calls[-1]["session_name"] == "默认镜像会话"
+
+    # Serializer fallback validation without hermes_core installed
+    slz_valid = resources.CreateChatCompletionResource.RequestSerializer(
+        data={"session_code": session_code, "execute_kwargs": {"stream": True}, "reasoning_effort": "medium"}
+    )
+    assert slz_valid.is_valid(), slz_valid.errors
+    assert slz_valid.validated_data["reasoning_effort"] == "medium"
+
+    slz_bad = resources.CreateChatCompletionResource.RequestSerializer(
+        data={"session_code": session_code, "execute_kwargs": {"stream": True}, "reasoning_effort": "bad-tier"}
+    )
+    assert not slz_bad.is_valid()
+    assert "reasoning_effort" in slz_bad.errors
+
+    # chat_steer without hermes_core installed returns 409 STEER_UNSUPPORTED (never 500 ModuleNotFoundError)
+    steer_no_sdk = _dispatch_url(
+        "POST",
+        "/chat/chat_steer/",
+        data={"session_code": session_code, "message_id": "m-no-sdk", "input": "补充"},
+    )
+    assert steer_no_sdk.status_code == 409
+    assert json.loads(steer_no_sdk.content)["code"] == "STEER_UNSUPPORTED"

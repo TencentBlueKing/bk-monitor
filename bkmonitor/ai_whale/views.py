@@ -16,7 +16,7 @@ from django.conf import settings
 from django.http import HttpResponse, JsonResponse
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound
-from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.parsers import BaseParser, FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -150,17 +150,29 @@ def _authorize_session_for_view(request, session_code: str) -> tuple[str, object
     return username, bk_biz_id, tenant_id
 
 
+class _RawBinaryUploadParser(BaseParser):
+    """Fallback DRF parser accepting raw binary bodies (application/octet-stream, image/*) on legacy upload."""
+
+    media_type = "*/*"
+
+    def parse(self, stream, media_type=None, parser_context=None):
+        return {"_raw_bytes": bytes(stream.read() or b""), "_raw_mime_type": str(media_type or "")}
+
+
 class SessionPvFileUploadView(AIWhaleViewMixin, APIView):
     parser_classes = (MultiPartParser, FormParser)
 
     def post(self, request, session_code: str):
-        from hermes_core.whale import AttachmentValidationError, UploadFileInput, upload_pv_files
+        try:
+            from hermes_core.whale import AttachmentValidationError, UploadFileInput, upload_pv_files
 
-        from ai_agent.services.whale_capabilities import (
-            attachment_scope_key,
-            build_monitor_file_download_url,
-            get_attachment_store,
-        )
+            from ai_agent.services.whale_capabilities import (
+                attachment_scope_key,
+                build_monitor_file_download_url,
+                get_attachment_store,
+            )
+        except ImportError:
+            raise serializers.ValidationError("当前环境未安装可选 Hermes SDK，不支持会话文件能力") from None
 
         username, bk_biz_id, tenant_id = _authorize_session_for_view(request, session_code)
         raw_files = request.FILES.getlist("files") or request.FILES.getlist("file")
@@ -191,9 +203,12 @@ class SessionPvFileUploadView(AIWhaleViewMixin, APIView):
 
 class SessionPvFilesView(AIWhaleViewMixin, APIView):
     def delete(self, request, session_code: str):
-        from hermes_core.whale import AttachmentValidationError, normalize_attachment_relpath
+        try:
+            from hermes_core.whale import AttachmentValidationError, normalize_attachment_relpath
 
-        from ai_agent.services.whale_capabilities import attachment_scope_key, get_attachment_store
+            from ai_agent.services.whale_capabilities import attachment_scope_key, get_attachment_store
+        except ImportError:
+            raise serializers.ValidationError("当前环境未安装可选 Hermes SDK，不支持会话文件能力") from None
 
         username, bk_biz_id, tenant_id = _authorize_session_for_view(request, session_code)
         raw_path = request.query_params.get("path") or (
@@ -214,17 +229,20 @@ class SessionPvFilesView(AIWhaleViewMixin, APIView):
 
 class SessionPvFileDownloadUrlView(AIWhaleViewMixin, APIView):
     def get(self, request, session_code: str):
-        from hermes_core.whale import (
-            AttachmentNotFoundError,
-            AttachmentValidationError,
-            resolve_attachment_download_info,
-        )
+        try:
+            from hermes_core.whale import (
+                AttachmentNotFoundError,
+                AttachmentValidationError,
+                resolve_attachment_download_info,
+            )
 
-        from ai_agent.services.whale_capabilities import (
-            attachment_scope_key,
-            build_monitor_file_download_url,
-            get_attachment_store,
-        )
+            from ai_agent.services.whale_capabilities import (
+                attachment_scope_key,
+                build_monitor_file_download_url,
+                get_attachment_store,
+            )
+        except ImportError:
+            raise serializers.ValidationError("当前环境未安装可选 Hermes SDK，不支持会话文件能力") from None
 
         username, bk_biz_id, tenant_id = _authorize_session_for_view(request, session_code)
         raw_path = str(request.query_params.get("path") or "")
@@ -254,9 +272,12 @@ class SessionPvFileDownloadUrlView(AIWhaleViewMixin, APIView):
 
 class SessionPvFileContentView(AIWhaleViewMixin, APIView):
     def get(self, request, session_code: str):
-        from hermes_core.whale import AttachmentValidationError
+        try:
+            from hermes_core.whale import AttachmentValidationError
 
-        from ai_agent.services.whale_capabilities import attachment_scope_key, get_attachment_store
+            from ai_agent.services.whale_capabilities import attachment_scope_key, get_attachment_store
+        except ImportError:
+            raise serializers.ValidationError("当前环境未安装可选 Hermes SDK，不支持会话文件能力") from None
 
         username, bk_biz_id, tenant_id = _authorize_session_for_view(request, session_code)
         raw_path = str(request.query_params.get("path") or "")
@@ -285,20 +306,28 @@ class SessionPvFileContentView(AIWhaleViewMixin, APIView):
 
 
 class SessionLegacyUploadView(AIWhaleViewMixin, APIView):
-    def post(self, request, session_code: str, file_name: str):
-        from hermes_core.whale import AttachmentValidationError, upload_legacy_session_file
+    parser_classes = (MultiPartParser, FormParser, _RawBinaryUploadParser)
 
-        from ai_agent.services.whale_capabilities import (
-            attachment_scope_key,
-            build_monitor_file_download_url,
-            get_attachment_store,
-        )
+    def post(self, request, session_code: str, file_name: str):
+        try:
+            from hermes_core.whale import AttachmentValidationError, upload_legacy_session_file
+
+            from ai_agent.services.whale_capabilities import (
+                attachment_scope_key,
+                build_monitor_file_download_url,
+                get_attachment_store,
+            )
+        except ImportError:
+            raise serializers.ValidationError("当前环境未安装可选 Hermes SDK，不支持会话文件能力") from None
 
         username, bk_biz_id, tenant_id = _authorize_session_for_view(request, session_code)
         if request.FILES:
             file_obj = request.FILES.get("file") or next(iter(request.FILES.values()))
             content = file_obj.read()
             mime_type = str(getattr(file_obj, "content_type", "") or "")
+        elif isinstance(request.data, Mapping) and "_raw_bytes" in request.data:
+            content = bytes(request.data.get("_raw_bytes") or b"")
+            mime_type = str(request.data.get("_raw_mime_type") or request.META.get("CONTENT_TYPE", "") or "")
         else:
             content = bytes(request.body or b"")
             mime_type = str(request.META.get("CONTENT_TYPE", "") or "")
@@ -323,28 +352,46 @@ class SessionLegacyUploadView(AIWhaleViewMixin, APIView):
 
 class ChatSteerView(AIWhaleViewMixin, APIView):
     def post(self, request):
-        from hermes_core.whale import (
-            STEER_UNSUPPORTED,
-            UNSET,
-            SteerError,
-            SteerRunEndedError,
-            SteerValidationError,
-            WhaleModelError,
-            build_steer_http_accepted_envelope,
-            build_steer_http_error_envelope,
-            validate_requested_model,
-            validate_steer_item,
-        )
+        if not agui_api.enabled() or getattr(settings, "AI_AGENT_BACKEND", "aidev") != "hermes":
+            return JsonResponse(
+                {
+                    "result": False,
+                    "code": "STEER_UNSUPPORTED",
+                    "message": "当前环境未启用流式会话引导能力",
+                    "data": None,
+                },
+                status=409,
+            )
+        try:
+            from hermes_core.whale import (
+                UNSET,
+                SteerError,
+                SteerRunEndedError,
+                SteerValidationError,
+                WhaleModelError,
+                build_steer_http_accepted_envelope,
+                build_steer_http_error_envelope,
+                validate_requested_model,
+                validate_steer_item,
+            )
 
-        from ai_agent.services.whale_capabilities import (
-            get_steer_mailbox,
-            list_monitor_llms,
-            steer_scope_key,
-        )
+            from ai_agent.services.whale_capabilities import (
+                get_steer_mailbox,
+                list_monitor_llms,
+                steer_scope_key,
+            )
+        except ImportError:
+            return JsonResponse(
+                {
+                    "result": False,
+                    "code": "STEER_UNSUPPORTED",
+                    "message": "当前环境未启用流式会话引导能力",
+                    "data": None,
+                },
+                status=409,
+            )
 
         try:
-            if not agui_api.enabled() or getattr(settings, "AI_AGENT_BACKEND", "aidev") != "hermes":
-                raise SteerError("当前环境未启用流式会话引导能力", code=STEER_UNSUPPORTED, http_status=409)
             data = request.data if isinstance(request.data, Mapping) else {}
             session_code = str(data.get("session_code") or "").strip()
             if not session_code:

@@ -146,6 +146,29 @@ class DestroyChatSessionResource(Resource):
         return result
 
 
+_FALLBACK_REASONING_EFFORT_VALUES = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+
+
+def _validate_reasoning_effort_field(value):
+    try:
+        from hermes_core.whale import WhaleModelError, validate_session_reasoning_effort
+    except ImportError:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise serializers.ValidationError("reasoning_effort 必须是字符串或 null")
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if cleaned == "default" or cleaned in _FALLBACK_REASONING_EFFORT_VALUES:
+            return cleaned
+        raise serializers.ValidationError(f"不支持的思考深度档位: {value!r}")
+    try:
+        return validate_session_reasoning_effort(value, allow_default=True)
+    except WhaleModelError as exc:
+        raise serializers.ValidationError(str(exc)) from None
+
+
 class UpdateChatSessionResource(Resource):
     """
     修改会话
@@ -161,42 +184,52 @@ class UpdateChatSessionResource(Resource):
         role_info = serializers.DictField(label="角色信息", required=False)
 
         def validate_reasoning_effort(self, value):
-            from hermes_core.whale import WhaleModelError, validate_session_reasoning_effort
-
-            try:
-                return validate_session_reasoning_effort(value, allow_default=True)
-            except WhaleModelError as exc:
-                raise serializers.ValidationError(str(exc)) from None
+            return _validate_reasoning_effort_field(value)
 
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter)
     def perform_request(self, validated_request_data):
         session_code = validated_request_data.get("session_code")
         username = get_request_username()
-        if validated_request_data.get("model") and getattr(settings, "AI_AGENT_BACKEND", "aidev") == "hermes":
-            from hermes_core.whale import WhaleModelError, validate_requested_model
+        is_hermes = getattr(settings, "AI_AGENT_BACKEND", "aidev") == "hermes"
+        if validated_request_data.get("model") and is_hermes:
+            try:
+                from hermes_core.whale import WhaleModelError, validate_requested_model
 
-            from ai_agent.services.whale_capabilities import list_monitor_llms
-
-            llms = list_monitor_llms(aidev_interface, username=username)
-            if llms:
-                try:
-                    validate_requested_model(validated_request_data["model"], available_llms=llms)
-                except WhaleModelError as exc:
-                    raise serializers.ValidationError({"model": str(exc)}) from None
+                from ai_agent.services.whale_capabilities import list_monitor_llms
+            except ImportError:
+                pass
+            else:
+                llms = list_monitor_llms(aidev_interface, username=username)
+                if llms:
+                    try:
+                        validate_requested_model(validated_request_data["model"], available_llms=llms)
+                    except WhaleModelError as exc:
+                        raise serializers.ValidationError({"model": str(exc)}) from None
         logger.info("UpdateChatSessionResource: try to modify session with session_code->[%s]", session_code)
-        from ai_agent.services.whale_capabilities import get_session_pref_store, session_pref_scope_key
+        if not is_hermes:
+            return agui_api.response_data(
+                aidev_interface.update_chat_session(
+                    session_code=session_code, params=validated_request_data, username=username
+                )
+            )
+        try:
+            from ai_agent.services.whale_capabilities import get_session_pref_store, session_pref_scope_key
 
-        pref_key = session_pref_scope_key(username=username, session_code=session_code)
-        updated = get_session_pref_store().update_session_with_fallback(
-            pref_key,
-            validated_request_data,
-            upstream_updater=lambda params: aidev_interface.update_chat_session(
-                session_code=session_code, params=params, username=username
-            ),
-            upstream_retriever=lambda: aidev_interface.retrieve_owned_chat_session(
-                session_code=session_code, username=username
-            ),
-        )
+            pref_key = session_pref_scope_key(username=username, session_code=session_code)
+            updated = get_session_pref_store().update_session_with_fallback(
+                pref_key,
+                validated_request_data,
+                upstream_updater=lambda params: aidev_interface.update_chat_session(
+                    session_code=session_code, params=params, username=username
+                ),
+                upstream_retriever=lambda: aidev_interface.retrieve_owned_chat_session(
+                    session_code=session_code, username=username
+                ),
+            )
+        except ImportError:
+            updated = aidev_interface.update_chat_session(
+                session_code=session_code, params=validated_request_data, username=username
+            )
         return agui_api.response_data(updated)
 
 
@@ -212,9 +245,12 @@ class ForkChatSessionResource(Resource):
 
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter)
     def perform_request(self, validated_request_data):
-        from hermes_core.whale import WhaleForkError
+        try:
+            from hermes_core.whale import WhaleForkError
 
-        from ai_agent.services.whale_capabilities import fork_monitor_session
+            from ai_agent.services.whale_capabilities import fork_monitor_session
+        except ImportError:
+            raise serializers.ValidationError("当前环境未安装可选 Hermes SDK，不支持分支会话能力") from None
 
         username = get_request_username()
         session_code = validated_request_data["session_code"]
@@ -547,15 +583,26 @@ class ListLLMsResource(Resource):
 
     @ai_metrics_decorator(ai_metrics_reporter=metrics_reporter)
     def perform_request(self, validated_request_data):
-        from ai_agent.services.whale_capabilities import list_monitor_llms
+        try:
+            from ai_agent.services.whale_capabilities import list_monitor_llms
 
-        return list_monitor_llms(
-            aidev_interface,
-            username=get_request_username(),
-            llm_type=validated_request_data.get("llm_type", ""),
-            fuzzy=validated_request_data.get("fuzzy", ""),
-            supports=validated_request_data.get("supports", ""),
-        )
+            return list_monitor_llms(
+                aidev_interface,
+                username=get_request_username(),
+                llm_type=validated_request_data.get("llm_type", ""),
+                fuzzy=validated_request_data.get("fuzzy", ""),
+                supports=validated_request_data.get("supports", ""),
+            )
+        except ImportError:
+            params = {
+                k: validated_request_data[k] for k in ("llm_type", "fuzzy", "supports") if validated_request_data.get(k)
+            }
+            res = aidev_interface.api_client.api.list_agents_v1_llms(
+                headers={"X-BKAIDEV-USER": get_request_username()},
+                **({"params": params} if params else {}),
+            )
+            data = agui_api.response_data(res)
+            return data if isinstance(data, list) else []
 
 
 # -------------------- 对话交互 -------------------- #
@@ -579,12 +626,7 @@ class CreateChatCompletionResource(Resource):
         )
 
         def validate_reasoning_effort(self, value):
-            from hermes_core.whale import WhaleModelError, validate_session_reasoning_effort
-
-            try:
-                return validate_session_reasoning_effort(value, allow_default=True)
-            except WhaleModelError as exc:
-                raise serializers.ValidationError(str(exc)) from None
+            return _validate_reasoning_effort_field(value)
 
         def validate(self, attrs):
             attrs = dict(attrs)
