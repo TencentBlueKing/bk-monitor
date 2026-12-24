@@ -39,6 +39,65 @@ def entity_set(*llm_service_names: str) -> mock.Mock:
     )
 
 
+class TraceErrorClassificationTests(TestCase):
+    @override_settings(LLM_BIZ_LIST=[11])
+    def error_cards(self, *operations: tuple[str, int]) -> list[dict]:
+        from apm_web.trace.resources import TraceDetailResource
+
+        spans = []
+        for index, (operation, status) in enumerate(operations, start=1):
+            span = raw_span(f"{index:016x}", operation)
+            span.update(kind=1, trace_state="", links=[], parent_span_id=spans[0]["span_id"] if spans else "")
+            span["status"]["code"] = status
+            spans.append(span)
+        with (
+            mock.patch(f"{DETAIL_MODULE}.EntitySet", return_value=entity_set("agent-service")),
+            mock.patch(
+                "apm_web.trace.resources.api.apm_api.query_trace_detail",
+                return_value={"trace_data": spans, "relation_mapping": {}, "options": {}},
+            ),
+            mock.patch("apm_web.trace.diagram.config.DiagramConfigController.read", return_value=None),
+        ):
+            result = TraceDetailResource().request(
+                {
+                    "bk_biz_id": 11,
+                    "app_name": "agent-app",
+                    "trace_id": spans[0]["trace_id"],
+                    "reduce_span_details": True,
+                }
+            )
+        return [card for card in result["span_classify"] if card["type"] == "error"]
+
+    def test_trace_errors_include_model_execution_subset(self):
+        (error,) = self.error_cards(
+            ("invoke_agent", 1), ("invoke_agent", 2), ("chat", 2), ("execute_tool", 2), ("execute_tool", 2), ("", 2)
+        )
+        self.assertEqual(error["count"], 5)
+        trace, model = error["children"]
+        self.assertEqual(trace["type"], "trace_error")
+        self.assertEqual(trace["count"], error["count"])
+        self.assertEqual(trace["filter_key"], "status.code")
+        self.assertEqual(trace["filter_value"], 2)
+        self.assertEqual(model["type"], "llm_error")
+        self.assertEqual(model["count"], 4)
+        self.assertEqual(model["filter_key"], "llm_detail.span_type")
+        self.assertEqual(model["filter_value"], ["AGENT", "LLM", "TOOL"])
+        self.assertEqual(model["distribution"], {"AGENT": 1, "LLM": 1, "TOOL": 2})
+
+    def test_normal_model_call_keeps_zero_distribution(self):
+        (error,) = self.error_cards(("chat", 1), ("", 2))
+        trace, model = error["children"]
+        self.assertEqual(trace["count"], 1)
+        self.assertEqual(model["count"], 0)
+        self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 0})
+
+    def test_normal_trace_and_successful_llm_trace_keep_original_cards(self):
+        (error,) = self.error_cards(("", 2))
+        self.assertEqual(error["count"], 1)
+        self.assertNotIn("children", error)
+        self.assertEqual(self.error_cards(("chat", 1)), [])
+
+
 class AttachLLMDetailTests(TestCase):
     @override_settings(LLM_BIZ_LIST=[11])
     def test_trace_topology_failure_is_not_retried_by_lazy_helpers(self):
