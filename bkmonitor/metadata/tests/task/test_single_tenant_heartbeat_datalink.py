@@ -95,7 +95,7 @@ def test_heartbeat_is_written_to_default_vm(heartbeat_records):
 
 @pytest.mark.parametrize("created_from", [DataIdCreatedFromSystem.BKGSE.value, DataIdCreatedFromSystem.BKDATA.value])
 def test_connected_heartbeat_is_left_unchanged(heartbeat_records, created_from):
-    """初始化随版本升级重复执行，已接入 VM 的环境不应变更链路和存储集群。"""
+    """重复执行时，已接入 VM 的环境不应变更链路和存储集群。"""
     datasource, _, apply_api, delete_consul, push_router = heartbeat_records
     models.DataSource.objects.filter(pk=datasource.pk).update(created_from=created_from)
     other_vm = create_cluster("other_vm", models.ClusterInfo.TYPE_VM, False)
