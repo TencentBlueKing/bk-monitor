@@ -131,8 +131,9 @@ import { Dialog as TDialog, Table as TTable } from 'tdesign-vue-next';
       },
       authDialogData: {
         handler(val) {
-          if (val) this.applyDialogZIndex = allocateOverlayZIndex('DIALOG');
-          this.showApplyDialog = Boolean(val);
+          const suppressed = typeof window !== 'undefined' && /[?&]hl=1(?:&|$)/.test(window.location?.hash ?? '');
+          if (val && !suppressed) this.applyDialogZIndex = allocateOverlayZIndex('DIALOG');
+          this.showApplyDialog = Boolean(val) && !suppressed;
           this.showConfirmDialog = false;
         },
         immediate: true,

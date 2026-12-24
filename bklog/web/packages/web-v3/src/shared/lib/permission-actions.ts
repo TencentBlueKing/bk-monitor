@@ -177,7 +177,13 @@ export function loadPermission(store: PermissionStore, params: unknown) {
 
 export async function requestPermission(store: PermissionStore, params: unknown, mode: 'dialog' | 'link' = 'dialog') {
   const current = permissionScope(store);
-  const { data } = await store.getApplyData(params);
+  let data: Application;
+  try {
+    ({ data } = await store.getApplyData(params));
+  } catch (error) {
+    if ((error as { name?: string })?.name === 'AbortError') return;
+    throw error;
+  }
   if (!current()) return;
   if (mode === 'link' && openPermission(data)) return;
   presentPermission(store, data);

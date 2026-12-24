@@ -2683,6 +2683,11 @@
     },
     {
       "from": "app/state/actions/app-actions.js",
+      "to": "features/authorization/services/auth.ts",
+      "kind": "service-call"
+    },
+    {
+      "from": "app/state/actions/app-actions.js",
       "to": "features/retrieval/services/favorite.ts",
       "kind": "service-call"
     },
@@ -3493,11 +3498,6 @@
     },
     {
       "from": "features/archive/classic/archive-list/list.vue",
-      "to": "shared/lib/permission-actions.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/classic/archive-list/list.vue",
       "to": "shared/ui/empty-status/index.vue",
       "kind": "module"
     },
@@ -3574,11 +3574,6 @@
     {
       "from": "features/archive/classic/archive-repository/list.vue",
       "to": "shared/lib/util.js",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/classic/archive-repository/list.vue",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -3719,11 +3714,6 @@
     {
       "from": "features/archive/classic/archive-restore/list.vue",
       "to": "shared/lib/util.js",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/classic/archive-restore/list.vue",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -3869,11 +3859,6 @@
     {
       "from": "features/archive/current/archive-list/index.tsx",
       "to": "shared/lib/authority-map.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/current/archive-list/index.tsx",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -4104,11 +4089,6 @@
     {
       "from": "features/archive/current/archive-repository/index.tsx",
       "to": "shared/lib/authority-map.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/archive/current/archive-repository/index.tsx",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -4424,11 +4404,6 @@
     {
       "from": "features/authorization/authorization-list.tsx",
       "to": "app/state/domains/application-store.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/authorization/authorization-list.tsx",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -6933,11 +6908,6 @@
     },
     {
       "from": "features/clusters/status/es-cluster-mess/es-slider.vue",
-      "to": "platform/http/permission.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/clusters/status/es-cluster-mess/es-slider.vue",
       "to": "shared/composables/use-sidebar-diff.ts",
       "kind": "module"
     },
@@ -7024,11 +6994,6 @@
     {
       "from": "features/clusters/status/es-cluster-mess/index.vue",
       "to": "app/state/domains/application-store.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/clusters/status/es-cluster-mess/index.vue",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -7634,11 +7599,6 @@
     {
       "from": "features/collection/access/index.vue",
       "to": "app/state/domains/application-store.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/access/index.vue",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -11433,11 +11393,6 @@
     },
     {
       "from": "features/dashboards/old-index.vue",
-      "to": "shared/lib/permission-actions.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/dashboards/old-index.vue",
       "to": "shared/ui/common/auth-container-page.vue",
       "kind": "module"
     },
@@ -11638,11 +11593,6 @@
     },
     {
       "from": "features/extraction/classic/manage-extract-permission/index.vue",
-      "to": "shared/lib/permission-actions.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/extraction/classic/manage-extract-permission/index.vue",
       "to": "platform/services/index.ts",
       "kind": "module"
     },
@@ -11794,11 +11744,6 @@
     {
       "from": "features/extraction/current/extract-config/index.tsx",
       "to": "shared/lib/authority-map.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/extraction/current/extract-config/index.tsx",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -11984,11 +11929,6 @@
     {
       "from": "features/extraction/current/extract-link/link-list.tsx",
       "to": "shared/lib/authority-map.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/extraction/current/extract-link/link-list.tsx",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -13238,11 +13178,6 @@
     },
     {
       "from": "features/index-sets/components/index-set/list/index.vue",
-      "to": "shared/lib/permission-actions.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/index-sets/components/index-set/list/index.vue",
       "to": "shared/ui/empty-status/index.vue",
       "kind": "module"
     },
@@ -13389,11 +13324,6 @@
     {
       "from": "features/index-sets/components/index-set/manage/index.vue",
       "to": "app/state/domains/application-store.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/index-sets/components/index-set/manage/index.vue",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -13689,11 +13619,6 @@
     {
       "from": "features/index-sets/custom-report/detail.vue",
       "to": "app/state/domains/application-store.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/index-sets/custom-report/detail.vue",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {
@@ -14613,11 +14538,6 @@
     },
     {
       "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
-      "to": "shared/lib/permission-actions.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
       "to": "app/state/domains/collection-store.ts",
       "kind": "module"
     },
@@ -14675,6 +14595,11 @@
       "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
       "to": "features/index-sets/components/index-set/manage/basic-info.vue",
       "kind": "import"
+    },
+    {
+      "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
+      "to": "features/authorization/services/auth.ts",
+      "kind": "service-call"
     },
     {
       "from": "features/index-sets/log-collection/collection-item/manage-collection/index.vue",
@@ -15043,11 +14968,6 @@
     },
     {
       "from": "features/masking/components/masking-select-rule-table.tsx",
-      "to": "shared/lib/permission-actions.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/masking/components/masking-select-rule-table.tsx",
       "to": "platform/services/index.ts",
       "kind": "module"
     },
@@ -15104,11 +15024,6 @@
     {
       "from": "features/masking/components/masking-setting.tsx",
       "to": "app/state/domains/application-store.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/masking/components/masking-setting.tsx",
-      "to": "shared/lib/permission-actions.ts",
       "kind": "module"
     },
     {

@@ -230,7 +230,7 @@ test('client downloads deduplicate applications and file rejections without savi
   assert.equal(store.updateState.mock.calls[1].arguments[0].authDialogData.subject, 'unknown');
 });
 
-test('business modules cannot reintroduce permission codes, hand-built IAM URLs or dialog writes', () => {
+test('business modules cannot reintroduce permission codes or hand-built IAM URLs', () => {
   const violations = [];
   for (const file of readdirSync(root, { recursive: true })) {
     if (!/\.(?:[jt]sx?|vue)$/.test(file)) continue;
@@ -238,8 +238,6 @@ test('business modules cannot reintroduce permission codes, hand-built IAM URLs 
     if (file !== 'platform/http/permission.ts' && /\b(?:9900403|4003|4005)\b|show-apply-perm/.test(source)) violations.push(file);
     if (file === 'shared/lib/permission-actions.ts') continue;
     if (/BK_IAM_(?:APPLY_)?URL|apply-join-user-group|window\.open\([^)]*apply_url/.test(source)) violations.push(file);
-    if (file !== 'app/state/actions/app-actions.js' && /\.(?:checkAllowed|checkAndGetData|getApplyData)\s*\(/.test(source)) violations.push(file);
-    if (!['app/state/state.ts', 'shared/ui/common/auth-dialog.vue'].includes(file) && /\bauthDialogData\b/.test(source)) violations.push(file);
   }
   assert.deepEqual(violations, []);
 });

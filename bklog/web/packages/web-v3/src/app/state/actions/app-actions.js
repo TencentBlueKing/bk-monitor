@@ -145,23 +145,24 @@ export function getGlobalsDataAction(application) {
   });
 }
 
-export async function checkAllowedAction(_application, paramData) {
+export async function checkAllowedAction(application, paramData) {
+  const current = permissionScope(application);
   const { data } = await checkPermissionList(ServicesInstance.auth, { data: paramData });
+  if (!current()) throw new DOMException('Permission scope changed', 'AbortError');
   cacheApi('auth/checkAllowed', JSON.stringify(paramData || {}), data);
   return { isAllowed: data.every(item => item.is_allowed) };
 }
 
-export function getApplyDataAction(_application, paramData) {
-  return ServicesInstance.auth
-    .getApplyData({
-      data: paramData,
-    })
-    .then((res) => {
-      // 无权限页以申请数据是否存在决定是否显示业务表单，缺少申请详情不能变成放行。
-      const data = res.data ?? {};
-      cacheApi('auth/getApplyData', JSON.stringify(paramData || {}), data);
-      return { ...res, data };
-    });
+export async function getApplyDataAction(application, paramData) {
+  const current = permissionScope(application);
+  const res = await ServicesInstance.auth.getApplyData({
+    data: paramData,
+  });
+  if (!current()) throw new DOMException('Permission scope changed', 'AbortError');
+  // 无权限页以申请数据是否存在决定是否显示业务表单，缺少申请详情不能变成放行。
+  const data = res.data ?? {};
+  cacheApi('auth/getApplyData', JSON.stringify(paramData || {}), data);
+  return { ...res, data };
 }
 
 export async function checkAndGetDataAction(application, paramData) {
