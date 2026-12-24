@@ -2405,18 +2405,28 @@ class SaveStrategyV2Resource(Resource):
         if set(upgrade_config["user_groups"]) & set(notice_info.user_groups):
             raise ValidationError(detail=_("通知升级的用户组不能包含第一次接收告警的用户组"))
 
-    def perform_request(self, params, *, audit_operator=None, save_algorithm=True):
+    def perform_request(self, params, *, audit_operator=None, save_algorithm=True, check_current=None):
         strategy = Strategy(**params)
         strategy.convert()
-        self.validate_realtime_kafka(strategy)
+        if check_current is None:
+            self.validate_realtime_kafka(strategy)
         self.validate_cmdb_level(strategy)
         self.validate_upgrade_user_groups(strategy)
+
+        def prepare_update(locked):
+            # Kafka 存储可能在检查时被创建，过期请求必须在这一步之前退出。
+            check_current(locked)
+            self.validate_realtime_kafka(strategy)
 
         # issue_config 的生命周期（字段缺失 / 显式 null / dict upsert）与校验均由 Strategy 内部处理：
         # - Strategy.__init__ 通过 ISSUE_CONFIG_EMPTY sentinel 区分"字段未传"与"显式 null"，
         #   自动设置 _issue_config_in_request 与 self.issue_config
         # - strategy.save() → save_issue_config() 在落库前调用 IssueConfig.validate(self)
-        strategy.save(audit_operator=audit_operator, save_algorithm=save_algorithm)
+        strategy.save(
+            audit_operator=audit_operator,
+            save_algorithm=save_algorithm,
+            check_current=prepare_update if check_current is not None else None,
+        )
 
         # 编辑后需要重置AsCode相关配置
         StrategyModel.objects.filter(id=strategy.id).update(hash="", snippet="")
@@ -3023,11 +3033,14 @@ class UpdatePartialStrategyV2Resource(Resource):
     def perform_request(self, params: dict[str, Any]) -> list[int]:
         bk_biz_id = params["bk_biz_id"]
         config: dict = params["edit_data"]
+        strategy_ids = params["ids"]
+        # 复合字段按条提交，旧接口也会直接写入关联表，均需在第一条写入前检查整批。
+        if set(config) != {"is_enabled"}:
+            StrategyModel.ensure_editable(strategy_ids)
         if set(config) == {"strategy_config"}:
             return self._perform_strategy_config_request(params)
 
         username = get_global_user()
-        strategy_ids = params["ids"]
         strategies = StrategyModel.objects.filter(bk_biz_id=bk_biz_id, id__in=strategy_ids)
 
         action_config_ids, relations = self.get_relations(strategy_ids)
@@ -3089,8 +3102,8 @@ class UpdatePartialStrategyV2Resource(Resource):
 
         StrategyHistoryModel.objects.bulk_create(history)
 
-        # 编辑后需要重置AsCode相关配置
-        strategies.update(hash="", snippet="")
+        # 内置策略的开关由业务控制，启停不影响模板摘要。
+        strategies.filter(bcs_rule_key__isnull=True).update(hash="", snippet="")
 
         return params["ids"]
 
@@ -3110,9 +3123,11 @@ class CloneStrategyV2Resource(Resource):
         )
 
         for strategy in strategies:
+            strategy.instance = None
             strategy.id = 0
             strategy.name += "_copy"
             strategy.app = ""
+            strategy.path = ""
             strategy.source = settings.APP_CODE
             if strategy.issue_config:
                 strategy._issue_config_in_request = True

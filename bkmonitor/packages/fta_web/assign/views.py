@@ -110,13 +110,20 @@ class AssignRuleViewSet(viewsets.ModelViewSet):
 
 class RuleOperateViewSet(ResourceViewSet):
     def get_permissions(self):
-        if self.action in ["batch_update", "match_debug"]:
+        if self.action == "match_history_v2":
+            # 同一权限对象内的多个动作是任选其一。历史同时包含规则配置和告警内容。
+            return [BusinessActionPermission([ActionEnum.VIEW_RULE]), BusinessActionPermission([ActionEnum.VIEW_EVENT])]
+        if self.action in ["batch_update", "match_debug", "batch_update_v2", "match_debug_v2"]:
             return [BusinessActionPermission([ActionEnum.MANAGE_RULE])]
         return [BusinessActionPermission([ActionEnum.VIEW_RULE])]
 
     resource_routes = [
         ResourceRoute("POST", resource.assign.batch_update, endpoint="batch_update"),
         ResourceRoute("POST", resource.assign.match_debug, endpoint="match_debug"),
+        # 旧服务会忽略新增的群和降噪方向。新版客户端使用独立路径，混部时不能静默降级保存。
+        ResourceRoute("POST", resource.assign.batch_update, endpoint="batch_update_v2"),
+        ResourceRoute("POST", resource.assign.match_debug, endpoint="match_debug_v2"),
+        ResourceRoute("POST", resource.assign.match_history_v2, endpoint="match_history_v2"),
         ResourceRoute("GET", resource.assign.get_assign_condition_keys, endpoint="get_assign_condition_keys"),
     ]
 

@@ -135,7 +135,6 @@ class CreateDataIDResource(Resource):
             required=False,
             label="数据源创建来源",
             choices=[DataIdCreatedFromSystem.BKGSE.value, DataIdCreatedFromSystem.BKDATA.value],
-            default=DataIdCreatedFromSystem.BKGSE.value,
         )
 
     def perform_request(self, validated_request_data):
@@ -547,8 +546,15 @@ class ModifyResultTableResource(Resource):
             bk_tenant_id=bk_tenant_id,
             origin_table_id=result_table.table_id,
         ).values_list("table_id", flat=True)
-        virtual_table_ids = sorted(set(chain(es_virtual_table_ids, doris_virtual_table_ids)))
-        table_ids = [result_table.table_id, *virtual_table_ids]
+        virtual_table_ids = set(chain(es_virtual_table_ids, doris_virtual_table_ids))
+        # 默认回写时 clustered 直接引用源表。已交给聚类异步发布的路由不能再同步等待 BMW。
+        if result_table.is_enable and any(t.endswith("_clustered.__default__") for t in virtual_table_ids):
+            for sink in models.LogClusteringSinkConfig.objects.filter(
+                bk_tenant_id=bk_tenant_id, table_id=result_table.table_id, attached=True
+            ):
+                if sink.result.get("mode") != "append":
+                    virtual_table_ids.discard(f"bklog_index_set_{sink.binding['index_id']}_clustered.__default__")
+        table_ids = [result_table.table_id, *sorted(virtual_table_ids)]
 
         logger.info(
             "ModifyResultTableResource: result table modified, now push routes for table_ids->[%s]",
@@ -846,6 +852,17 @@ class QueryResultTableSourceResource(Resource):
             table_id=validated_request_data["table_id"], bk_tenant_id=validated_request_data["bk_tenant_id"]
         )
         return result_table.to_json()
+
+
+class QueryMetricRollupResource(Resource):
+    """按逻辑结果表查询指标预计算链路的接入状态。"""
+
+    RequestSerializer = QueryResultTableSourceResource.RequestSerializer
+
+    def perform_request(self, validated_request_data):
+        from metadata.service.metric_rollup import describe_rollup
+
+        return describe_rollup(**validated_request_data)
 
 
 class UpgradeResultTableResource(Resource):
@@ -2989,7 +3006,9 @@ class KafkaTailResource(Resource):
                 result = self._consume_with_gse_config_by_bk_data_id(bk_data_id, size)
                 result.reverse()
                 return result
-            dsrt = models.DataSourceResultTable.objects.filter(bk_tenant_id=bk_tenant_id, bk_data_id=bk_data_id).first()
+            dsrt = models.DataSourceResultTable.get_primary_relations(
+                bk_tenant_id=bk_tenant_id, bk_data_id=bk_data_id
+            ).first()
             if dsrt:
                 result_table = models.ResultTable.objects.get(bk_tenant_id=bk_tenant_id, table_id=dsrt.table_id)
         else:
@@ -3516,9 +3535,11 @@ class NotifyEsDataLinkAdaptNano(Resource):
         if table_id:
             pass
         elif bk_data_id:
-            table_id = models.DataSourceResultTable.objects.get(
-                bk_data_id=bk_data_id, bk_tenant_id=bk_tenant_id
-            ).table_id
+            table_id = (
+                models.DataSourceResultTable.get_primary_relations(bk_data_id=bk_data_id, bk_tenant_id=bk_tenant_id)
+                .get()
+                .table_id
+            )
 
         logger.info("NotifyEsDataLinkAdaptNano: table_id->[%s] changes to date_nanos,will adapt metadata", table_id)
 

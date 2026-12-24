@@ -69,6 +69,7 @@
       align-items: center;
       height: 18px;
       padding: 0 4px;
+      font-family: Arial, sans-serif;
       font-size: 10px;
       font-weight: 700;
       line-height: 1;
@@ -244,7 +245,9 @@
 
       .group-title-text {
         flex-shrink: 0;
+        font-family: 'Microsoft YaHei', sans-serif;
         font-size: 12px;
+        font-weight: 400;
         line-height: 20px;
         color: #7b8ba8;
       }
@@ -268,6 +271,7 @@
         width: 176px;
         overflow: hidden;
         text-overflow: ellipsis;
+        font-family: 'PingFang SC', sans-serif;
         font-size: 12px;
         font-weight: 500;
         line-height: 20px;
@@ -376,8 +380,15 @@
 
         /** 里程碑名称下方白色点状下划线，对应设计稿该文本段的 DOTTED UNDERLINE，数值段不带 */
         .milestone-tag-label {
+          font-family: 'PingFang SC', sans-serif;
+          font-weight: 500;
           text-decoration: underline dotted 1px;
           text-underline-offset: 2px;
+        }
+
+        .milestone-tag-value {
+          font-family: Arial, sans-serif;
+          font-weight: 700;
         }
       }
     }

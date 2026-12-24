@@ -118,3 +118,19 @@ class SourceAnalysisExecutionCredentialUnavailableError(IssueError):
     code = 3327014
     name = _lazy("源码分析执行身份不可用")
     message_tpl = _lazy("源码分析仓库执行身份或凭证不可用，请由仓库配置人登录后操作；尚未配置执行人时请先保存仓库配置")
+
+
+class IssueAlertNotFoundError(IssueError):
+    code = 3327015
+    status_code = 404
+    name = _lazy("告警不存在或不属于当前业务")
+    message_tpl = _lazy("无法定位指定告警，请确认告警和业务空间后重试")
+
+
+class IssueAlertLinkFailedError(IssueError):
+    """建单成功但告警关联写入失败时抛出，extra 携带已建 issue_id 供前端仅重试关联"""
+
+    code = 3327016
+    status_code = 500
+    name = _lazy("告警关联 Issue 失败")
+    message_tpl = _lazy("Issue 已创建，但告警关联失败，请重试关联")

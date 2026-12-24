@@ -33,8 +33,8 @@ from bkmonitor.documents import ActionInstanceDocument, AlertDocument, AlertLog
 from bkmonitor.models import ActionInstance
 from bkmonitor.utils import extended_json
 from bkmonitor.utils.common_utils import count_md5
-from constants.action import ActionSignal, AssignMode
-from constants.alert import AI_ANALYZE_TAG, EventStatus
+from constants.action import ActionSignal, AssignMode, NoiseScope
+from constants.alert import AI_ANALYZE_TAG, AI_SUPPRESSED_TAG, DISPATCH_SUPPRESSED_TAG, NOISE_TAG, EventStatus
 from constants.common import DEFAULT_TENANT_ID
 from constants.data_source import DataTypeLabel
 from core.prometheus import metrics
@@ -585,7 +585,18 @@ class Alert:
     @property
     def is_dispatch_noise(self) -> bool:
         match = self.get_extra_info("matched_rule_info") or {}
-        return (match.get("dispatch_result") or {}).get("noise") is True
+        result = match.get("dispatch_result") or {}
+        # 仅无方向的旧快照表示全局阻断。带方向时 noise 是给旧执行端的停发兼容位。
+        return result.get("noise") is True and not result.get("noise_scopes")
+
+    @property
+    def noise_scopes(self):
+        match = self.get_extra_info("matched_rule_info") or {}
+        return (match.get("dispatch_result") or {}).get("noise_scopes", ())
+
+    @property
+    def is_dispatch_suppressed(self) -> bool:
+        return NoiseScope.DISPATCH in self.noise_scopes
 
     @property
     def is_ack_signal(self):
@@ -733,8 +744,7 @@ class Alert:
         all_tags = {item["key"]: item for item in self.data.get("assign_tags", [])}
         new_tags = {item["key"]: item for item in value}
         all_tags.update(new_tags)
-        if self.is_dispatch_noise:
-            all_tags.pop(AI_ANALYZE_TAG, None)
+        self._apply_dispatch_tags(all_tags)
         self.data["assign_tags"] = list(all_tags.values())
         self.update_top_event_tags(value)
 
@@ -744,9 +754,18 @@ class Alert:
         event_tags = {item["key"]: item for item in self.data["event"]["tags"]}
         additional_tags = {item["key"]: item for item in value}
         event_tags.update(additional_tags)
-        if self.is_dispatch_noise:
-            event_tags.pop(AI_ANALYZE_TAG, None)
+        self._apply_dispatch_tags(event_tags)
         self.data["event"]["tags"] = list(event_tags.values())
+
+    def _apply_dispatch_tags(self, tags):
+        if self.is_dispatch_noise or NoiseScope.AI in self.noise_scopes:
+            tags.pop(AI_ANALYZE_TAG, None)
+        if self.noise_scopes or AI_ANALYZE_TAG in tags:
+            for key, scope in ((DISPATCH_SUPPRESSED_TAG, NoiseScope.DISPATCH), (AI_SUPPRESSED_TAG, NoiseScope.AI)):
+                if scope not in self.noise_scopes:
+                    tags.pop(key, None)
+            if not self.is_dispatch_noise:
+                tags.pop(NOISE_TAG, None)
 
     def to_document(self, include_all_fields=True):
         data = self.to_dict()

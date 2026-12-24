@@ -23,6 +23,13 @@ from apps.log_admin_resource.collector_probe import (
     parse_and_validate_probe_output,
 )
 from apps.log_admin_resource.collector_probe_evidence import build_collector_file_log_probe, build_probe_evidence
+from apps.log_admin_resource.gse_agent_probe import (
+    build_gse_agent_probe_evidence,
+    gse_agent_probe_arguments,
+    gse_agent_probe_metadata,
+    gse_agent_probe_script,
+    parse_and_validate_gse_agent_probe_output,
+)
 from apps.log_admin_resource.handlers.host_inspection import _validate_host_membership
 from apps.log_admin_resource.handlers.inspection import sanitize_json, sanitize_sensitive_text
 from apps.log_admin_resource.inspection_runtime import (
@@ -79,27 +86,71 @@ def run_host_inspection(task_id: str) -> None:
 
         if not ResourceInspectionTaskRecord.update(task_id, phase="dispatching_read_only_job"):
             raise RuntimeError("inspection task metadata disappeared before JOB dispatch")
-        parsed_probe = _run_remote_inspection(record)
         options = record.get("request_options") or {}
-        remote_probes = build_probe_evidence(
-            parsed_probe,
-            bk_data_id=record["target"]["bk_data_id"],
-            source=options.get("source"),
-            include_source_sample=bool(options.get("include_source_sample")),
-            config_map_main=None,
-            sidecar_required=False,
-        )
-        remote_probes["collector_logs"] = build_collector_file_log_probe(parsed_probe, fallback=False)
-        for probe in remote_probes.values():
-            probe["probe_metadata"] = parsed_probe.get("metadata")
-            _complete_probe(probe)
-        _apply_runtime_log_filter(remote_probes, (record.get("request_options") or {}).get("runtime_log_options"))
-        for name, probe in remote_probes.items():
-            if not isinstance(probe, dict):
-                continue
-            probes[name] = probe
-            if not ResourceInspectionTaskRecord.set_probe(task_id, name, probe):
-                raise RuntimeError("inspection task metadata disappeared while saving probe summaries")
+        groups = set(options.get("evidence_groups") or ["collector"])
+        if "collector" in groups:
+            parsed_probe = _run_remote_inspection(record)
+            remote_probes = build_probe_evidence(
+                parsed_probe,
+                bk_data_id=record["target"]["bk_data_id"],
+                source=options.get("source"),
+                include_source_sample=bool(options.get("include_source_sample")),
+                config_map_main=None,
+                sidecar_required=False,
+            )
+            remote_probes["collector_logs"] = build_collector_file_log_probe(parsed_probe, fallback=False)
+            for probe in remote_probes.values():
+                probe["probe_metadata"] = parsed_probe.get("metadata")
+                _complete_probe(probe)
+            _apply_runtime_log_filter(remote_probes, options.get("runtime_log_options"))
+            for name, probe in remote_probes.items():
+                if not isinstance(probe, dict):
+                    continue
+                probes[name] = probe
+                if not ResourceInspectionTaskRecord.set_probe(task_id, name, probe):
+                    raise RuntimeError("inspection task metadata disappeared while saving probe summaries")
+
+        if "gse_agent" in groups:
+            if not ResourceInspectionTaskRecord.update(task_id, phase="gse_agent"):
+                raise RuntimeError("inspection task metadata disappeared before gse_agent JOB dispatch")
+            gse_started = time.monotonic()
+            gse_started_at = timezone.now().isoformat()
+            try:
+                parsed_gse = _run_remote_gse_agent_inspection(record, setup_path=setup_path)
+                gse_probe = build_gse_agent_probe_evidence(
+                    parsed_gse,
+                    runtime_log_options=options.get("runtime_log_options"),
+                )
+                gse_probe["probe_metadata"] = parsed_gse.get("metadata")
+            except SoftTimeLimitExceeded:
+                raise
+            except FixedProbeError as error:
+                logger.warning("Resource host gse_agent probe failed, task_id=%s code=%s", task_id, error.code)
+                gse_probe = {
+                    "status": "failed",
+                    "code": error.code,
+                    "summary": sanitize_sensitive_text(str(error)),
+                    "evidence": None,
+                    "warnings": [],
+                }
+            except Exception:
+                logger.exception("Resource host gse_agent probe failed, task_id=%s", task_id)
+                gse_probe = {
+                    "status": "failed",
+                    "code": "gse_agent_probe_failed",
+                    "summary": "host bk-gse-agent inspection could not be completed",
+                    "evidence": None,
+                    "warnings": [],
+                }
+            gse_probe.update(
+                started_at=gse_started_at,
+                finished_at=timezone.now().isoformat(),
+                duration_ms=round((time.monotonic() - gse_started) * 1000, 2),
+            )
+            _complete_probe(gse_probe)
+            probes["gse_agent"] = gse_probe
+            if not ResourceInspectionTaskRecord.set_probe(task_id, "gse_agent", gse_probe):
+                raise RuntimeError("inspection task metadata disappeared while saving gse_agent probe summary")
 
         task_status = _aggregate_status(probes)
         error = _task_error("no_usable_evidence") if task_status == "failed" else None
@@ -301,14 +352,15 @@ def _nodeman_subscription_evidence(record: dict[str, Any]) -> tuple[dict[str, An
     return evidence, warnings
 
 
-def _run_remote_inspection(record: dict[str, Any]) -> dict[str, Any]:
+def _execute_job_script_and_fetch_logs(
+    record: dict[str, Any],
+    *,
+    script_bytes: bytes,
+    probe_arguments: tuple[str, ...],
+    task_name: str,
+) -> str:
     target = record["target"]
-    options = record.get("request_options") or {}
-    child_config_hints = (f"bkunifylogbeat_sub_{target['subscription_id']}",)
-    probe_arguments = fixed_probe_arguments(
-        target["bk_data_id"], bool(options.get("include_source_sample")), child_config_hints
-    )
-    script_content = base64.b64encode(_fixed_remote_shell_script()).decode("ascii")
+    script_content = base64.b64encode(script_bytes).decode("ascii")
     target_server = JobHelper.adapt_hosts_target_server(
         bk_biz_id=target["bk_biz_id"], hosts=[{"bk_host_id": target["bk_host_id"]}]
     )
@@ -319,7 +371,7 @@ def _run_remote_inspection(record: dict[str, Any]) -> dict[str, Any]:
         bk_biz_id=target["bk_biz_id"],
         bk_username=username,
         account=DEFAULT_EXECUTE_SCRIPT_ACCOUNT,
-        task_name="BKLog read-only host collector inspection",
+        task_name=task_name,
         script_param=base64.b64encode(" ".join(probe_arguments).encode("ascii")).decode("ascii"),
         script_language=ScriptType.SHELL.value,
         timeout=JOB_SCRIPT_TIMEOUT_SECONDS,
@@ -391,11 +443,45 @@ def _run_remote_inspection(record: dict[str, Any]) -> dict[str, Any]:
         for item in (logs.get("script_task_logs") or [])
         if isinstance(item, dict) and item.get("log_content")
     ]
-    parsed = _parse_remote_result("\n".join(contents))
+    return "\n".join(contents)
+
+
+def _run_remote_inspection(record: dict[str, Any]) -> dict[str, Any]:
+    target = record["target"]
+    options = record.get("request_options") or {}
+    child_config_hints = (f"bkunifylogbeat_sub_{target['subscription_id']}",)
+    probe_arguments = fixed_probe_arguments(
+        target["bk_data_id"], bool(options.get("include_source_sample")), child_config_hints
+    )
+    raw_output = _execute_job_script_and_fetch_logs(
+        record,
+        script_bytes=_fixed_remote_shell_script(),
+        probe_arguments=probe_arguments,
+        task_name="BKLog read-only host collector inspection",
+    )
+    parsed = _parse_remote_result(raw_output)
     parsed["metadata"] = fixed_probe_metadata(
         bk_data_id=target["bk_data_id"],
         include_source_sample=bool(options.get("include_source_sample")),
         child_config_hints=child_config_hints,
+        executor="JOB",
+        script_language="SHELL",
+    )
+    return parsed
+
+
+def _run_remote_gse_agent_inspection(record: dict[str, Any], *, setup_path: str | None = None) -> dict[str, Any]:
+    probe_arguments = gse_agent_probe_arguments("/", setup_path=setup_path)
+    raw_output = _execute_job_script_and_fetch_logs(
+        record,
+        script_bytes=gse_agent_probe_script(),
+        probe_arguments=probe_arguments,
+        task_name="BKLog read-only host gse_agent inspection",
+    )
+    parsed = parse_and_validate_gse_agent_probe_output(raw_output)
+    parsed["metadata"] = gse_agent_probe_metadata(
+        host_root="/",
+        setup_path=setup_path,
         executor="JOB",
         script_language="SHELL",
     )

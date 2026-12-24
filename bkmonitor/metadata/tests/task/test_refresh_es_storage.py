@@ -119,40 +119,18 @@ def create_or_delete_records():
 
 @pytest.mark.django_db(databases="__all__")
 def test_refresh_es_storage(create_or_delete_records, mocker):
-    """
-    测试新版ES轮转周期任务能否正常执行
-    """
+    """启用的采集项按集群分别下发，黑名单和停用的采集项不参与轮转。"""
+    mocker.patch("metadata.task.config_refresh.settings.ES_CLUSTER_BLACKLIST", [2])
+    dispatch = mocker.patch.object(manage_es_storage, "delay")
 
-    # MOCK白名单
-    mocker.patch("metadata.task.config_refresh.settings.ENABLE_V2_ROTATION_ES_CLUSTER_IDS", [1])
-
-    # MOCK过程中调用的逻辑
-    mocker.patch("metadata.task.config_refresh._manage_es_storage")
-    mocker.patch.object(manage_es_storage, "delay")
-    mock_logger = mocker.patch("metadata.task.config_refresh.logger")
-
-    # 执行
     refresh_es_storage()
 
-    # 根据打印日志情况，判断是否如期工作
-    log_message_found = any(
-        call == mock.call("refresh_es_storage:refresh cluster_id->[%s] is enable v2 rotation,count->[%s]", 1, 1)
-        for call in mock_logger.info.call_args_list
-    )
-
-    log_message_not_found_es2 = any(
-        call == mock.call("refresh_es_storage:refresh cluster_id->[%s] is enable v2 rotation,count->[%s]", 2, 1)
-        for call in mock_logger.info.call_args_list
-    )
-
-    log_message_not_found_es3 = any(
-        call == mock.call("refresh_es_storage:refresh cluster_id->[%s] is enable v2 rotation,count->[%s]", 3, 1)
-        for call in mock_logger.info.call_args_list
-    )
-
-    assert log_message_found
-    assert not log_message_not_found_es2
-    assert not log_message_not_found_es3
+    expected = [
+        mock.call(storage_record_ids=[storage.id], cluster_id=storage.storage_cluster_id)
+        for storage in models.ESStorage.objects.filter(storage_cluster_id__in=[1, 3])
+    ]
+    assert dispatch.call_count == 2
+    dispatch.assert_has_calls(expected, any_order=True)
 
 
 @pytest.mark.django_db(databases="__all__")
@@ -207,7 +185,7 @@ def test_manage_non_default_es_storage_only_cleans_history(mocker):
 
     history_clean = mocker.patch.object(es_storage, "clean_history_es_index")
     forbidden_methods = [
-        "index_exist",
+        "get_rotation_state",
         "create_index_and_aliases",
         "update_index_and_aliases",
         "create_snapshot",

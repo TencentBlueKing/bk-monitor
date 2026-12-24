@@ -1,122 +1,125 @@
-/* stylelint-disable selector-class-pattern */
-// RUM 页面局部设计 token（与蓝鲸监控主色、灰阶、状态色保持一致，便于单文件内维护与复用）
-$rum-bg-page: #f2f6fc;
-$rum-bg-white: #fff;
-$rum-text-primary: #313238;
-$rum-text-secondary: #4d4f56;
-$rum-text-placeholder: #979ba5;
-$rum-brand: #3a84ff;
-$rum-app-icon-gradient-start: #cddffe;
-$rum-app-icon-gradient-end: #e1ecff;
-$rum-app-icon-border: #cddffe;
-$rum-app-icon-shadow: rgb(58 132 255 / 10%);
-$rum-status-success: #2caf5e;
-$rum-status-warning: #f59500;
-$rum-status-danger: #ea3636;
-$rum-shadow-nav: 0 2px 6px rgb(0 0 0 / 8%);
-$rum-shadow-card: 0 2px 4px rgb(25 25 41 / 5%);
-$rum-shadow-app-icon: 0 2px 8px $rum-app-icon-shadow;
-$rum-radius-card: 4px;
-$rum-radius-app-icon: 8px;
-$rum-space-page: 16px;
-$rum-space-title-inline: 24px;
-$rum-toolbar-gap-bottom: 13px;
-$rum-search-width: 640px;
-$rum-th-dotted-color: #7f889b;
-
-// 表头筛选图标 SVG（fill 与主文案色一致）
-$rum-filter-icon-svg: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='%23313238' d='M2 3h8v1H2V3zm2 2h4v1H4V5zm2 2h2v1H6V7z'/%3E%3C/svg%3E";
-
 .rum-page {
   display: flex;
   flex-direction: column;
   width: 100%;
+  min-width: 0;
   height: 100%;
   min-height: 0;
-  background: $rum-bg-page;
+  color: #49576b;
+  background: #f2f6fc;
 
-  // —— 顶栏与标题 ——
-  .rum-nav-title {
+  .common-header-comp {
     flex-shrink: 0;
-    background: $rum-bg-white;
-    box-shadow: $rum-shadow-nav;
+    border-bottom: 1px solid #dde3f0;
+    box-shadow: none;
   }
 
   .rum-page-title {
-    padding-left: $rum-space-title-inline;
+    padding-left: 16px;
     font-size: 16px;
-    font-weight: 700;
-    color: $rum-text-primary;
+    line-height: 24px;
+    color: #232529;
   }
 
-  // —— 主内容滚动区 ——
   .rum-content {
     flex: 1;
     min-height: 0;
-    padding: $rum-space-page;
+    padding: 16px;
     overflow: auto;
   }
 
   .rum-card {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    padding: $rum-space-page;
-    background: $rum-bg-white;
-    border-radius: $rum-radius-card;
-    box-shadow: $rum-shadow-card;
+    box-sizing: border-box;
+    min-height: 100%;
+    padding: 16px;
+    background: #fff;
+    border-radius: 6px;
+    box-shadow: 0 1px 2px #1919290a;
   }
 
-  // —— 工具栏与搜索 ——
   .rum-toolbar {
     display: flex;
-    flex-shrink: 0;
+    flex-wrap: wrap;
+    gap: 8px;
     align-items: center;
-    justify-content: space-between;
-    margin-bottom: $rum-toolbar-gap-bottom;
-  }
+    margin-bottom: 16px;
 
-  .rum-toolbar-btn-inner {
-    display: inline-flex;
-    gap: 6px;
-    align-items: center;
+    .bk-button {
+      padding: 0 16px;
+      border-radius: 4px;
 
-    .icon-monitor {
-      font-size: 12px;
+      img {
+        margin-right: 6px;
+      }
+    }
+
+    .bk-button-primary:not(:hover) {
+      background: #3974ff;
+      border-color: #3974ff;
+      box-shadow: 0 2px 4px #3974ff14;
+    }
+
+    .rum-ai-btn {
+      padding: 0 12px;
+      color: #6a71ff;
+      background: linear-gradient(#fff, #fff) padding-box, linear-gradient(110deg, #a5bcff, #d8acff) border-box;
+      border: 1px solid transparent;
+
+      span:not(.bk-button-text) {
+        color: transparent;
+        background: linear-gradient(93deg, #3974ff, #b15bff);
+        background-clip: text;
+      }
+
+      &:hover {
+        background: linear-gradient(#f7f9ff, #f7f9ff) padding-box, linear-gradient(110deg, #3974ff, #b15bff) border-box;
+      }
     }
   }
 
   .rum-search {
-    position: relative;
-    display: flex;
-    flex: 0 0 $rum-search-width;
-    align-items: center;
-    width: $rum-search-width;
+    flex: 0 1 400px;
     max-width: 100%;
+    margin-left: auto;
+    .bk-search-select-container {
+      border-radius: 4px;
 
-    &-select {
-      width: 100%;
-    }
+      &:not(.is-focus, :hover) {
+        border-color: #c1cde5;
+      }
 
-    .bk-search-select {
-      width: 100%;
+      .input-before::after {
+        color: #c1cde5;
+      }
+
+      .search-nextfix-icon:not(.is-focus) {
+        color: #7b8ba8;
+      }
     }
   }
 
-  // —— 表格容器与表头修饰 ——
-  .rum-table-wrap {
-    flex: 1;
-    min-height: 0;
+  .common-table-wrapper .common-table {
+    .t-table__header th {
+      height: 42px;
+      font-weight: 500;
+      background: #f7f9fc;
+      border-bottom-color: #dde3f0;
 
-    .rum-th--dotted .t-table__th-cell-inner {
-      text-decoration: underline dotted $rum-th-dotted-color;
-      text-underline-offset: 25%;
+      .t-table__cell--title {
+        color: #232529;
+      }
     }
 
-    .rum-th--filter .t-table__th-cell-inner {
-      display: inline-flex;
-      gap: 4px;
-      align-items: center;
+    // 默认行高按双行应用信息布局，其余密度沿用表格设置。
+    &.t-size-s .t-table__body tr:not(.t-table__empty-row, .t-table__row--full) > td {
+      height: 56px;
+      padding-block: 7px;
+    }
+
+    .t-table__body tr:not(.t-table__empty-row, .t-table__row--full) > td {
+      line-height: 20px;
+      color: #49576b;
+      border-bottom-color: #dde3f0;
     }
 
     .t-table__last-full-row {
@@ -124,123 +127,91 @@ $rum-filter-icon-svg: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/s
     }
   }
 
-  // —— 应用名列 ——
-  .rum-app-name-cell {
+  .rum-app-name-cell,
+  .rum-data-status {
     display: flex;
     gap: 8px;
     align-items: center;
+    white-space: nowrap;
+  }
+
+  .rum-data-status {
+    gap: 0;
+
+    img {
+      margin-right: 8px;
+    }
   }
 
   .rum-app-icon {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 36px;
-    background: linear-gradient(180deg, $rum-app-icon-gradient-start 0%, $rum-app-icon-gradient-end 100%);
-    border: 1px solid $rum-app-icon-border;
-    border-radius: $rum-radius-app-icon;
-    box-shadow: $rum-shadow-app-icon;
-
-    .icon-monitor {
-      font-size: 24px;
-      color: $rum-brand;
-    }
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    background: #e5edff;
+    border-radius: 50%;
   }
 
   .rum-app-name-text {
     min-width: 0;
   }
 
-  .rum-app-domain {
+  .rum-app-alias,
+  .rum-app-domain,
+  .rum-description {
     overflow: hidden;
     text-overflow: ellipsis;
-    font-size: 13px;
-    font-weight: 500;
-    line-height: 22px;
-    color: $rum-text-secondary;
+    line-height: 20px;
     white-space: nowrap;
   }
 
   .rum-app-alias {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-size: 12px;
-    line-height: 20px;
-    color: $rum-text-placeholder;
-    white-space: nowrap;
+    color: #3974ff;
   }
 
-  // —— 指标与数据状态（语义 modifier） ——
+  .rum-app-domain {
+    font-family: Menlo, monospace;
+    color: #7b8ba8;
+  }
+
+  .rum-app-status.bk-tag {
+    height: 22px;
+    padding: 0 8px;
+    margin: 0;
+    line-height: 22px;
+    border-radius: 4px;
+
+    &.is-enabled {
+      color: #1d8f70;
+      background: #e1f5f0;
+    }
+  }
+
   .rum-metric {
     font-family: Arial, sans-serif;
-    font-size: 14px;
-    font-weight: 700;
-    line-height: 22px;
+    font-weight: bold;
 
     &--good {
-      color: $rum-status-success;
+      color: #1d8f70;
     }
 
     &--warn {
-      color: $rum-status-warning;
+      color: #f5a11d;
     }
 
     &--bad {
-      color: $rum-status-danger;
+      color: #e54040;
     }
 
     &--empty {
-      color: $rum-text-placeholder;
+      color: #7b8ba8;
     }
   }
 
-  .rum-data-status {
-    font-size: 18px;
-
-    &--ok {
-      color: $rum-status-success;
-    }
-
-    &--warn {
-      color: $rum-status-warning;
-    }
-
-    &--danger {
-      color: $rum-status-danger;
-    }
-  }
-
-  .rum-data-status-text {
-    display: inline-flex;
-    gap: 4px;
-    align-items: center;
-
-    &--ok {
-      color: $rum-status-success;
-    }
-
-    &--warn {
-      color: $rum-status-warning;
-    }
-
-    &--danger {
-      color: $rum-status-danger;
-    }
-  }
-
-  .rum-op-link {
+  .rum-op-link.bk-button {
     padding: 0;
-    font-size: 12px;
-  }
-
-  .rum-table-header-title,
-  .rum-table-content-cell {
-    display: inline-flex;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-size: inherit;
+    color: #3974ff;
   }
 }

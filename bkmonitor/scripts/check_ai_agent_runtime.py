@@ -11,7 +11,7 @@ from packaging.version import Version
 def check_runtime(required=False):
     result = {"available": True, "packages": {}}
     for distribution, module, minimum in (
-        ("bkai-hermes-core", "hermes_core", "0.8.1"),
+        ("bkai-hermes-core", "hermes_core", "0.8.2"),
         ("bkai-otel-hermes", "bkai_otel_hermes", "1.3.0"),
     ):
         try:
@@ -26,6 +26,10 @@ def check_runtime(required=False):
             )
             if not all(hasattr(imported, name) for name in names):
                 raise ImportError("Missing SDK interface")
+            if module == "hermes_core":
+                ui = importlib.import_module("hermes_core.generative_ui")
+                if not all(hasattr(ui, name) for name in ("ComponentCatalog", "GenerativeUITurn", "GenerativeUIError")):
+                    raise ImportError("Missing generative UI support")
         except (ImportError, importlib.metadata.PackageNotFoundError):
             result["available"] = False
             result["packages"][distribution] = "unavailable"

@@ -190,10 +190,14 @@ def _index_set_ids(result: Any) -> set[str]:
 
 def _ensure_index_set_belongs_to_biz(tool_args: dict[str, Any]) -> None:
     """调用日志 Resource 前确认索引集在目标业务目录中可见。"""
+    from kernel_api.unified_mcp.permissions import native_log_index_for_dispatch
+
     index_set_id = tool_args.get("index_set_id")
     if index_set_id is None:
         return
-    result = GetIndexSetListResource().request(bk_biz_id=tool_args["bk_biz_id"])
+    result = native_log_index_for_dispatch(tool_args["bk_biz_id"])
+    if result is None:
+        result = GetIndexSetListResource().request(bk_biz_id=tool_args["bk_biz_id"])
     if str(index_set_id) not in _index_set_ids(result):
         raise ValidationError({"index_set_id": "The log index set does not belong to the target space."})
 

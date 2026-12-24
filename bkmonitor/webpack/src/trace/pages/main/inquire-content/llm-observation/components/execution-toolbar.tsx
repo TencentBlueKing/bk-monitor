@@ -151,8 +151,8 @@ export default defineComponent({
             onClick={() => emit('toggle-trend', item.key)}
           >
             <span
-              class='llm-trend-legend-swatch'
               style={{ backgroundColor: item.color }}
+              class='llm-trend-legend-swatch'
             />
             <span class='llm-trend-legend-label'>{item.label}</span>
           </span>
@@ -175,7 +175,7 @@ export default defineComponent({
             >
               <Checkbox
                 disabled={!props.conversationId}
-                modelValue={props.showSession}
+                modelValue={props.showSession && Boolean(props.conversationId)}
                 onChange={(value: boolean) => emit('update:showSession', value)}
               >
                 {t('查看同会话的完整时间线')}

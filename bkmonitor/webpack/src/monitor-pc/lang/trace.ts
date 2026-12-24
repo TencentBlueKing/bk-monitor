@@ -171,6 +171,104 @@ export default {
   'JS 错误率': 'JS error rate',
   'API 失败率': 'API failure rate',
   /** RUM 创建应用 */
+  有数据: 'Receiving data',
+  '无数据，': 'No data, ',
+  'AI 快速接入': 'Quick AI setup',
+  'AI 接入': 'AI setup',
+  手动接入: 'Manual setup',
+  '应用将创建在当前业务「{0}」下。': 'The application will be created in the current business, {0}.',
+  '应用名称（域名）': 'Application name (domain)',
+  '例如：shop.example.com': 'Example: shop.example.com',
+  默认复用应用域名: 'Defaults to the application domain',
+  '仅支持小写字母、数字、下划线、点和短横线，最多 50 个字符':
+    'Use up to 50 lowercase letters, digits, underscores, periods or hyphens.',
+  '应用名称校验失败，请重试': 'Could not check the application name. Try again.',
+  接入配置: 'Setup',
+  '创建并进入 AI 接入': 'Create and continue with AI',
+  创建并进入手动接入: 'Create and continue manually',
+  '上报 Token：': 'Reporting token: ',
+  '复制 Token': 'Copy token',
+  'Token:': 'Token:',
+  '获取 Token 失败': 'Failed to retrieve the token',
+  '获取 Token 失败，请重试': 'Failed to retrieve the token. Please try again.',
+  '编辑{0}': 'Edit {0}',
+  需要应用管理权限: 'Application management permission required',
+  '不同协议的数据格式和上报链路有所差异，请根据技术栈选择':
+    'Choose the protocol that matches your stack. Data formats and reporting paths vary by protocol.',
+  '安装 Skill': 'Install the Skill',
+  '首次接入时，先在业务前端仓库安装 SDK，再安装包内的 bk-rum-web Skill。已有兼容 SDK 时，可直接执行第二条命令。':
+    'Install the SDK in your frontend repository, then install the bundled bk-rum-web Skill. If you have a compatible SDK, run only the second command.',
+  安装命令: 'Installation commands',
+  复制安装命令: 'Copy commands',
+  '新装 Skill 后，在项目里新开代码助手会话。已有 Skill 可直接复制提示词。':
+    'After installation, start a new coding assistant chat in your project. If the Skill is already loaded, copy the prompt. ',
+  'Skill 安装说明': 'Skill installation guide',
+  复制接入提示词: 'Copy the setup prompt',
+  接入提示词: 'Setup prompt',
+  复制提示词: 'Copy prompt',
+  '将提示词粘贴到项目中已加载 bk-rum-web 的代码助手会话。':
+    'Paste the prompt into a coding assistant chat with bk-rum-web loaded in your project.',
+  '提示词包含上报 Token，请仅在可信环境中使用。':
+    ' The prompt includes the reporting token. Use it only in a trusted environment.',
+  '请向管理员获取 Collector 根地址，配置 transport.endpoint。':
+    'Ask your administrator for the Collector root URL to set transport.endpoint.',
+  '请使用 `bk-rum-web` Skill，在当前前端项目中接入蓝鲸真实用户监控（RUM）。':
+    'Use the `bk-rum-web` Skill to integrate BlueKing Real User Monitoring (RUM) into this frontend project.',
+  '业务：{0}（ID：{1}）': 'Business: {0} (ID: {1})',
+  '业务 ID：{0}': 'Business ID: {0}',
+  '应用名（`application.name`）：`{0}`': 'Application name (`application.name`): `{0}`',
+  '上报协议：OT': 'Reporting protocol: OT',
+  '上报地址（`transport.endpoint`）：{0}': 'Reporting endpoint (`transport.endpoint`): {0}',
+  '上报 Token（`transport.token`）：`{0}`': 'Reporting token (`transport.token`): `{0}`',
+  '请向管理员获取 Collector 根地址。': 'Ask your administrator for the Collector root URL.',
+  接入要求: 'Integration requirements',
+  '阅读 `.agents/skills/bk-rum-web/SKILL.md` 及相关参考文档，若未安装，请提醒我按指引安装并重新开启会话。':
+    'Read `.agents/skills/bk-rum-web/SKILL.md` and the relevant references. If the Skill is missing, remind me to follow the installation guide and start a new chat.',
+  '识别项目框架、路由和环境配置，优先复用已有的 RUM 配置，确保 SDK 仅在浏览器端初始化一次。':
+    'Identify the framework, router and environment settings. Reuse existing RUM configuration where possible and initialize the SDK only once, in the browser.',
+  '从环境变量或运行时配置读取 RUM 写入 Token，缺失时提醒我配置，禁止明文写入代码。':
+    'Read the RUM write token from an environment variable or runtime configuration. If it is missing, remind me to configure it. Never hardcode the token.',
+  '优先在测试环境接入，遵循项目现有规范，尽量减少代码改动。':
+    'Start in a test environment, follow the project conventions and keep code changes to a minimum.',
+  接入验证: 'Verify the integration',
+  '访问页面并切换路由，确认 `POST /v1/rum` 请求返回 `2xx`，再提醒我在蓝鲸单击「检测数据」。':
+    'Visit a page and navigate to another route. Confirm that `POST /v1/rum` returns a `2xx` status, then remind me to click “Check data” in BlueKing.',
+  '完成后，列出修改的文件、待确认的配置和验证步骤。':
+    'When finished, list the changed files, settings to confirm and verification steps.',
+  验收数据: 'Verify data',
+  '打开已接入 SDK 的应用，刷新页面或切换路由，触发数据上报。':
+    'Open the application with the SDK installed. Refresh the page or navigate to another route to send data.',
+  '{0} · 最近 {1} 分钟': '{0} · Last {1} minutes',
+  复制失败: 'Copy failed',
+  检测数据: 'Check data',
+  重新检测: 'Check again',
+  '正在查询当前应用的上报数据…': 'Checking for data from this application…',
+  '最近 {0} 分钟未查到上报数据。请访问应用后稍等片刻，再重新检测。':
+    'No data found in the last {0} minutes. Visit the application, wait a moment and check again.',
+  '数据查询失败，请稍后重试。若仍失败，请确认你有当前应用的查看权限。':
+    'Could not query the data. Try again shortly. If the problem persists, check that you have permission to view this application.',
+  '已检测到应用上报数据，最新记录时间为 {0}。': 'Data found. The latest record is from {0}.',
+  '已检测到应用上报数据。': 'Data found for this application.',
+  如何排查上报问题: 'Troubleshoot data reporting',
+  '在浏览器 Network 面板中检查 POST /v1/rum 是否返回 2xx，并确认请求体中的 service.name 为 {0}。':
+    'In the browser Network panel, check that POST /v1/rum returns a 2xx status and service.name in the request body is {0}.',
+  '进入「数据探索 → RUM 检索」，选择当前业务和应用，查看最近 {0} 分钟内全部类型的 Span (OT) 记录。':
+    'In Data Exploration → RUM Search, select the current business and application and check all Span (OT) types for the last {0} minutes.',
+  '浏览器没有 POST': 'No POST request',
+  '检查 SDK 是否已启动、采集授权、会话采样和 View 是否已建立。':
+    'Check SDK startup, tracking consent, session sampling and whether a View exists.',
+  'OPTIONS 失败': 'OPTIONS failed',
+  '检查 Collector 的跨域配置是否允许页面 Origin、POST 和鉴权请求头。':
+    'Check whether Collector CORS settings allow the page origin, POST and authorization headers.',
+  'POST 返回 401 / 403': 'POST returns 401 / 403',
+  '核对 Token 与当前应用和环境是否匹配，SDK 会自动添加 Bearer。':
+    'Verify that the token matches the app and environment. The SDK adds Bearer automatically.',
+  'POST 返回 404': 'POST returns 404',
+  '核对 Collector 的网关前缀，初始化时填写根地址。':
+    'Check the Collector gateway prefix. Supply the root URL during initialization.',
+  'POST 返回 2xx，平台查不到': 'POST returns 2xx but no event appears',
+  '核对应用所属业务、应用名和上报地址。数据入库可能有延迟，请稍后重新检测。':
+    'Check the business, application name and reporting endpoint. Data may take a moment to appear. Check again shortly.',
   应用名称已存在: 'Application name already exists',
   应用别名不能为空: 'Application alias is required',
   '应用将创建在当前业务 「蓝鲸」 下，创建后进入 SDK 接入引导':

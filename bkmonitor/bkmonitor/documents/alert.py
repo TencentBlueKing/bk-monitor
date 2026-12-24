@@ -19,6 +19,7 @@ from bkmonitor.documents import EventDocument
 from bkmonitor.documents.base import BaseDocument, Date
 from bkmonitor.documents.constants import ES_INDEX_SETTINGS
 from bkmonitor.models import NO_DATA_TAG_DIMENSION
+from constants.action import NoiseScope
 from constants.alert import (
     EVENT_SEVERITY,
     HANDLE_STAGE_DICT,
@@ -105,8 +106,10 @@ class AlertDocument(BaseDocument):
     # 某个告警只会属于某一个故障，不可能同属于多个故障（否则这多个故障也应该属于一个故障）
     incident_id = field.Keyword()
 
-    # 所属 Issue 的 ES _id（null 表示未关联）
+    # 所属 Issue 的 ES _id（单值主关联，null 表示未关联；保持单字符串以兼容旧版本）
     issue_id = field.Keyword()
+    # 多对多关联的全部 Issue ES _id 列表（向前兼容新增字段）
+    issue_ids = field.Keyword(multi=True)
 
     dedupe_md5 = field.Keyword()
 
@@ -162,7 +165,11 @@ class AlertDocument(BaseDocument):
         hits = cls.search(start_time=ts, end_time=int(time.time())).filter("term", id=id).execute().hits
         if not hits:
             raise AlertNotFoundError({"alert_id": id})
-        return cls(**hits[0].to_dict())
+        doc = cls(**hits[0].to_dict())
+        hit_index = getattr(getattr(hits[0], "meta", None), "index", None)
+        if hit_index:
+            doc.meta.index = hit_index
+        return doc
 
     @classmethod
     def mget(cls, ids, fields: list[str] | dict[str, list[str]] | None = None) -> list["AlertDocument"]:
@@ -263,7 +270,19 @@ class AlertDocument(BaseDocument):
     @property
     def is_dispatch_noise(self) -> bool:
         match = getattr(self.extra_info, "matched_rule_info", None)
-        return getattr(getattr(match, "dispatch_result", None), "noise", False) is True
+        result = getattr(match, "dispatch_result", None)
+        return getattr(result, "noise", False) is True and not getattr(result, "noise_scopes", None)
+
+    @property
+    def is_dispatch_suppressed(self) -> bool:
+        match = getattr(self.extra_info, "matched_rule_info", None)
+        return NoiseScope.DISPATCH in getattr(getattr(match, "dispatch_result", None), "noise_scopes", ())
+
+    @property
+    def has_ai_or_noise_decision(self) -> bool:
+        match = getattr(self.extra_info, "matched_rule_info", None)
+        result = getattr(match, "dispatch_result", None)
+        return getattr(result, "ai_analysis", None) is not None or bool(getattr(result, "noise_scopes", None))
 
     @property
     def agg_dimensions(self):

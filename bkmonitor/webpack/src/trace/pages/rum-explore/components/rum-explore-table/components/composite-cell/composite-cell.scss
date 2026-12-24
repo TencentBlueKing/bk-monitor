@@ -11,12 +11,14 @@
     width: 100%;
     min-width: 0;
     min-height: 20px;
+    font-family: Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif;
     font-size: 12px;
     line-height: 20px;
     color: #49576b;
 
     &.is-secondary {
       gap: 2px;
+      font-size: 11px;
       color: #7b8ba8;
     }
 
@@ -44,6 +46,10 @@
         .rum-field-detail-trigger {
           font-weight: 700;
           color: #3974ff;
+        }
+
+        .collapse-array-value-text {
+          font-size: 11px;
         }
       }
     }

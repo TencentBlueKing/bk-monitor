@@ -109,6 +109,16 @@ class TestIndexCompression(SimpleTestCase):
                     if "index.codec" not in original:
                         self.assertNotIn("index.codec", index_settings)
 
+    def test_unversioned_create_persists_v4_before_recording_the_new_table(self):
+        self.instance.table_id = None
+        self.mocks["get_result_table"].return_value = {}
+        self.mocks["switch"].return_value = True
+        saved = []
+        self.instance.save.side_effect = lambda: saved.append((self.instance.enable_v4, self.instance.table_id))
+        params = self.build_params()
+        self.assertTrue(params["option"]["enable_log_v4_data_link"])
+        self.assertEqual(saved, [(True, None), (True, self.mocks["create_result_table"].return_value["table_id"])])
+
     def test_v4_uses_the_same_result_table_index_settings(self):
         self.instance.enable_v4 = True
         params = self.build_params()

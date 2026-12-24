@@ -1,0 +1,79 @@
+/* stylelint-disable selector-class-pattern */
+.rum-session-status {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 4px;
+  align-items: center;
+  height: 20px;
+
+  /* 复合列次行 gap 为 2px，这里补足设计稿分隔线到右侧内容的 4px 间隔 */
+  margin-inline-end: 2px;
+
+  .rum-session-status-main {
+    display: inline-flex;
+    gap: 2px;
+    align-items: center;
+    font-family: 'PingFang SC', sans-serif;
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 20px;
+    color: #49576b;
+  }
+
+  /* 状态圆点：16px 盒内 12px 外圈 + 6px 内点，口径与详情头部、时间轴 View 状态胶囊一致 */
+  .status-dot {
+    position: relative;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+
+    &::before,
+    &::after {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      content: '';
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+    }
+
+    &::before {
+      width: 12px;
+      height: 12px;
+    }
+
+    &::after {
+      width: 6px;
+      height: 6px;
+    }
+  }
+
+  .rum-session-status-main.is-active .status-dot {
+    &::before {
+      background: rgb(44 175 94 / 60%);
+      opacity: 0.2;
+    }
+
+    &::after {
+      background: #23ad89;
+    }
+  }
+
+  .rum-session-status-main.is-closed .status-dot {
+    &::before {
+      background: rgb(193 205 229 / 20%);
+    }
+
+    &::after {
+      background: #c1cde5;
+    }
+  }
+
+  /* 状态与后续内容之间的竖线分隔符 */
+  .rum-session-status-divider {
+    flex-shrink: 0;
+    width: 1px;
+    height: 11px;
+    background: #dde3f0;
+  }
+}

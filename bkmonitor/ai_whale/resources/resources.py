@@ -249,7 +249,12 @@ class CreateChatSessionContentResource(Resource):
                 prop = dict(validated_request_data.get("property") or {})
                 # Always issue a fresh server-owned turn_id so callers cannot collide with an earlier turn.
                 prop["turn_id"] = uuid4().hex
-                params = {**validated_request_data, "property": prop}
+                params, _ = agui_api.manual_message(
+                    {**validated_request_data, "property": prop},
+                    session_code=session_code,
+                    username=username,
+                    bk_biz_id=_request_bk_biz_id(validated_request_data),
+                )
                 try:
                     response = aidev_interface.create_chat_session_content(params=params, username=username, timeout=15)
                 except OSError:
@@ -266,6 +271,17 @@ class CreateChatSessionContentResource(Resource):
                 except ValueError as error:
                     raise serializers.ValidationError(str(error)) from None
                 agui_api.remember_content_sessions(username, session_code, [data])
+                # 平台可能只返回写入回执，重发和历史回放必须拿到相同的签名。
+                prop = params["property"]
+                extra = prop.get("extra") or {}
+                if isinstance(extra, dict) and extra.get("manual_alert_origin"):
+                    stored = data.get("property") or {}
+                    merged = {
+                        **extra,
+                        **(stored.get("extra") or {}),
+                        "manual_alert_origin": extra["manual_alert_origin"],
+                    }
+                    return {**data, "property": {**prop, **stored, "extra": merged}}
                 return data
             finally:
                 reservation.close()
@@ -504,6 +520,7 @@ class CreateChatCompletionResource(Resource):
                 agui_history=history if hermes else None,
                 agui_run=run if streaming else None,
                 bk_biz_id=bk_biz_id,
+                allow_manual_alert_submission=True,
             )
             if streaming:
                 run = None  # The response iterator now owns cleanup.

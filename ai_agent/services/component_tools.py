@@ -15,6 +15,7 @@ from ai_agent.services.generative_ui import (
     _safe_close_old_connections,
     component_catalog,
     resolve_canonical_card_type,
+    sdk_component_catalog,
 )
 from ai_agent.services.tool_presentation import _err, _ok_receipt
 
@@ -27,6 +28,8 @@ _ACTION_FIELDS = frozenset(
         "addToChatPrompt",
         "blockId",
         "detailRef",
+        "eventId",
+        "requestMessageId",
         "fieldInteractions",
         "href",
         "interaction",
@@ -148,6 +151,32 @@ def _run_component_handler(fn):
     return invoke
 
 
+def _create_component_turn(collector):
+    try:
+        from hermes_core.generative_ui import GenerativeUITurn
+    except ModuleNotFoundError as error:
+        if error.name != "hermes_core.generative_ui":
+            raise
+        # Older optional runtimes still expose HermesTool without the UI module.
+        return None
+
+    catalog = sdk_component_catalog()
+
+    def resolve(component, evidence, hints):
+        if evidence is None:
+            return hints
+        if evidence.source != component:
+            raise ValueError("组件与查询投影不匹配。")
+        return evidence.data if evidence.data is not None else hints
+
+    return GenerativeUITurn(
+        catalog,
+        resolve=resolve,
+        allow_without_evidence=[n for n in catalog.names if resolve_canonical_card_type(n) not in _OBSERVABILITY_CARDS],
+        max_cards=collector.max_cards,
+    )
+
+
 def build_component_tools(collector, *, suggested_alert_id: str | None = None):
     from hermes_core import HermesTool
 
@@ -157,7 +186,16 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
     if user is None or user.username != collector.username or collector.bk_biz_id in (None, 0, -1):
         return []
 
+    if collector.component_turn is None:
+        collector.component_turn = _create_component_turn(collector)
+    turn = collector.component_turn
+
     def lookup_component(query="", component=""):
+        if turn is not None:
+            try:
+                return json.dumps(turn.lookup_component(query=query, component=component), ensure_ascii=False)
+            except ValueError as error:
+                return _err(getattr(error, "code", "invalid_arguments"), "请检查组件名称和检索条件。")
         catalog = component_catalog()
         if component:
             if component not in catalog:
@@ -177,12 +215,16 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
 
     @_run_component_handler
     def publish_component(component, version, result_ref="", props=None):
-        if version != CONTRACT_VERSION or component not in component_catalog():
+        if not isinstance(component, str) or version != CONTRACT_VERSION or component not in component_catalog():
             return _err("unsupported_component", "组件或版本不可用，请先查询当前组件目录。")
+        if not isinstance(result_ref, str):
+            return _err("invalid_evidence_ref", "请引用本轮成功的查询结果。")
         entry = collector.evidence_store.get(result_ref) if result_ref else None
         if result_ref and entry is None:
             return _err("invalid_evidence_ref", "请引用本轮成功的查询结果。")
         canonical = resolve_canonical_card_type(component)
+        if canonical in _OBSERVABILITY_CARDS and entry is None:
+            return _err("invalid_evidence_ref", "请引用本轮成功的查询结果。")
         if suggested_alert_id and canonical == "alert_conclusion":
             return _err(
                 "alert_conclusion_requires_evidence", "告警追问请使用 publish_alert_conclusion_card 核验后发布。"
@@ -223,16 +265,28 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                 sanitized_props["data"] = decorate_trusted_card_data(
                     canonical, sanitized_props["data"], is_mock=False, bk_biz_id=collector.bk_biz_id
                 )
+
+            def stage_component(projected):
+                # Only the server projection of an authorized query can supply interactions.
+                # Keep references with different follow-up contexts distinct even for identical text.
+                sdk_ref = ""
+                if entry:
+                    sdk_ref = turn.record_result(component, projected if trusted_evidence_card else None)
+                hints = None if trusted_evidence_card else {k: v for k, v in projected.items() if k != "blockId"}
+                receipt = turn.publish_component(component, version, result_ref=sdk_ref, props=hints)
+                return receipt["publication_id"]
+
             ref = collector.publish(
                 component,
                 props=sanitized_props,
                 source_alert_id=str(context.get("alert_id") or ""),
                 query_context=context,
+                stage_component=stage_component if turn is not None else None,
             )
         except PublicationStorageError as error:
             return _err("storage_error", str(error))
         except ValueError as error:
-            return _err("validation_error", str(error))
+            return _err(getattr(error, "code", "validation_error"), str(error))
         return _ok_receipt(title=ref["title"], refs=[ref])
 
     return [
@@ -248,7 +302,7 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
         ),
         HermesTool(
             name="publish_component",
-            description="发布已注册的组件。优先关联本轮成功查询的引用，并按组件 Schema 填写展示属性。",
+            description="发布已注册的组件。指标趋势、告警列表、日志明细和事件列表必须原样传入本轮成功查询的 result_ref。",
             parameters={
                 "type": "object",
                 "properties": {

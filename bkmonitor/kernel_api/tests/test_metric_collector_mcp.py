@@ -96,7 +96,7 @@ def test_metric_collector_mcp_contracts_routes_and_dual_permissions():
         assert tool.backend_path == f"/api/v4/metric_collector_mcp/{endpoint}/"
         assert tool_name in dispatcher.TOOL_EXECUTORS
         auth_cfg = paths[f"/mcp/{tool_name}/"][method.lower()]["x-bk-apigateway-resource"]["authConfig"]
-        assert not auth_cfg.get("oauth2PersonalClientEnabled")
+        assert auth_cfg.get("oauth2PersonalClientEnabled", False) is True
         resolve(tool.backend_path, urlconf=urlconf)
 
     assert get_mcp_permission_action_by_server_name("bk-monitor-prod-metric-collector-query") == QUERY_ACTION
@@ -1555,9 +1555,7 @@ def test_api_exception_handler_flattens_validation_error_for_mcp_only(mocker):
     assert "ErrorDetail" not in mcp_resp["message"]
 
     # 多文件对象列表校验错误保留下标，便于直接定位出错文件
-    multi_exc = ValidationError(
-        {"params": {"plugin": {"configmaps": [{}, {"uid": ["This field is required."]}]}}}
-    )
+    multi_exc = ValidationError({"params": {"plugin": {"configmaps": [{}, {"uid": ["This field is required."]}]}}})
     multi_mcp_resp = api_exception_handler(multi_exc, {"request": SimpleNamespace(_request=mcp_request)}).data
     assert multi_mcp_resp["message"] == "params.plugin.configmaps[1].uid: This field is required."
     _, _, native_msg, _ = build_mcp_error(multi_exc)

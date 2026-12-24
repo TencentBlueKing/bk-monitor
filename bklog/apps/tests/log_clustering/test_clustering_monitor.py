@@ -451,8 +451,8 @@ class TestClusteringMonitorHandler(TestCase):
         self.assertIn("threshold", serializer.errors)
 
 
-QUIX_SIGNATURE_EXISTS_CONDITION = [
-    {"key": "signature", "dimension_name": "signature", "value": [""], "method": "exists", "condition": "and"}
+QUIX_SIGNATURE_NOT_EMPTY_CONDITION = [
+    {"key": "signature", "dimension_name": "signature", "value": [""], "method": "neq", "condition": "and"}
 ]
 
 
@@ -472,7 +472,7 @@ class TestQuixClusteringMonitorHandler(TestCase):
             0
         ]
         self.assertEqual(query_config["agg_dimension"], ["signature", "service_name"])
-        self.assertEqual(query_config["agg_condition"], QUIX_SIGNATURE_EXISTS_CONDITION)
+        self.assertEqual(query_config["agg_condition"], QUIX_SIGNATURE_NOT_EMPTY_CONDITION)
         mock_sync_clustered_route.assert_not_called()
 
     def test_quix_normal_strategy_uses_signature(self):
@@ -482,7 +482,7 @@ class TestQuixClusteringMonitorHandler(TestCase):
             0
         ]
         self.assertEqual(query_config["agg_dimension"], ["signature"])
-        self.assertEqual(query_config["agg_condition"], QUIX_SIGNATURE_EXISTS_CONDITION)
+        self.assertEqual(query_config["agg_condition"], QUIX_SIGNATURE_NOT_EMPTY_CONDITION)
         self.assertEqual(self.handler.get_notice.call_args.kwargs["dimensions"], ["signature"])
 
     def test_new_class_uses_new_series_without_aggregation_flow_when_gray_switch_is_off(self):
@@ -529,6 +529,7 @@ class TestPatternStrategySignatureField(TestCase):
 
         self.assertEqual(query_config["agg_dimension"], ["signature"])
         self.assertEqual(query_config["agg_condition"][0]["key"], "signature")
+        self.assertEqual(query_config["agg_condition"][0]["method"], "eq")
         self.assertEqual(query_config["agg_condition"][0]["value"], ["abc"])
 
     def test_legacy_pattern_strategy_keeps_dist_field(self):

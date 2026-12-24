@@ -33,7 +33,7 @@ import type {
   RumTableItem,
 } from './typings';
 
-export type MetricMap = Partial<Record<RumAsyncMetricKey, RumApplicationAsyncItem[]>>;
+export type MetricMap = Partial<Record<RumAsyncMetricKey, Map<string, RumApplicationAsyncItem>>>;
 
 /** 时间单位 → 毫秒换算系数 */
 const UNIT_TO_MS: Record<string, number> = {
@@ -54,7 +54,7 @@ const EMPTY_METRIC: RumAppMetricView = {
 };
 
 const getMetricItem = (metrics: MetricMap, key: RumAsyncMetricKey, applicationId: number) =>
-  metrics[key]?.find(item => `${item.application_id}` === `${applicationId}`)?.[key];
+  metrics[key]?.get(String(applicationId))?.[key];
 
 const getLcpTier = (value: number): MetricTier => {
   if (value <= 2500) return 'good';
@@ -88,7 +88,7 @@ const buildMetricView = (
 
 const getDataStatusText = (dataStatus: RumTableItem['data_status']) => {
   const textMap = {
-    normal: window.i18n.t('正常'),
+    normal: window.i18n.t('有数据'),
     no_data: window.i18n.t('无数据'),
     disabled: window.i18n.t('已禁用'),
   };

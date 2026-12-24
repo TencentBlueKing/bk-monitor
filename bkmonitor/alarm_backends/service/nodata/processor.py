@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -9,11 +8,12 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-
+import itertools
 import json
 import logging
 
 import arrow
+from requests import RequestException
 
 from alarm_backends.constants import LATEST_NO_DATA_CHECK_POINT
 from alarm_backends.core.cache import key
@@ -23,6 +23,8 @@ from alarm_backends.core.lock.service_lock import service_lock
 from alarm_backends.core.processor.base import BaseAbnormalPushProcessor
 from alarm_backends.service.access.data.token import TokenBucket
 from alarm_backends.service.detect import DataPoint
+from core.errors.alarm_backends import LockError
+from core.errors.api import BKAPIError
 from core.prometheus import metrics
 
 logger = logging.getLogger("nodata")
@@ -65,9 +67,7 @@ class CheckProcessor(BaseAbnormalPushProcessor):
         total_points = client.llen(data_channel)
         if total_points == 0:
             logger.info(
-                "[nodata] strategy({}) item({}) check_timestamp({}) 无待检测数据，可能触发无数据告警".format(
-                    self.strategy_id, item.id, check_timestamp
-                )
+                f"[nodata] strategy({self.strategy_id}) item({item.id}) check_timestamp({check_timestamp}) 无待检测数据，可能触发无数据告警"
             )
             return
 
@@ -79,9 +79,7 @@ class CheckProcessor(BaseAbnormalPushProcessor):
         if records:
             client.ltrim(data_channel, 0, -total_points - 1)
             logger.info(
-                "[nodata] strategy({}) item({}) check_timestamp({}) pull records({})".format(
-                    self.strategy_id, item.id, check_timestamp, total_points
-                )
+                f"[nodata] strategy({self.strategy_id}) item({item.id}) check_timestamp({check_timestamp}) pull records({total_points})"
             )
             future_records = []
             for record in records:
@@ -119,15 +117,8 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                     record for index, record in enumerate(future_records) if index not in earliest_future_records_idx
                 ]
                 logger.info(
-                    "[nodata] strategy({}) item({}) check_timestamp({}) get future_timestamp({}) {} records,"
-                    "其中之一: {}".format(
-                        self.strategy_id,
-                        item.id,
-                        check_timestamp,
-                        earliest_future_timestamp,
-                        len(earliest_future_records_idx),
-                        data_point._raw_input,
-                    )
+                    f"[nodata] strategy({self.strategy_id}) item({item.id}) check_timestamp({check_timestamp}) get future_timestamp({earliest_future_timestamp}) {len(earliest_future_records_idx)} records,"
+                    f"其中之一: {data_point._raw_input}"
                 )
 
             # 当前检测周期之后的数据或者未来周期非最早时间的数据，重新放入队列等待后续检测
@@ -135,22 +126,61 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                 client.rpush(data_channel, *future_records)
             if unexpected_record_count > 0:
                 logger.error(
-                    "[nodata] strategy({}) item({}) check_timestamp({}) 发现非期望格式的待检测数据{}条,"
-                    "其中之一: {}".format(
-                        self.strategy_id, item.id, check_timestamp, unexpected_record_count, last_unexpected_record
-                    )
+                    f"[nodata] strategy({self.strategy_id}) item({item.id}) check_timestamp({check_timestamp}) 发现非期望格式的待检测数据{unexpected_record_count}条,"
+                    f"其中之一: {last_unexpected_record}"
                 )
 
             logger.info(
-                "[nodata] strategy({}) item({}) check_timestamp({}) 拉取数据({})条".format(
-                    self.strategy_id, item.id, check_timestamp, len(self.inputs[item.id])
-                )
+                f"[nodata] strategy({self.strategy_id}) item({item.id}) check_timestamp({check_timestamp}) 拉取数据({len(self.inputs[item.id])})条"
             )
 
-    def handle_data(self, item, check_timestamp):
+    def trim_expired_data(self, item, now_timestamp):
+        """
+        本轮不检测、数据留到下一轮时，丢掉早于一个有效期的部分。
+        access 每次推送都会给整个队列续期，一直检测不了时旧数据不会过期；队列超过上限后，access 连阈值检测的信号也发不出去
+        清理失败只记日志：调用时已经在处理别的错误，不能盖住它，也不能耽误其他监控项
+        """
+        try:
+            self._trim_expired_data(item, now_timestamp)
+        except Exception:
+            logger.warning(
+                "[nodata] strategy(%s) item(%s) trim expired data failed", self.strategy_id, item.id, exc_info=True
+            )
+
+    def _trim_expired_data(self, item, now_timestamp):
+        data_channel = key.NO_DATA_LIST_KEY.get_key(strategy_id=self.strategy_id, item_id=item.id)
+        client = key.NO_DATA_LIST_KEY.client
+        latest_record = client.lindex(data_channel, 0)
+        if not latest_record:
+            return
+
+        # 有效期与 access 推送时设置的一致。数据晚到时从刚推入的数据往前算；任务积压时从本轮的时间往前算，后面几轮还要用这些数据
+        agg_interval = min(query_config["agg_interval"] for query_config in item.query_configs)
+        latest_time = min(json.loads(latest_record)["time"], now_timestamp)
+        oldest_time = latest_time - max(key.NO_DATA_LIST_KEY.ttl, agg_interval * 5)
+
+        def is_expired(record):
+            return json.loads(record)["time"] < oldest_time
+
+        # 新数据从左侧推入，从右侧开始丢
+        while records := client.lrange(data_channel, -10000, -1):
+            expired_count = len(list(itertools.takewhile(is_expired, reversed(records))))
+            if expired_count:
+                client.ltrim(data_channel, 0, -expired_count - 1)
+            if expired_count < len(records):
+                break
+
+    def handle_data(self, item, check_timestamp, target_instances_dimensions=None):
         # check no data
         data_points = self.inputs[item.id]
-        self.outputs[item.id] = item.check(data_points, check_timestamp)
+        if target_instances_dimensions is None:
+            self.outputs[item.id] = item.check(data_points, check_timestamp)
+        else:
+            self.outputs[item.id] = item.check(
+                data_points,
+                check_timestamp,
+                target_instances_dimensions=target_instances_dimensions,
+            )
 
     def push_data(self):
         """
@@ -161,7 +191,7 @@ class CheckProcessor(BaseAbnormalPushProcessor):
         anomaly_count = self.push_abnormal_data(self.outputs, self.strategy_id, anomaly_signal_list)
         metrics.NODATA_PROCESS_PUSH_DATA_COUNT.labels(strategy_id=metrics.TOTAL_TAG).inc(len(anomaly_signal_list))
         if any(self.inputs.values()):
-            logger.info("[nodata] strategy({}) 无数据检测完成: 无数据异常记录数({})".format(self.strategy_id, anomaly_count))
+            logger.info(f"[nodata] strategy({self.strategy_id}) 无数据检测完成: 无数据异常记录数({anomaly_count})")
 
     def process(self, now_timestamp):
         with service_lock(key.SERVICE_LOCK_NODATA, strategy_id=self.strategy_id):
@@ -176,9 +206,7 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                 # 处于流控的策略不进行无数据告警检测。
                 if group_key and not TokenBucket(group_key).acquire():
                     logger.info(
-                        "[nodata] strategy({}) item({}) skipped, because {} token is not available".format(
-                            self.strategy_id, item.id, group_key
-                        )
+                        f"[nodata] strategy({self.strategy_id}) item({item.id}) skipped, because {group_key} token is not available"
                     )
                     continue
 
@@ -188,9 +216,7 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                     agg_interval = int(item.query_configs[0]["agg_interval"])
                     check_timestamp = (now_timestamp // agg_interval) * agg_interval - agg_interval
                     logger.info(
-                        "[nodata] strategy({}) item({}) checkpoint({}) processing start".format(
-                            self.strategy_id, item.id, check_timestamp
-                        )
+                        f"[nodata] strategy({self.strategy_id}) item({item.id}) checkpoint({check_timestamp}) processing start"
                     )
 
                     # 检测时间点已经检测过，直接跳过
@@ -203,21 +229,48 @@ class CheckProcessor(BaseAbnormalPushProcessor):
                     )
 
                     if (not last_point) or (int(last_point) < check_timestamp):
+                        try:
+                            target_instances_dimensions = item.resolve_target_instances_dimensions()
+                        except (BKAPIError, RequestException, LockError) as e:
+                            self.trim_expired_data(item, now_timestamp)
+                            logger.warning(
+                                "[nodata] strategy(%s) item(%s) checkpoint(%s) "
+                                "skip check because target resolution failed: %s",
+                                self.strategy_id,
+                                item.id,
+                                check_timestamp,
+                                e,
+                            )
+                            continue
+                        except Exception:
+                            self.trim_expired_data(item, now_timestamp)
+                            raise
+
+                        # 目标解析可能耗时较长，若期间锁超时被其他 worker 抢先完成当前周期检测，跳过避免空队列重复检测
+                        latest_point = key.LAST_CHECKPOINTS_CACHE_KEY.client.hget(
+                            last_checkpoint_cache_key, last_checkpoint_cache_field
+                        )
+                        if latest_point and int(latest_point) >= check_timestamp:
+                            logger.info(
+                                f"[nodata] strategy({self.strategy_id}) item({item.id}) checkpoint({check_timestamp}) processing skip at time({arrow.utcnow()})"
+                            )
+                            continue
+
                         self.pull_data(item, check_timestamp)
                         # 队列已清空,立即写入去重标记,防止锁超时后secondary worker以空队列重复检测
                         key.LAST_CHECKPOINTS_CACHE_KEY.client.hset(
                             last_checkpoint_cache_key, last_checkpoint_cache_field, check_timestamp
                         )
-                        self.handle_data(item, check_timestamp)
+                        self.handle_data(
+                            item,
+                            check_timestamp,
+                            target_instances_dimensions=target_instances_dimensions,
+                        )
                         logger.info(
-                            "[nodata] strategy({}) item({}) checkpoint({}) processing end at time({})".format(
-                                self.strategy_id, item.id, check_timestamp, arrow.utcnow()
-                            )
+                            f"[nodata] strategy({self.strategy_id}) item({item.id}) checkpoint({check_timestamp}) processing end at time({arrow.utcnow()})"
                         )
                     else:
                         logger.info(
-                            "[nodata] strategy({}) item({}) checkpoint({}) processing skip at time({})".format(
-                                self.strategy_id, item.id, check_timestamp, arrow.utcnow()
-                            )
+                            f"[nodata] strategy({self.strategy_id}) item({item.id}) checkpoint({check_timestamp}) processing skip at time({arrow.utcnow()})"
                         )
             self.push_data()

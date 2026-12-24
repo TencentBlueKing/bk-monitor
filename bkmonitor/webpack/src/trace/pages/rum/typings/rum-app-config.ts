@@ -103,6 +103,8 @@ export interface IRumAppConfig {
   metric_result_table_id: string;
   /** 无数据判定周期 */
   no_data_period: number;
+  /** 负责人账号列表。未配置时不从创建人推断。 */
+  owners?: string[];
   /** 权限信息，可选 */
   permission?: IPermission;
   /** span 存储配置快照，可选 */
@@ -124,8 +126,12 @@ export interface IRumApplicationSetupRequestParams {
   application_qps_config?: number;
   bk_biz_id: number;
   description?: string;
+  owners?: string[];
   span_datasource_config?: IStorageInfo;
 }
+
+/** 页头各字段独立提交，未编辑的字段不随请求发送。 */
+export type AppBasicInfoChange = Pick<IRumApplicationSetupRequestParams, 'app_alias' | 'description' | 'owners'>;
 
 /**
  * ============================================

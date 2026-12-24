@@ -1,0 +1,244 @@
+@use '@/shared/ui/loading/shimmer' as *;
+// Both hosts teleport outside the application layout; scope by their own roots.
+.log-context-dialog-main,
+.log-realtime-dialog-main {
+  // V2 fullscreen dialogs have an overlay close control, not a title bar.
+  // TDesign retains a header for closeBtn even with header=false.
+  &.t-dialog__fullscreen {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .t-dialog__header {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 1;
+    width: 32px;
+    height: 32px;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .t-dialog__header-content {
+    display: none;
+  }
+
+  .t-dialog__close {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 26px;
+    height: 26px;
+  }
+
+}
+
+.t-dialog__ctx:has(.log-context-dialog-main),
+.t-dialog__ctx:has(.log-realtime-dialog-main) {
+  .t-dialog__wrap {
+    inset: 0;
+  }
+
+  .t-dialog__position_fullscreen {
+    height: 100%;
+    min-height: 100%;
+  }
+}
+
+.log-context-dialog-main,
+.log-realtime-dialog-main {
+  // Keep the native close action without reserving a second title row.
+  > .t-dialog__header--fullscreen {
+    flex: 0 0 0;
+    height: 0;
+    min-height: 0;
+    padding: 0;
+    background: transparent;
+
+    > .t-dialog__header-content {
+      display: none;
+    }
+
+    > .t-dialog__close {
+      position: absolute;
+      top: 33px;
+      right: 24px;
+      z-index: var(--bklog-z-raised);
+      transform: translateY(-50%);
+    }
+  }
+
+  .common-header-main {
+    padding-right: 40px;
+  }
+}
+
+.standalone-related-log-page {
+  height: 100%;
+  background: var(--td-bg-color-page);
+
+  .standalone-related-log-title {
+    display: flex;
+    align-items: center;
+    height: 40px;
+    padding: 0 16px;
+    font-weight: 500;
+    color: var(--td-text-color-primary);
+    background: var(--td-bg-color-container);
+    border-bottom: 1px solid var(--td-component-stroke);
+  }
+
+  .standalone-related-log-loading {
+    height: calc(100% - 40px);
+  }
+
+  .standalone-related-log-loading-panel {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: calc(100% - 40px);
+    padding: 24px;
+  }
+
+  .standalone-related-log-loading-card {
+    position: relative;
+    z-index: 1;
+    width: 420px;
+    padding: 28px 32px;
+    text-align: center;
+    background: var(--td-bg-color-container);
+    border: 1px solid var(--td-component-stroke);
+    border-radius: var(--bklog-standard-control-radius);
+    box-shadow: var(--td-shadow-1);
+  }
+
+  .standalone-related-log-loading-spinner {
+    width: 32px;
+    height: 32px;
+    margin: 0 auto 16px;
+
+
+    border-radius: var(--bklog-standard-control-radius);
+    @include loading-shimmer;
+  }
+
+  .standalone-related-log-loading-title {
+    margin-bottom: 8px;
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 24px;
+    color: var(--td-text-color-primary);
+  }
+
+  .standalone-related-log-loading-text {
+    height: 20px;
+    margin-bottom: 16px;
+    overflow: hidden;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--td-text-color-secondary);
+  }
+
+  .standalone-related-log-loading-text-fade-enter-active,
+  .standalone-related-log-loading-text-fade-leave-active {
+    transition: opacity .18s ease, transform .18s ease;
+  }
+
+  .standalone-related-log-loading-text-fade-enter,
+  .standalone-related-log-loading-text-fade-leave-to {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  .standalone-related-log-loading-steps {
+    padding: 12px 16px;
+    text-align: left;
+    background: var(--td-bg-color-secondarycontainer);
+    border-radius: var(--bklog-standard-control-radius);
+  }
+
+  .standalone-related-log-loading-step {
+    display: flex;
+    align-items: center;
+    min-height: 24px;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--td-text-color-secondary);
+  }
+
+  .standalone-related-log-loading-step-index {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    margin-right: 8px;
+    font-size: 10px;
+    color: var(--td-text-color-link);
+    background: var(--td-brand-color-light);
+    border-radius: 50%;
+  }
+
+  .standalone-related-log-resize {
+    height: calc(100% - 40px);
+
+    .collapse-main {
+      z-index: calc(var(--bklog-z-local) + 1);
+    }
+  }
+
+  .standalone-related-log-content {
+    height: 100%;
+    padding: 12px;
+    overflow: hidden;
+  }
+
+  .common-header-main {
+    height: 42px;
+    background: var(--td-bg-color-container);
+    border: 1px solid var(--td-component-stroke);
+    border-bottom: 0;
+  }
+
+  .standalone-related-log-main {
+    display: flex;
+    flex-direction: column;
+    height: calc(100% - 42px);
+    min-height: 0;
+    padding: 12px;
+    background: var(--td-bg-color-container);
+    border: 1px solid var(--td-component-stroke);
+  }
+
+  .data-filter-wraper {
+    flex: 0 0 auto;
+  }
+
+  .standalone-related-log-empty {
+    display: grid;
+    min-height: 100%;
+    padding: var(--bklog-space-16);
+    place-items: center;
+  }
+
+  .standalone-related-log-scroller {
+    flex: 1;
+    min-height: 0;
+    margin-top: 12px;
+    overflow: auto;
+    background: var(--td-bg-color-container);
+    border: 1px solid var(--td-component-stroke);
+    outline: none;
+  }
+}
+
+@keyframes standalone-related-log-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

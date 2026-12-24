@@ -277,13 +277,17 @@ def test_update_alarm_strategy_uses_full_save(monkeypatch):
     }
     fake_resource = SimpleNamespace(
         strategies=SimpleNamespace(
-            save_strategy_v2=SimpleNamespace(request=lambda **kwargs: captured.update(kwargs) or {"id": kwargs["id"]})
+            save_strategy_v2=SimpleNamespace(
+                validate_request_data=deepcopy,
+                perform_request=lambda data, **kwargs: captured.update(data) or {"id": data["id"]},
+            )
         )
     )
     monkeypatch.setattr(alert, "resource", fake_resource)
     monkeypatch.setattr(alert, "ensure_strategy_relations_belong_to_biz", lambda _bk_biz_id, _data: None)
     monkeypatch.setattr(alert, "get_strategy_config_version", lambda _value: "version-1")
     current_strategy_config = {
+        "source": "bkmonitorv3",
         "items": [
             {
                 "query_configs": [
@@ -296,7 +300,7 @@ def test_update_alarm_strategy_uses_full_save(monkeypatch):
                     }
                 ]
             }
-        ]
+        ],
     }
     current_strategy_obj = SimpleNamespace(
         restore=lambda: None,
@@ -367,8 +371,8 @@ def test_update_alarm_strategy_rejects_stale_snapshot(monkeypatch):
         )
 
 
-def test_update_alarm_strategy_avoids_select_for_update(monkeypatch):
-    """BackendRouter 下 select_for_update 会因事务库不一致 500，更新路径不得调用它。"""
+def test_update_alarm_strategy_checks_snapshot_before_locking(monkeypatch):
+    """预检不在默认库加锁，行锁与最终版本检查仅在保存事务中执行。"""
 
     calls = {"select_for_update": 0, "get": 0}
 
@@ -393,6 +397,7 @@ def test_update_alarm_strategy_avoids_select_for_update(monkeypatch):
             SimpleNamespace(
                 restore=lambda: None,
                 to_dict=lambda convert_dashboard: {
+                    "source": "bkmonitorv3",
                     "items": [
                         {
                             "query_configs": [
@@ -405,7 +410,7 @@ def test_update_alarm_strategy_avoids_select_for_update(monkeypatch):
                                 }
                             ]
                         }
-                    ]
+                    ],
                 },
             )
         ],
@@ -415,7 +420,14 @@ def test_update_alarm_strategy_avoids_select_for_update(monkeypatch):
     monkeypatch.setattr(
         alert,
         "resource",
-        SimpleNamespace(strategies=SimpleNamespace(save_strategy_v2=SimpleNamespace(request=lambda **kwargs: kwargs))),
+        SimpleNamespace(
+            strategies=SimpleNamespace(
+                save_strategy_v2=SimpleNamespace(
+                    validate_request_data=deepcopy,
+                    perform_request=lambda data, **kwargs: data,
+                )
+            )
+        ),
     )
 
     result = alert.UpdateAlarmStrategyResource().perform_request(

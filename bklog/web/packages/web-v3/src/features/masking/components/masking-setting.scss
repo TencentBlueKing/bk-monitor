@@ -1,0 +1,110 @@
+@use '@/shared/styles/theme/components/contracts' as bklogControls;
+@use '../../../shared/styles/mixins/flex.scss' as *;
+.masking-table-container {
+  width: 100%;
+  min-width: 1080px;
+  height: 100%;
+  overflow-y: auto;
+
+  .rule-name-box {
+    @include flex-align();
+
+    .tag {
+      height: 18px;
+      padding: 0 4px;
+      margin-left: 6px;
+      font-size: 12px;
+      line-height: 18px;
+      border-radius: 2px;
+    }
+
+    .global {
+      flex-shrink: 0;
+      color: var(--bklog-brand-primary);
+      background: #edf4ff;
+    }
+  }
+
+  .top-alert {
+    width: 100%;
+    margin-top: 0;
+  }
+
+  .top-alert:not(.t-is-hidden) + .search-box {
+    margin-top: var(--bklog-space-16);
+  }
+
+  .search-box {
+    width: 100%;
+    margin: 0 0 var(--bklog-space-16);
+
+    @include flex-justify(space-between);
+
+    .t-input__wrap {
+      width: 320px;
+    }
+  }
+
+  .operator-slot {
+    @include bklogControls.table-row-actions;
+  }
+
+  .bk-table-pagination-wrapper {
+    background: var(--bklog-surface);
+  }
+
+  th > .cell {
+    /* stylelint-disable-next-line declaration-no-important */
+    display: inline-flex !important;
+  }
+
+  .t-size-s::after {
+    /* stylelint-disable-next-line declaration-no-important */
+    top: 2px !important;
+  }
+}
+
+.bk-link-text {
+  color: var(--bklog-brand-primary);
+  cursor: pointer;
+}
+
+.bk-table-setting-content {
+  .content-line-height {
+    display: none;
+  }
+}
+
+.masking-column-trigger {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bklog-text-secondary, #63656e);
+  cursor: pointer;
+
+  .bk-icon {
+    font-size: 14px;
+  }
+}
+
+.masking-column-config {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  width: 320px;
+  box-sizing: border-box;
+  padding: 12px;
+
+  @include bklogControls.checkbox-grid-spacing;
+
+  .masking-column-config-title {
+    grid-column: 1 / -1;
+    margin-bottom: 4px;
+    font-weight: 600;
+  }
+}

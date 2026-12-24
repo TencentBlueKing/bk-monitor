@@ -12,11 +12,11 @@ from rum_web.meta.resources import (
     CheckDuplicateAppNameResource,
     CreateApplicationResource,
     DeleteApplicationResource,
+    GetAccessInfoResource,
     GetApplicationInfoByAppNameResource,
     GetDataSamplingResource,
     GetDataViewConfigResource,
     GetIndicesInfoResource,
-    GetMetaConfigInfoResource,
     GetNoDataStrategyInfoResource,
     NoDataStrategyEnableResource,
     NoDataStrategyDisableResource,
@@ -43,7 +43,6 @@ class MetaInfoViewSet(ResourceViewSet):
         return [ViewBusinessPermission()]
 
     resource_routes = [
-        ResourceRoute("POST", GetMetaConfigInfoResource, endpoint="meta_config_info"),
         ResourceRoute("GET", ListEsClusterGroupsResource, endpoint="list_cluster_groups"),
     ]
 
@@ -137,6 +136,7 @@ class ApplicationViewSet(ResourceViewSet):
             ],
         ),
         ResourceRoute("POST", ListApplicationAsyncResource, endpoint="list_application_async"),
+        ResourceRoute("POST", GetAccessInfoResource, endpoint="access_info"),
         ResourceRoute("POST", QueryRumTokenInfoResource, endpoint="query_rum_token"),
         ResourceRoute("POST", StorageFieldInfoResource, endpoint="storage_field_info"),
     ]

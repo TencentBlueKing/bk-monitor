@@ -5,11 +5,20 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 from django.core.cache import cache
-from django.test import SimpleTestCase, override_settings
+from django.http import Http404
+from django.test import SimpleTestCase, TestCase, override_settings
+from rest_framework.exceptions import PermissionDenied
 
 import bk_dataview.grafana  # noqa: F401
-from apps.grafana.data_source import BkDataCustomESDataSource, ESCustomESDataSource, LogCustomESDataSource
-from apps.log_search.models import Scenario
+from apps.feature_toggle.models import FeatureToggle
+from apps.feature_toggle.plugins.constants import GRAFANA_CUSTOM_ES_DATASOURCE
+from apps.grafana.data_source import (
+    BkDataCustomESDataSource,
+    CustomESDataSourceHandler,
+    ESCustomESDataSource,
+    LogCustomESDataSource,
+)
+from apps.log_search.models import LogIndexSet, Scenario, Space
 
 
 @override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
@@ -325,3 +334,51 @@ class TestCustomESDataSource(SimpleTestCase):
                 BkDataCustomESDataSource(index_set_id=12).query(body)
                 assert_sent_aggs(self.sent_sql()["body"]["aggs"], modern)
                 self.assertEqual(body, original)
+
+
+class TestGrafanaSpaceAccess(TestCase):
+    def setUp(self):
+        self.project = "bkci__sample"
+        self.biz = "bkcc__73"
+        for uid, biz_id in [(self.project, -71), (self.biz, 73)]:
+            kind, ident = uid.split("__")
+            Space.objects.create(
+                space_uid=uid,
+                bk_biz_id=biz_id,
+                space_type_id=kind,
+                space_id=ident,
+                space_name=ident,
+                space_type_name=kind,
+                bk_tenant_id="tenant-a",
+            )
+        self.index = LogIndexSet.objects.create(
+            space_uid=self.biz, scenario_id=Scenario.BKDATA, index_set_name="sample"
+        )
+        self.toggle, _ = FeatureToggle.objects.update_or_create(
+            name=GRAFANA_CUSTOM_ES_DATASOURCE, defaults={"status": "debug", "biz_id_white_list": [-71, 73]}
+        )
+
+    def test_both_directions_and_both_entry_points(self):
+        handler = CustomESDataSourceHandler(self.project, sql_list=[{"index": str(self.index.pk)}, {"size": 0}])
+        self.assertEqual(handler.data, self.index)
+        other = LogIndexSet.objects.create(space_uid=self.project, scenario_id=Scenario.BKDATA, index_set_name="other")
+        self.assertEqual(CustomESDataSourceHandler(self.biz, index_set_id=other.pk).data, other)
+
+    def test_requires_explicit_membership_on_both_sides(self):
+        for status, ids in [("debug", [-71]), ("debug", [73]), ("debug", []), ("off", [-71, 73]), ("on", [-71, 73])]:
+            with self.subTest(status=status, ids=ids):
+                FeatureToggle.objects.filter(pk=self.toggle.pk).update(status=status, biz_id_white_list=ids)
+                with self.assertRaises(Http404):
+                    CustomESDataSourceHandler(self.project, index_set_id=self.index.pk)
+
+    def test_separate_tenants_are_denied(self):
+        Space.objects.filter(space_uid=self.project).update(bk_tenant_id="tenant-b")
+        with self.assertRaises(Http404):
+            CustomESDataSourceHandler(self.project, index_set_id=self.index.pk)
+
+    def test_same_space_and_missing_token(self):
+        with patch("apps.grafana.data_source.FeatureToggleObject.toggle") as toggle:
+            self.assertEqual(CustomESDataSourceHandler(self.biz, index_set_id=self.index.pk).data, self.index)
+            with self.assertRaises(PermissionDenied):
+                CustomESDataSourceHandler("", index_set_id=self.index.pk)
+            toggle.assert_not_called()

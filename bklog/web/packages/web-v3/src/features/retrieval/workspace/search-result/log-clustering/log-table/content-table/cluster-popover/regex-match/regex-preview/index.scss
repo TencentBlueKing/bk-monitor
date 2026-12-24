@@ -1,0 +1,38 @@
+.regex-preview-main {
+  box-sizing: border-box;
+  width: 952px;
+  max-width: 100%;
+  color: var(--bk-text-body);
+  border-radius: var(--bklog-standard-control-radius);
+  padding: 10px 24px 19px 15px;
+  background-color: var(--bklog-surface);
+
+  .header-main {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    color: var(--bk-text-strong);
+    font-size: 14px;
+    margin-bottom: 8px;
+    position: relative;
+
+    .close-main {
+      position: absolute;
+      right: -9px;
+      top: 0;
+      font-size: 20px;
+      color: var(--bk-text-caption);
+      cursor: pointer;
+    }
+  }
+
+  .preview-main {
+    width: 100%;
+    min-height: 96px;
+    max-height: 200px;
+    overflow-y: auto;
+    background: var(--bklog-surface-hover);
+    border-radius: var(--bklog-standard-control-radius);
+    padding: 8px;
+  }
+}

@@ -227,6 +227,20 @@ class LogAccessGuideContextTest(SimpleTestCase):
                     self.assertEqual(context["COLLECTOR_GUIDE_URL"], COLLECTOR_GUIDE_URL)
                     self.assertEqual(context["IS_EXTERNAL"], "false" if is_external is None else is_external)
 
+    def test_run_web_version_defaults_to_v2_and_accepts_v3(self):
+        for raw, expected in (
+            (None, "V2"),
+            ("", "V2"),
+            ("invalid", "V2"),
+            ("v2", "V2"),
+            ("V2", "V2"),
+            ("v3", "V3"),
+            ("V3", "V3"),
+            (" v3 ", "V3"),
+        ):
+            with self.subTest(raw=raw), override_settings(RUN_WEB_VERSION=raw):
+                self.assertEqual(self._context()["RUN_WEB_VERSION"], expected)
+
 
 @override_settings(
     DEFAULT_HTTPS_HOST="",

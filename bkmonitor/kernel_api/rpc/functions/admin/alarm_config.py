@@ -11,6 +11,7 @@ from rest_framework.schemas.openapi import AutoSchema
 
 from bk_dataview.redaction import redact_config
 from bkm_space.api import SpaceApi
+from bkmonitor.action.assign_compat import decode_ai_noise_rule
 from bkmonitor.models import (
     ActionConfig,
     AlertAssignGroup,
@@ -269,7 +270,10 @@ def related(kind, params, *, include_public=False):
             .values("id", "strategy_id", "relate_type", "signal", "user_groups", "user_type", "options", "is_enabled")
         )
         action = "strategy_binding_list"
-    return response(action, p, page_data(rows, p))
+    data = page_data(rows, p)
+    if kind == "assignment":
+        data["items"] = [decode_ai_noise_rule(row) for row in data["items"]]
+    return response(action, p, data)
 
 
 def register(action, title, handler, serializer, example):

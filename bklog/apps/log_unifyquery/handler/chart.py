@@ -16,6 +16,7 @@ from io import StringIO
 from django.conf import settings
 
 from apps.api import UnifyQueryApi
+from apps.api.modules.unify_query import ScrollQueryParams
 from apps.log_search.constants import MAX_RESULT_WINDOW, MAX_ASYNC_COUNT
 from apps.log_search.exceptions import IndexSetDorisQueryException
 from apps.log_search.models import LogIndexSet
@@ -120,7 +121,7 @@ class UnifyQueryChartHandler(UnifyQueryHandler):
         }
 
     def export_chart_data(self):
-        search_params = copy.deepcopy(self.base_dict)
+        search_params = ScrollQueryParams(self.base_dict)
         search_params["limit"] = MAX_RESULT_WINDOW
         max_result_count = MAX_ASYNC_COUNT
         total_count = 0

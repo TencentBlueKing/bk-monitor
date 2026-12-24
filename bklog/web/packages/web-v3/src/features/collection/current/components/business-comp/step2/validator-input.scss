@@ -1,0 +1,80 @@
+@use '../../../../../../shared/styles/theme/components/contracts' as bklogControls;
+.validator-input-main {
+  width: 100%;
+  height: 100%;
+  .form-main,
+  .t-form__item,
+  .t-form__controls,
+  .validate-select,
+  .input-trigger,
+  .input-box {
+    @include bklogControls.control-fill;
+  }
+  .validate-input,
+  .t-input {
+    width: 100%;
+    height: 100%;
+  }
+  .t-input-number,
+  .t-input__wrap {
+    width: 100%;
+    height: 41px;
+  }
+  .t-input,
+  .input-trigger {
+    @include bklogControls.cell-editor;
+
+    &:hover {
+      border-color: var(--bklog-border-focus-light, #a4c6fe);
+    }
+  }
+  .input-box {
+    height: 40px;
+    display: flex;
+    align-items: center;
+    padding-left: 10px;
+    background: var(--bklog-surface);
+    color: var(--bk-text-body);
+  }
+  .none-border {
+    border: none;
+  }
+
+  .t-select {
+    border: none;
+  }
+
+  .t-form__controls {
+    height: 100%;
+  }
+
+  .t-form__controls .tooltips-icon {
+    top: 14px;
+  }
+
+  .input-error {
+    .t-input {
+      border: 1px solid var(--bklog-status-error, #ea3636) !important;
+    }
+  }
+}
+
+.validator-input-main {
+  .t-form__item {
+    margin: 0;
+    flex: 1;
+    min-width: 0;
+  }
+  .form-main { display: flex; min-width: 0; }
+  .t-form__label { display: none; }
+  .t-form__controls { margin-left: 0 !important; min-width: 0; height: 100%; }
+  .t-form__controls-content {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+  .t-input__wrap,
+  .t-input,
+  .t-input-number { height: 100%; min-height: 0; box-sizing: border-box; }
+  .t-input { box-shadow: none; }
+}

@@ -46,6 +46,7 @@ from bkmonitor.data_source import load_data_source
 from bkmonitor.data_source.promql_expression import compile_promql_expression
 from bkmonitor.data_source.unify_query.functions import add_expression_functions
 from bkmonitor.dataflow.constant import AccessStatus
+from bkmonitor.db_routers import using_db
 from bkmonitor.middlewares.source import get_source_app_code
 from bkmonitor.models import Action as ActionModel
 from bkmonitor.models import ActionConfig, ActionNoticeMapping, NoticeTemplate, UserGroup
@@ -2501,6 +2502,7 @@ class Strategy(AbstractConfig):
                 # 自动生成优先级分组key
                 priority_group_key = self.get_priority_group_key(self.bk_biz_id, self.items)
 
+        is_bcs_managed = bool(self.id and self.instance and self.instance.bcs_rule_key)
         config = {
             "id": self.id,
             "version": self.version,
@@ -2525,7 +2527,8 @@ class Strategy(AbstractConfig):
             "path": self.path,
             "priority": self.priority,
             "priority_group_key": priority_group_key,
-            "edit_allowed": self.source != DATALINK_SOURCE,
+            "is_bcs_managed": is_bcs_managed,
+            "edit_allowed": self.source != DATALINK_SOURCE and not is_bcs_managed,
         }
 
         config["metric_type"] = config["items"][0]["metric_type"] if config["items"] else ""
@@ -3165,7 +3168,15 @@ class Strategy(AbstractConfig):
 
         return content
 
-    def save(self, rollback=False, *, audit_operator=None, save_algorithm=True):
+    def save(
+        self,
+        rollback=False,
+        *,
+        audit_operator=None,
+        save_algorithm=True,
+        bcs_rule_key: str | None = None,
+        check_current=None,
+    ):
         """
         保存策略配置
 
@@ -3220,12 +3231,19 @@ class Strategy(AbstractConfig):
 
         try:
             # select_for_update uses the write router, which need not select the default connection.
-            with transaction.atomic(using=router.db_for_write(StrategyModel)):
+            write_db = router.db_for_write(StrategyModel)
+            with transaction.atomic(using=write_db):
                 if self.id > 0:
-                    strategies = StrategyModel.objects
-                    if strict_route_save:
-                        strategies = strategies.select_for_update()
-                    strategy = strategies.get(id=self.id, bk_biz_id=self.bk_biz_id)
+                    strategy = StrategyModel.objects.select_for_update().get(id=self.id, bk_biz_id=self.bk_biz_id)
+                    if strategy.bcs_rule_key and strategy.bcs_rule_key != bcs_rule_key:
+                        raise ValidationError(_("BCS 内置策略仅支持启停和克隆"))
+                    if bcs_rule_key:
+                        # 以加锁时的开关为准，避免导入覆盖用户刚刚做的启停。
+                        self.is_enabled = strategy.is_enabled
+                    if check_current is not None:
+                        # 锁定主记录后从同一写库重读子配置，校验通过前不能改动主表或子表。
+                        with using_db(write_db):
+                            check_current(strategy)
                     if strict_route_save:
                         # A full save can omit the backend-owned route and delay.
                         previous = Strategy.from_models([strategy])[0]
@@ -3791,9 +3809,10 @@ class Strategy(AbstractConfig):
                 query_config.agg_dimension = list(agg_dimension | target_dimensions)
 
     def delete(self):
-        if id == 0:
+        if self.id == 0:
             return
 
+        StrategyModel.ensure_editable([self.id])
         StrategyModel.objects.filter(id=self.id).delete()
         RelationModel.objects.filter(strategy_id=self.id).delete()
         DetectModel.objects.filter(strategy_id=self.id).delete()
@@ -3804,12 +3823,14 @@ class Strategy(AbstractConfig):
         IssueConfig.delete(self.id)
 
     @classmethod
-    def delete_by_strategy_ids(cls, strategy_ids: list[int]):
+    def delete_by_strategy_ids(cls, strategy_ids: list[int], *, bcs_cleanup: bool = False):
         """
         批量删除策略
         """
         from bkmonitor.models.issue import StrategyIssueConfig
 
+        if not bcs_cleanup:
+            StrategyModel.ensure_editable(strategy_ids)
         histories = []
         for strategy_id in strategy_ids:
             histories.append(

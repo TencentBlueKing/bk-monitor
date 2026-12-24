@@ -64,6 +64,24 @@ def test_previously_queued_followup_is_dropped_before_lifecycle_push(kwargs):
     processor.create_message_queue_action.assert_not_called()
 
 
+@pytest.mark.parametrize("compat_noise", [False, True])
+def test_dispatch_scope_skips_queued_upgrade_and_keeps_other_lifecycle_actions(compat_noise):
+    alert = noise_alert()
+    alert.update_extra_info(
+        "matched_rule_info", {"dispatch_result": {"noise": compat_noise, "noise_scopes": ["dispatch"]}}
+    )
+    with (
+        patch.object(Alert, "mget", return_value=[alert]),
+        patch.object(create_action, "Strategy", return_value=SimpleNamespace(config={})),
+    ):
+        normal = create_action.CreateActionProcessor(1, ActionSignal.ABNORMAL, [alert.id])
+        upgrade = create_action.CreateActionProcessor(
+            1, ActionSignal.ABNORMAL, [alert.id], notice_type=ActionNoticeType.UPGRADE
+        )
+    assert len(normal.alerts) == 1 and normal.alerts[0].is_dispatch_suppressed
+    assert not upgrade.alerts
+
+
 def test_assigned_tag_alone_does_not_classify_historical_alert():
     data = {"assign_tags": [{"key": "is_noise", "value": "true"}]}
     assert not Alert(data).is_dispatch_noise

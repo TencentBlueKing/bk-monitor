@@ -13,6 +13,13 @@ from django.core.cache import cache
 from ai_agent.services.agui_history import has_tool_calls
 from ai_agent.services.alert_questions import record_recent_question
 from ai_agent.services.card_followup import split_followup_input
+from ai_agent.services.generative_ui import HistoryPublicationAccess
+from ai_agent.services.hermes_history import (
+    can_use_model_turn,
+    diagnosis_call_ids,
+    is_unreferenced_diagnosis,
+    no_card_call_id,
+)
 from ai_agent.services.hermes_executor import build_model_config, resolve_hermes_provider_name, run_sync_with_timeout
 
 logger = logging.getLogger("ai_whale")
@@ -108,10 +115,19 @@ def _suggestion_context(interface, session_code, username, bk_biz_id):
 
     # 只保留最后一轮对话。工具调用次数不应缩短对已问问题的记忆。
     records = deque(maxlen=32)
+    diagnosis_calls = set()
     recent_questions = deque(maxlen=32)
     for row in interface.iter_chat_session_contents(session_code, username=username):
         if row.get("role") == "user":
             records.clear()
+            diagnosis_calls.clear()
+        elif row.get("role") == "tool":
+            if diagnosis_calls and (call_id := no_card_call_id(row)):
+                diagnosis_calls.discard(call_id)
+        elif call_ids := list(diagnosis_call_ids(row)):
+            diagnosis_calls.update(call_ids)
+            if not row.get("content"):
+                continue
         record_recent_question(recent_questions, row)
         if row.get("role") in ("user", "assistant", "ai") and (
             not has_tool_calls(row) or row.get("status") not in _COMPLETE
@@ -121,8 +137,18 @@ def _suggestion_context(interface, session_code, username, bk_biz_id):
     if not exchange:
         return None
     options = report_options(exchange, records[-1], recent_questions)
+    # 固定的进度请求只读已确认的手动任务，不交给推荐模型改写。
+    if options and "progress" in options:
+        return None, exchange, recent_questions, options
+    access = HistoryPublicationAccess(session_code, username, bk_biz_id)
+    if not can_use_model_turn(records, access, diagnosis_called=bool(diagnosis_calls)):
+        return None
+    if any(is_unreferenced_diagnosis(row) for row in records if row.get("role") != "user"):
+        return None
     binding_key = None
     if options is not None:
+        if set(options) == {"start"}:
+            return None, exchange, recent_questions, options
         context = alert_input(
             records,
             exchange,
@@ -153,36 +179,50 @@ def suggest_for_session(interface, *, session_code, username, agent_code, bk_biz
         if not context:
             return []
         binding_key, exchange, recent_questions, options = context
+        if options and "progress" in options:
+            return [options["progress"]]
+        # 只有固定指令可提交手动任务，动态推荐模型只生成只读问题。
+        fixed = [options["start"]] if options and "start" in options else []
+        if fixed and not binding_key:
+            return fixed
         fingerprint = hashlib.sha256(
-            json.dumps([username, session_code, agent_code, binding_key, exchange], ensure_ascii=False).encode()
+            json.dumps(
+                [username, session_code, bk_biz_id, agent_code, binding_key, exchange], ensure_ascii=False
+            ).encode()
         ).hexdigest()
         key = f"ai_whale:suggestions:v2:{fingerprint}"
         existing = cache.get(key)
         if isinstance(existing, list):
-            return existing if not binding_key or remember_suggestions(binding_key, existing) else []
+            return (fixed + existing)[:3] if not binding_key or remember_suggestions(binding_key, existing) else fixed
         # Bound duplicate generation across tabs and workers. A failed run can be retried after this short lease.
-        if not cache.add(f"{key}:active", True, timeout=_TIMEOUT + 2):
-            return []
-        expired, raw = run_sync_with_timeout(
-            lambda: _call_model(interface, agent_code, exchange, f"suggestions-{fingerprint}"), timeout=_TIMEOUT
-        )
-        if expired or ChatRun.is_active(session_code, username):
+        result = []
+        if cache.add(f"{key}:active", True, timeout=_TIMEOUT + 2):
+            try:
+                expired, raw = run_sync_with_timeout(
+                    lambda: _call_model(interface, agent_code, exchange, f"suggestions-{fingerprint}"), timeout=_TIMEOUT
+                )
+            except Exception as error:
+                logger.warning("Whale suggestion model unavailable, error_type=%s", type(error).__name__)
+                expired, raw = True, None
+            if not expired:
+                if binding_key:
+                    result = select_questions(_candidates(raw), exchange, recent_questions, options)
+                else:
+                    result = parse_suggestions(raw, exchange["question"])
+        if ChatRun.is_active(session_code, username):
             return []
         if binding_key:
-            result = select_questions(_candidates(raw), exchange, recent_questions, options)
-            if not result:
+            if not result and not fixed:
                 return []
-            # 别的标签页可能已完成下一轮并释放 ChatRun。绑定键包含轮次、消息 ID 和未截断的问答。
+            # 别的标签页可能已完成下一轮。即使只有固定入口，也必须重新核对当前问答和权限。
             latest = _suggestion_context(interface, session_code, username, bk_biz_id)
             if latest != context or ChatRun.is_active(session_code, username):
                 return []
-            if not remember_suggestions(binding_key, result):
-                return []
-        else:
-            result = parse_suggestions(raw, exchange["question"])
+            if result and not remember_suggestions(binding_key, result):
+                return fixed
         if result:
             cache.set(key, result, timeout=600)
-        return result
+        return (fixed + result)[:3]
     except Exception as error:
         logger.warning("Whale prompt suggestions unavailable, error_type=%s", type(error).__name__)
         return []

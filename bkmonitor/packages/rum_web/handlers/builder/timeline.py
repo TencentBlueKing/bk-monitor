@@ -132,7 +132,7 @@ def _attach(members: Sequence[_Span], session_id: str | None) -> list[dict[str, 
 
 
 _KEY_INFO_FIELDS = {
-    "duration": ("duration",),
+    "duration": ("duration", "is_active"),
     "loading": ("attributes.view.loading_type", "attributes.view.loading_time"),
     "error_type": ("events.attributes.exception.type",),
 }

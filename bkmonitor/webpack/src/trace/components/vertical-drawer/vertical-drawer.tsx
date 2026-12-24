@@ -188,7 +188,7 @@ export default defineComponent({
                 {this.subtitle ? (
                   <span
                     class='drawer-subtitle'
-                    v-overflow-tips={{ placement: 'top', theme: 'dark text-wrap' }}
+                    v-overflow-tips={{ placement: 'top', theme: 'dark' }}
                   >
                     {this.subtitle}
                   </span>

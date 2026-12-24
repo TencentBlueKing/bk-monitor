@@ -76,3 +76,6 @@ NODEMAN_V3_COLLECTOR = "nodeman_v3_collector"
 
 # __ext_json 动态解析层级按业务灰度开关
 EXT_JSON_EXPAND_DEPTH = "ext_json_expand_depth"
+
+# Doris 物理表直查按业务灰度开关
+DORIS_DIRECT_QUERY = "doris_direct_query"

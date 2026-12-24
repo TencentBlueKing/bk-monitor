@@ -600,14 +600,11 @@ APM_BEST_PRACTICE_URL = ""
 APM_METRIC_DESCRIPTION_URL = ""
 APM_FUNC_INTRODUCTION_URL = ""
 
-# RUM config
-RUM_ACCESS_URL = ""
-RUM_FUNC_INTRODUCTION_URL = ""
-
 APM_APDEX_T_VALUE = 800
 APM_SAMPLING_PERCENTAGE = 100
 APM_APP_QPS = 500
 
+# APM 和 RUM 应用事件共用同一个上报目标。
 APM_CUSTOM_EVENT_REPORT_CONFIG = {}
 
 # 新建应用时，指定存储集群的路由规则
@@ -721,10 +718,9 @@ BK_DATA_TOKEN_SALT = "bk"
 BK_DATA_AES_IV = b"bkbkbkbkbkbkbkbk"
 
 # RUM config
-RUM_ENABLED = False
-RUM_ACCESS_URL = ""
-RUM_BEST_PRACTICE_URL = ""
-RUM_METRIC_DESCRIPTION_URL = ""
+# 按优先级配置浏览器可访问的上报根地址（不含 /v1/rum）和别名。
+RUM_REPORT_ENDPOINTS = []
+RUM_GUIDE_URLS = {}
 
 RUM_KAFKA_CLUSTER_ID = None
 RUM_ELASTICSEARCH_CLUSTER_ID = None
@@ -733,8 +729,6 @@ RUM_APP_DEFAULT_ES_RETENTION = 7
 RUM_APP_DEFAULT_ES_SLICE_LIMIT = 100
 RUM_APP_DEFAULT_ES_REPLICAS = 0
 RUM_APP_DEFAULT_ES_SHARDS = 3
-
-RUM_CUSTOM_EVENT_REPORT_CONFIG = {}
 
 # ==============================================================================
 # elasticsearch for fta
@@ -1810,6 +1804,8 @@ MCP_NATIVE_PERMISSION_TOOLS: list[str] = []
 # Native log MVP requires an explicitly confirmed V3 current-action model.
 # {"mode": "v3-current", "gateway_url": "https://.../api/bk-iam/prod/"}
 MCP_LOG_IAM_PROFILE: dict = {}
+# 原生 MCP 只读工具的本业务索引集归属元数据缓存，设为 0 仅在单次执行内复用。
+MCP_LOG_INDEX_CATALOG_TTL = 30
 MCP_MAX_TIME_SPAN_SECONDS = 86400  # MCP 查询跨度限制
 # MCP Resource 专用 JSON 响应大小上限，单位为字节。
 MCP_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -1911,6 +1907,9 @@ ES_CLUSTER_BLACKLIST = []
 # BCS 数据合流配置， 默认为 不启用
 BCS_DATA_CONVERGENCE_CONFIG = {}
 
+# BCS 全量导入时经确认的规则改名，键和值分别为 rule/ 下的旧、新相对路径。
+BCS_RULE_PATH_MIGRATIONS = {}
+
 # 独立的vm集群的空间列表
 SINGLE_VM_SPACE_ID_LIST = []
 
@@ -1955,8 +1954,6 @@ FTA_CLEAN_DATA_IDS = _fta_clean_data_ids(FTA_CLEAN_ENABLED, FTA_CLEAN_ALL)
 
 # 是否启用新版的数据链路，默认开启
 ENABLE_V2_VM_DATA_LINK = os.getenv("ENABLE_V2_VM_DATA_LINK", "true").lower() == "true"
-# 插件数据是否启用接入V4链路，默认开启
-ENABLE_PLUGIN_ACCESS_V4_DATA_LINK = os.getenv("ENABLE_PLUGIN_ACCESS_V4_DATA_LINK", "true").lower() == "true"
 # 是否让拨测默认接入独立 BKData 链路，默认开启
 ENABLE_UPTIMECHECK_BKDATA = os.getenv("ENABLE_UPTIMECHECK_BKDATA", "true").lower() == "true"
 # APM Tracing 是否启用 BKBase 数据链路（仅对新创建的 APM 应用生效，存量应用不自动切换），默认开启

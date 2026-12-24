@@ -8,17 +8,20 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import json
 import copy
 from typing import Any
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db.transaction import atomic
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
+from django.db.transaction import atomic, on_commit
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
 
 from bkmonitor.share.api_auth_resource import ApiAuthResource
+from bkmonitor.utils.custom_report_endpoint import get_valid_custom_report_endpoints
 from bkmonitor.utils.user import get_global_user, get_backend_username
 from bkmonitor.utils import group_by
 from common.log import logger
@@ -27,20 +30,16 @@ from constants.common import DEFAULT_TENANT_ID
 from constants.data_source import ApplicationsResultTableLabel
 from constants.rum import TelemetryDataType
 from core.drf_resource import Resource, api, resource
-from monitor.models import ApplicationConfig
 from monitor_web.constants import AlgorithmType
 from monitor_web.scene_view.resources.base import PageListResource
 from monitor_web.scene_view.table_format import StringTableFormat
 from monitor_web.strategies.user_groups import get_or_create_ops_notice_group
 from rum_web.constants import (
     ASYNC_COLUMN_CHOICES,
-    BizConfigKey,
     DEFAULT_NO_DATA_PERIOD,
-    DefaultSetupConfig,
     NODATA_ERROR_STRATEGY_CONFIG_KEY,
     DataStatus,
     RUM_APPLICATION_DEFAULT_METRIC,
-    RUM_WEB_CLIENT_CHOICES,
 )
 from rum_web.handlers.service_handler import ServiceHandler
 from rum_web.handlers.backend_data_handler import telemetry_handler_registry
@@ -105,10 +104,12 @@ class CreateApplicationResource(Resource):
 
         from rum_web.tasks import RUMEvent, report_rum_application_event
 
-        report_rum_application_event.delay(
-            validated_request_data["bk_biz_id"],
-            app.application_id,
-            rum_event=RUMEvent.APP_CREATE,
+        # 上报任务会回查应用，等外层事务提交后再投递。
+        on_commit(
+            lambda: report_rum_application_event.delay(
+                app.bk_biz_id, app.application_id, rum_event=RUMEvent.APP_CREATE
+            ),
+            robust=True,
         )
         return app
 
@@ -121,12 +122,8 @@ class CheckDuplicateAppNameResource(Resource):
     class ResponseSerializer(serializers.Serializer):
         exists = serializers.BooleanField(label="是否存在")
 
-    def perform_request(self, validated_request_data):
-        if Application.origin_objects.filter(
-            bk_biz_id=validated_request_data["bk_biz_id"], app_name=validated_request_data["app_name"]
-        ).exists():
-            return {"exists": True}
-        return {"exists": False}
+    def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, bool]:
+        return {"exists": Application.origin_objects.filter(**validated_request_data).exists()}
 
 
 class DeleteApplicationResource(Resource):
@@ -144,6 +141,16 @@ class DeleteApplicationResource(Resource):
         api.rum_api.delete_application(application_id=app.application_id)
         app.delete()
         return True
+
+
+def _report_application_update_after_commit(app: Application) -> None:
+    """上报任务会回查应用，等事务提交后再读取更新人和更新时间。"""
+    from rum_web.tasks import RUMEvent, report_rum_application_event
+
+    on_commit(
+        lambda: report_rum_application_event.delay(app.bk_biz_id, app.application_id, rum_event=RUMEvent.APP_UPDATE),
+        robust=True,
+    )
 
 
 class StartDataSourceResource(Resource):
@@ -168,13 +175,7 @@ class StartDataSourceResource(Resource):
         app.is_enabled = True
         app.save(update_fields=["data_status", "is_enabled", "update_user", "update_time"])
 
-        from rum_web.tasks import RUMEvent, report_rum_application_event
-
-        report_rum_application_event.delay(
-            app.bk_biz_id,
-            app.application_id,
-            rum_event=RUMEvent.APP_UPDATE,
-        )
+        _report_application_update_after_commit(app)
         return res
 
 
@@ -196,13 +197,7 @@ class StopDataSourceResource(Resource):
         app.is_enabled = False
         app.save(update_fields=["data_status", "is_enabled", "update_user", "update_time"])
 
-        from rum_web.tasks import RUMEvent, report_rum_application_event
-
-        report_rum_application_event.delay(
-            app.bk_biz_id,
-            app.application_id,
-            rum_event=RUMEvent.APP_UPDATE,
-        )
+        _report_application_update_after_commit(app)
         return res
 
 
@@ -259,6 +254,56 @@ class GetApplicationInfoByAppNameResource(ApiAuthResource):
             raise ValueError(_("应用不存在"))
 
         return application
+
+
+_validate_report_url = URLValidator(schemes=["http", "https"])
+
+
+def _get_report_endpoints() -> list[dict[str, str]]:
+    """按配置顺序保留每个上报根地址的首个别名。"""
+    services = get_valid_custom_report_endpoints(settings.RUM_REPORT_ENDPOINTS, config_name="RUM_REPORT_ENDPOINTS")
+    aliases: dict[str, str] = {}
+    for service in services:
+        endpoint: str = service["endpoint"]
+        try:
+            _validate_report_url(endpoint)
+            url = urlsplit(endpoint)
+            if url.username is not None or url.port == 0 or "?" in endpoint or "#" in endpoint:
+                continue
+        except (ValidationError, ValueError):
+            continue
+
+        # SDK 自动追加 /v1/rum，去重时保留网关前缀。
+        root: str = endpoint.rstrip("/").removesuffix("/v1/rum").rstrip("/")
+        aliases.setdefault(root, service["alias"])
+    return [{"endpoint": root, "alias": alias} for root, alias in aliases.items()]
+
+
+class GetAccessInfoResource(Resource):
+    """查询 RUM SDK 上报地址和接入文档。"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(label="业务ID")
+
+    class ResponseSerializer(serializers.Serializer):
+        class Meta:
+            ref_name = "rum_access_info"
+
+        class ReportEndpointSerializer(serializers.Serializer):
+            endpoint = serializers.CharField(label="SDK 上报根地址")
+            alias = serializers.CharField(label="地址别名")
+
+        class GuideUrlSerializer(serializers.Serializer):
+            access_url = serializers.CharField(label="接入文档", allow_blank=True)
+
+        endpoints = ReportEndpointSerializer(label="候选上报地址，默认选中首项", many=True)
+        guide_url = GuideUrlSerializer(label="接入文档链接")
+
+    def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "endpoints": _get_report_endpoints(),
+            "guide_url": {"access_url": settings.RUM_GUIDE_URLS.get("access_url", "")},
+        }
 
 
 class QueryRumTokenInfoResource(Resource):
@@ -421,15 +466,9 @@ class SetupApplicationResource(Resource):
 
         for processor in dict.fromkeys(need_handle_processors):
             processor.setup()
-        Application.objects.filter(application_id=app.application_id).update(update_user=get_global_user())
+        app.save(update_fields=["update_user", "update_time"])
 
-        from rum_web.tasks import RUMEvent, report_rum_application_event
-
-        report_rum_application_event.delay(
-            app.bk_biz_id,
-            app.application_id,
-            rum_event=RUMEvent.APP_UPDATE,
-        )
+        _report_application_update_after_commit(app)
         return Application.objects.get(application_id=app.application_id)
 
 
@@ -654,62 +693,6 @@ class ListApplicationAsyncResource(AsyncColumnsListResource):
             validate_data=validate_data, app_mapping=application_mapping, metric_data=cache_metric_data
         )
         return self.get_async_data(res, validate_data["column"])
-
-
-class GetMetaConfigInfoResource(Resource):
-    """RUM 元信息配置"""
-
-    class RequestSerializer(serializers.Serializer):
-        bk_biz_id = serializers.IntegerField(label="业务ID")
-
-    def get_setup_config_value(self, key: str, bk_biz_id, default=None):
-        """从 ApplicationConfig 表查询业务级配置"""
-        obj = ApplicationConfig.objects.filter(cc_biz_id=bk_biz_id, key=key).first()
-        if obj:
-            return json.loads(obj.value)["_data"]
-        return default
-
-    def setup(self, bk_biz_id):
-        return {
-            "guide_url": {
-                "access_url": settings.RUM_ACCESS_URL,
-                "best_practice": settings.RUM_BEST_PRACTICE_URL,
-                "metric_description": settings.RUM_METRIC_DESCRIPTION_URL,
-            },
-            "index_prefix_name": f"{bk_biz_id}_bkrum_",  # 需要按实际确认
-            "es_retention_days": {
-                "default": DefaultSetupConfig.DEFAULT_ES_RETENTION_DAYS,
-                "default_es_max": self.get_setup_config_value(
-                    BizConfigKey.DEFAULT_ES_RETENTION_DAYS_MAX,
-                    bk_biz_id,
-                    DefaultSetupConfig.DEFAULT_ES_RETENTION_DAYS_MAX,
-                ),
-                "private_es_max": self.get_setup_config_value(
-                    BizConfigKey.PRIVATE_ES_RETENTION_DAYS_MAX,
-                    bk_biz_id,
-                    DefaultSetupConfig.PRIVATE_ES_RETENTION_DAYS_MAX,
-                ),
-            },
-            "es_number_of_replicas": {
-                "default": DefaultSetupConfig.DEFAULT_ES_NUMBER_OF_REPLICAS,
-                "default_es_max": self.get_setup_config_value(
-                    BizConfigKey.DEFAULT_ES_NUMBER_OF_REPLICAS_MAX,
-                    bk_biz_id,
-                    DefaultSetupConfig.DEFAULT_ES_NUMBER_OF_REPLICAS_MAX,
-                ),
-                "private_es_max": self.get_setup_config_value(
-                    BizConfigKey.PRIVATE_ES_NUMBER_OF_REPLICAS_MAX,
-                    bk_biz_id,
-                    DefaultSetupConfig.PRIVATE_ES_NUMBER_OF_REPLICAS_MAX,
-                ),
-            },
-        }
-
-    def perform_request(self, validated_request_data):
-        return {
-            "client_type_options": RUM_WEB_CLIENT_CHOICES,
-            "setup": self.setup(validated_request_data["bk_biz_id"]),
-        }
 
 
 class GetStorageInfoResource(Resource):

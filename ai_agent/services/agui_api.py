@@ -21,6 +21,7 @@ from ai_agent.services.agui_history import (
     WEB_STOPPED_KEY,
     AguiSessionHistory,
     EvidenceScopes,
+    WebHistory,
     alert_context_ids,
     history_list,
     record_has_tool_calls,
@@ -35,6 +36,7 @@ from ai_agent.services.card_followup import (
     split_followup_input,
 )
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, hydrate_history_records
+from ai_agent.services.manual_alert import manual_message
 
 logger = logging.getLogger("ai_whale")
 _PRIVATE_FIELDS = {EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, NO_EVIDENCE_KEY, UNVERIFIED_EVIDENCE_KEY, WEB_STOPPED_KEY}
@@ -356,6 +358,7 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
         "user",
     }
     result = []
+    private = _PRIVATE_FIELDS | {"manual_alert_task"}
     for record, bucket in zip(records, buckets):
         if record.get("role") not in roles:
             continue
@@ -378,8 +381,10 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
         item_prop = item.get("property") if isinstance(item.get("property"), dict) else {}
         builtin = item_prop.get("builtin_property") if isinstance(item_prop.get("builtin_property"), dict) else {}
         extra = item_prop.get("extra")
-        if isinstance(extra, dict) and _PRIVATE_FIELDS.intersection(extra):
-            item_prop["extra"] = {key: value for key, value in extra.items() if key not in _PRIVATE_FIELDS}
+        if isinstance(extra, dict) and private.intersection(extra):
+            item_prop["extra"] = {key: value for key, value in extra.items() if key not in private}
+        if item.get("role") == "user":
+            item, _ = manual_message(item, session_code=session_code, username=username, bk_biz_id=bk_biz_id)
         merged = {**builtin, **item} if builtin else item
         for container in (builtin or None, merged):
             if not isinstance(container, dict):
@@ -437,9 +442,13 @@ def prepare_history(
     recent_questions = deque(maxlen=32)
     scopes = EvidenceScopes()
     records = interface.iter_chat_session_contents(session_code, username=username)
+    web_progress_id = None
     if history_filter is not None:
         original = list(records)
         records = history_filter(session, original)
+        if isinstance(records, WebHistory):
+            web_progress_id = records.progress_id
+            records = records.records
     for record in records:
         scopes.observe(record)
         record_recent_question(recent_questions, record)
@@ -478,6 +487,9 @@ def prepare_history(
     history.alert_reader = alert_reader
     if history_filter is not None:
         history.model_records = records
+    # 使用平台保存的消息标识，避免同一条消息用不同请求参数重放时更换幂等键。
+    _, origin = manual_message(user, session_code=session_code, username=username, bk_biz_id=bk_biz_id)
+    history.user_message_id = str(origin)
     if isinstance(session, dict) and isinstance(session.get("data"), dict):
         history.is_temporary = bool(session["data"].get("is_temporary", False))
     # 引用、指令及标签会改变完整提问。普通告警入口附带的业务和告警定位信息不影响问法。
@@ -495,6 +507,7 @@ def prepare_history(
         if previous and history_filter is not None and not _previous_turn_kept(original, records, previous[0]):
             previous = None
         history.previous_exchange = previous
+        history.manual_progress_id = web_progress_id
     history.recent_questions = frozenset(recent_questions)
     _, ref = split_followup_input(history.user_input)
     if ref:

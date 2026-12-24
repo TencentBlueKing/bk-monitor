@@ -225,6 +225,7 @@ class HermesChatExecutor:
         temperature=0.3,
         extra_tools=None,
         extra_system_prompt=None,
+        bk_biz_id=None,
     ):
         self.interface = interface
         self.session_code = session_code
@@ -235,6 +236,7 @@ class HermesChatExecutor:
         self.temperature = temperature
         self.extra_tools = list(extra_tools or [])
         self.extra_system_prompt = extra_system_prompt or ""
+        self.bk_biz_id = bk_biz_id
         self.on_error = None
         self.agui_history = None
 
@@ -244,7 +246,9 @@ class HermesChatExecutor:
         from ai_agent.services.card_followup import split_followup_input
 
         config = self.config_manager.get_config(self.agent_code, self.interface.api_client)
-        prompt, history, message = convert_session_context(self.context)
+        prompt, history, message = convert_session_context(
+            self.context, session_code=self.session_code, username=self.username, bk_biz_id=self.bk_biz_id
+        )
         message, _ = split_followup_input(message)
         # SDK 会话与插件内部状态也按当前身份隔离；业务历史只从平台恢复。
         sdk_session = hashlib.sha256(f"{self.username}\0{self.session_code}".encode()).hexdigest()
@@ -305,6 +309,8 @@ class HermesChatExecutor:
         with self._turn_span(direct=True) as span:
             started = time.monotonic()
             for event in direct_events(self.agui_history.user_input, span):
+                if "manual_alert_task" in event:
+                    self.agui_history.manual_alert_task = event.pop("manual_alert_task")
                 if "alert_queries" in event:
                     self.agui_history.alert_queries = event.pop("alert_queries")
                 if started is not None and span is not None and event.get("event") == "text" and event.get("content"):
@@ -547,6 +553,7 @@ def create_chat_completion(
     agui_history=None,
     agui_run=None,
     bk_biz_id=None,
+    allow_manual_alert_submission=False,
 ):
     from aidev_agent.services.agent import AgentInstanceFactory
 
@@ -570,7 +577,7 @@ def create_chat_completion(
     short_template = None
     if agui_history is not None and execute_kwargs.get("stream", False) and generative_ui_enabled():
         from ai_agent.services.alert_followup import resolve_suggested_alert
-        from ai_agent.services.alert_questions import short_question_template
+        from ai_agent.services.alert_questions import short_question_template, start_alert_id
 
         user_context = capture_user_context()
         collector = TurnPublicationCollector(
@@ -602,6 +609,8 @@ def create_chat_completion(
             diagnosis_events,
             instance_events,
             log_events,
+            manual_diagnosis_request,
+            manual_readonly_events,
             prepare_instances,
             prepare_logs,
             prepare_trend,
@@ -624,9 +633,19 @@ def create_chat_completion(
             and collector.bk_biz_id not in (None, 0, -1)
             and getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True)
         )
-        if arguments:
-            direct_tool = next((tool for tool in genui_tools if tool.name == "publish_alert_diagnosis"), None)
+        # Web 和只读 MCP 共用执行器，固定问法本身不能授予提交权限。
+        if arguments and not allow_manual_alert_submission and start_alert_id(agui_history.user_input):
+            # 拒绝提示没有读取告警，历史回放也不应依赖告警证据权限。
+            direct_id = None
+            agui_history.manual_readonly = True
+            direct_events = manual_readonly_events
+        elif arguments:
+            # 手动提交能力只绑定到当前固定指令，绝不加入模型可调用的工具列表。
+            manual = manual_diagnosis_request(agui_history, arguments["alert_id"])
+            diagnosis_tools = build_generative_ui_tools(collector, manual=manual) if manual else genui_tools
+            direct_tool = next((tool for tool in diagnosis_tools if tool.name == "publish_alert_diagnosis"), None)
             if direct_tool:
+                direct_id = arguments["alert_id"]
                 # 流式迭代时原请求可能已经退出。仅保留本次认证用户，缺报告时才装配查询工具。
                 observations = None
                 if can_observe and arguments["components"] == ["report"]:
@@ -638,7 +657,12 @@ def create_chat_completion(
                         direct_alert_id=arguments["alert_id"],
                     )
                 direct_events = partial(
-                    diagnosis_events, direct_tool, arguments, observations=observations, collector=collector
+                    diagnosis_events,
+                    direct_tool,
+                    arguments,
+                    observations=observations,
+                    collector=collector,
+                    manual=manual,
                 )
         elif direct_id and can_observe:
             direct_tools = build_inline_observability_tools(
@@ -660,7 +684,7 @@ def create_chat_completion(
                 direct_events = partial(trend_events, trend, comparison_id=comparison_id)
 
     if direct_events:
-        agui_history.direct_alert_id = arguments["alert_id"] if arguments else direct_id
+        agui_history.direct_alert_id = direct_id
         executor = HermesChatExecutor(interface, session_code, agent_code, username, [], None)
     else:
         config_manager = CustomConfigManager.for_request(load_platform_tools=False)
@@ -754,6 +778,7 @@ def create_chat_completion(
             temperature,
             extra_tools=extra_tools,
             extra_system_prompt=extra_system_prompt,
+            bk_biz_id=bk_biz_id,
         )
     if not execute_kwargs.get("stream", False):
         return executor.execute_invoke()

@@ -20,6 +20,11 @@
 - 可以提交正常业务实现、接口协议/类型定义、从零构造的合成测试数据及正式产品静态资源；不得将业务截图伪装成产品静态资源。
 - 验证记录只保留抽象场景、源码依据、复验步骤和不含真实业务内容的结论，不粘贴原始响应、日志、资源标识或截图。
 
+## Global Settings 配置注册
+
+- 新增或修改 `bkmonitor/bkmonitor/define/global_config.py` 的 `ADVANCED_OPTIONS` / `STANDARD_CONFIGS` 时，提交前必须运行全量注册契约单测：`PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH=bkmonitor:bkmonitor/packages python -m pytest -p no:cacheprovider --noconftest -c /dev/null -q bkmonitor/tests/test_global_config_contract.py`。
+- 注册项的 `default` 和 serializer `_kwargs` 会被 JSON 序列化写入 `GlobalConfig.value` / `GlobalConfig.options`；禁止放入嵌套 serializer Field（如 `child=slz.IntegerField(min_value=1)`）或其他不可 JSON 序列化对象。需要校验时放到业务代码运行时处理。
+
 ## 提交与发布前检查
 
 - 提交、推送或创建 PR 前必须检查待提交差异、暂存区、新增文件及待上传产物；`.gitignore` 不会保护已经跟踪的文件，不能只检查忽略规则。

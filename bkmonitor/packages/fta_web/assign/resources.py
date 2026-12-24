@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from itertools import chain
 
 from django.db import router, transaction
+from django.utils.translation import gettext as _
 from rest_framework import serializers
 
 from bkmonitor.action.alert_assign import AlertAssignMatchManager
@@ -32,6 +33,7 @@ from constants.action import ASSIGN_CONDITION_KEYS, AssignMode
 from core.drf_resource import Resource, api
 from fta_web.alert.handlers.alert import AlertQueryHandler
 from fta_web.alert.handlers.translator import MetricTranslator
+from fta_web.assign.history import SCAN_LIMIT, match_history
 from fta_web.constants import GLOBAL_BIZ_ID
 
 logger = logging.getLogger("root")
@@ -57,6 +59,27 @@ class BatchUpdateResource(Resource, metaclass=abc.ABCMeta):
             return result
 
 
+class MatchHistoryV2Resource(Resource):
+    """按告警开始时间查询建档时的分派历史。"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField()
+        start_time = serializers.IntegerField(min_value=1, max_value=9_999_999_999)
+        end_time = serializers.IntegerField(min_value=1, max_value=9_999_999_999)
+        assign_group_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), default=list)
+        max_alert_count = serializers.IntegerField(min_value=1, max_value=SCAN_LIMIT, default=SCAN_LIMIT)
+
+        def validate(self, attrs):
+            if attrs["bk_biz_id"] in (GLOBAL_BIZ_ID, -1):
+                raise serializers.ValidationError({"bk_biz_id": _("请选择具体业务或空间")})
+            if not 0 < attrs["end_time"] - attrs["start_time"] <= 7 * 86400:
+                raise serializers.ValidationError({"end_time": _("结束时间须晚于开始时间，查询范围最多 7 天")})
+            return attrs
+
+    def perform_request(self, validated_request_data):
+        return match_history(**validated_request_data)
+
+
 class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
     class RequestSerializer(BatchAssignRulesSlz):
         assign_group_id = serializers.IntegerField(label="规则组ID", required=False, allow_null=True, default=None)
@@ -71,7 +94,9 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
         existed_rules = {
             rule["id"]: rule
             for rule in AssignRuleSlz(
-                instance=AlertAssignRule.objects.filter(assign_group_id=group_id), many=True, context={"for_match": True}
+                instance=AlertAssignRule.objects.filter(assign_group_id=group_id),
+                many=True,
+                context={"for_match": True},
             ).data
         }
         for rule in debug_rules:
@@ -157,6 +182,7 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
         groups = {group["id"]: group for group in AssignGroupSlz(instance=groups_queryset, many=True).data}
         for group in groups.values():
             group.pop("id", None)
+            group.pop("dispatch_config_version", None)
 
         group_rules = defaultdict(list)
         priority_rules = defaultdict(list)
@@ -202,11 +228,17 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
         dynamic_group_hosts = {}
         for alert in alerts:
             origin_severity = alert.severity
+            # 使用告警当时的策略来源。历史数据缺失策略时沿用原调试默认值。
+            strategy = alert.extra_info.to_dict().get("strategy") if alert.extra_info else None
+            notice = (strategy or {}).get("notice") or {}
+            assign_mode = (notice.get("options") or {}).get("assign_mode")
+            if not assign_mode:
+                assign_mode = [AssignMode.ONLY_NOTICE] if strategy else [AssignMode.BY_RULE]
             alert_manager = AlertAssignMatchManager(
                 alert,
                 notice_users=alert.assignee,
                 group_rules=sorted_priority_rules,
-                assign_mode=[AssignMode.BY_RULE],
+                assign_mode=assign_mode,
                 cmdb_attrs=self.get_alert_cmdb_attributes(alert),
                 explain=True,
                 dynamic_group_hosts=dynamic_group_hosts,
@@ -219,12 +251,16 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
                 continue
             alert_info = {
                 "id": alert.id,
+                "assign_mode": assign_mode,
                 "origin_severity": origin_severity,
                 "severity": alert.severity,
                 "alert_name": alert.alert_name,
                 "content": getattr(alert.event, "description", ""),
                 "metrics": [{"id": metric_id} for metric_id in alert.event.metric],
             }
+            # 与历史命中一致，优先展示发生时间，旧告警回退到建档时间。
+            if alert_time := alert.begin_time or alert.create_time:
+                alert_info["time"] = int(alert_time)
             effective_rule_ids = {rule.rule_id for rule in alert_manager.matched_rules}
             for decision in alert_manager.matched_rule_info["matched_rules"]:
                 bucket = rule_alerts if decision["rule_id"] in effective_rule_ids else suppressed_alerts
@@ -233,6 +269,8 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
                         **alert_info,
                         "action_types": decision["action_types"],
                         "suppressed_actions": decision["suppressed_actions"],
+                        "noise_scopes": decision.get("noise_scopes", []),
+                        "suppressed_noise_scopes": decision.get("suppressed_noise_scopes", {}),
                         "dispatch_result": alert_manager.matched_rule_info["dispatch_result"],
                     }
                 )

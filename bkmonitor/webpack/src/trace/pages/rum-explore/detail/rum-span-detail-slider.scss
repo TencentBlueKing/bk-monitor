@@ -1,4 +1,7 @@
 .rum-span-detail-slider {
+  /* 详情 Tab 栏高度：作为滚动卡片内吸顶栈的天花板，其下各吸顶元素依次顺延该高度 */
+  --rum-tabs-height: 42px;
+
   /* stylelint-disable-next-line selector-class-pattern */
   .bk-sideslider-header {
     height: 52px;
@@ -163,18 +166,26 @@
     padding-top: 120px;
   }
 
+  /* 标题区随滚动卡片内容滚出视野后，Tab 栏成为常驻吸顶的天花板：
+     用负边距抵消滚动卡片 .rum-detail-card 的左右内边距铺满卡片宽度，
+     负 top 与过滤栏一致（-24px 抵消卡片上内边距），吸附在卡片顶缘；z-index 取最高盖住滚上来的标题区 */
   .rum-detail-tabs {
+    position: sticky;
+    top: -24px;
+    z-index: 6;
     display: flex;
+    flex: none;
     gap: 8px;
     align-items: flex-end;
-    height: 40px;
+    height: 42px;
     padding: 0 40px;
+    margin: 0 -40px;
     background: #f2f6fc;
   }
 
   .detail-tab {
     display: flex;
-    gap: 6px;
+    gap: 4px;
     align-items: center;
     justify-content: center;
     height: 100%;
@@ -182,15 +193,15 @@
     font-size: 14px;
     font-weight: 500;
     line-height: 22px;
-    color: #4e5e7a;
+    color: #49576b;
     cursor: pointer;
-    background: #e4e9f2;
-    border-radius: 8px 8px 0 0;
+    background: #e6ebf5;
+    border-radius: 6px 6px 0 0;
 
     &.is-active {
       color: #3974ff;
       background: #fff;
-      box-shadow: 0 -1px 1px 0 rgb(25 25 41 / 4%);
+      box-shadow: 0 -1px 6px 0 rgb(25 25 41 / 4%);
     }
   }
 
@@ -201,6 +212,14 @@
     padding: 24px 40px;
     overflow-y: auto;
     background: #fff;
+
+    /* 标题区 / Tab 栏移入卡片后已用负边距抵消卡片上内边距，
+       基础信息内容需自行补回与 Tab 栏之间的 24px 间距 */
+    .rum-detail-basic-content {
+      display: flex;
+      flex-direction: column;
+      padding-top: 24px;
+    }
 
     .related-trace-alert {
       margin-bottom: 12px;
@@ -228,7 +247,7 @@
     }
 
     .rum-detail-sections {
-      margin-bottom: 40px;
+      margin-bottom: 24px;
     }
   }
 
@@ -241,6 +260,8 @@
 
     .rum-detail-card {
       width: 100%;
+      /* 时间轴顶部筛选栏吸顶，其左右负边距会用满卡片宽度，裁掉横向溢出避免出现横向滚动条 */
+      overflow-x: hidden;
     }
   }
 

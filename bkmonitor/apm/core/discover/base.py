@@ -247,10 +247,12 @@ class DiscoverBase(ABC):
         return res if res else other_rule
 
     def clear_if_overflow(self):
-        count = self.model.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name).count()
+        queryset = self.model.objects.filter(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
+        count = queryset.count()
         if count > self.MAX_COUNT:
             delete_count = count - self.MAX_COUNT
-            delete_pks = self.model.objects.order_by("updated_at").values_list("pk", flat=True)[:delete_count]
+            # 只淘汰当前应用最旧的记录，不能跨应用删除。
+            delete_pks = queryset.order_by("updated_at").values_list("pk", flat=True)[:delete_count]
             self.model.objects.filter(pk__in=list(delete_pks)).delete()
 
     def clear_expired(self):

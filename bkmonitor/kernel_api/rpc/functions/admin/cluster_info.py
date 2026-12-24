@@ -353,12 +353,10 @@ def _build_es_cluster_overview(
 
 def _parse_es_analysis_index_base(index_name: Any) -> str | None:
     normalized_index = str(index_name or "").strip()
-    if not normalized_index:
+    if not normalized_index.startswith("v2_"):
         return None
-    if normalized_index.startswith("v2_"):
-        normalized_index = normalized_index[3:]
 
-    parts = normalized_index.rsplit("_", 2)
+    parts = normalized_index[3:].rsplit("_", 2)
     if len(parts) != 3:
         return None
 

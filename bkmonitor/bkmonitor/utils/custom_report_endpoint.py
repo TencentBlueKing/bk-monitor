@@ -14,10 +14,12 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
-def get_valid_custom_report_endpoints(configured_endpoints: Any) -> list[dict[str, str]]:
+def get_valid_custom_report_endpoints(
+    configured_endpoints: Any, *, config_name: str = "CUSTOM_REPORT_ENDPOINTS"
+) -> list[dict[str, str]]:
     """按配置顺序返回具有有效地址和别名的上报服务。"""
     if not isinstance(configured_endpoints, list):
-        logger.warning("CUSTOM_REPORT_ENDPOINTS must be a list")
+        logger.warning(f"{config_name} must be a list")
         return []
 
     valid_services = []
@@ -25,7 +27,7 @@ def get_valid_custom_report_endpoints(configured_endpoints: Any) -> list[dict[st
         endpoint = service.get("endpoint") if isinstance(service, dict) else None
         alias = service.get("alias") if isinstance(service, dict) else None
         if not all(isinstance(value, str) and value.strip() for value in (endpoint, alias)):
-            logger.warning(f"skip invalid CUSTOM_REPORT_ENDPOINTS item at index {index}")
+            logger.warning(f"skip invalid {config_name} item at index {index}")
             continue
         valid_services.append({"endpoint": endpoint.strip(), "alias": alias.strip()})
 

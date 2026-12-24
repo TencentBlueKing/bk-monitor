@@ -97,7 +97,8 @@ def update_chat_owner(key, owner, ttl=0, *, replacement=None):
 
 def _pending_prefix(record):
     prop = record.get("property") or {}
-    identity = prop.get("turn_id") or (prop.get("builtin_property") or {}).get("message_id") or record.get("id")
+    builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
+    identity = prop.get("turn_id") or builtin.get("message_id") or record.get("message_id") or record.get("id")
     if not identity:
         return ""
     return "web-pending:" + hashlib.sha256(str(identity).encode()).hexdigest() + ":"
@@ -401,6 +402,9 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
     }
 
     def emit(event, *, result_ref=None):
+        if event["type"] == "TEXT_MESSAGE_START" and generative_ui_collector is not None:
+            # 正文可能早于 done 中断，先登记待绑定卡片，只有完整结束才允许写入引用。
+            history.set_publications([] if suppress_publications else generative_ui_collector.refs)
         history.record({**event, "_result_ref": result_ref} if result_ref else event)
         return encode_event(event)
 
@@ -584,12 +588,21 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                     generative_ui_collector.bind(
                         assistant_message_id=getattr(history, "last_assistant_message_id", "") or message_id
                     )
+                # 只有任务已确认且对话已完整落库，下一次显式提交才可以使用新键。
+                if (
+                    not interrupted
+                    and not history.failed
+                    and (submission := getattr(history, "manual_submission", None))
+                ):
+                    submission.acknowledge()
                 if interrupted and not closing and not history.failed:
                     history.record(error_event)
             except Exception as error:
                 interrupted, history.failed = True, True
                 logger.error("AG-UI history cleanup failed, error_type=%s", type(error).__name__)
             finally:
+                if generative_ui_collector is not None:
+                    generative_ui_collector.discard_components()
                 run.close()
     blocks = []
     if not interrupted and not history.failed:

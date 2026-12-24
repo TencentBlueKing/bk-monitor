@@ -14,17 +14,19 @@ import datetime
 import logging
 import time
 import traceback
+from collections import defaultdict
 from typing import Any
 
 from celery import current_task
 from django.conf import settings
-from django.db.models import Q, Value
+from django.db.models import Case, F, OuterRef, Q, Subquery, Value, When
 from django.utils import timezone
 from opentelemetry.trace import get_current_span
 
 from alarm_backends.core.lock.service_lock import renewing_redis_lock
 from alarm_backends.service.scheduler.app import app
 from api.unify_query.query_user import backend_query_batch
+from apm.constants import ApmCacheType
 from apm.core.application_config import ApplicationConfig
 from apm.core.cluster_config import BkCollectorInstaller
 from apm.core.discover.base import DiscoverContainer, TopoHandler
@@ -36,6 +38,7 @@ from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from apm.core.handlers.bk_data.tail_sampling import TailSamplingFlow
 from apm.core.handlers.bk_data.virtual_metric import VirtualMetricFlow
 from apm.core.handlers.profile.active_profiling import ActiveProfilingConsulHandler, ActiveProfilingNodeManHandler
+from apm.core.handlers.query.builder import QueryConfigBuilder, UnifyQuerySet
 from apm.core.handlers.trace_index_set import TraceScopeIndexSetHandler
 from apm.core.platform_config import PlatformConfig
 from apm.models import (
@@ -50,10 +53,11 @@ from apm.models import (
 )
 from apm.task import DISCOVERY_SCHEDULED_AT, TOPO_DISCOVER_TASK_NAME
 from apm.utils.report_event import EventReportHelper
-from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id, set_local_tenant_id
+from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id, get_local_tenant_id, set_local_tenant_id
 from bkmonitor.utils.user import get_user_display_name
-from constants.apm import TelemetryDataType
+from constants.apm import OtlpKey, TelemetryDataType
 from constants.common import DEFAULT_TENANT_ID
+from constants.data_source import DataSourceLabel, DataTypeLabel
 from core.drf_resource import api
 from core.errors.alarm_backends import LockError
 
@@ -116,6 +120,86 @@ def handler(self, bk_biz_id, app_name):
         )
 
 
+def query_shared_rts_by_app_ids(app_ids: list[int]) -> dict[int, str]:
+    """批量查询应用首条 Trace 数据源绑定的共享结果表名。"""
+    # 对齐 trace_datasource.first() 语义：先按 pk 升序取首条数据源，再判定是否绑定共享表。
+    first_shared_rt = (
+        TraceDataSource.objects.filter(
+            bk_biz_id=OuterRef("bk_biz_id"),
+            app_name=OuterRef("app_name"),
+        )
+        .order_by("pk")
+        .values_list(Case(When(shared_datasource_id__isnull=False, then=F("result_table_id"))))[:1]
+    )
+    rows = ApmApplication.objects.filter(pk__in=app_ids).values_list("id", Subquery(first_shared_rt))
+    return {app_id: shared_rt for app_id, shared_rt in rows if shared_rt}
+
+
+def _probe_shared_rt_latest_end_us(rt_id: str, candidate_names: list[str], probe_now: int) -> dict[str, int]:
+    """跨业务聚合共享表候选 app_name 最近 1 小时的最大 end_time（微秒）。"""
+    start_ms = (probe_now - TopoHandler.FALLBACK_MAX_LOOKBACK_SECONDS) * 1000
+    end_ms = probe_now * 1000
+    q = (
+        QueryConfigBuilder((DataTypeLabel.LOG, DataSourceLabel.BK_APM))
+        .table(rt_id)
+        .time_field(OtlpKey.END_TIME)
+        .filter(app_name__eq=candidate_names)
+        .metric(field=OtlpKey.END_TIME, method="MAX", alias="a")
+        .group_by("app_name")
+    )
+    queryset = (
+        UnifyQuerySet()
+        .add_query(q)
+        .time_agg(False)
+        .time_align(False)
+        .instant()
+        .start_time(start_ms)
+        .end_time(end_ms)
+        .limit(len(candidate_names))
+    )
+    # 跨业务聚合不绑定单业务 bk_biz_id，需注入默认租户上下文以构造 UQ 请求头。
+    previous_tenant = get_local_tenant_id()
+    try:
+        set_local_tenant_id(DEFAULT_TENANT_ID)
+        records = list(queryset)
+    finally:
+        set_local_tenant_id(previous_tenant)
+
+    return {record["app_name"]: int(record["_result_"]) for record in records}
+
+
+def _get_idle_shared_app_ids(
+    client: Any,
+    due_apps: list[tuple[int, str, int]],
+    probe_now: int,
+) -> set[int]:
+    """按共享结果表探活本轮待派发应用，返回确认静默的 app_id 集合。"""
+    shared_rts_by_id: dict[int, str] = query_shared_rts_by_app_ids([app_id for _, _, app_id in due_apps])
+    probe_groups: dict[str, list[tuple[int, str, int]]] = defaultdict(list)
+    for item in due_apps:
+        if shared_rt := shared_rts_by_id.get(item[2]):
+            probe_groups[shared_rt].append(item)
+
+    lower_bound: int = probe_now - TopoHandler.FALLBACK_MAX_LOOKBACK_SECONDS
+    recent_window_start: int = probe_now - TopoHandler.TRACE_ID_LOOKBACK_SECONDS
+    idle_app_ids: set[int] = set()
+    for rt_id, items in probe_groups.items():
+        raw_checkpoints: list[bytes | str | None] = client.mget(
+            [
+                ApmCacheHandler.get_cache_key(ApmCacheType.TRACE_DISCOVERY_CHECK, bk_biz_id, app_name)
+                for bk_biz_id, app_name, _ in items
+            ]
+        )
+        unique_names: list[str] = list(dict.fromkeys(app_name for _, app_name, _ in items))
+        latest_end_by_name: dict[str, int] = _probe_shared_rt_latest_end_us(rt_id, unique_names, probe_now)
+        for (_, app_name, app_id), raw_ckpt in zip(items, raw_checkpoints):
+            # 与 TopoHandler.discover() 常规窗口和兜底窗口取并集，窗口内无数据即本轮发现必然空跑。
+            threshold_us: int = min(recent_window_start, max(int(raw_ckpt or 0), lower_bound)) * 1_000_000
+            if latest_end_by_name.get(app_name, 0) < threshold_us:
+                idle_app_ids.add(app_id)
+    return idle_app_ids
+
+
 def topo_discover_cron():
     started_at = timezone.now()
     parent = current_task if current_task and current_task.name == TOPO_DISCOVER_TASK_NAME else None
@@ -159,11 +243,23 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
         if check_lease is None:
             raise LockError(msg=f"topology discovery round {round_minute} is being dispatched")
         sent = {int(app_id) for app_id in client.smembers(key)}
+        try:
+            idle_app_ids: set[int] = _get_idle_shared_app_ids(
+                client, [item for item in due if item[2] not in sent], int(time.time())
+            )
+        except Exception:
+            # 探活仅用于跳过空跑，失败时本轮回退为全部派发。
+            logger.exception("[trace_discovery] event=probe_shared_rt_failed round=%s", round_minute)
+            idle_app_ids = set()
         skipped = 0
+        idle_skipped = 0
         last_error = None
         for bk_biz_id, app_name, app_id in due:
             if app_id in sent:
                 skipped += 1
+                continue
+            if app_id in idle_app_ids:
+                idle_skipped += 1
                 continue
             check_lease()
             try:
@@ -189,7 +285,11 @@ def _dispatch_discovery_round(scheduled_time: datetime.datetime, started_at: dat
                 round_minute,
             )
         logger.info(
-            "[trace_discovery] event=dispatch_round round=%s due=%s already_sent=%s", round_minute, len(due), skipped
+            "[trace_discovery] event=dispatch_round round=%s due=%s already_sent=%s idle_skipped=%s",
+            round_minute,
+            len(due),
+            skipped,
+            idle_skipped,
         )
         if last_error:
             raise last_error

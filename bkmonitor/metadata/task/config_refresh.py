@@ -221,7 +221,7 @@ def refresh_datasource():
     }
     # 过滤启用的结果表
     enabled_rts = models.ResultTable.objects.filter(
-        table_id__in=ds_rt_map.keys(), is_deleted=False, is_enable=True
+        table_id__in=ds_rt_map.keys(), is_deleted=False, is_enable=True, metricdorispipeline__isnull=True
     ).values_list("table_id", flat=True)
     # 过滤到对应的数据源 ID
     ds_with_rt = {data_id for rt, data_id in ds_rt_map.items() if rt in enabled_rts}

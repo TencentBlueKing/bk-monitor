@@ -17,8 +17,8 @@ from alarm_backends.core.alert import Alert
 from alarm_backends.service.alert.enricher import BaseAlertEnricher
 from alarm_backends.service.fta_action.tasks.alert_assign import AlertAssigneeManager
 from bkmonitor.documents import AlertLog
-from constants.action import AssignMode
-from constants.alert import AI_ANALYZE_TAG, NOISE_TAG
+from constants.action import AssignMode, NoiseScope
+from constants.alert import AI_ANALYZE_TAG, AI_SUPPRESSED_TAG, DISPATCH_SUPPRESSED_TAG, NOISE_TAG
 from core.prometheus import metrics
 
 logger = logging.getLogger("alert.builder")
@@ -28,6 +28,28 @@ class AssignInfoEnricher(BaseAlertEnricher):
     """
     告警分派动作
     """
+
+    @staticmethod
+    def _notification_snapshot(assignee: AlertAssigneeManager, notice: dict) -> dict | None:
+        """记录建档时普通通知选中的组。订阅、后续重匹配和实际送达不属于这份快照。"""
+        matched = assignee.match_manager.matched_rule_info
+        result = matched.get("dispatch_result", {})
+        scopes = result.get("noise_scopes", [])
+        if NoiseScope.DISPATCH in scopes or (not scopes and result.get("noise")):
+            return {"source": "suppressed", "user_groups": [], "follow_groups": []}
+        if assignee.overrides_notice:
+            # 仅流程或旧空动作也可能接管通知，空组不能回退到策略。
+            return {
+                "source": "dispatch",
+                "user_groups": matched["notice_appointees"],
+                "follow_groups": matched["follow_groups"],
+            }
+        if AssignMode.ONLY_NOTICE not in assignee.assign_mode:
+            return {"source": "none", "user_groups": [], "follow_groups": []}
+        if notice.get("user_groups") is None:
+            # 策略快照缺失与明确配置了空数组是不同状态。
+            return None
+        return {"source": "strategy", "user_groups": notice["user_groups"], "follow_groups": []}
 
     def enrich_alert(self, alert: Alert) -> Alert:
         if alert.shield_end_close:
@@ -50,12 +72,13 @@ class AssignInfoEnricher(BaseAlertEnricher):
             exc = None
             assign_labels["rule_group_id"] = None
             try:
-                assign_manager = AlertAssigneeManager(
+                assignee = AlertAssigneeManager(
                     alert=alert.to_document(),
                     notice_user_groups=user_groups,
                     assign_mode=assign_mode,
                     new_alert=alert.is_new(),
-                ).match_manager
+                )
+                assign_manager = assignee.match_manager
             except Exception as error:
                 exc = error
                 assign_manager = None
@@ -68,17 +91,40 @@ class AssignInfoEnricher(BaseAlertEnricher):
             else:
                 status = "matched" if assign_manager.matched_rules else "unmatched"
             evaluated_at = int(time.time()) if status != "not_executed" else None
-            alert.update_extra_info("dispatch_evaluation", {"status": status, "evaluated_at": evaluated_at})
+            evaluation = {"status": status, "evaluated_at": evaluated_at}
+            if assign_manager is not None:
+                notification = self._notification_snapshot(assignee, notice)
+                if notification is not None:
+                    evaluation["notification"] = notification
+            alert.update_extra_info("dispatch_evaluation", evaluation)
             if assign_manager:
                 if assign_manager.matched_rule_info["severity"]:
                     alert.update_severity_source(assign_manager.severity_source)
                     alert.update_severity(assign_manager.matched_rule_info["severity"])
-                alert.update_extra_info("matched_rule_info", assign_manager.matched_rule_info)
-                tags = list(assign_manager.matched_rule_info["additional_tags"])
-                dispatch_result = assign_manager.matched_rule_info.get("dispatch_result", {})
-                if dispatch_result.get("ai_analysis"):
+                matched = assign_manager.matched_rule_info
+                dispatch_result = matched.get("dispatch_result", {})
+                scopes = dispatch_result.get("noise_scopes", [])
+                if NoiseScope.DISPATCH in scopes:
+                    # 旧执行端只看 noise。仅快照带停发兼容位，标签、调试与流水仍使用实际方向。
+                    matched = {**matched, "dispatch_result": {**dispatch_result, "noise": True}}
+                alert.update_extra_info("matched_rule_info", matched)
+                tags = list(matched["additional_tags"])
+                if dispatch_result.get("ai_analysis") and NoiseScope.AI not in scopes:
                     tags.append({"key": AI_ANALYZE_TAG, "value": "true"})
-                if dispatch_result.get("noise"):
+                if scopes:
+                    directions = []
+                    if NoiseScope.DISPATCH in scopes:
+                        tags.append({"key": DISPATCH_SUPPRESSED_TAG, "value": "true"})
+                        directions.append(_("告警分派"))
+                    if NoiseScope.AI in scopes:
+                        tags.append({"key": AI_SUPPRESSED_TAG, "value": "true"})
+                        directions.append(_("AI 分析"))
+                    alert.add_log(
+                        op_type=AlertLog.OpType.DISPATCH_NOISE,
+                        description=_("命中噪声规则，已跳过【{}】。").format("、".join(directions)),
+                        time=evaluated_at,
+                    )
+                elif dispatch_result.get("noise"):
                     tags.append({"key": NOISE_TAG, "value": "true"})
                     alert.add_log(
                         op_type=AlertLog.OpType.DISPATCH_NOISE,

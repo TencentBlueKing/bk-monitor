@@ -1,3 +1,4 @@
+import json
 import re
 from base64 import b64encode
 from types import SimpleNamespace
@@ -7,19 +8,26 @@ import pytest
 from apigw_manager.apigw.providers import DecodedJWT
 from corsheaders.middleware import CorsMiddleware
 from django.http import HttpResponse
-from django.middleware.csrf import CSRF_SESSION_KEY, get_token
+from django.middleware.csrf import CSRF_SESSION_KEY, get_token, rotate_token
 from django.test import RequestFactory
 from django.utils.module_loading import import_string
 from rest_framework.authentication import BasicAuthentication
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from bkmonitor.middlewares import authentication
 from bkmonitor.models import ApiAuthToken
+from bkmonitor.utils.local import local
+from bkmonitor.views.renderers import MonitorJSONRenderer
 from config import default as default_config
 from config.role.web import REST_FRAMEWORK
+from core.drf_resource.exceptions import custom_exception_handler
+from core.errors.common import DrfApiError
 from monitor_adapter.home.views import external_callback, report_callback
+from monitor_web.commons.context.resources import GetContextResource
 from monitor_web.grafana.views import GrafanaViewSet
 
 
@@ -55,6 +63,88 @@ def test_cookie_write_uses_session_csrf(browser_request, with_token):
     else:
         with pytest.raises(PermissionDenied, match="CSRF"):
             web_request(browser_request).user
+
+
+def test_session_rotation_rejects_before_save_and_refreshes_identity(browser_request, monkeypatch):
+    save = Mock()
+
+    class SaveView(APIView):
+        authentication_classes = web_authentication_classes()
+        permission_classes = []
+        throttle_classes = []
+
+        def post(self, request):
+            save()
+            return Response({"saved": True})
+
+    stale = get_token(browser_request)
+    current = RequestFactory().get("/")
+    current.user = browser_request.user
+    current.user.tenant_id = "tenant"
+    rotate_token(current)
+    browser_request.session[CSRF_SESSION_KEY] = current.META["CSRF_COOKIE"]
+    browser_request.META["HTTP_X_CSRFTOKEN"] = stale
+    response = SaveView.as_view()(browser_request)
+    assert response.status_code == 403
+    assert response.data["code"] == response.data["error_details"]["code"] == 3300008
+    response.render()
+    payload = json.loads(response.content)
+    assert payload["result"] is False
+    assert payload["code"] == payload["error_details"]["code"] == 3300008
+    save.assert_not_called()
+
+    monkeypatch.setattr(local, "current_request", current, raising=False)
+    context = GetContextResource().perform_request({"context_name": "csrf_token"})
+    assert context["uin"] == "operator"
+    assert context["bk_tenant_id"] == "tenant"
+    retry = RequestFactory().post("/", HTTP_X_CSRFTOKEN=context["csrf_token"])
+    retry.user = current.user
+    retry.session = browser_request.session
+    assert SaveView.as_view()(retry).data == {"saved": True}
+    save.assert_called_once_with()
+
+
+@pytest.mark.parametrize("failure", ["missing", "malformed", "origin", "referer", "form"])
+def test_other_csrf_rejections_keep_generic_code(browser_request, failure):
+    rotate_token(browser_request)
+    browser_request.session[CSRF_SESSION_KEY] = browser_request.META["CSRF_COOKIE"]
+    stale = get_token(RequestFactory().get("/"))
+    if failure != "missing":
+        browser_request.META["HTTP_X_CSRFTOKEN"] = "invalid" if failure == "malformed" else stale
+    if failure == "origin":
+        browser_request.META["HTTP_ORIGIN"] = "https://other.invalid"
+    elif failure == "referer":
+        browser_request.META["wsgi.url_scheme"] = "https"
+    elif failure == "form":
+        form = RequestFactory().post("/", {"csrfmiddlewaretoken": stale})
+        form.user = browser_request.user
+        form.session = browser_request.session
+        browser_request = form
+    with pytest.raises(PermissionDenied) as exc:
+        web_request(browser_request).user
+    assert_generic_denial(exc.value)
+
+
+def test_refresh_does_not_guess_missing_tenant(browser_request, settings, monkeypatch):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    monkeypatch.setattr(local, "current_request", browser_request, raising=False)
+    monkeypatch.setattr(local, "bk_tenant_id", None, raising=False)
+    context = GetContextResource().perform_request({"context_name": "csrf_token"})
+    assert context["bk_tenant_id"] is None
+
+
+def test_permission_denied_keeps_generic_code():
+    assert_generic_denial(PermissionDenied())
+
+
+def assert_generic_denial(exc):
+    response = custom_exception_handler(exc, {})
+    assert response.status_code == 403
+    assert response.data["code"] == DrfApiError.code
+    payload = json.loads(MonitorJSONRenderer().render(response.data, renderer_context={"response": response}))
+    assert payload["result"] is False
+    assert payload["code"] == 200  # 保留普通拒绝的历史响应格式
+    assert payload["error_details"]["code"] == DrfApiError.code
 
 
 @pytest.fixture(params=["bkop", "external"])

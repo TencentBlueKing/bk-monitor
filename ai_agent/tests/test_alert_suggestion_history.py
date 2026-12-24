@@ -28,7 +28,7 @@ def _stored(row, encode):
 @pytest.mark.parametrize("encoded_get", [False, True])
 @pytest.mark.parametrize("dynamic", [False, True])
 def test_history_round_trip_keeps_only_unasked_directions_for_bound_alert(
-    monkeypatch, encoded_post, encoded_get, dynamic
+    monkeypatch, settings, encoded_post, encoded_get, dynamic
 ):
     scope = SimpleNamespace(tenant_id="sample", username="reader", session_code="session", bk_biz_id=7)
     monkeypatch.setattr(observability_tools, "capture_user_context", lambda: scope)
@@ -56,7 +56,9 @@ def test_history_round_trip_keeps_only_unasked_directions_for_bound_alert(
     else:
         history.direct_alert_id = "0042"
     history.alert_queries = ["timeline", "trend"]
-    history.set_publications([{"card_type": "alert_trace", "publication_id": "card"}])
+    from ai_agent.tests.test_generative_ui import bound_trace_refs
+
+    history.set_publications(bound_trace_refs(monkeypatch, settings, "reader", "sample", "0042"))
     history.record({"type": "TEXT_MESSAGE_START", "messageId": "reply"})
     history.record({"type": "TEXT_MESSAGE_CONTENT", "delta": "有异常调用。"})
     history.finish()

@@ -15,6 +15,7 @@ from fta_web.alert.resources import (
     AlertTopNResource,
     SearchAlertResource,
 )
+from fta_web.alert_v2.resources import AlertDetailResource as AlertDetailV2Resource
 from fta_web.alert_v2.target import APMServiceTarget
 
 
@@ -142,6 +143,50 @@ class TestAlertTopNResource:
 
 
 class TestAlertDetailResource:
+    @pytest.mark.parametrize("historical", [True, False])
+    def test_dispatch_history_survives_v2_detail_without_inventing_fields(self, monkeypatch, historical):
+        group = {"group_id": 5, "group_name": "example"}
+        info = {"group_info": group, "rule_snaps": {"1": {"id": 1}}}
+        extra = {"matched_rule_info": info}
+        if not historical:
+            info["dispatch_result"] = {"noise": True, "noise_scopes": ["dispatch"]}
+            info["matched_rules"] = [{**group, "rule_id": 1, "matched_at": 101, "action_types": ["noise"]}]
+            extra["dispatch_evaluation"] = {
+                "status": "matched",
+                "evaluated_at": 103,
+                "notification": {"source": "suppressed", "user_groups": [], "follow_groups": []},
+            }
+        doc = alert_resources.AlertDocument(
+            id="17000000001",
+            alert_name="example",
+            severity=2,
+            duration=0,
+            shield_left_time=0,
+            begin_time=100,
+            create_time=100,
+            latest_time=100,
+            first_anomaly_time=100,
+            event={"bk_biz_id": 2, "plugin_id": "example", "metric": [], "tags": []},
+            extra_info=extra,
+        )
+        monkeypatch.setattr(alert_resources.AlertDocument, "get", lambda _: doc)
+        monkeypatch.setattr(alert_resources.AIOPSManager, "get_graph_panel", lambda _: None)
+        monkeypatch.setattr(AlertDetailV2Resource, "get_relation_info", lambda *_: "")
+        monkeypatch.setattr(alert_resources, "get_alert_related_links", lambda _: [])
+        monkeypatch.setattr(alert_resources, "get_alert_graph_filter", lambda _: None)
+        monkeypatch.setattr(alert_resources.PluginTranslator, "translate", lambda *_: {"example": "Example"})
+        monkeypatch.setattr(alert_resources, "resource", MagicMock())
+        alert_resources.resource.alert.alert_related_info.return_value = {}
+        result = AlertDetailV2Resource().request(id=doc.id, bk_biz_id=2)["extra_info"]
+        if historical:
+            assert result["dispatch_evaluation"] == {"status": "matched", "evaluated_at": None}
+            assert "matched_rules" not in result["matched_rule_info"]
+        else:
+            assert result["dispatch_evaluation"] == extra["dispatch_evaluation"]
+            assert result["matched_rule_info"]["matched_rules"] == info["matched_rules"]
+            assert result["matched_rule_info"]["dispatch_result"] == {"noise": False, "noise_scopes": ["dispatch"]}
+            assert doc.to_dict()["extra_info"]["matched_rule_info"]["dispatch_result"]["noise"] is True
+
     def test_ownership_check_reads_only_scope_fields(self, monkeypatch):
         alert_id = "17000000001"
         doc = SimpleNamespace(id=alert_id, bk_tenant_id="demo", event=SimpleNamespace(bk_biz_id="7"))

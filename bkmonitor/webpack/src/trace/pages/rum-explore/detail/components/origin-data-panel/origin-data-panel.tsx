@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, onBeforeUnmount, shallowRef, useTemplateRef } from 'vue';
+import { computed, defineComponent, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
 import type { PropType } from 'vue';
 
 import { Input } from 'bkui-vue';
@@ -41,8 +41,8 @@ import type { IRumOriginBlockVM, IRumOriginRowVM } from '../../typings';
 import './origin-data-panel.scss';
 import 'vue-json-pretty/lib/styles.css';
 
-/** Key 列默认宽度，与分隔线拖拽的上限 560px 配套（拖拽结果不持久化） */
-const DEFAULT_KEY_WIDTH = 240;
+/** Key 列默认宽度占所在行宽的比例，未拖拽时生效（拖拽结果不持久化） */
+const DEFAULT_KEY_WIDTH_RATIO = 0.4;
 /** Key 列拖拽下限，避免拖到 0 后 Key 完全不可见 */
 const MIN_KEY_WIDTH = 200;
 /** 设计稿约定的 Key 列最大宽度 */
@@ -65,6 +65,9 @@ function isJsonValue(value: string): boolean {
   }
 }
 
+/** Events 折叠块标识：与 useOriginData 产出的块 key 对齐，「点击定位」据此展开并滚动到该块 */
+const EVENTS_BLOCK_KEY = 'events';
+
 /**
  * 原始数据面板：Span / Attributes / Resource / Links / Events 五个折叠块。
  * Links 按 trace_id 分组，Events 按事件名分组，Events 支持按键或值搜索过滤。
@@ -80,6 +83,14 @@ export default defineComponent({
     keywords: {
       type: Object as PropType<Record<string, string>>,
       default: () => ({}),
+    },
+    /**
+     * 定位信号：值每递增一次，就展开 Events 块及其全部折叠分组并滚动过去。
+     * 由「堆栈信息：点击定位」触发，用递增计数而非布尔量保证连续点击都能重新定位。
+     */
+    locateSignal: {
+      type: Number,
+      default: 0,
     },
   },
   emits: {
@@ -113,8 +124,19 @@ export default defineComponent({
     let dragStartX = 0;
     let dragStartWidth = 0;
 
-    /** Key 列宽度：按所在折叠块取内存记录，未拖拽过时回退默认值 */
-    const blockWidthOf = (blockKey: string) => blockWidths.value[blockKey] ?? DEFAULT_KEY_WIDTH;
+    /** Key 列宽度：按所在折叠块取内存记录，未拖拽过时返回 null 交由样式回退默认比例 */
+    const blockWidthOf = (blockKey: string) => blockWidths.value[blockKey] ?? null;
+
+    /** Key 列样式：拖拽过则用像素宽度，否则默认占所在行 40% 并收敛到拖拽区间，避免宽屏下默认宽超过上限后首次拖拽跳变 */
+    const blockKeyStyleOf = (blockKey: string) => {
+      const width = blockWidthOf(blockKey);
+      return {
+        width:
+          width == null
+            ? `clamp(${MIN_KEY_WIDTH}px, ${DEFAULT_KEY_WIDTH_RATIO * 100}%, ${MAX_KEY_WIDTH}px)`
+            : `${width}px`,
+      };
+    };
 
     /** 拖拽分隔线调整所在折叠块 Key 列宽：限制在 [MIN_KEY_WIDTH, MAX_KEY_WIDTH] 区间内 */
     function handleDividerDrag(event: MouseEvent) {
@@ -137,8 +159,11 @@ export default defineComponent({
     /** 按下分隔线进入拖拽：拖拽期间禁用文本选中，松开或组件卸载时统一解绑 */
     function startDividerDrag(event: MouseEvent, blockKey: string) {
       event.preventDefault();
+      // 未拖拽过时记录值为 null，此时取 Key 列实际渲染宽度作为拖拽起点，保证从当前比例平滑过渡
+      const recordedWidth = blockWidthOf(blockKey);
+      const keyEl = (event.currentTarget as HTMLElement).previousElementSibling as HTMLElement | null;
       dragStartX = event.clientX;
-      dragStartWidth = blockWidthOf(blockKey);
+      dragStartWidth = recordedWidth ?? keyEl?.getBoundingClientRect().width ?? 0;
       dragBlockKey.value = blockKey;
       document.body.style.userSelect = 'none';
       document.addEventListener('mousemove', handleDividerDrag);
@@ -178,6 +203,28 @@ export default defineComponent({
       jsonRows.value = next;
     }
 
+    /** 面板根节点，供「点击定位」在展开后查询 Events 块并滚动 */
+    const panelRef = shallowRef<HTMLElement | null>(null);
+
+    /**
+     * 定位信号变化：展开 Events 块与其全部折叠分组，待渲染完成后滚动到 Events 块。
+     * 展开后块体才渲染出来，故下一帧再查询目标元素。
+     */
+    watch(
+      () => props.locateSignal,
+      signal => {
+        if (!signal) return;
+        const eventsBlock = props.blocks.find(block => block.key === EVENTS_BLOCK_KEY);
+        if (!eventsBlock) return;
+        expandedKeys.value = new Set(expandedKeys.value).add(EVENTS_BLOCK_KEY);
+        collapsedGroups.value = new Set();
+        nextTick(() => {
+          const target = panelRef.value?.querySelector<HTMLElement>(`[data-origin-block="${EVENTS_BLOCK_KEY}"]`);
+          target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }
+    );
+
     /**
      * 渲染一行键值
      * @param index 行在所属块/分组内的序号，用于斑马纹，并参与行内状态 id 的构成
@@ -205,7 +252,7 @@ export default defineComponent({
         >
           <div
             class='row-key'
-            style={{ width: `${blockWidthOf(blockKey)}px` }}
+            style={blockKeyStyleOf(blockKey)}
           >
             {row.valueType === 'boolean' ? (
               /* 布尔类型按设计稿改紫色配色：局部覆盖，不改动共享 FieldTypeIcon */
@@ -232,7 +279,6 @@ export default defineComponent({
               <span
                 class='key-text'
                 v-overflow-tips={{ placement: 'bottom' }}
-                title={row.key}
               >
                 {keyContent}
               </span>
@@ -272,7 +318,7 @@ export default defineComponent({
               />
             </div>
             <div class='value-text'>
-              {isJson && showJson ? <VueJsonPretty data={JSON.parse(row.value)} /> : row.displayValue}
+              {isJson && showJson ? <VueJsonPretty data={JSON.parse(row.value)} /> : row.displayValue || '--'}
             </div>
           </div>
         </div>
@@ -293,6 +339,7 @@ export default defineComponent({
             'is-expanded': expanded,
             'is-divider-active': activeDividerBlockKey.value === block.key,
           }}
+          data-origin-block={block.key}
         >
           <div
             class='block-head'
@@ -370,7 +417,10 @@ export default defineComponent({
     }
 
     return () => (
-      <div class='rum-origin-data-panel'>
+      <div
+        ref={panelRef}
+        class='rum-origin-data-panel'
+      >
         {props.blocks.map(renderBlock)}
 
         <div style='display: none'>

@@ -133,7 +133,7 @@ def test_custom_report_endpoints_dedup_keeps_first_address_and_alias(mocker):
 def test_custom_report_endpoints_skips_invalid_items(mocker):
     """非法条目不影响有效地址，也不触发接口异常。"""
     _mock_push_url_dependencies(mocker)
-    warning = mocker.patch("apm_web.meta.resources.logger.warning")
+    warning = mocker.patch("bkmonitor.utils.custom_report_endpoint.logger.warning")
     with override_settings(
         CUSTOM_REPORT_DEFAULT_PROXY_DOMAIN=[],
         CUSTOM_REPORT_DEFAULT_PROXY_IP=[],
@@ -153,7 +153,7 @@ def test_custom_report_endpoints_skips_invalid_items(mocker):
 def test_custom_report_endpoints_skips_non_list_config(mocker):
     """整个配置类型错误时返回空地址列表，不按字符串逐字符解析。"""
     _mock_push_url_dependencies(mocker)
-    warning = mocker.patch("apm_web.meta.resources.logger.warning")
+    warning = mocker.patch("bkmonitor.utils.custom_report_endpoint.logger.warning")
     with override_settings(
         CUSTOM_REPORT_DEFAULT_PROXY_DOMAIN=[],
         CUSTOM_REPORT_DEFAULT_PROXY_IP=[],

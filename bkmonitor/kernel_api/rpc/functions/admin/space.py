@@ -292,7 +292,7 @@ def _build_es_usage_index_patterns(table_ids: list[str]) -> list[str]:
     patterns: list[str] = []
     for table_id in table_ids:
         base_index = table_id.replace(".", "_")
-        patterns.extend([f"v2_{base_index}_*", f"{base_index}_*"])
+        patterns.append(f"v2_{base_index}_*")
     return patterns
 
 

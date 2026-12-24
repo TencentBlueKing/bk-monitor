@@ -876,6 +876,7 @@ def test_database_cache_web_stream_handover_and_mcp_release(web):
                 _reserve()
 
             def complete(agui_run, agui_history, **kwargs):
+                assert kwargs["allow_manual_alert_submission"] is True
                 assert cache.get(agui_run.key) == agui_run.run_id
                 chunks = iter(['data: {"event":"text","content":"answer"}', 'data: {"event":"done"}'])
                 return stream_events(CODE, chunks, agui_history, agui_run, Mock())
@@ -1290,3 +1291,77 @@ def test_stopping_pending_web_turn_holds_lease_during_write_and_reconciles_timeo
     )
     ChatRun.reconcile_web(CODE, ACTOR.username, lambda: list(rows))
     assert not ChatRun.is_active(CODE, ACTOR.username)
+
+
+def test_hoisted_aidev_message_id_confirms_user_write_pending_prefix_and_tool_duration(monkeypatch):
+    from ai_agent.services.agui import _pending_prefix
+    from ai_whale.mcp.contracts import compute_input_digest
+    from ai_whale.mcp.projection import _summarize_tool_pair
+
+    run, _ = _reserve(key="hoisted-msg", message="check hoisted message")
+    digest = compute_input_digest({"message": "check hoisted message"})
+    interface = Mock()
+    # Real AIDEV hoists builtin_property keys to top-level and sets property.builtin_property to None.
+    interface.iter_chat_session_contents.return_value = [
+        {
+            "id": 9001,
+            "role": "user",
+            "content": "check hoisted message",
+            "status": "complete",
+            "message_id": run.user_message_id,
+            "property": {"turn_id": run.turn_id, "builtin_property": None},
+        }
+    ]
+    assert executor.user_write_confirmed(interface, run, digest) is True
+
+    # Mismatched hoisted message_id MUST still fail confirmation.
+    interface.iter_chat_session_contents.return_value[0]["message_id"] = "wrong-message-id"
+    assert executor.user_write_confirmed(interface, run, digest) is False
+
+    # End-to-end ask_whale queues cleanly instead of deferring with user_write_unconfirmed.
+    monkeypatch.setattr(sessions, "authorize_business_id", lambda actor, biz: {"bk_biz_id": biz})
+    ask_aidev = Mock()
+    ask_aidev.retrieve_owned_chat_session.return_value = {"data": {"session_code": CODE}}
+    stored_rows = []
+
+    def create_content(params, **_kw):
+        prop = params.get("property") or {}
+        hoisted_mid = (prop.get("builtin_property") or {}).get("message_id")
+        stored_rows.append(
+            {
+                "id": len(stored_rows) + 1,
+                "role": params["role"],
+                "content": params["content"],
+                "status": params["status"],
+                "message_id": hoisted_mid,
+                "property": {"turn_id": prop.get("turn_id"), "builtin_property": None},
+            }
+        )
+        return {"result": True, "data": stored_rows[-1]}
+
+    ask_aidev.create_chat_session_content.side_effect = create_content
+    ask_aidev.iter_chat_session_contents.side_effect = lambda *_a, **_kw: list(stored_rows)
+    assert _finish(run, run.STATUS_CANCELLED)
+    submit = Mock(return_value=None)
+    queued = sessions.ask_whale(
+        ACTOR,
+        message="analyze alert with hoisted id",
+        idempotency_key="ask-hoisted-id",
+        session_code=CODE,
+        interface=ask_aidev,
+        submit_fn=submit,
+    )
+    assert queued["status"] == "queued"
+    submit.assert_called_once_with(queued["request_id"])
+
+    # _pending_prefix handles hoisted top-level message_id when turn_id is absent.
+    prefix_builtin = _pending_prefix({"property": {"builtin_property": {"message_id": "mid-1"}}})
+    prefix_hoisted = _pending_prefix({"message_id": "mid-1", "property": {"builtin_property": None}})
+    assert prefix_builtin and prefix_builtin == prefix_hoisted
+
+    # _summarize_tool_pair picks up hoisted top-level duration when additional_kwargs is absent.
+    summary = _summarize_tool_pair(
+        {"function": {"name": "search_spans"}},
+        {"status": "complete", "duration": 245, "property": {"builtin_property": None}},
+    )
+    assert summary["status"] == "succeeded" and summary["duration_ms"] == 245

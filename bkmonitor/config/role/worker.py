@@ -246,6 +246,8 @@ ACTION_TASK_CRONTAB = [
     ("bkmonitor.documents.tasks.rollover_indices", "*/24 * * * *", "global"),
     # 定期同步活跃 Issue 的告警统计（含漏关联补偿和 orphan issue 检测）
     ("alarm_backends.service.fta_action.tasks.sync_issue_alert_stats", "*/5 * * * *", "cluster"),
+    # 分钟级扫描并派发未解决 Issue 的到期前提醒（提前 15 分钟）与独立超时通知
+    ("alarm_backends.service.fta_action.tasks.check_issue_deadline_reminders", "* * * * *", "cluster"),
     # 定期预计算 Issue LLM 标题 few-shot 示例缓存（用户改名采样）
     ("alarm_backends.service.fta_action.tasks.refresh_issue_llm_title_examples", "0 * * * *", "cluster"),
     # 定期清理停用的ai 策略对应的flow任务(每天2点半)
@@ -333,6 +335,7 @@ LONG_TASK_CRONTAB = [
     ("metadata.task.config_refresh.manage_disable_es_storage", "*/30 * * * *", "global"),
     # BkBase V4 链路组件同步与状态自动兜底刷新，30min 一次
     ("metadata.task.refresh_data_link.refresh_data_link_status", "*/30 * * * *", "global"),
+    ("metadata.task.tasks.reconcile_log_router_cleanup", "*/5 * * * *", "global"),
     ("metadata.task.tasks.reconcile_doris_jobs", "* * * * *", "global"),
 ]
 

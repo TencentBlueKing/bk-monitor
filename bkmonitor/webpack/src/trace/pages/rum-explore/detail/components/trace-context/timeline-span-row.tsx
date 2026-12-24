@@ -64,6 +64,11 @@ export default defineComponent({
       type: Boolean,
       default: false,
     },
+    /** 当前定位到的搜索命中项：命中行中该行额外加橙色描边（其余命中行为浅橙底） */
+    activeMatchSpanId: {
+      type: String,
+      default: '',
+    },
   },
   emits: {
     fold: (_spanId: string, _kind: 'children' | 'same') => true,
@@ -151,7 +156,7 @@ export default defineComponent({
       if (fold.kind === 'children') {
         const related =
           fold.errorCount > 0
-            ? t('该 Action 关联 {count} 个事件，其中 {error} 条失败请求', {
+            ? t('该 Action 关联 {count} 个事件，其中 {error} 条异常事件', {
                 count: fold.count,
                 error: fold.errorCount,
               })
@@ -234,11 +239,7 @@ export default defineComponent({
               class='supplement-value'
               mode={props.ellipsis}
               text={text}
-              v-overflow-tips={{
-                placement: 'bottom',
-                /** 补充信息可能是不带空格的长字符串，text-wrap 主题让过长文本在 tips 框内换行 */
-                theme: 'text-wrap',
-              }}
+              v-overflow-tips={{ placement: 'bottom' }}
             />
           </span>
         );
@@ -256,10 +257,10 @@ export default defineComponent({
             maxWidth: 'none',
             offset: [0, 4],
             placement: 'bottom-start',
-          theme: panel.kind === 'selector' ? SELECTOR_PANEL_THEME : SCRIPT_PANEL_THEME,
-        }}
-        onClick={(event: MouseEvent) => event.stopPropagation()}
-      >
+            theme: panel.kind === 'selector' ? SELECTOR_PANEL_THEME : SCRIPT_PANEL_THEME,
+          }}
+          onClick={(event: MouseEvent) => event.stopPropagation()}
+        >
           {/* 完整内容由悬浮面板承载，不再叠加溢出提示，省略方式仍跟随顶部切换 */}
           <RumEllipsisText
             class='supplement-value'
@@ -277,6 +278,7 @@ export default defineComponent({
         <>
           <i
             class='icon-monitor icon-mc-copy supplement-copy'
+            v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
             onClick={handleCopy}
           />
           {/* 单一纯文本段保留省略与溢出提示，交互段与多段完整展示（悬浮面板承载完整内容） */}
@@ -285,11 +287,7 @@ export default defineComponent({
               class='supplement-text'
               mode={props.ellipsis}
               text={getSupplementText()}
-              v-overflow-tips={{
-                placement: 'bottom',
-                /** 补充信息可能是不带空格的长字符串，text-wrap 主题让过长文本在 tips 框内换行 */
-                theme: 'text-wrap',
-              }}
+              v-overflow-tips={{ placement: 'bottom' }}
             />
           ) : (
             <span class='supplement-segments'>
@@ -321,6 +319,8 @@ export default defineComponent({
             'is-clickable': !data.isCurrent,
             'is-error': data.error,
             'is-located': data.isCurrent && props.locateActive,
+            'is-match': data.isMatch,
+            'is-match-active': data.isMatch && data.spanId === props.activeMatchSpanId,
           }}
           data-span-id={data.spanId}
           data-trace-id={data.traceId || undefined}

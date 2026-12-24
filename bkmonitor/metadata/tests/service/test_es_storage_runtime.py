@@ -17,7 +17,7 @@ def _build_client(*, stats=None, cat_rows=None, settings=None, aliases=None, map
     )
 
 
-def test_managed_es_runtime_uses_v2_v1_rule_and_returns_projected_fields(mocker):
+def test_managed_es_runtime_only_uses_v2_and_returns_projected_fields(mocker):
     index_name = "v2_system_cpu_20260803_0"
     client = _build_client(
         cat_rows=[
@@ -54,6 +54,7 @@ def test_managed_es_runtime_uses_v2_v1_rule_and_returns_projected_fields(mocker)
                         "filter": {"term": {"ignored": True}},
                     },
                     "unmanaged_alias": {},
+                    "system_cpu_20260803_write": {},
                 }
             }
         },
@@ -65,13 +66,10 @@ def test_managed_es_runtime_uses_v2_v1_rule_and_returns_projected_fields(mocker)
         index_set="ignored-for-managed-storage",
         need_create_index=True,
         search_format_v2=lambda: "v2_system_cpu_*",
-        search_format_v1=lambda: "system_cpu_*",
         get_client=lambda: client,
         es_client=client,
         index_re_v2=re.compile(r"^v2_system_cpu_(?P<datetime>\d+)_(?P<index>\d+)$"),
-        index_re_v1=re.compile(r"^system_cpu_(?P<datetime>\d+)_(?P<index>\d+)$"),
         write_alias_re=re.compile(r"write_(?P<datetime>\d+)_system_cpu"),
-        old_write_alias_re=re.compile(r"system_cpu_(?P<datetime>\d+)_write"),
         read_alias_re=re.compile(r"system_cpu_(?P<datetime>\d+)_read"),
     )
     storage.get_index_stats = Mock(
@@ -107,7 +105,7 @@ def test_managed_es_runtime_uses_v2_v1_rule_and_returns_projected_fields(mocker)
         "source": "generated_table_pattern",
         "expression": "v2_system_cpu_*",
         "index_version": "v2",
-        "candidates": ["v2_system_cpu_*", "system_cpu_*"],
+        "candidates": ["v2_system_cpu_*"],
     }
     assert data["indices"] == {
         "count": 1,
@@ -236,7 +234,6 @@ def test_external_es_runtime_uses_index_set_without_managed_date_patterns(mocker
         aliases={index_name: {"aliases": {"external-current": {}}}},
     )
     search_format_v2 = Mock(side_effect=AssertionError("external index must not use v2 pattern"))
-    search_format_v1 = Mock(side_effect=AssertionError("external index must not use v1 pattern"))
     storage = SimpleNamespace(
         table_id="2_bklog.external",
         origin_table_id="2_bklog.physical",
@@ -244,11 +241,9 @@ def test_external_es_runtime_uses_index_set_without_managed_date_patterns(mocker
         index_set="external-logs-*",
         need_create_index=False,
         search_format_v2=search_format_v2,
-        search_format_v1=search_format_v1,
         get_client=lambda: client,
         es_client=client,
         index_re_v2=re.compile("never"),
-        index_re_v1=re.compile("never"),
     )
     cluster = SimpleNamespace(cluster_id=2)
     mocker.patch("metadata.service.es_storage.clone_es_storage_with_cluster", return_value=storage)
@@ -265,7 +260,6 @@ def test_external_es_runtime_uses_index_set_without_managed_date_patterns(mocker
     assert client.cat.indices.call_args.kwargs["index"] == "external-logs-*"
     client.indices.get_alias.assert_not_called()
     search_format_v2.assert_not_called()
-    search_format_v1.assert_not_called()
     assert data["index_query"] == {
         "mode": "external",
         "need_create_index": False,
@@ -296,7 +290,6 @@ def test_external_es_runtime_failure_does_not_fallback_to_managed_physical_stora
         get_client=lambda: client,
         es_client=client,
         index_re_v2=re.compile("never"),
-        index_re_v1=re.compile("never"),
     )
     cluster = SimpleNamespace(cluster_id=2)
     mocker.patch("metadata.service.es_storage.clone_es_storage_with_cluster", return_value=storage)
@@ -326,7 +319,6 @@ def test_managed_aliases_are_none_when_index_resolution_fails(mocker):
         index_set=None,
         need_create_index=True,
         search_format_v2=lambda: "v2_system_cpu_*",
-        search_format_v1=lambda: "system_cpu_*",
         get_index_stats=get_index_stats,
         get_client=lambda: client,
         es_client=client,
@@ -359,7 +351,6 @@ def test_mapping_query_does_not_depend_on_index_stats(mocker):
         index_set=None,
         need_create_index=True,
         search_format_v2=lambda: "v2_system_cpu_*",
-        search_format_v1=lambda: "system_cpu_*",
         get_index_stats=Mock(side_effect=RuntimeError("index stats unavailable")),
         get_client=lambda: client,
         es_client=client,

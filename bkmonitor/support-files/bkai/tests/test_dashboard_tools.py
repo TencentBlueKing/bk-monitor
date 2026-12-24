@@ -260,6 +260,16 @@ class SaveTests(unittest.TestCase):
         dash = mini_dashboard()
         payload = build_save_payload(dash, 2, "主机监控")
         self.assertIn("grafana/", payload["path"])
+        self.assertIs(payload["mcp_arguments"]["body_param"]["confirm"], False)
+        approved = build_save_payload(dash, 2, "主机监控", confirmed=True)
+        self.assertEqual(
+            approved["mcp_arguments"]["body_param"],
+            {
+                **payload["mcp_arguments"]["body_param"],
+                "confirm": True,
+            },
+        )
+        self.assertIs(approved["mcp_arguments"]["body_param"]["confirm"], True)
         configs = payload["mcp_arguments"]["body_param"]["configs"]
         self.assertIsInstance(configs, dict)
         inner = json.loads(next(iter(configs.values())))

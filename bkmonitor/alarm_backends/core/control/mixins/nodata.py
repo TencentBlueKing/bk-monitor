@@ -63,12 +63,19 @@ class CheckMixin:
 
         return True
 
-    def check(self, data_points, check_timestamp):
+    def get_scenario_checker(self):
         scenario_cls = import_string("alarm_backends.service.nodata.scenarios.base.SCENARIO_CLS")
         scenario = self.strategy.scenario
         if scenario not in scenario_cls:
             scenario = "default"
-        scenario_checker = scenario_cls[scenario](self)
+        return scenario_cls[scenario](self)
+
+    def resolve_target_instances_dimensions(self, scenario_checker=None):
+        scenario_checker = scenario_checker or self.get_scenario_checker()
+        return scenario_checker.get_target_instances_dimensions()
+
+    def check(self, data_points, check_timestamp, target_instances_dimensions=None):
+        scenario_checker = self.get_scenario_checker()
         # 1. 获取无数据告警维度
         no_data_dimensions = scenario_checker.get_no_data_dimensions()
         # 2. 将 access 获取的上报数据按无数据维度和监控目标降维，并加入无数据维度标记
@@ -77,7 +84,9 @@ class CheckMixin:
         dimensions_md5_timestamp = result["dimensions_md5_timestamp"]
         data_dimensions_mds = result["data_dimensions_mds"]
         # 3. 获取历史维度集合 & 不存在目标实例
-        target_instance_dimensions, missing_target_instances = scenario_checker.get_target_instances_dimensions()
+        if target_instances_dimensions is None:
+            target_instances_dimensions = self.resolve_target_instances_dimensions(scenario_checker)
+        target_instance_dimensions, missing_target_instances = target_instances_dimensions
 
         # 4.1 如果检测历史维度范围为空，并且当前无上报数据，则以整体维度告警
         total_no_data_dimensions = [{NO_DATA_TAG_DIMENSION: True}]

@@ -89,6 +89,9 @@ RESULT_TABLE_DETAIL_KEY = os.environ.get("RESULT_TABLE_DETAIL_KEY", f"{SPACE_RED
 RESULT_TABLE_DETAIL_CHANNEL = os.environ.get(
     "RESULT_TABLE_DETAIL_CHANNEL", f"{SPACE_REDIS_PREFIX_KEY}:result_table_detail:channel"
 )
+RESULT_TABLE_DETAIL_DELETE_CHANNEL = os.environ.get(
+    "RESULT_TABLE_DETAIL_DELETE_CHANNEL", f"{RESULT_TABLE_DETAIL_CHANNEL}:delete"
+)
 
 
 class EtlConfigs(Enum):
@@ -119,7 +122,8 @@ class EtlConfigs(Enum):
     BK_EXPORTER = "bk_exporter"
     BK_STANDARD = "bk_standard"
 
-    # 日志清洗类型
+    # 日志和事件清洗类型
+    BK_FTA_EVENT = "bk_fta_event"
     BK_FLAT_BATCH = "bk_flat_batch"
     # 原始格式由 ResultTable 上的 Clean 规则定义
     BK_CUSTOM_FORMAT = "bk_custom_format"
@@ -164,11 +168,10 @@ ENABLE_V4_DATALINK_ETL_CONFIGS = [
     EtlConfigs.BK_MULTI_TENANCY_SYSTEM_PROC_PORT_ETL_CONFIG.value,
     EtlConfigs.BK_STANDARD_V2_EVENT.value,
     EtlConfigs.BK_CUSTOM_FORMAT.value,
+    EtlConfigs.BK_STANDARD.value,
+    EtlConfigs.BK_EXPORTER.value,
+    EtlConfigs.BK_FTA_EVENT.value,
 ]
-
-# 若启用插件接入V4数据链路，则将BK_EXPORTER和BK_STANDARD也加入到V4数据链路
-if settings.ENABLE_PLUGIN_ACCESS_V4_DATA_LINK:
-    ENABLE_V4_DATALINK_ETL_CONFIGS.extend([EtlConfigs.BK_EXPORTER.value, EtlConfigs.BK_STANDARD.value])
 
 # 系统内置数据-清洗类型列表
 SYSTEM_BASE_DATA_ETL_CONFIGS = [
@@ -181,6 +184,7 @@ SYSTEM_BASE_DATA_ETL_CONFIGS = [
 
 # 日志/事件 类清洗类型
 LOG_EVENT_ETL_CONFIGS = [
+    EtlConfigs.BK_FTA_EVENT.value,
     EtlConfigs.BK_GSE_SYSTEM_EVENT.value,
     EtlConfigs.BK_MULTI_TENANCY_AGENT_EVENT_ETL_CONFIG.value,
     EtlConfigs.BK_FLAT_BATCH.value,

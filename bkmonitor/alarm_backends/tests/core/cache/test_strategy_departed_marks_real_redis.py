@@ -19,7 +19,6 @@ specific language governing permissions and limitations under the License.
 
 import json
 import shutil
-import socket
 import subprocess
 import tempfile
 import time as wall_time
@@ -38,26 +37,20 @@ from alarm_backends.core.storage import redis as storage
 GRACE = 600
 
 
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture(scope="module")
 def isolated_redis():
     executable = shutil.which("redis-server")
     if not executable:
         pytest.skip("redis-server is required for the strategy publication script tests")
-    port = free_port()
     with tempfile.TemporaryDirectory(prefix="strategy-ids-", dir="/tmp") as directory:
+        socket_path = directory + "/redis.sock"
         process = subprocess.Popen(
             [
                 executable,
                 "--port",
-                str(port),
-                "--bind",
-                "127.0.0.1",
+                "0",
+                "--unixsocket",
+                socket_path,
                 "--dir",
                 directory,
                 "--save",
@@ -68,7 +61,7 @@ def isolated_redis():
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        client = Redis(host="127.0.0.1", port=port, decode_responses=True)
+        client = Redis(unix_socket_path=socket_path, decode_responses=True)
         try:
             for _ in range(200):
                 try:
@@ -80,7 +73,7 @@ def isolated_redis():
                     wall_time.sleep(0.01)
             else:
                 pytest.fail("private redis-server did not become ready")
-            yield SimpleNamespace(client=client, port=port)
+            yield SimpleNamespace(client=client, socket_path=socket_path)
         finally:
             client.close()
             process.terminate()
@@ -241,7 +234,7 @@ def world(isolated_redis, monkeypatch):
 
     return SimpleNamespace(
         client=client,
-        port=isolated_redis.port,
+        socket_path=isolated_redis.socket_path,
         clock=clock,
         histories=histories,
         db=db,
@@ -314,6 +307,112 @@ def test_the_expired_mark_script_drops_only_values_still_as_read(world):
     w.client.hset(Manager.DEPARTED_CACHE_KEY, mapping={"5": "expired", "6": "rewritten"})
     assert Manager.drop_expired_marks({"5": "expired", "6": "expired-as-read", "7": "gone"}) == 1
     assert w.client.hgetall(Manager.DEPARTED_CACHE_KEY) == {"6": "rewritten"}
+
+
+WEEK = 7 * 24 * 3600
+
+
+def mark_departed_at(w, **departed_at):
+    """field（去掉前缀 s）-> departed_at；值为字符串时原样写入，当作解不开的标记。"""
+    for field, at in departed_at.items():
+        value = at if isinstance(at, str) else json.dumps({"departed_at": at, "state": "disabled", "version": 1})
+        w.client.hset(Manager.DEPARTED_CACHE_KEY, field[1:], value)
+
+
+def cleanup_lines(caplog):
+    return [r.getMessage().split("]: ", 1)[1] for r in caplog.records if "departed marks cleanup" in r.getMessage()]
+
+
+def test_every_full_refresh_says_what_the_cleanup_did(world, caplog):
+    w = world
+    base_state(w, [1], {1}, [strategy(1)])
+    w.clock[0] = WEEK + 1000
+    # 策略 1 在列表里：标记到期了也不归清理管，随发布删
+    mark_departed_at(w, s1=1000, s7=1001, s8=1000, s9="not json")
+
+    with caplog.at_level("INFO", logger="cache"):
+        Manager.refresh()
+        assert sorted(w.client.hkeys(Manager.DEPARTED_CACHE_KEY)) == ["7"]
+        Manager.refresh()
+
+    assert cleanup_lines(caplog) == [
+        "departed marks cleanup done, scanned=4, expired=2, dropped=2",
+        "departed marks cleanup done, scanned=1, expired=0, dropped=0",
+    ]
+
+
+def test_a_mark_rewritten_after_it_was_read_is_not_counted_as_dropped(world, caplog):
+    w = world
+    base_state(w, [1], {1}, [strategy(1)])
+    w.clock[0] = WEEK + 1000
+    mark_departed_at(w, s7=1000, s8=1000)
+    drop = Manager.drop_expired_marks
+
+    def rewritten_first(expired):
+        mark_departed_at(w, s7=WEEK + 1000)
+        return drop(expired)
+
+    w.monkeypatch.setattr(Manager, "drop_expired_marks", rewritten_first)
+    with caplog.at_level("INFO", logger="cache"):
+        Manager.refresh()
+
+    assert cleanup_lines(caplog) == ["departed marks cleanup done, scanned=2, expired=2, dropped=1"]
+    assert w.client.hkeys(Manager.DEPARTED_CACHE_KEY) == ["7"]
+
+
+def test_a_full_refresh_that_has_to_publish_again_cleans_up_once(world, caplog):
+    w = world
+    base_state(w, [1], {1}, [strategy(1)])
+    w.clock[0] = WEEK + 1000
+    mark_departed_at(w, s8=1000)
+    publish, results = Manager.publish_strategy_ids, []
+
+    def overtaken_once(*args):
+        if not results:  # 读完代号之后、写入之前，别的刷新先发布了
+            w.client.incr(Manager.PUBLICATION_GENERATION_CACHE_KEY)
+        results.append(publish(*args))
+        return results[-1]
+
+    w.monkeypatch.setattr(Manager, "publish_strategy_ids", overtaken_once)
+    with caplog.at_level("INFO", logger="cache"):
+        Manager.refresh()
+
+    assert results == [False, True]
+    assert cleanup_lines(caplog) == ["departed marks cleanup done, scanned=1, expired=1, dropped=1"]
+
+
+def test_an_incremental_round_says_so_only_when_a_mark_expired(world, caplog):
+    w = world
+    base_state(w, [1], {1}, [strategy(1)])
+    w.clock[0] = WEEK + 1000
+    mark_departed_at(w, s7=1030)
+
+    with caplog.at_level("INFO", logger="cache"):
+        for tick in (WEEK + 1000, WEEK + 1060):
+            w.clock[0] = tick
+            w.histories.add(1, "update", strategy(1, update_time=tick - 10), at=tick - 10)
+            Manager.smart_refresh()
+
+    assert cleanup_lines(caplog) == ["departed marks cleanup done, scanned=1, expired=1, dropped=1"]
+    assert w.marks() == {}
+
+
+def test_a_failed_cleanup_says_why_and_still_fails_the_step(world, caplog):
+    w = world
+    base_state(w, [1], {1}, [strategy(1)])
+    w.clock[0] = WEEK + 1000
+    mark_departed_at(w, s8=1000)
+    w.monkeypatch.setattr(Manager, "drop_expired_marks", Mock(side_effect=ConnectionError("redis went away")))
+    before = w.client.get(Manager.PUBLICATION_GENERATION_CACHE_KEY)
+
+    with caplog.at_level("INFO", logger="cache"):
+        Manager.refresh()
+
+    assert cleanup_lines(caplog) == [
+        "departed marks cleanup failed, reason=ConnectionError, scanned=1, expired=1: redis went away"
+    ]
+    assert w.client.get(Manager.PUBLICATION_GENERATION_CACHE_KEY) == before
+    assert "refresh strategy error when refresh_strategy_ids" in caplog.text
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -396,7 +495,7 @@ def test_a_reenable_inside_the_round_is_neither_removed_nor_marked(world):
 
 def run_round_with_concurrent_publication(w, inject_connection_error, publication):
     disabled_7(w)
-    cache = storage.RedisCache({"host": "127.0.0.1", "port": w.port, "db": 0}, redis_class=Redis)
+    cache = storage.RedisCache({"unix_socket_path": w.socket_path, "db": 0}, redis_class=Redis)
     w.monkeypatch.setattr(Manager, "cache", cache)
     first_client = cache._instance
     injected = {"calls": 0}

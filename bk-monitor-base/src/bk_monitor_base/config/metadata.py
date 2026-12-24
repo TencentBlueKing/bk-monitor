@@ -210,9 +210,6 @@ class MetadataConfig(BaseConfigSettings):
     )
 
     # V4链路分业务系统事件初始化配置
-    enable_plugin_access_v4_data_link: bool = Field(
-        default=False, alias="METADATA_ENABLE_PLUGIN_ACCESS_V4_DATA_LINK", description="插件数据是否启用接入V4链路"
-    )
     system_event_default_es_index_replicas: int = Field(
         default=0, alias="METADATA_SYSTEM_EVENT_DEFAULT_ES_INDEX_REPLICAS", description="系统事件默认ES索引副本数"
     )

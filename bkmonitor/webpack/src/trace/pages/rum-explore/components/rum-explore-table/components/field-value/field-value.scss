@@ -8,6 +8,11 @@
       font-weight: 400;
     }
 
+    &.rum-field-mono {
+      font-family: Menlo, Monaco, Consolas, monospace;
+      font-weight: 400;
+    }
+
     /* 页面复合列主行 URL：按设计稿使用强调色和加粗，第二行完整地址仍为弱化等宽文本。 */
     &.rum-field-view-url {
       font-weight: 700;
@@ -16,28 +21,31 @@
   }
 
   &.rum-field-detail-trigger {
-    color: #3a84ff;
+    font-weight: 700;
+    color: #3974ff;
     cursor: pointer;
   }
 
   &.rum-rating-value {
-    --rum-rating-color: #4d4f56;
+    --rum-rating-color: #49576b;
 
+    font-family: Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif;
     font-size: 12px;
+    font-weight: 700;
     line-height: 20px;
     color: var(--rum-rating-color);
     white-space: nowrap;
 
     &.is-good {
-      --rum-rating-color: #21a380;
+      --rum-rating-color: #1d8f70;
     }
 
     &.is-needs-improvement {
-      --rum-rating-color: #f59500;
+      --rum-rating-color: #e58d05;
     }
 
     &.is-poor {
-      --rum-rating-color: #ea3636;
+      --rum-rating-color: #db2c2c;
     }
   }
 

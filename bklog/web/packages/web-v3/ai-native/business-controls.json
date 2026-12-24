@@ -1,0 +1,8 @@
+{
+  "status": "PASSED",
+  "scope": "bkui-vue / bk-magic-vue controls and compatibility calls in business source; SDK bridges and business components excluded",
+  "files": 0,
+  "total": 0,
+  "counts": {},
+  "occurrences": []
+}

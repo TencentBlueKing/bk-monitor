@@ -182,6 +182,7 @@ export default defineComponent({
           collapseTag: this.$slots?.collapseTag ?? ((count: number) => <>[+{count}]</>),
         }}
         ellipsisTippyOptions={{
+          placement: 'bottom',
           theme: 'dark text-wrap max-width-50vw collapse-array-ellipsis-tip',
           ...(this.ellipsisTippyOptions ?? {}),
         }}

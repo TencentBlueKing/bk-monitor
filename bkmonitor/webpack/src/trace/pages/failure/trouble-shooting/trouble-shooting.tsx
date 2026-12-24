@@ -36,7 +36,7 @@ import {
   watch,
 } from 'vue';
 
-import { bkTooltips, Collapse, Dropdown, Exception, Loading, Message, Sideslider } from 'bkui-vue';
+import { bkTooltips, Button, Collapse, Dropdown, Exception, Loading, Message, Sideslider } from 'bkui-vue';
 import { getPanelDetail, incidentDiagnosis } from 'monitor-api/modules/incident';
 import { useI18n } from 'vue-i18n';
 import VueJsonPretty from 'vue-json-pretty';
@@ -96,7 +96,22 @@ export default defineComponent({
       alerts_analysis: false,
       events_analysis: false,
       logs_analysis: false,
+      trace_analysis: false,
     });
+    // 子面板请求失败态，与后端 sub_panels.status === 'failed' 分开处理
+    const errorList = reactive<Record<string, boolean>>({});
+    const pendingDiagnosisKeys = new Set<string>();
+    // 请求进行中若状态或业务范围变化，结束后补发一次最新请求
+    const pendingRefetchKeys = new Set<string>();
+    let isDiagnosisUnmounted = false;
+    const DIAGNOSIS_DISPLAY_KEYS = [
+      'summary',
+      'suggestion',
+      'alerts_analysis',
+      'events_analysis',
+      'logs_analysis',
+      'trace_analysis',
+    ];
     // 当前展开的各模块Collapse索引
     const activeIndex = reactive<{
       dimensional: number[];
@@ -278,18 +293,32 @@ export default defineComponent({
     });
 
     onBeforeUnmount(() => {
+      isDiagnosisUnmounted = true;
+      pendingRefetchKeys.clear();
       window.removeEventListener('resize', handleResize);
     });
 
-    const renderEmpty = (data: IListItem) => (
+    const renderEmpty = (data: { message?: string }, onRetry?: () => void) => (
       <Exception
         class='exception-wrap-item'
-        description={data.message}
+        description={data.message || (onRetry ? t('数据加载失败，请重试') : '')}
         scene='part'
         title={t('查询异常')}
         type='500'
-      />
+      >
+        {onRetry && (
+          <Button
+            theme='primary'
+            text
+            onClick={onRetry}
+          >
+            {t('重试')}
+          </Button>
+        )}
+      </Exception>
     );
+
+    const renderRequestError = (key: string) => renderEmpty({}, () => retryDiagnosisPanel(key));
 
     const checkInteractionAvailability = async (
       interaction: IInteraction,
@@ -348,13 +377,22 @@ export default defineComponent({
     };
 
     const getIncidentDiagnosis = (key: string) => {
+      if (isDiagnosisUnmounted) return;
+      if (pendingDiagnosisKeys.has(key)) {
+        pendingRefetchKeys.add(key);
+        return;
+      }
+      pendingDiagnosisKeys.add(key);
       loadingList[key] = true;
+      errorList[key] = false;
       incidentDiagnosis({
         bk_biz_ids: bkzIds.value,
         id: route.params.id,
         sub_panel: key,
       })
         .then(res => {
+          // 卸载或已排队补发时丢弃过期结果，避免中间态覆盖终态
+          if (isDiagnosisUnmounted || pendingRefetchKeys.has(key)) return;
           if (key === 'events_analysis') {
             eventsData.value = Object.keys(res.contents).length
               ? (Object.entries(res.contents)
@@ -396,29 +434,40 @@ export default defineComponent({
           extractedInfoList[key] = res.extracted_info || undefined;
           displayInteractionList[key] = res.display?.interaction;
           const { sub_panels } = props.panelConfig;
-          loadingList[key] = sub_panels[key].status === 'running';
+          loadingList[key] = sub_panels?.[key]?.status === 'running';
+          errorList[key] = false;
         })
         .catch(() => {
-          contentList[key] = '';
-          summaryList[key] = '';
-          extractedInfoList[key] = undefined;
-          displayInteractionList[key] = undefined;
-          // 事件列表不在 contentList 里，失败时要单独清掉，避免总结空了列表还在
-          if (key === 'events_analysis') {
-            eventsData.value = [];
-          }
+          if (isDiagnosisUnmounted || pendingRefetchKeys.has(key)) return;
+          // 请求失败保留已有内容，由错误态接管展示，避免面板被静默清空
+          errorList[key] = true;
           loadingList[key] = false;
+        })
+        .finally(() => {
+          pendingDiagnosisKeys.delete(key);
+          if (isDiagnosisUnmounted) {
+            pendingRefetchKeys.delete(key);
+            return;
+          }
+          if (pendingRefetchKeys.delete(key)) {
+            getIncidentDiagnosis(key);
+          }
         });
     };
 
-    // 获取tab的展示内容
+    const retryDiagnosisPanel = (key: string) => {
+      errorList[key] = false;
+      getIncidentDiagnosis(key);
+    };
+
+    // 获取tab的展示内容：只请求页面实际渲染且 enabled 的子面板
     const getTabContent = () => {
+      if (isDiagnosisUnmounted) return;
       const { status, sub_panels } = props.panelConfig;
-      let keys = Object.keys(sub_panels);
+      const panels = sub_panels || {};
+      let keys = DIAGNOSIS_DISPLAY_KEYS.filter(key => panels[key]?.enabled);
       if (status === 'running') {
-        keys = Object.keys(sub_panels || {}).filter(
-          key => sub_panels[key].enabled && sub_panels[key].status === 'running'
-        );
+        keys = keys.filter(key => panels[key]?.status === 'running');
       }
       for (const key of keys) {
         getIncidentDiagnosis(key);
@@ -555,10 +604,13 @@ export default defineComponent({
       summaryList,
       extractedInfoList,
       loadingList,
+      errorList,
       showList,
       subPanels,
       AI_CONFIG,
       renderEmpty,
+      renderRequestError,
+      retryDiagnosisPanel,
       checkInteractionAvailability,
       handleToPanel,
       toggleSlider,
@@ -668,6 +720,9 @@ export default defineComponent({
       if (this.subPanels[item.key]?.status === 'failed') {
         return this.renderEmpty(this.subPanels[item.key]);
       }
+      if (this.errorList[item.key]) {
+        return this.renderRequestError(item.key);
+      }
 
       return (
         <Loading
@@ -683,6 +738,9 @@ export default defineComponent({
     const renderAICard = () => {
       if (this.subPanels.summary.status === 'failed') {
         return this.renderEmpty(this.subPanels.summary);
+      }
+      if (this.errorList.summary) {
+        return this.renderRequestError('summary');
       }
       return (
         !this.loadingList.summary && (
@@ -763,7 +821,9 @@ export default defineComponent({
                 >
                   <div class='ai-card-main'>
                     {renderAICard()}
-                    {this.subPanels.summary.status !== 'failed' && <span class='ai-bot-bg' />}
+                    {this.subPanels.summary.status !== 'failed' && !this.errorList.summary && (
+                      <span class='ai-bot-bg' />
+                    )}
                   </div>
                 </Loading>
               </div>

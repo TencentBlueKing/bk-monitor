@@ -17,7 +17,9 @@ from ai_agent.services.agui_history import (
     alert_context_ids,
     failed_without_evidence,
     history_list,
+    is_manual_readonly_receipt,
 )
+from ai_agent.services.alert_questions import start_alert_id
 from ai_agent.services.generative_ui import (
     GENERATIVE_UI_EXTRA_KEY,
     GenerativeUIPublicationStore,
@@ -156,6 +158,8 @@ def _summarize_tool_pair(call: dict[str, Any], result_record: dict[str, Any] | N
     is_error = bool(builtin.get("error") or result_record.get("error") or raw_status == "error")
     additional = builtin.get("additional_kwargs") or result_record.get("additional_kwargs") or {}
     duration = additional.get("duration") if isinstance(additional, dict) else None
+    if duration is None:
+        duration = builtin.get("duration") if builtin.get("duration") is not None else result_record.get("duration")
     duration_ms = int(duration) if isinstance(duration, int | float) and not isinstance(duration, bool) else None
     status = "failed" if is_error else "succeeded"
     return {
@@ -263,7 +267,8 @@ def project_session_turns(
                     question = content.strip()
                 extra = (row.get("property") or {}).get("extra") or {}
                 if isinstance(extra, dict):
-                    alert_ids.extend(alert_context_ids(extra.get("context"), question))
+                    readonly = len(rows) == 2 and start_alert_id(question) and is_manual_readonly_receipt(tid, rows[1])
+                    alert_ids.extend(alert_context_ids(extra.get("context"), "" if readonly else question))
                     if "alert_id" in extra:
                         alert_ids.append(extra["alert_id"])
             elif role in {"assistant", "ai"}:

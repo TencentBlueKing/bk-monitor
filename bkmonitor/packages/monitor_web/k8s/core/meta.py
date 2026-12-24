@@ -28,13 +28,14 @@ from bkmonitor.models import (
 )
 from bkmonitor.utils.time_tools import hms_string
 from core.drf_resource import api
-from monitor_web.k8s.core.filters import load_resource_filter
+from monitor_web.k8s.core.filters import escape_promql_regex, load_resource_filter
 from monitor_web.k8s.core.gpu_compat import gpu_or
 from monitor_web.k8s.core.pod_memory import POD_MEMORY_METRICS, pod_memory_usage
 from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
     K8S_HISTORY_WINDOW_SECONDS,
     K8S_RECENT_WINDOW_SECONDS,
+    empty_network_history_windows,
     get_k8s_query_bounds,
     get_k8s_recent_point,
     get_k8s_short_window,
@@ -447,11 +448,24 @@ class K8sResourceMeta:
                     self.set_agg_interval(start_time, start_time + K8S_BASE_STEP_SECONDS)
                 # 按同一网格划分左闭右开区间，避免不足一分钟的尾差触发额外求值。
                 first, _ = get_k8s_query_bounds(start_time, end_time)
-                upper, _ = get_k8s_query_bounds(query_start, end_time)
-                while upper > first:
+                boundary, _ = get_k8s_query_bounds(query_start, end_time)
+                skip = set()
+                for index, upper in enumerate(range(boundary, first, -K8S_HISTORY_WINDOW_SECONDS)):
+                    if upper in skip:
+                        continue
                     lower = max(first, upper - K8S_HISTORY_WINDOW_SECONDS)
-                    yield query(lower, upper, topk)
-                    upper = lower
+                    batch = query(lower, upper, topk)
+                    yield batch
+                    # 展示行不足时必须跨段比较。只缺下一页依据时仍按原逻辑逐段早停。
+                    if (
+                        index == 0
+                        and isinstance(self, K8sNamespaceMeta)
+                        and count_mode == "has_more"
+                        and method == "sum"
+                        and len(series) < page_size
+                        and lower - first >= 2 * K8S_HISTORY_WINDOW_SECONDS
+                    ):
+                        skip = self._empty_network_windows(order_by.lstrip("-"), series, batch, first, lower)
 
             current, historical, empty = self._classify_promql_series(batches(), page_size, count_mode)
             reverse = order_by.startswith("-")
@@ -1572,6 +1586,47 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
         self.filter.query_set = model.objects.values(*NameSpace.columns)
         self.column_mapping = {"pod_name": "name", "service": "name", "ingress": "name"}
         return self.get_from_meta()
+
+    def _empty_network_windows(self, column, tail, recent, first, upper) -> set[int]:
+        # 只为小集合做一次探测，限制排除正则的规模和单次查询覆盖的天数。
+        if not 0 < len(tail) <= 20 or len(tail) != len(recent) or upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
+            return set()
+        # 仅处理直接从网络计数器按 namespace 聚合的列，不推断关联或比率的历史身份。
+        if self.federated_resource_filter is not None:
+            return set()
+        if column not in {
+            "nw_container_network_receive_bytes_total",
+            "nw_container_network_transmit_bytes_total",
+            "nw_container_network_receive_packets_total",
+            "nw_container_network_transmit_packets_total",
+            "nw_container_network_receive_errors_total",
+            "nw_container_network_transmit_errors_total",
+        }:
+            return set()
+        if any(f.resource_type in {"service", "ingress"} for f in self.filter.filters.values()):
+            return set()
+        if not (getattr(tail, "complete", False) and getattr(recent, "complete", False)):
+            return set()
+        if not tail.table_ids or tail.table_ids != recent.table_ids:
+            return set()
+
+        def namespaces(batch):
+            return {
+                line["dimensions"]["namespace"]
+                for line in batch
+                if line["dimensions"].keys() == {"namespace"}
+                and isinstance(line["dimensions"]["namespace"], str)
+                and line["dimensions"]["namespace"]
+                and any(pt[0] is not None for pt in line["datapoints"])
+            }
+
+        known = namespaces(tail)
+        if len(known) != len(tail) or known != namespaces(recent):
+            return set()
+        # 已见时序的最后有效点不会再变。排除条件仅用于存在性探测，绝不能下推到 TopK 排序。
+        names = "|".join(escape_promql_regex(ns) for ns in sorted(known))
+        selector = f'{self.clean_metric_name(column)}{{{self.pod_filters.filter_string()},namespace!~"^({names})$"}}'
+        return empty_network_history_windows(self.bk_biz_id, selector, first, upper, tail.table_ids)
 
     def nw_tpl_prom_with_rate(self, metric_name, exclude="container_exclude"):
         metric_name = self.clean_metric_name(metric_name)

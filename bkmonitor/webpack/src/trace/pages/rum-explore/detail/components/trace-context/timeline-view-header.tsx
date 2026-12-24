@@ -39,11 +39,10 @@ import type { IRumTimelineViewVM, RumTimelineEllipsisType } from '../../typings'
 
 import './timeline-view-header.scss';
 
-/** View 状态标签：active 存活中，ended 已结束，expired 已过期 */
-const VIEW_STATUS_META: Record<string, { className: string; label: string }> = {
-  active: { className: 'is-active', label: '存活中' },
-  ended: { className: 'is-closed', label: '已结束' },
-  expired: { className: 'is-closed', label: '已过期' },
+/** View 状态标签：is_active 为 true 活跃、false 关闭；口径与页面详情一致 */
+const VIEW_STATUS_META: Record<'active' | 'closed', { className: string; label: string }> = {
+  active: { className: 'is-active', label: '活跃' },
+  closed: { className: 'is-closed', label: '关闭' },
 };
 
 /**
@@ -104,7 +103,9 @@ export default defineComponent({
 
     return () => {
       const { data } = props;
-      const statusMeta = VIEW_STATUS_META[data.status] ?? VIEW_STATUS_META.ended;
+      /** is_active 缺失或为 null 时生命周期未知，不展示状态标签 */
+      const statusMeta =
+        data.isActive === true ? VIEW_STATUS_META.active : data.isActive === false ? VIEW_STATUS_META.closed : null;
       const countTip = t('该 View 含有 {0} 个事件，其中有 {1} 个异常', [data.eventCount, data.errorCount]);
 
       return (
@@ -116,6 +117,7 @@ export default defineComponent({
           ]}
           onClick={() => emit('toggle')}
         >
+          {/* 列宽与事件行共用一套网格：时间 / 名称（含时间轴）/ 折叠列 / 补充信息区，保证计数与复制图标左右对齐 */}
           <div class='view-main'>
             <span class='view-time'>{data.timeText}</span>
             <span class='view-axis'>
@@ -132,10 +134,12 @@ export default defineComponent({
                 v-overflow-tips={{ placement: 'bottom' }}
               />
               {data.isCurrent ? <span class='current-span-tag'>{t('当前 Span')}</span> : null}
-              <span class={['view-status', statusMeta.className]}>
-                <i class='status-dot' />
-                {t(statusMeta.label)}
-              </span>
+              {statusMeta ? (
+                <span class={['view-status', statusMeta.className]}>
+                  <i class='status-dot' />
+                  {t(statusMeta.label)}
+                </span>
+              ) : null}
               {data.loadingType ? (
                 <span class='view-tag'>
                   <i class={['icon-monitor', RUM_VIEW_LOADING_TYPE_ICONS[data.loadingTypeValue] ?? 'icon-View']} />
@@ -155,67 +159,67 @@ export default defineComponent({
                 </span>
               ) : null}
             </span>
-            <span
-              class='view-counts'
-              v-bk-tooltips={{ content: countTip, placement: 'bottom' }}
-            >
-              <span class='count-tag is-event'>
-                <i class='icon-monitor icon-sub' />
-                {data.eventCount}
-              </span>
-              {data.errorCount > 0 ? (
-                <span class='count-tag is-error'>
-                  <i class='count-error-icon'>!</i>
-                  {data.errorCount}
-                </span>
-              ) : null}
-            </span>
           </div>
-          {data.urlText || data.url ? (
-            <div class='view-url'>
-              <i
-                class='icon-monitor icon-mc-copy view-url-icon'
-                v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
-                onClick={handleCopy}
-              />
-              {props.spanType !== 'view' ? (
+          <span
+            class='view-counts'
+            v-bk-tooltips={{ content: countTip, placement: 'bottom' }}
+          >
+            <span class='count-tag is-event'>
+              <i class='icon-monitor icon-sub' />
+              {data.eventCount}
+            </span>
+            {data.errorCount > 0 ? (
+              <span class='count-tag is-error'>
+                <i class='count-error-icon'>!</i>
+                {data.errorCount}
+              </span>
+            ) : null}
+          </span>
+          <div class='view-right'>
+            {data.urlText || data.url ? (
+              <div class='view-url'>
                 <i
-                  class='icon-monitor icon-fenxiang view-url-icon'
-                  v-bk-tooltips={{ content: t('View 详情'), placement: 'bottom' }}
-                  onClick={handleViewDetail}
+                  class='icon-monitor icon-mc-copy view-url-icon'
+                  v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
+                  onClick={handleCopy}
                 />
-              ) : null}
-              <RumEllipsisText
-                class='url-text'
-                mode={props.ellipsis}
-                text={data.urlText || data.url}
-                v-overflow-tips={{
-                  content: data.url || data.urlText,
-                  placement: 'bottom',
-                  /** 地址为不带空格的长字符串，text-wrap 主题让过长文本在 tips 框内换行 */
-                  theme: 'text-wrap',
-                }}
-              />
+                {props.spanType !== 'view' ? (
+                  <i
+                    class='icon-monitor icon-fenxiang view-url-icon'
+                    v-bk-tooltips={{ content: t('View 详情'), placement: 'bottom' }}
+                    onClick={handleViewDetail}
+                  />
+                ) : null}
+                <RumEllipsisText
+                  class='url-text'
+                  mode={props.ellipsis}
+                  text={data.urlText || data.url}
+                  v-overflow-tips={{
+                    content: data.url || data.urlText,
+                    placement: 'bottom',
+                  }}
+                />
+              </div>
+            ) : null}
+            <div class='view-metrics'>
+              {data.vitalMetrics.map((vital, index) => [
+                index > 0 ? (
+                  <i
+                    key={`divider-${vital.key}`}
+                    class='metric-divider'
+                  />
+                ) : null,
+                <span
+                  key={vital.key}
+                  style={{ '--metric-color': vital.color }}
+                  class={['vital-metric', { 'has-hover': !!vital.hover }]}
+                  {...hoverBindings(hoverInfoRef.value, vital.hover)}
+                >
+                  <span class='vital-label'>{vital.label}</span>
+                  <span class='vital-value'>{vital.valueText}</span>
+                </span>,
+              ])}
             </div>
-          ) : null}
-          <div class='view-metrics'>
-            {data.vitalMetrics.map((vital, index) => [
-              index > 0 ? (
-                <i
-                  key={`divider-${vital.key}`}
-                  class='metric-divider'
-                />
-              ) : null,
-              <span
-                key={vital.key}
-                style={{ '--metric-color': vital.color }}
-                class={['vital-metric', { 'has-hover': !!vital.hover }]}
-                {...hoverBindings(hoverInfoRef.value, vital.hover)}
-              >
-                <span class='vital-label'>{vital.label}</span>
-                <span class='vital-value'>{vital.valueText}</span>
-              </span>,
-            ])}
           </div>
           <div style='display: none'>
             <div ref='hoverInfo'>

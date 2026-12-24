@@ -1,0 +1,374 @@
+{
+  "status": "FROZEN_WITH_TRACKED_DEBT",
+  "scope": "source imports, dynamic imports, reexports, and literal global registrations",
+  "counts": {
+    "imports": 26,
+    "compatibilityImports": 5,
+    "sdkImports": 21,
+    "legacyRegistrations": 0,
+    "trackedDebt": 5,
+    "violations": 0
+  },
+  "imports": [
+    {
+      "file": "app/bootstrap/preload.ts",
+      "source": "@blueking/bk-user-display-name",
+      "symbols": [
+        "default"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "app/bootstrap/start.js",
+      "source": "@blueking/bk-user-selector/vue3/vue3.css",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "app/entries/monitor-bootstrap.ts",
+      "source": "@blueking/bk-user-selector/vue3/vue3.css",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "app/shell/app.tsx",
+      "source": "@blueking/notice-component",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "app/shell/app.tsx",
+      "source": "@blueking/notice-component/dist/style.css",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "app/state/modules/platform-config.ts",
+      "source": "@blueking/platform-config",
+      "symbols": [
+        "getPlatformConfig",
+        "setShortcutIcon",
+        "setDocumentTitle"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "features/collection/access/components/log-filter/index.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "Form"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    },
+    {
+      "file": "features/collection/ip-selector/bk-ip-selector-vue3.ts",
+      "source": "@blueking/ip-selector-vue3/dist/index.js",
+      "symbols": [
+        "default"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "features/collection/ip-selector/log-ip-selector.tsx",
+      "source": "@blueking/ip-selector-vue3/dist/styles/child-components.css",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "features/collection/ip-selector/log-ip-selector.tsx",
+      "source": "@blueking/ip-selector-vue3/dist/styles/index.css",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "features/retrieval/classic/helper.ts",
+      "source": "@blueking/log-web",
+      "symbols": [
+        "default"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-popover.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "Popover"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    },
+    {
+      "file": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "Popover",
+        "Form"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    },
+    {
+      "file": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/quick-open-cluster.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "From"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    },
+    {
+      "file": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "From"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    },
+    {
+      "file": "platform/http/index.js",
+      "source": "@blueking/login-modal",
+      "symbols": [
+        "showLoginModal"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "platform/observability/open-telemetry.ts",
+      "source": "@blueking/open-telemetry",
+      "symbols": [
+        "BkOpenTelemetry"
+      ],
+      "typeOnly": true,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "platform/observability/open-telemetry.ts",
+      "source": "@blueking/open-telemetry",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "platform/sdk/date-picker/native-entry.ts",
+      "source": "@blueking/date-picker-js",
+      "symbols": [
+        "createDatePicker"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "shared/global/ai-assitant/index.tsx",
+      "source": "@blueking/ai-blueking",
+      "symbols": [
+        "default"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "shared/global/ai-assitant/index.tsx",
+      "source": "@blueking/ai-blueking/dist/vue3/style.css",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "shared/global/head-navi/index.tsx",
+      "source": "@blueking/login-userinfo/vue3",
+      "symbols": [
+        "default"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "shared/global/head-navi/index.tsx",
+      "source": "@blueking/login-userinfo/vue3/vue3.css",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "shared/ui/time-range/time-range.tsx",
+      "source": "@blueking/date-picker-js/style.css",
+      "symbols": [],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "shared/ui/user-selector/index.tsx",
+      "source": "@blueking/bk-user-selector/vue3",
+      "symbols": [
+        "default"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    },
+    {
+      "file": "shared/ui/user-selector/legacy-contract.tsx",
+      "source": "@blueking/bk-user-selector/vue3",
+      "symbols": [
+        "default"
+      ],
+      "typeOnly": false,
+      "compat": false,
+      "oldUi": false,
+      "sdk": true,
+      "trackedDebt": false
+    }
+  ],
+  "registrations": [],
+  "trackedDebt": [
+    {
+      "file": "features/collection/access/components/log-filter/index.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "Form"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    },
+    {
+      "file": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-popover.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "Popover"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    },
+    {
+      "file": "features/retrieval/workbench/search-result-panel/log-clustering/components/finger-tools/cluster-rule-dialog.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "Popover",
+        "Form"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    },
+    {
+      "file": "features/retrieval/workbench/search-result-panel/log-clustering/components/quick-open-cluster-step/quick-open-cluster.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "From"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    },
+    {
+      "file": "features/retrieval/workbench/search-result-panel/log-clustering/components/strategy/index.tsx",
+      "source": "@/platform/compat/tdesign/magic-controls",
+      "symbols": [
+        "From"
+      ],
+      "typeOnly": true,
+      "compat": true,
+      "oldUi": false,
+      "sdk": false,
+      "trackedDebt": true
+    }
+  ],
+  "violations": []
+}

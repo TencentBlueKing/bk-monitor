@@ -209,6 +209,7 @@ def dispatch_round(mocker, settings):
     mocker.patch.object(tasks.EbpfApplicationConfig.objects, "all").return_value.values.return_value = []
     apps = []
     mocker.patch.object(tasks.ApmApplication.objects, "filter").return_value.values_list.return_value = apps
+    mocker.patch.object(tasks, "query_shared_rts_by_app_ids", return_value={})
     redis = fakeredis.FakeRedis()
     mocker.patch.object(ApmCacheHandler, "get_redis_client", return_value=redis)
 

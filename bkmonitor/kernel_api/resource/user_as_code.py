@@ -269,6 +269,17 @@ def get_dashboard_import_operator(user: Any, bk_biz_id: int) -> tuple[str, str]:
     raise PermissionDenied("Permission denied: missing dashboard manage permission.")
 
 
+def can_import_dashboards(user: Any, bk_biz_id: int) -> bool:
+    """权限探测和导入执行共用同一判定。依赖错误不能解释为缺权。"""
+    try:
+        get_dashboard_import_operator(user, bk_biz_id)
+    except Exception as exc:
+        if _is_permission_denied_error(exc):
+            return False
+        raise
+    return True
+
+
 def _validate_import_configs(configs: Any) -> None:
     """校验导入 configs 字典的键路径与值类型，阻断未识别目录误触发全量清理及非法值导致内部错误。"""
     if not isinstance(configs, dict):

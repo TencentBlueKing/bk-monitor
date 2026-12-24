@@ -141,13 +141,17 @@ def modify_result_table_after(params):
     @return:
     """
     # 清除获取结果表的缓存
-    cache_key = Transfer.get_result_table._build_cache_key({"table_id": params["data"]["table_id"]})
-    Transfer.get_result_table._delete_cache(cache_key)
+    Transfer.invalidate_result_table_cache(params["data"]["table_id"])
     return params
 
 
 class _TransferApi:
     MODULE = _("Metadata元数据")
+
+    def invalidate_result_table_cache(self, table_id):
+        # 后台聚类通过 get_etl_config 查询，no_request 也参与原始参数的缓存键计算。
+        for params in ({"table_id": table_id}, {"table_id": table_id, "no_request": True}):
+            self.get_result_table._delete_cache(self.get_result_table._build_cache_key(params))
 
     def __init__(self):
         self.list_data_source_namespaces = DataAPI(
@@ -226,15 +230,17 @@ class _TransferApi:
             description=_("查询一个数据源的ID"),
             before_request=add_esb_info_before_request,
         )
-        self.get_result_table = DataAPI(
-            method="GET",
-            url=self._build_url("get_result_table/", "metadata_get_result_table/"),
-            module=self.MODULE,
-            description=_("查询一个结果表的信息"),
-            before_request=add_esb_info_before_request,
-            bk_tenant_id=result_table_to_tenant_getter("table_id"),
-            cache_time=CACHE_TIME_FIVE_MINUTES,
-        )
+        result_table_query = {
+            "method": "GET",
+            "url": self._build_url("get_result_table/", "metadata_get_result_table/"),
+            "module": self.MODULE,
+            "description": _("查询一个结果表的信息"),
+            "before_request": add_esb_info_before_request,
+            "bk_tenant_id": result_table_to_tenant_getter("table_id"),
+        }
+        self.get_result_table = DataAPI(**result_table_query, cache_time=CACHE_TIME_FIVE_MINUTES)
+        # 对账必须核实当前提交，不能使用普通查询的缓存或修改全局客户端的缓存开关。
+        self.get_result_table_uncached = DataAPI(**result_table_query, cache_time=0)
         self.get_result_table_storage = DataAPI(
             method="GET",
             url=self._build_url("get_result_table_storage/", "metadata_get_result_table_storage/"),
@@ -522,6 +528,14 @@ class _TransferApi:
             url=self._build_url("bulk_create_or_update_log_router/", "metadata_bulk_create_or_update_log_router/"),
             module=self.MODULE,
             description=_("批量创建或更新metadata路由"),
+            before_request=add_esb_info_before_request,
+            bk_tenant_id=space_type_id_to_tenant_getter(),
+        )
+        self.clean_log_router = DataAPI(
+            method="POST",
+            url=self._build_url("clean_log_router/", "metadata_clean_log_router/"),
+            module=self.MODULE,
+            description=_("清理metadata日志路由"),
             before_request=add_esb_info_before_request,
             bk_tenant_id=space_type_id_to_tenant_getter(),
         )

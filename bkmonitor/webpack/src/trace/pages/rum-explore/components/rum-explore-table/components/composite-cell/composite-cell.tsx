@@ -114,8 +114,19 @@ export default defineComponent({
    */
   setup: props => {
     const { t } = useI18n();
-    // Trace 入口状态变化时复用按记录解析的可见区域。
-    const rows = computed(() => resolveRows(props.sections, props.row));
+    // Trace 入口状态变化时复用按记录解析的可见区域，并按复合规则过滤不参与渲染的成员。
+    const rows = computed(() => {
+      const resolved = resolveRows(props.sections, props.row);
+      const shouldRenderMember = props.rule.composite?.shouldRenderMember;
+      if (!shouldRenderMember) return resolved;
+      return resolved
+        .map(section => ({
+          ...section,
+          items: section.items.filter(item => shouldRenderMember(item, section)),
+          badges: section.badges.filter(badge => shouldRenderMember(badge, section)),
+        }))
+        .filter(section => section.items.length > 0 || section.badges.length > 0);
+    });
 
     /**
      * @description 从可见正文中读取首个 link 成员，只展示 HTTP 或 HTTPS 外链。

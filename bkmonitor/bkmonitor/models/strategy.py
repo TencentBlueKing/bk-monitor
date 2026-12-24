@@ -16,6 +16,7 @@ from django.db import models
 from django.db.models import Model, Q
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _lazy
+from rest_framework.exceptions import ValidationError
 
 from bkmonitor.middlewares.source import get_source_app_code
 from bkmonitor.utils import time_tools
@@ -389,6 +390,8 @@ class StrategyModel(Model):
     path = models.CharField("资源路径", max_length=128, default="", blank=True, null=True)
     hash = models.CharField("原始配置摘要", max_length=64, default="", blank=True, null=True)
     snippet = models.TextField("配置片段", default="", blank=True, null=True)
+    # 普通策略和克隆件为 NULL，只有 BCS 导入可以建立绑定。
+    bcs_rule_key = models.CharField("BCS 内置规则标识", max_length=64, null=True, editable=False)
 
     priority = models.IntegerField("优先级", null=True)
     # 在配置优先级的情况下，去除条件，根据查询配置生成优先级分组key
@@ -400,6 +403,14 @@ class StrategyModel(Model):
         verbose_name_plural = "策略配置V2"
         db_table = "alarm_strategy_v2"
         index_together = (("is_enabled", "bk_biz_id", "scenario"),)
+        constraints = [
+            models.UniqueConstraint(fields=("bk_biz_id", "bcs_rule_key"), name="uniq_biz_bcs_rule"),
+        ]
+
+    @classmethod
+    def ensure_editable(cls, strategy_ids: list[int]) -> None:
+        if strategy_ids and cls.objects.filter(id__in=strategy_ids, bcs_rule_key__isnull=False).exists():
+            raise ValidationError(_lazy("BCS 内置策略仅支持启停和克隆"))
 
     @property
     def labels(self):

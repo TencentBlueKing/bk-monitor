@@ -46,6 +46,7 @@ from bkmonitor.models import (
 from bkmonitor.utils.common_utils import chunks, count_md5
 from bkmonitor.utils.kubernetes import is_k8s_target
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
+from bkmonitor.strategy.double_check import parse_strategy_ids
 from bkmonitor.strategy.strict_kpi import KPI_STRICT_LEGACY_ROUTE_KEY, strict_kpi_access_delay
 from constants.cmdb import TargetNodeType
 from constants.data_source import DataSourceLabel, DataTypeLabel, UnifyQueryDataSources
@@ -962,6 +963,41 @@ return dropped
         return int(cls.cache.hdel(cls.DEPARTED_CACHE_KEY, *expired) or 0)
 
     @classmethod
+    def clean_departed_marks(cls, marks: dict[str, str], published: set[str], log_when_idle: bool) -> None:
+        """
+        清掉过了保留期、或解不开的标记，写一行汇总。列表里的策略不算，它们的标记随发布删。
+        dropped 小于 expired：有标记在读到之后被改写或已被删掉，下一轮再看。
+
+        :param marks: 本轮读到的全部标记。
+        :param published: 本轮要发布的策略号。
+        :param log_when_idle: 没有要清的也写。全量刷新用，每 6 分钟一行，看得出清理跑过；增量每分钟一轮，只在有要清的时写。
+        """
+        now = math.ceil(time.time())
+        expired = {
+            field: value
+            for field, value in marks.items()
+            if field not in published and cls.is_departed_mark_expired(value, now)
+        }
+        try:
+            dropped = cls.drop_expired_marks(expired)
+        except Exception as error:
+            logger.warning(
+                "[smart_strategy_cache]: departed marks cleanup failed, reason=%s, scanned=%s, expired=%s: %s",
+                type(error).__name__,
+                len(marks),
+                len(expired),
+                error,
+            )
+            raise
+        if expired or log_when_idle:
+            logger.info(
+                "[smart_strategy_cache]: departed marks cleanup done, scanned=%s, expired=%s, dropped=%s",
+                len(marks),
+                len(expired),
+                dropped,
+            )
+
+    @classmethod
     def get_departed_marks(cls) -> dict[str, str]:
         """逐段扫出全部离场标记（field -> 值）。不整读：表的大小只靠保留期约束。"""
         return dict(cls.cache.hscan_iter(cls.DEPARTED_CACHE_KEY, count=1000))
@@ -1132,7 +1168,7 @@ return dropped
         移除这些ID，并根据新的策略列表更新缓存。
 
         策略ID列表与离场标记由 publish_strategy_ids 一次写入（发布代号比较交换）：departures 中离开列表的策略写标记，
-        列表里的策略删标记。过了保留期或解不开的标记每次都清（drop_expired_marks），不随发布成败。
+        列表里的策略删标记。过了保留期或解不开的标记每次都清（clean_departed_marks），不随发布成败。
 
         - 增量刷新（指定删除列表）：generation 是本轮读库之前读到的发布代号。写标记之前再查一次库，要标记的策略里有
           又被启用的，或者代号已经变了（别的刷新先发布了），抛 StrategyPublicationConflict，列表、标记和详情都不动。
@@ -1206,14 +1242,7 @@ return dropped
             published = {str(strategy_id) for strategy_id in updated_strategy_ids}
             if not expired_checked:
                 expired_checked = True
-                now = math.ceil(time.time())
-                cls.drop_expired_marks(
-                    {
-                        field: value
-                        for field, value in departed_marks.items()
-                        if field not in published and cls.is_departed_mark_expired(value, now)
-                    }
-                )
+                cls.clean_departed_marks(departed_marks, published, log_when_idle=full)
             dropped_marks = [field for field in departed_marks if field in published]
             departing_ids = [
                 strategy_id for strategy_id in (departures or {}) if strategy_id not in updated_strategy_ids
@@ -1481,6 +1510,21 @@ return dropped
             )
 
     @classmethod
+    def mark_double_check_sum(cls, strategies: list[dict]):
+        """
+        给求和二次确认名单（DOUBLE_CHECK_SUM_STRATEGY_IDS）里的策略带上 double_check_sum=True。
+
+        检测端据此只用查询完整返回的数据检测这些策略；不在名单里的策略不带这个字段。
+        名单改动随下一次全量刷新生效。
+        """
+        strategy_ids, unknown = parse_strategy_ids(settings.DOUBLE_CHECK_SUM_STRATEGY_IDS)
+        if unknown:
+            logger.warning("skip unknown strategy ids(%s) in DOUBLE_CHECK_SUM_STRATEGY_IDS", unknown)
+        for strategy in strategies:
+            if strategy["id"] in strategy_ids:
+                strategy["double_check_sum"] = True
+
+    @classmethod
     def refresh_strategy(cls, strategies: list[dict], old_groups=None):
         """
         刷新策略缓存
@@ -1498,6 +1542,7 @@ return dropped
         :param old_groups: 旧的策略分组信息，如果为None，则进行全量更新。否则进行增量更新，删除不在新策略中的旧分组
         """
         cls.add_source_identity(strategies)
+        cls.mark_double_check_sum(strategies)
 
         # 初始化策略分组缓存结构
         strategy_groups = defaultdict(lambda: defaultdict(list))
