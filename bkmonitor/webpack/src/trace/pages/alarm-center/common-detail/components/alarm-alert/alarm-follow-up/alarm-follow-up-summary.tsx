@@ -28,7 +28,7 @@ import { type PropType, defineComponent } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { ISSUES_STATUS_MAP } from '../../../../alarm-issues/constant';
-import AlarmFollowUpIssueSelect from './alarm-follow-up-issue-select';
+import LinkExistingIssue from '../../../../components/link-existing-issue/link-existing-issue';
 
 import type { AlertIssueItem, LinkExistingIssueItem } from './types';
 
@@ -206,7 +206,7 @@ export default defineComponent({
           {this.readPartial ? this.renderPartialNotice(true) : undefined}
           {this.renderSummaryLinks()}
           <div class='follow-up-summary__selector'>
-            <AlarmFollowUpIssueSelect
+            <LinkExistingIssue
               ref={this.setSelectRef}
               bizId={this.bizId}
               disabled={this.relatedLoading}

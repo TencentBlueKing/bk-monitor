@@ -71,9 +71,6 @@ export interface FollowUpValidationHandle {
   validate: () => boolean;
 }
 
-/** 底部操作栏形态 */
-export type FooterVariant = 'form' | 'summary' | 'summary-link';
-
 /** 屏蔽查询响应 */
 export interface IssueShieldsResponse {
   alerts_coverage?: AlertCoverageItem[];

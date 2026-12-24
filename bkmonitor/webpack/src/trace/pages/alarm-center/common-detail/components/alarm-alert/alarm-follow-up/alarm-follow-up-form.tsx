@@ -28,11 +28,9 @@ import { type PropType, defineComponent } from 'vue';
 import { Radio } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import AlarmFollowUpCreateContent from './alarm-follow-up-create-content';
-import AlarmFollowUpIssueBanner from './alarm-follow-up-issue-banner';
-import AlarmFollowUpLinkContent from './alarm-follow-up-link-content';
+import LinkExistingIssue from '../../../../components/link-existing-issue/link-existing-issue';
 
-import type { AlertIssueItem, FollowMode, FollowUpValidationHandle, LinkExistingIssueItem } from './types';
+import type { AlertIssueItem, FollowMode, LinkExistingIssueItem } from './types';
 
 export default defineComponent({
   name: 'AlarmFollowUpForm',
@@ -92,25 +90,19 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
-    let linkRef: FollowUpValidationHandle | null = null;
-    let createRef: FollowUpValidationHandle | null = null;
+    let selectRef: null | { validate: () => boolean } = null;
 
-    /** 记录关联已有内容实例 */
-    function setLinkRef(el: unknown) {
-      linkRef = (el as FollowUpValidationHandle | null) || null;
-    }
-
-    /** 记录新建 Issue 内容实例 */
-    function setCreateRef(el: unknown) {
-      createRef = (el as FollowUpValidationHandle | null) || null;
+    /** 记录选择组件实例 */
+    function setSelectRef(el: unknown) {
+      selectRef = (el as null | { validate: () => boolean }) || null;
     }
 
     /** 校验当前表单 */
     function validate() {
       if (props.followMode === 'link') {
-        return linkRef?.validate() ?? false;
+        return selectRef?.validate() ?? false;
       }
-      return createRef?.validate() ?? true;
+      return true;
     }
 
     /** 跟进方式切换 */
@@ -142,8 +134,7 @@ export default defineComponent({
 
     return {
       t,
-      setLinkRef,
-      setCreateRef,
+      setSelectRef,
       validate,
       handleFormModeChange,
       handleSelectedIdChange,
@@ -157,11 +148,25 @@ export default defineComponent({
     return (
       <div class='follow-up-form'>
         {this.showBanner ? (
-          <AlarmFollowUpIssueBanner
-            issues={this.relatedIssues}
-            onClose={this.handleCloseBanner}
-            onIssueClick={this.handleBannerIssueClick}
-          />
+          <div class='follow-up-banner'>
+            <i class='icon-monitor icon-tips follow-up-banner__icon' />
+            <span class='follow-up-banner__label'>{this.t('已关联 Issue')}：</span>
+            <div class='follow-up-banner__names'>
+              {this.relatedIssues.map(item => (
+                <span
+                  key={String(item.id)}
+                  class='follow-up-banner__name'
+                  onClick={() => this.handleBannerIssueClick(item)}
+                >
+                  {item.name}
+                </span>
+              ))}
+            </div>
+            <i
+              class='icon-monitor icon-mc-close follow-up-banner__close'
+              onClick={this.handleCloseBanner}
+            />
+          </div>
         ) : undefined}
         {!this.alertFound ? <div class='follow-up-form__error'>{this.t('无法定位该告警')}</div> : undefined}
         {this.readPartial ? <div class='follow-up-form__notice'>{this.t('关联信息读取不完整')}</div> : undefined}
@@ -186,8 +191,8 @@ export default defineComponent({
         </div>
         <div class='follow-up-form__content'>
           <div style={{ display: isLink ? '' : 'none' }}>
-            <AlarmFollowUpLinkContent
-              ref={this.setLinkRef}
+            <LinkExistingIssue
+              ref={this.setSelectRef}
               bizId={this.bizId}
               disabled={this.relatedLoading}
               modelValue={this.selectedId}
@@ -196,10 +201,12 @@ export default defineComponent({
               onUpdate:modelValue={this.handleSelectedIdChange}
             />
           </div>
-          <AlarmFollowUpCreateContent
-            ref={this.setCreateRef}
+          <div
             style={{ display: isLink ? 'none' : '' }}
-          />
+            class='follow-up-building'
+          >
+            {this.t('功能建设中')}
+          </div>
         </div>
       </div>
     );

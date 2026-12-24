@@ -35,7 +35,6 @@ import type {
   AlertIssueItem,
   FollowMode,
   FollowUpDialogProps,
-  FooterVariant,
   LinkExistingIssueItem,
   ViewMode,
 } from '../types';
@@ -103,12 +102,6 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
       !related.readPartial.value &&
       related.alertFound.value
   );
-
-  /** 底部操作栏形态 */
-  const footerVariant = computed<FooterVariant>(() => {
-    if (viewMode.value !== 'summary') return 'form';
-    return summaryLinkMode.value ? 'summary-link' : 'summary';
-  });
 
   /**
    * @description 查询告警已关联 Issue 并驱动页面状态
@@ -215,6 +208,10 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
   /** 主弹窗显隐变化（右上角关闭 / ESC） */
   function handleMainShowChange(val: boolean) {
     if (val) return;
+    if (submit.resultShow.value) {
+      handleResultClose();
+      return;
+    }
     if (submit.submitLoading.value) return;
     if (viewMode.value === 'summary' && summaryLinkMode.value) {
       exitSummaryLinkMode();
@@ -379,7 +376,6 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     summaryRemindReceiverNames,
     currentShieldView: shields.currentShieldView,
     showBanner,
-    footerVariant,
     submitLoading: submit.submitLoading,
     resultShow: submit.resultShow,
     resultIssueId: submit.resultIssueId,
