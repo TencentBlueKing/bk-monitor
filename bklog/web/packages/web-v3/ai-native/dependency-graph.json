@@ -15710,6 +15710,11 @@
     },
     {
       "from": "features/retrieval/workbench/components/result-cell-element/operator-tools.vue",
+      "to": "features/retrieval/retrieve-helper.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/components/result-cell-element/operator-tools.vue",
       "to": "shared/assets/images/rowAiNew.svg",
       "kind": "module"
     },
