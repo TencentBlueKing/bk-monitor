@@ -23,7 +23,16 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, defineComponent, onMounted, onUnmounted, provide, shallowReactive, shallowRef, watch } from 'vue';
+import {
+  type PropType,
+  defineComponent,
+  onMounted,
+  onUnmounted,
+  provide,
+  shallowReactive,
+  shallowRef,
+  watch,
+} from 'vue';
 
 import { Sideslider } from 'bkui-vue';
 import * as authMap from 'monitor-pc/pages/event-center/authority-map';
@@ -144,8 +153,8 @@ export default defineComponent({
         case AlarmType.ALERT:
           return (
             <EventDetailHead
-              showAiDiagnosis={aiWhaleSidebar.entryEnabled.value}
               isFullscreen={isFullscreen.value}
+              showAiDiagnosis={aiWhaleSidebar.entryEnabled.value}
               showStepBtn={props.showStepBtn}
               onAiAnalysisShowChange={aiWhaleSidebar.diagnose}
               onBlank={handleBlank}
@@ -170,7 +179,12 @@ export default defineComponent({
           return (
             <div class='alarm-center-detail-wrapper'>
               <DetailCommon defaultTab={props.defaultTab} />
-              {aiWhaleSidebar.docked.value && <DiagnosticAnalysis onClose={aiWhaleSidebar.closeSidebar} />}
+              {aiWhaleSidebar.docked.value && (
+                <DiagnosticAnalysis
+                  onClose={aiWhaleSidebar.closeSidebar}
+                  onDocked={aiWhaleSidebar.onDocked}
+                />
+              )}
             </div>
           );
         case AlarmType.ACTION:
