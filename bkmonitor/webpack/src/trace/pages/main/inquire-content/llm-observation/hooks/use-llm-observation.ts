@@ -154,6 +154,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   const expandedSpanIds = shallowRef<Set<string>>(new Set());
   const ioPreviews = shallowRef<Map<string, LlmIoPreview>>(new Map());
   const traceIoPreviews = shallowRef<Map<string, { input: string; output: string }>>(new Map());
+  const spanIoLoadedTraceIds = new Set<string>();
   const ioLoadingTraceIds = shallowRef<Set<string>>(new Set());
   const flowLoadedTraceIds = shallowRef<Set<string>>(new Set());
   const loadingTraceIds = shallowRef<Set<string>>(new Set());
@@ -337,7 +338,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     syncExpandedState(merged, traceId);
 
     if (useSession) {
-      loadMissingSessionFlows(merged, traceId, loaded);
+      loadMissingSessionFlows(merged, traceId);
     }
   };
 
@@ -361,6 +362,8 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     ioPreviews.value = nextIo;
     const nextTraceIo = new Map(traceIoPreviews.value);
     for (const trace of data?.traces || []) {
+      // 会话预览只含 Trace 摘要，不能据此跳过 Span 预览。
+      if (trace.flow?.length) spanIoLoadedTraceIds.add(trace.trace_id);
       nextTraceIo.set(trace.trace_id, {
         input: (trace.input || '').slice(0, 1024),
         output: (trace.output || '').slice(0, 1024),
@@ -418,21 +421,18 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     const appName = get(options.appName);
     const bizId = get(options.bizId);
     if (!appName || !bizId || !traceId) return;
+    const requestId = overviewRequestId;
+    const params = { bk_biz_id: bizId, app_name: appName, group_field: LLM_TRACE_GROUP_FIELD, group_id: traceId };
+    // 探测会话或切换模式时可能只缓存了 Span 树，预览需独立补齐。
+    if (!spanIoLoadedTraceIds.has(traceId) && !ioLoadingTraceIds.value.has(traceId)) {
+      void loadIoPreviews(params, requestId, traceId);
+    }
     if (flowLoadedTraceIds.value.has(traceId) || loadingTraceIds.value.has(traceId)) return;
 
-    const requestId = overviewRequestId;
     markTraceLoading(traceId, true);
-    const params = { bk_biz_id: bizId, app_name: appName, group_field: LLM_TRACE_GROUP_FIELD, group_id: traceId };
-    void loadIoPreviews(params, requestId, traceId);
     try {
       const data: LlmFlowsResponse = await listFlows(
-        {
-          bk_biz_id: bizId,
-          app_name: appName,
-          group_field: LLM_TRACE_GROUP_FIELD,
-          group_id: traceId,
-          include_input_output: false,
-        },
+        { ...params, include_input_output: false },
         {
           cancelToken: new CancelToken((cancel: () => void) => {
             cancelDetailFetches.set(traceId, cancel);
@@ -467,10 +467,9 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   };
 
   /** 当前 Trace 必拉 flow；会话 Trace 数 ≤ 阈值时后台预拉其余条，减少展开等待 */
-  const loadMissingSessionFlows = (nextTraces: LlmFlowTrace[], currentTraceId: string, loadedIds: Set<string>) => {
+  const loadMissingSessionFlows = (nextTraces: LlmFlowTrace[], currentTraceId: string) => {
     const shouldPreload = nextTraces.length <= SESSION_FLOW_PRELOAD_LIMIT;
     for (const item of nextTraces) {
-      if (loadedIds.has(item.trace_id)) continue;
       if (item.trace_id === currentTraceId || shouldPreload) {
         loadTraceFlow(item.trace_id);
       }
@@ -629,9 +628,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     trendRange.value = null;
     expandedTraceIds.value = new Set([traceId]);
     includeMatrixTrace(traceId);
-    if (!flowLoadedTraceIds.value.has(traceId)) {
-      loadTraceFlow(traceId);
-    }
+    loadTraceFlow(traceId);
   };
 
   /** 趋势图框选 / 复位：同步趋势图自身与 Span 列表的时间范围 */
@@ -742,6 +739,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
       traces.value = [];
       ioPreviews.value = new Map();
       traceIoPreviews.value = new Map();
+      spanIoLoadedTraceIds.clear();
       ioLoadingTraceIds.value = new Set();
       conversationId.value = '';
       filter.value = 'all';
