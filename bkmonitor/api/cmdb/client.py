@@ -60,13 +60,14 @@ class CMDBBaseResource(APIResource, metaclass=abc.ABCMeta):
         params = params.copy()
 
         if "bk_supplier_account" not in params:
-            params["bk_supplier_account"] = settings.BK_SUPPLIER_ACCOUNT
+            params["bk_supplier_account"] = settings.BK_SUPPLIER_ACCOUNT or "0"
         return request_url.format(**params)
 
     def full_request_data(self, validated_request_data):
         setattr(self, "bk_username", get_backend_username(bk_tenant_id=self.bk_tenant_id))
         validated_request_data = super().full_request_data(validated_request_data)
-        validated_request_data.update(bk_supplier_account=settings.BK_SUPPLIER_ACCOUNT)
+        if settings.BK_SUPPLIER_ACCOUNT and settings.BK_SUPPLIER_ACCOUNT != "0":
+            validated_request_data["bk_supplier_account"] = settings.BK_SUPPLIER_ACCOUNT
         page = validated_request_data.get("page")
         if self.page_sort and isinstance(page, dict) and not page.get("sort"):
             validated_request_data["page"] = {**page, "sort": self.page_sort}
