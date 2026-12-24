@@ -237,6 +237,10 @@
       gap: 12px;
       line-height: 22px;
       color: #63656e;
+
+      &--with-content {
+        margin-bottom: 16px;
+      }
     }
 
     &__partial-title {

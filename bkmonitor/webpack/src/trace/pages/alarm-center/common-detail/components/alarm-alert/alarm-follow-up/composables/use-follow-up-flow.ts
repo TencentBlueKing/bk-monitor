@@ -294,7 +294,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
 
   /** 确认关联 / 新建 Issue */
   async function handleConfirm(validateSelection: () => boolean) {
-    if (submit.submitLoading.value || !related.alertFound.value) return;
+    if (submit.submitLoading.value || related.relatedLoading.value || !related.alertFound.value) return;
     if (followMode.value === 'create') {
       Message({ theme: 'warning', message: t('功能建设中') });
       return;

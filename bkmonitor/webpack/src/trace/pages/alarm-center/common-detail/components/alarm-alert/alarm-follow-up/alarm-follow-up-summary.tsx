@@ -169,9 +169,19 @@ export default defineComponent({
       </div>
     );
 
+    /** 渲染关联信息读取不完整提示 */
+    const renderPartialNotice = (withContent = false) => (
+      <div class={['follow-up-summary__partial', { 'follow-up-summary__partial--with-content': withContent }]}>
+        <div>{t('部分已有 Issue 信息无法读取，可能存在其他跟进。')}</div>
+        <div class='follow-up-summary__partial-title'>{t('关联信息读取不完整')}</div>
+        <div class='follow-up-summary__partial-sub'>{t('有权限时可继续新建或关联。')}</div>
+      </div>
+    );
+
     return {
       t,
       renderSummaryLinks,
+      renderPartialNotice,
       setSelectRef,
       validate,
       handleViewActiveIssueDetail,
@@ -193,11 +203,13 @@ export default defineComponent({
     if (this.summaryLinkMode) {
       return (
         <div class='follow-up-summary'>
+          {this.readPartial ? this.renderPartialNotice(true) : undefined}
           {this.renderSummaryLinks()}
           <div class='follow-up-summary__selector'>
             <AlarmFollowUpIssueSelect
               ref={this.setSelectRef}
               bizId={this.bizId}
+              disabled={this.relatedLoading}
               modelValue={this.selectedId}
               relatedIssueIds={this.relatedIssueIds}
               onChange={this.handleSelectedIssueChange}
@@ -207,19 +219,11 @@ export default defineComponent({
         </div>
       );
     }
-    if (this.readPartial) {
-      return (
-        <div class='follow-up-summary'>
-          <div class='follow-up-summary__partial'>
-            <div>{this.t('部分已有 Issue 信息无法读取，可能存在其他跟进。')}</div>
-            <div class='follow-up-summary__partial-title'>{this.t('关联信息读取不完整')}</div>
-            <div class='follow-up-summary__partial-sub'>{this.t('有权限时可继续新建或关联。')}</div>
-          </div>
-        </div>
-      );
-    }
     const active = this.activeSummaryIssue;
     if (!active) {
+      if (this.readPartial) {
+        return <div class='follow-up-summary'>{this.renderPartialNotice(false)}</div>;
+      }
       return (
         <div class='follow-up-summary'>
           <div class='follow-up-summary__empty'>{this.t('无数据')}</div>
@@ -228,6 +232,7 @@ export default defineComponent({
     }
     return (
       <div class='follow-up-summary'>
+        {this.readPartial ? this.renderPartialNotice(true) : undefined}
         {this.renderSummaryLinks()}
         <div class='follow-up-summary__issue-title'>{this.t('{name} 的跟进信息', { name: active.name })}</div>
         <div class='follow-up-summary__detail'>

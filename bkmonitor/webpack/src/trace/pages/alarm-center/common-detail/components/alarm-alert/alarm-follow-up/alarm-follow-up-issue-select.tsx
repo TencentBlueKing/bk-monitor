@@ -47,6 +47,11 @@ export default defineComponent({
       type: Array as PropType<string[]>,
       default: () => [],
     },
+    /** 是否禁用选择 */
+    disabled: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: {
     'update:modelValue': (val: string) => typeof val === 'string',
@@ -87,6 +92,7 @@ export default defineComponent({
       <LinkExistingIssue
         ref={this.setSelectRef}
         bizId={this.bizId}
+        disabled={this.disabled}
         modelValue={this.modelValue}
         relatedIssueIds={this.relatedIssueIds}
         onChange={this.handleSelectedIssueChange}

@@ -29,7 +29,6 @@ import { Tab } from 'bkui-vue';
 import { storeToRefs } from 'pinia';
 
 import { useAlarmCenterDetailStore } from '../../../store/modules/alarm-center-detail';
-import IssuesDetailSideSlider from '../alarm-issues/issues-detail/issues-detail-sideslider';
 import { useAlarmBasicInfo } from '../composables/use-alarm-baseinfo';
 import { AlarmDetail } from '../typings';
 import { ALARM_CENTER_PANEL_TAB_MAP } from '../utils/constant';
@@ -51,6 +50,7 @@ import PanelLog from './components/panel-log';
 // import PanelMetric from './components/panel-metric';
 import PanelProcess from './components/panel-process';
 import PanelTrace from './components/panel-trace';
+import { useOpenIssueDetail } from './composables/use-issue-detail-opener';
 import DetailLoading, { DetailLoadStatus } from './detail-loading';
 
 import type { AlarmCenterPanelTabType } from '@/pages/alarm-center/utils/constant';
@@ -80,6 +80,7 @@ export default defineComponent({
     const { alarmStatusOverview, alarmStatusActions, alarmStatusTotal, loading: statusLoading, error: statusError, retry: retryStatus } = useAlarmBasicInfo();
 
     const authority = inject<IAuthority>('authority');
+    const openIssueDetail = useOpenIssueDetail();
     const judgeOperateAuthority = () => {
       const actionIds = ['MANAGE_EVENT_V2_AUTH', 'MANAGE_ACTION_CONFIG'];
       const isAuth = actionIds.some(key => authority.auth[key]);
@@ -95,10 +96,6 @@ export default defineComponent({
     const quickShieldShow = shallowRef(false);
     /** 告警跟进主弹窗 */
     const followUpDialogShow = shallowRef(false);
-    /** 告警跟进中打开的 Issue 详情侧滑 */
-    const followUpIssueDetailShow = shallowRef(false);
-    /** 告警跟进中查看详情的 Issue ID */
-    const followUpIssueDetailId = shallowRef('');
 
     const relatedEventsParams = shallowRef({
       start_time: 0,
@@ -212,8 +209,6 @@ export default defineComponent({
       alarmDispatchShow.value = false;
       manualDebugShow.value = false;
       followUpDialogShow.value = false;
-      followUpIssueDetailShow.value = false;
-      followUpIssueDetailId.value = '';
     });
 
     const getPanelComponent = () => {
@@ -272,7 +267,7 @@ export default defineComponent({
         ref={'boxWrap'}
         class='alarm-center-detail-box'
       >
-        <DetailLoadStatus loading={loading.value} error={alertError.value} onRetry={alarmCenterDetailStore.getAlertDetailData} />
+        <DetailLoadStatus error={alertError.value} loading={loading.value} onRetry={alarmCenterDetailStore.getAlertDetailData} />
         <AlarmAlert
           key='alarm-alert'
           data={alarmDetail.value}
@@ -289,15 +284,15 @@ export default defineComponent({
         <AlarmInfo
           key='alarm-info'
           alertActionOverview={alarmStatusOverview.value}
-          statusLoading={statusLoading.value}
-          statusError={statusError.value}
-          onStatusRetry={retryStatus}
           data={alarmDetail.value}
+          statusError={statusError.value}
+          statusLoading={statusLoading.value}
           onAlarmDispatch={handleAlarmDispatch}
           onAlarmStatusDetailShow={() => {
             alarmStatusDetailShow.value = true;
           }}
           onManualProcess={handleManualProcess}
+          onStatusRetry={retryStatus}
         />
         <Tab
           class='panel-tab'
@@ -358,21 +353,10 @@ export default defineComponent({
           bizId={bizId.value}
           isShow={followUpDialogShow.value}
           onOpenIssueDetail={(issueId: string) => {
-            followUpIssueDetailId.value = String(issueId);
-            followUpIssueDetailShow.value = true;
+            openIssueDetail(String(issueId), bizId.value);
           }}
           onUpdate:isShow={(v: boolean) => {
             followUpDialogShow.value = v;
-            if (!v) followUpIssueDetailShow.value = false;
-          }}
-        />
-        <IssuesDetailSideSlider
-          issueBizId={Number(bizId.value)}
-          issueId={followUpIssueDetailId.value}
-          show={followUpIssueDetailShow.value}
-          showStepBtn={false}
-          onUpdate:show={(v: boolean) => {
-            followUpIssueDetailShow.value = v;
           }}
         />
       </div>

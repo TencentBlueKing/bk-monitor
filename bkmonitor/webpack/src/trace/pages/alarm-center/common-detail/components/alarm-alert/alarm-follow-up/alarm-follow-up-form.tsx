@@ -57,6 +57,11 @@ export default defineComponent({
       type: Boolean,
       default: false,
     },
+    /** 已关联列表加载态 */
+    relatedLoading: {
+      type: Boolean,
+      default: false,
+    },
     /** 是否展示顶部已关联提示条 */
     showBanner: {
       type: Boolean,
@@ -184,6 +189,7 @@ export default defineComponent({
             <AlarmFollowUpLinkContent
               ref={this.setLinkRef}
               bizId={this.bizId}
+              disabled={this.relatedLoading}
               modelValue={this.selectedId}
               relatedIssueIds={this.relatedIssueIds}
               onChange={this.handleSelectedIssueChange}

@@ -152,6 +152,7 @@ export default defineComponent({
                 readPartial={this.readPartial}
                 relatedIssueIds={this.relatedIssueIds}
                 relatedIssues={this.relatedIssues}
+                relatedLoading={this.relatedLoading}
                 selectedId={this.selectedId}
                 showBanner={this.showBanner}
                 onBannerClose={this.handleCloseBanner}

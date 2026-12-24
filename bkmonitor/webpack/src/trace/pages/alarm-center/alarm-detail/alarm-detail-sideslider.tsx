@@ -23,13 +23,24 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type PropType, defineComponent, onMounted, onUnmounted, provide, shallowReactive, shallowRef, watch } from 'vue';
+import {
+  type PropType,
+  defineComponent,
+  onMounted,
+  onUnmounted,
+  provide,
+  shallowReactive,
+  shallowRef,
+  watch,
+} from 'vue';
 
 import { Sideslider } from 'bkui-vue';
 import * as authMap from 'monitor-pc/pages/event-center/authority-map';
 import { storeToRefs } from 'pinia';
 
+import IssuesDetailSideSlider from '../alarm-issues/issues-detail/issues-detail-sideslider';
 import DetailCommon from '../common-detail/common-detail';
+import { provideOpenIssueDetail } from '../common-detail/composables/use-issue-detail-opener';
 import { AlarmType } from '../typings';
 import ActionDetailHead from './components/action-detail-head';
 import ActionDetail from './components/action-detail/action-detail';
@@ -78,6 +89,12 @@ export default defineComponent({
     const isFullscreen = shallowRef(false);
     const alarmCenterDetailStore = useAlarmCenterDetailStore();
     const { alarmId, actionId, alarmType, bizId } = storeToRefs(alarmCenterDetailStore);
+    /** 告警详情中打开的 Issue 详情侧滑 */
+    const followUpIssueDetailShow = shallowRef(false);
+    /** 告警详情中查看详情的 Issue ID */
+    const followUpIssueDetailId = shallowRef('');
+    /** 告警详情中查看详情的 Issue 所属业务 ID */
+    const followUpIssueDetailBizId = shallowRef<number>(undefined);
     const authorityStore = useAuthorityStore();
     const authority = shallowReactive<IAuthority>({
       map: authMap,
@@ -90,10 +107,22 @@ export default defineComponent({
 
     provide('authority', authority);
 
+    /** 打开/切换当前告警详情内的 Issue 详情侧滑 */
+    provideOpenIssueDetail((issueId, issueBizId) => {
+      const parsedBizId = Number(issueBizId);
+      followUpIssueDetailBizId.value =
+        issueBizId === undefined || issueBizId === null || issueBizId === '' || Number.isNaN(parsedBizId)
+          ? Number(props.alarmBizId)
+          : parsedBizId;
+      followUpIssueDetailId.value = String(issueId);
+      followUpIssueDetailShow.value = true;
+    });
+
     watch(
       () => [props.show, props.alarmId, props.alarmBizId, props.alarmType],
       () => {
         if (!props.show) {
+          followUpIssueDetailShow.value = false;
           if (alarmId.value === props.alarmId || actionId.value === props.alarmId) alarmCenterDetailStore.reset();
           return;
         }
@@ -105,6 +134,7 @@ export default defineComponent({
       { immediate: true }
     );
     onUnmounted(() => {
+      followUpIssueDetailShow.value = false;
       if (alarmId.value === props.alarmId || actionId.value === props.alarmId) alarmCenterDetailStore.reset();
     });
 
@@ -118,6 +148,10 @@ export default defineComponent({
 
     const handleShowChange = (isShow: boolean) => {
       emit('update:show', isShow);
+    };
+
+    const handleFollowUpIssueDetailShowChange = (isShow: boolean) => {
+      followUpIssueDetailShow.value = isShow;
     };
 
     const handlePreviousDetail = () => {
@@ -144,8 +178,8 @@ export default defineComponent({
         case AlarmType.ALERT:
           return (
             <EventDetailHead
-              showAiDiagnosis={aiWhaleSidebar.entryEnabled.value}
               isFullscreen={isFullscreen.value}
+              showAiDiagnosis={aiWhaleSidebar.entryEnabled.value}
               showStepBtn={props.showStepBtn}
               onAiAnalysisShowChange={aiWhaleSidebar.diagnose}
               onBlank={handleBlank}
@@ -180,16 +214,21 @@ export default defineComponent({
 
     return {
       isFullscreen,
+      followUpIssueDetailShow,
+      followUpIssueDetailId,
+      followUpIssueDetailBizId,
       handlePreviousDetail,
       handleNextDetail,
       handleShowChange,
+      handleFollowUpIssueDetailShowChange,
       renderHeader,
       renderContent,
     };
   },
   render() {
-    return (
+    return [
       <Sideslider
+        key='alarm-center-detail-sideslider'
         width={this.isFullscreen ? '100%' : '80%'}
         extCls='alarm-detail-sideslider'
         v-slots={{
@@ -199,7 +238,17 @@ export default defineComponent({
         isShow={this.show}
         render-directive='if'
         onUpdate:isShow={this.handleShowChange}
-      />
-    );
+      />,
+      this.followUpIssueDetailShow ? (
+        <IssuesDetailSideSlider
+          key='follow-up-issue-detail'
+          issueBizId={this.followUpIssueDetailBizId}
+          issueId={this.followUpIssueDetailId}
+          show={this.followUpIssueDetailShow}
+          showStepBtn={false}
+          onUpdate:show={this.handleFollowUpIssueDetailShowChange}
+        />
+      ) : undefined,
+    ];
   },
 });

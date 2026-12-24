@@ -125,7 +125,7 @@ export default defineComponent({
         <div class='alarm-follow-up-dialog__footer'>
           <Button
             disabled={disabled}
-            loading={this.submitLoading}
+            loading={this.submitLoading || this.relatedLoading}
             theme='primary'
             onClick={this.handleConfirm}
           >
@@ -142,12 +142,13 @@ export default defineComponent({
     }
 
     const isLink = this.followMode === 'link';
-    const primaryDisabled = !this.alertFound || this.submitLoading || (isLink && !this.selectedId);
+    const primaryDisabled =
+      !this.alertFound || this.submitLoading || this.relatedLoading || (isLink && !this.selectedId);
     return (
       <div class='alarm-follow-up-dialog__footer'>
         <Button
           disabled={primaryDisabled}
-          loading={this.submitLoading}
+          loading={this.submitLoading || this.relatedLoading}
           theme='primary'
           onClick={this.handleConfirm}
         >

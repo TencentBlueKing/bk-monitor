@@ -23,13 +23,15 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, onMounted, onUnmounted, provide, shallowReactive, watch } from 'vue';
+import { defineComponent, onMounted, onUnmounted, provide, shallowReactive, shallowRef, watch } from 'vue';
 
 import * as authMap from 'monitor-pc/pages/event-center/authority-map';
 import { storeToRefs } from 'pinia';
 
-import { AlarmType } from '../typings';
+import IssuesDetailSideSlider from '../alarm-issues/issues-detail/issues-detail-sideslider';
 import DetailCommon from '../common-detail/common-detail';
+import { provideOpenIssueDetail } from '../common-detail/composables/use-issue-detail-opener';
+import { AlarmType } from '../typings';
 import DiagnosticAnalysis from './components/diagnostic-analysis/diagnostic-analysis';
 import { useAiWhaleSidebar } from './components/diagnostic-analysis/use-ai-whale-sidebar';
 import EventDetailHead from './components/event-detail-head';
@@ -50,7 +52,7 @@ export default defineComponent({
   },
   setup(props) {
     const alarmCenterDetailStore = useAlarmCenterDetailStore();
-    const { alarmId, alarmDetail } = storeToRefs(alarmCenterDetailStore);
+    const { alarmId, alarmDetail, bizId } = storeToRefs(alarmCenterDetailStore);
     const authorityStore = useAuthorityStore();
     const authority = shallowReactive<IAuthority>({
       map: authMap,
@@ -62,10 +64,33 @@ export default defineComponent({
 
     provide('authority', authority);
 
+    /** 告警详情页中打开的 Issue 详情侧滑 */
+    const followUpIssueDetailShow = shallowRef(false);
+    /** 告警详情页中查看详情的 Issue ID */
+    const followUpIssueDetailId = shallowRef('');
+    /** 告警详情页中查看详情的 Issue 所属业务 ID */
+    const followUpIssueDetailBizId = shallowRef<number>(undefined);
+
+    /** 打开/切换当前告警详情页内的 Issue 详情侧滑 */
+    provideOpenIssueDetail((issueId, issueBizId) => {
+      const parsedBizId = Number(issueBizId);
+      followUpIssueDetailBizId.value =
+        issueBizId === undefined || issueBizId === null || issueBizId === '' || Number.isNaN(parsedBizId)
+          ? Number(bizId.value)
+          : parsedBizId;
+      followUpIssueDetailId.value = String(issueId);
+      followUpIssueDetailShow.value = true;
+    });
+
+    const handleFollowUpIssueDetailShowChange = (isShow: boolean) => {
+      followUpIssueDetailShow.value = isShow;
+    };
+
     watch(
       () => props.alarmId,
       newVal => {
         if (newVal) {
+          followUpIssueDetailShow.value = false;
           alarmCenterDetailStore.alarmType = AlarmType.ALERT;
           alarmId.value = newVal;
         }
@@ -74,6 +99,7 @@ export default defineComponent({
     );
 
     onUnmounted(() => {
+      followUpIssueDetailShow.value = false;
       if (alarmId.value === props.alarmId) alarmCenterDetailStore.reset();
     });
 
@@ -88,14 +114,18 @@ export default defineComponent({
     return {
       alarmDetail,
       aiWhaleSidebar,
+      followUpIssueDetailShow,
+      followUpIssueDetailId,
+      followUpIssueDetailBizId,
+      handleFollowUpIssueDetailShowChange,
     };
   },
   render() {
     return (
       <div class='alarm-center-detail-page'>
         <EventDetailHead
-          showAiDiagnosis={this.aiWhaleSidebar.entryEnabled.value}
           isFullscreen={true}
+          showAiDiagnosis={this.aiWhaleSidebar.entryEnabled.value}
           showBlankBtn={false}
           showFullScreenBtn={false}
           showStepBtn={false}
@@ -105,6 +135,15 @@ export default defineComponent({
           <DetailCommon />
           {this.aiWhaleSidebar.docked.value && <DiagnosticAnalysis onClose={this.aiWhaleSidebar.closeSidebar} />}
         </div>
+        {this.followUpIssueDetailShow ? (
+          <IssuesDetailSideSlider
+            issueBizId={this.followUpIssueDetailBizId}
+            issueId={this.followUpIssueDetailId}
+            show={this.followUpIssueDetailShow}
+            showStepBtn={false}
+            onUpdate:show={this.handleFollowUpIssueDetailShowChange}
+          />
+        ) : undefined}
       </div>
     );
   },

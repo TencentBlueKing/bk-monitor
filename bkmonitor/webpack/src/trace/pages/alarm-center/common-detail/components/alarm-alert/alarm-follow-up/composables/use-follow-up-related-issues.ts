@@ -151,7 +151,18 @@ export function useFollowUpRelatedIssues(props: FollowUpDialogProps) {
       alertFound.value = found;
       readPartial.value = !!res?.read_partial;
       const issues = (res?.issues || []) as AlertIssueItem[];
-      if (!(options.summary && issues.length === 0 && relatedIssues.value.length > 0)) {
+      if (options.summary && readPartial.value && relatedIssues.value.length > 0) {
+        const previousMap = new Map(relatedIssues.value.map(item => [String(item.id), item]));
+        const mergedMap = new Map<string, AlertIssueItem>();
+        for (const item of issues) {
+          const previous = previousMap.get(String(item.id));
+          mergedMap.set(String(item.id), previous ? { ...previous, ...item } : item);
+        }
+        for (const item of relatedIssues.value) {
+          if (!mergedMap.has(String(item.id))) mergedMap.set(String(item.id), item);
+        }
+        relatedIssues.value = [...mergedMap.values()];
+      } else if (!(options.summary && issues.length === 0 && relatedIssues.value.length > 0)) {
         relatedIssues.value = issues;
       }
       if (!found) {
