@@ -89,6 +89,10 @@ from apps.log_databus.handlers.collector_scenario import CollectorScenario
 from apps.log_databus.handlers.collector_scenario.custom_define import get_custom
 from apps.log_databus.handlers.etl_storage import EtlStorage
 from apps.log_databus.handlers.itsm import CollectorWriteRecovery, ItsmHandler, collector_write_transaction
+from apps.log_databus.handlers.namespace_display import (
+    NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH,
+    build_namespace_description,
+)
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.nodeman_v3.mode import resolve_nodeman_v3_collector_ids, should_use_nodeman_v3
 from apps.log_databus.models import (
@@ -132,8 +136,6 @@ from apps.utils.time_handler import format_user_time_zone
 from bkm_space.utils import bk_biz_id_to_space_uid
 
 COLLECTOR_RE = re.compile(r".*\d{6,8}$")
-NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH = 100
-NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
 
 
 def serialize_collector_update(method=None, *, lock_initial=False):
@@ -1439,14 +1441,7 @@ class CollectorHandler:
         suffix = f"，采集项 ID：{self.data.collector_config_id}"
         if self.data.index_set_id is not None:
             suffix += f"，索引集 ID：{self.data.index_set_id}"
-        budget = max(0, NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH - len(prefix) - len(suffix))
-        display_name = name[:budget]
-        remaining = budget - len(display_name)
-        # 括号段至少需要「（」、1 个字符的英文名和「）」，放不下时整段省略
-        bracket = ""
-        if name and name_en and remaining >= 3:
-            bracket = f"（{name_en[: remaining - 2]}）"
-        params["description"] = f"{prefix}{display_name}{bracket}{suffix}"
+        params["description"] = build_namespace_description(name, name_en, prefix, suffix)
         return params
 
     def _namespace_data_id(self):

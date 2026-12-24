@@ -36,9 +36,9 @@ from apps.log_databus.exceptions import (
 )
 from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.handlers.collector import HostCollectorHandler
-from apps.log_databus.handlers.collector.base import (
+from apps.log_databus.handlers.namespace_display import (
     NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH,
-    NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH,
+    build_namespace_description,
 )
 from apps.log_databus.models import CollectorConfig, CollectorPlugin, DataLinkConfig
 from apps.log_search.models import Space
@@ -459,13 +459,7 @@ class CollectorPluginHandler:
 
         prefix = "来源于日志平台，采集插件：" if name else "来源于日志平台"
         suffix = f"，采集插件 ID：{plugin.collector_plugin_id}"
-        budget = max(0, NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH - len(prefix) - len(suffix))
-        display_name = name[:budget]
-        remaining = budget - len(display_name)
-        bracket = ""
-        if name and name_en and remaining >= 3:
-            bracket = f"（{name_en[: remaining - 2]}）"
-        params["description"] = f"{prefix}{display_name}{bracket}{suffix}"
+        params["description"] = build_namespace_description(name, name_en, prefix, suffix)
         return params
 
     def authorize_namespace(self, bk_biz_id: int, namespace: str) -> dict:
