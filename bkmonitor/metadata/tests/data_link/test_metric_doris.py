@@ -1,5 +1,6 @@
 """通过公开 RT 入口验证资源身份、独立停启和汇总换代。"""
 
+import json
 import os
 import time
 from copy import deepcopy
@@ -1053,6 +1054,30 @@ def test_mixed_job_filters_before_windows_and_groups_once(mocker, fallback, expe
         assert db.execute("SELECT metric_value, source_sample_count FROM agg").fetchall() == [expected]
 
 
+def test_mixed_rules_reject_top_level_time_function():
+    with pytest.raises(ValueError, match="使用 rules 时请在规则内配置 time_function"):
+        MetricAggregateOption(source_table_id=RAW, time_function="increase", rules=[{}])
+
+
+def test_mixed_rules_require_declared_dimensions():
+    option = MetricAggregateOption(
+        source_table_id=RAW, rules=[{"filters": [{"field": "unknown", "operator": "in", "value": ["a"]}]}]
+    )
+    with pytest.raises(ValueError, match="rules 过滤条件需要使用明细 RT 声明的维度列名"):
+        option.layout(MetricIngestOption.model_validate(INGEST))
+
+
+def test_mixed_rules_require_fallback_last():
+    with pytest.raises(ValueError, match="空过滤条件只能作为 rules 的最后一条兜底规则"):
+        MetricAggregateOption(
+            source_table_id=RAW,
+            rules=[
+                {"filters": []},
+                {"filters": [{"field": "service_name", "operator": "in", "value": ["a"]}], "time_function": "increase"},
+            ],
+        )
+
+
 def test_mixed_routes_replace_both_candidates(original_table, mocker):
     from metadata.service import metric_rollup
 
@@ -1074,8 +1099,21 @@ def test_mixed_routes_replace_both_candidates(original_table, mocker):
     for metric in INGEST["metrics"]:
         counter, normal = [r["rewrite"]["metrics"][metric] for r in candidates]
         assert counter == {**normal, "time_function": "increase"}
+    before = {"target_table_id": "before.minute"}
+    after = {"target_table_id": "after.minute"}
+    stored = metric_rollup.source_options(agg).get()
+    stored.value = json.dumps([before, {"target_table_id": AGG}, after, {"target_table_id": AGG}])
+    stored.save(update_fields=["value"])
+    metric_rollup.register(agg)
+    stored.refresh_from_db()
+    assert stored.get_value() == [before, *candidates, after]
+    assert metric_rollup.withdraw(agg)
+    stored.refresh_from_db()
+    assert stored.get_value() == [before, after]
+
+    metric_rollup.register(agg)
     modify(AGG, option={"metric_aggregate": base})
     updated = pipeline(AGG)
     assert updated.output_id != agg.output_id
     metric_rollup.register(updated)
-    assert metric_rollup.source_options(updated).get().get_value() == candidates[1:]
+    assert metric_rollup.source_options(updated).get().get_value() == [before, after, candidates[1]]

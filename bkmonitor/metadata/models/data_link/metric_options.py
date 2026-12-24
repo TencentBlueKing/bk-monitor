@@ -134,6 +134,8 @@ class MetricAggregateOption(BaseModel):
     def check_window(self) -> Self:
         if self.rules and self.time_function:
             raise ValueError("使用 rules 时请在规则内配置 time_function")
+        if any(not rule.filters for rule in self.rules[:-1]):
+            raise ValueError("空过滤条件只能作为 rules 的最后一条兜底规则")
         if self.lookback_minutes % self.window_minutes or self.lookback_minutes < self.interval_minutes:
             raise ValueError("回看长度须覆盖调度间隔，并包含整数个窗口")
         if self.normalize_callee_method and (not self.callee_method_index or "/" in self.callee_method_index):
