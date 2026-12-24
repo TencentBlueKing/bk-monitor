@@ -99,21 +99,18 @@ class TraceErrorClassificationTests(TestCase):
         self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 1})
         self.assertEqual(other["count"], 0)
 
-    def test_successful_llm_trace_keeps_zero_error_counts(self):
+    def test_successful_llm_trace_omits_error_card(self):
         for operation in ("invoke_agent", "chat", "execute_tool"):
             with self.subTest(operation=operation):
-                (error,) = self.error_cards((operation, 1))
-                self.assertEqual(error["count"], 0)
-                model, other = error["children"]
-                self.assertEqual(model["count"], 0)
-                self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 0})
-                self.assertEqual(other["count"], 0)
+                self.assertEqual(self.error_cards((operation, 1)), [])
 
-    def test_llm_trace_with_only_other_errors_keeps_model_count(self):
+    def test_llm_trace_with_only_other_errors_keeps_zero_model_count(self):
         (error,) = self.error_cards(("chat", 1), ("", 2))
         self.assertEqual(error["count"], 1)
         model, other = error["children"]
+        self.assertEqual(model["type"], "llm_error")
         self.assertEqual(model["count"], 0)
+        self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 0})
         self.assertEqual(other["count"], 1)
 
     def test_regular_trace_only_shows_clickable_total_on_error(self):

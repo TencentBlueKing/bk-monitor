@@ -541,7 +541,7 @@ class TraceHandler:
             )
 
         span_classify = list(service_classify.values())
-        if error_count or has_llm_span:
+        if error_count:
             span_classify.append(cls._classify_error(error_count, llm_errors if has_llm_span else None))
 
         return {
