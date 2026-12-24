@@ -28,6 +28,7 @@ from bkmonitor.aiops.incident.models import (
     IncidentSnapshot,
 )
 from bkmonitor.aiops.incident.operation import IncidentOperationManager
+from bkmonitor.aiops.incident.ownership import format_host_detail, format_host_reason
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.base import BulkActionType
 from bkmonitor.documents.incident import (
@@ -735,6 +736,9 @@ class IncidentDetailResource(IncidentBaseResource):
             incident["current_snapshot"] = incident["snapshots"][-1]
             incident["alert_count"] = len(incident["snapshot"]["alerts"])
             incident["incident_root"] = self.get_incident_root_info(snapshot)
+
+        if self.is_bkfara_incident(incident_doc):
+            format_host_detail(incident)
 
         incident["wx_cs_link"] = ""
         for item in settings.BK_DATA_ROBOT_LINK_LIST:
@@ -1548,6 +1552,11 @@ class EditIncidentResource(IncidentBaseResource):
         incident_api = self.get_remote_incident_api(incident)
         incident_info = incident_api.get_incident_detail(incident_id=incident_id)
         remote_incident_info = self.get_remote_incident_update_params(incident_info, validated_request_data)
+        # 编辑和关闭故障时页面会回传展示值，未编辑的根因仍按原格式存储，供短信提取。
+        if self.is_bkfara_incident(incident) and "incident_reason" in validated_request_data:
+            original = incident_info.get("incident_reason")
+            if validated_request_data["incident_reason"] == format_host_reason(original):
+                remote_incident_info["incident_reason"] = original
         updated_incident = incident_api.update_incident_detail(**remote_incident_info)
 
         incident_info.update(remote_incident_info)
