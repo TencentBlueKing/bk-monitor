@@ -23,7 +23,6 @@ import copy
 from itertools import chain
 
 import arrow
-from django.conf import settings
 from django.db.transaction import atomic
 from django.utils.functional import cached_property
 
@@ -32,8 +31,6 @@ from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.feature_toggle.plugins.constants import BKDATA_CLUSTERING_TOGGLE
 from apps.log_clustering.constants import (
     AGGS_FIELD_PREFIX,
-    DEFAULT_ACTION_NOTICE,
-    DEFAULT_ALERT_NOTICE,
     DEFAULT_LABEL,
     DOUBLE_PERCENTAGE,
     HOUR_MINUTES,
@@ -52,12 +49,15 @@ from apps.log_clustering.constants import (
     SIGNATURE_FIELD,
     StrategiesType,
 )
+from apps.log_clustering.exceptions import ClusteringOwnersNotExistException
+from apps.log_clustering.handlers import clustering_monitor
 from apps.log_clustering.models import (
     AiopsSignatureAndPattern,
     ClusteringConfig,
     ClusteringRemark,
     SignatureStrategySettings,
 )
+from apps.log_clustering.utils.monitor import MonitorUtils
 from apps.log_clustering.utils.pattern import (
     is_remark_group_inherit_allowed,
     parse_pattern_placeholders,
@@ -724,37 +724,12 @@ class PatternHandler:
         )
         single_enabled = remark_obj.strategy_id and remark_obj.strategy_enabled
         if not owners and (single_enabled or bindings.exists()):
-            from apps.log_clustering.exceptions import ClusteringOwnersNotExistException
-
             raise ClusteringOwnersNotExistException()
         for binding in bindings.filter(notice_group_id__gt=0):
-            self.sync_notice_owners(binding.notice_group_id, binding.bk_biz_id, owners)
+            MonitorUtils.sync_notice_owners(binding.notice_group_id, binding.bk_biz_id, owners)
         if single_enabled:
-            self.sync_notice_owners(remark_obj.notice_group_id, self._clustering_config.bk_biz_id, owners)
+            MonitorUtils.sync_notice_owners(remark_obj.notice_group_id, self._clustering_config.bk_biz_id, owners)
         return model_to_dict(remark_obj)
-
-    @staticmethod
-    def sync_notice_owners(notice_group_id, bk_biz_id, owners):
-        if settings.USE_NEW_MONITOR_APIGATEWAY:
-            user_group = MonitorApi.search_user_groups({"bk_biz_ids": [bk_biz_id], "ids": [notice_group_id]})[0]
-            MonitorApi.save_notice_group(
-                params={
-                    "id": notice_group_id,
-                    "name": user_group["name"],
-                    "bk_biz_id": user_group["bk_biz_id"],
-                    "duty_arranges": [{"users": [{"type": "user", "id": name} for name in owners]}],
-                    "alert_notice": DEFAULT_ALERT_NOTICE,
-                    "action_notice": DEFAULT_ACTION_NOTICE,
-                }
-            )
-        else:
-            MonitorApi.save_notice_group(
-                params={
-                    "id": notice_group_id,
-                    "notice_receiver": [{"type": "user", "id": name} for name in owners],
-                    "bk_biz_id": bk_biz_id,
-                }
-            )
 
     @atomic
     def update_group_fields(self, group_fields: list):
@@ -764,9 +739,7 @@ class PatternHandler:
         self._clustering_config.group_fields = group_fields
         self._clustering_config.save(update_fields=["group_fields", "updated_by", "updated_at"])
         if self._clustering_config.new_cls_strategy_enable:
-            from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHandler
-
-            monitor_handler = ClusteringMonitorHandler(self._clustering_config.index_set_id)
+            monitor_handler = clustering_monitor.ClusteringMonitorHandler(self._clustering_config.index_set_id)
             if not monitor_handler.is_legacy_new_class_strategy():
                 monitor_handler.resave_new_cls_clustering_strategy()
         return model_to_dict(self._clustering_config)

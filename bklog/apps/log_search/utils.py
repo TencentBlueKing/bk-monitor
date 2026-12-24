@@ -41,6 +41,16 @@ LOG_STREAM_QUERY_PARAM = "stream"
 COLLECTOR_NAME_PREFIXES = ("[采集项]", "[collection item]")
 
 
+def get_index_set_rt_id(index_set_id, result_table_id):
+    return f"bklog_index_set_{index_set_id}_{result_table_id.replace('.', '_')}.__default__"
+
+
+def get_index_set_data_label(index_set_id, clustered_rt=False):
+    if clustered_rt:
+        return f"bklog_index_set_{index_set_id}_clustered"
+    return f"bklog_index_set_{index_set_id}"
+
+
 def display_index_set_name(name, collector_config_id):
     if not collector_config_id or not name:
         return name

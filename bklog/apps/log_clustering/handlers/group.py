@@ -2,17 +2,18 @@
 
 from functools import cached_property
 
-from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
 from apps.api import TransferApi
 from apps.log_clustering.constants import QUIX_SIGNATURE_FIELD, SIGNATURE_FIELD, ClusteringRuntimePhaseEnum as Phase
 from apps.log_clustering.handlers.quix.adapter import DISTANCE_THRESHOLD, build_store_targets
+from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.models import ClusteringConfig, LogClusteringRuntime
 from apps.log_databus.constants import STORAGE_CLUSTER_TYPE
 from apps.log_databus.models import CollectorConfig
-from apps.log_search.handlers.index_set import BaseIndexSetHandler, IndexSetHandler
 from apps.log_search.models import LogIndexSet, Scenario, Space
+from apps.log_search.utils import get_index_set_data_label
+from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
 from bkm_space.utils import parse_space_uid, space_uid_to_bk_biz_id
 
 
@@ -138,7 +139,7 @@ class GroupClusteringContext:
     def aliases(self):
         if not self.group.query_alias_settings:
             return {}
-        return IndexSetHandler.get_rt_alias_settings(
+        return UnifyQueryMappingHandler.get_rt_alias_settings(
             self.group_id,
             self.group.query_alias_settings,
             required_table_ids={rt.table_id for rt in self.runtimes.values()},
@@ -174,14 +175,12 @@ class GroupClusteringContext:
 
 
 def sync_group_clustering_routes(group_id):
-    from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
-
     # 软删后仍需用原空间清理路由，重试也按当前成员重算。
     group = LogIndexSet.origin_objects.get(index_set_id=group_id, is_group=True)
     space_type, space_id = parse_space_uid(group.space_uid)
     space = {"space_type": space_type, "space_id": space_id}
     context = GroupClusteringContext(group)
-    label = BaseIndexSetHandler.get_data_label(group_id)
+    label = get_index_set_data_label(group_id)
     if not group.is_deleted and context.runtimes:
         for kind in ("clustered", "pattern"):
             TransferApi.bulk_create_or_update_log_router(
@@ -203,18 +202,3 @@ def sync_group_clustering_routes(group_id):
         labels.extend([label, f"{label}_analysis"])
     for data_label in labels:
         TransferApi.clean_log_router({**space, "data_label": data_label}, bk_tenant_id=context.tenant_id)
-
-
-def schedule_group_clustering_route_sync(group_ids):
-    from apps.log_clustering.tasks.group import sync_group_routes
-
-    for group_id in set(group_ids):
-        transaction.on_commit(lambda pk=group_id: sync_group_routes.delay(pk), robust=True)
-
-
-def schedule_parent_group_clustering_sync(index_set_id, sync_normal_route=False):
-    parent_ids = LogIndexSet(index_set_id=index_set_id).get_parent_index_set_ids()
-    if sync_normal_route:
-        BaseIndexSetHandler.schedule_sync_router_by_ids(parent_ids)
-    else:
-        schedule_group_clustering_route_sync(parent_ids)

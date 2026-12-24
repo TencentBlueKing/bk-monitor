@@ -20,6 +20,7 @@ the project delivered to anyone in the future.
 """
 
 import copy
+from collections import defaultdict
 from typing import Any
 
 from django.conf import settings
@@ -56,7 +57,7 @@ from apps.log_search.models import (
     UserIndexSetFieldsConfig,
     IndexSetTag,
 )
-from apps.log_search.utils import split_object_fields
+from apps.log_search.utils import get_index_set_data_label, get_index_set_rt_id, split_object_fields
 from apps.utils.cache import cache_one_minute, cache_ten_minute
 from apps.utils.local import (
     get_request_app_code,
@@ -468,13 +469,11 @@ class UnifyQueryMappingHandler:
         return type_keyword_fields[:2]
 
     def get_all_index_fields(self) -> list:
-        from apps.log_search.handlers.index_set import BaseIndexSetHandler
-
         params = {
             "data_source": settings.UNIFY_QUERY_DATA_SOURCE,
             "start_time": str(self.start_time),
             "end_time": str(self.end_time),
-            "table_id": BaseIndexSetHandler.get_data_label(self.index_set_id),
+            "table_id": get_index_set_data_label(self.index_set_id),
             "bk_biz_id": self.bk_biz_id,  # 发送请求时，需要使用bk_biz_id获取bk_tenant_id
         }
         result = UnifyQueryApi.query_field_map(params)
@@ -515,8 +514,6 @@ class UnifyQueryMappingHandler:
     @classmethod
     def get_fields_by_result_tables(cls, index_set: LogIndexSet, *, required_table_ids: set[str] | None = None) -> dict:
         """按 RT 查询 UQ mapping，返回与 ES mapping 的非合并结果一致的结构。"""
-        from apps.log_search.handlers.index_set import BaseIndexSetHandler
-
         indexes = index_set.get_indexes(has_applied=True)
         if not indexes:
             return {}
@@ -533,7 +530,7 @@ class UnifyQueryMappingHandler:
                 func=cls.get_fields_by_table_id,
                 params={
                     "bk_biz_id": index.get("bk_biz_id") or default_bk_biz_id,
-                    "table_id": BaseIndexSetHandler.get_rt_id(index_set.index_set_id, result_table_id),
+                    "table_id": get_index_set_rt_id(index_set.index_set_id, result_table_id),
                 },
                 multi_func_params=True,
             )
@@ -559,6 +556,46 @@ class UnifyQueryMappingHandler:
                 GetAllFieldsException.MESSAGE.format(index_set_id=index_set.index_set_id, e=first_exception)
             )
         return successful_result
+
+    @staticmethod
+    def _build_rt_alias_settings(multi_result, alias_settings):
+        """根据按 RT 拆分的字段结果生成别名配置。"""
+        result_table_mappings = defaultdict(list)
+        field_name_mappings = {}
+        query_alias_mappings = defaultdict(list)
+        for result_table_id, (field_result, _display_fields) in multi_result.items():
+            # 仅字段查询有结果时才认为该 RT 已成功解析；空结果可能表示 mapping 不可用。
+            if field_result:
+                query_alias_mappings[result_table_id] = []
+            field_names = [field["field_name"] for field in field_result]
+            field_name_mappings[result_table_id] = field_names
+            for field_name in field_names:
+                result_table_mappings[field_name].append(result_table_id)
+
+        alias_field_map = defaultdict(list)
+
+        for alias_setting in alias_settings:
+            field_name = alias_setting["field_name"]
+            query_alias = alias_setting["query_alias"]
+
+            rt_list = result_table_mappings.get(field_name, [])
+            alias_field_map[query_alias].append({"field_name": field_name, "rt_list": rt_list})
+
+            for result_table_id, field_names in field_name_mappings.items():
+                if field_name in field_names:
+                    query_alias_mappings[result_table_id].append(alias_setting)
+
+        return query_alias_mappings, alias_field_map
+
+    @classmethod
+    def get_rt_alias_settings(cls, index_set_id, alias_settings, *, required_table_ids: set[str] | None = None):
+        """获取每个 RT 对应的别名配置列表。"""
+        index_set = LogIndexSet.objects.filter(index_set_id=index_set_id).first()
+        # 手工接入 Doris 的别名不按 RT 过滤，字段 mapping 无需在此解析。
+        if index_set and str(IndexSetTag.get_tag_id("Doris", tag_type=TAG_TYPE_INNER)) in list(index_set.tag_ids):
+            return defaultdict(list), defaultdict(list)
+        multi_result = cls.get_fields_by_result_tables(index_set, required_table_ids=required_table_ids)
+        return cls._build_rt_alias_settings(multi_result, alias_settings)
 
     def _combine_description_field(self, fields_list=None, scope=None):
         if fields_list is None:

@@ -9,6 +9,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
 
 logger = logging.getLogger("metadata")
@@ -60,8 +61,6 @@ RESULT_FIELDS = {
 
 def register_result_fields(table_id, tenant):
     """登记 BKBase 回写的聚类字段，不覆盖业务字段选项；查询别名由日志平台随路由下发。"""
-    from metadata import models
-
     for field, kind in RESULT_FIELDS.items():
         models.ResultTableField.objects.update_or_create(
             bk_tenant_id=tenant,
@@ -95,8 +94,6 @@ def clustering_routes(sink):
 
 def active_clustering_route_table_ids(sink) -> list[str]:
     """返回当前 Sink 对应子集的单集及父组聚类虚拟表。"""
-    from metadata import models
-
     index_id = str(sink.binding["index_id"])
     origins = clustering_routes(sink)
     storages = models.ESStorage.objects.filter(
@@ -130,8 +127,6 @@ def active_clustering_route_table_ids(sink) -> list[str]:
 
 
 def _sync_clustering_routes(sink, cluster_id):
-    from metadata import models
-
     routes = active_clustering_route_table_ids(sink)
     if not routes:
         return
@@ -184,7 +179,6 @@ def _derived_index_settings(source, cluster):
 
 def prepare_clustering_stores(sink, source=None):
     """完整下发与 Sink 单独重试都从原表读取同一份当前存储，忽略历史请求中的集群。"""
-    from metadata import models
     from metadata.models.data_link.utils import generate_result_table_field_list
 
     if not (sink.pattern_store or {}).get("table_id"):
@@ -248,8 +242,6 @@ def _resolve_es_binding_name(tenant, namespace, name, table_id, target):
     storage 配置而非按 cluster_id 换名；同时兼容存量已建成的 ``{name}_{cluster_id}`` 绑定名。
     优先取本表最早落库的 Binding，使旧代码切集群失败并已改写 target 引用的存量配置重新保存即可恢复。
     """
-    from metadata import models
-
     declared_name = (target.get("es_binding") or {}).get("name")
     existing_binding = (
         models.ESStorageBindingConfig.objects.filter(
@@ -293,8 +285,6 @@ def _prepare_store(sink, suffix, fields, target, source, cluster, *, es_config=N
     资源单独归组，避免被原日志链路的单 RT/Binding 认领和清理逻辑误处理。
     不创建 DataID、Databus 或源数据关联，只有聚类算子向该表写入。
     """
-    from metadata import models
-
     tenant = sink.bk_tenant_id
     table_id = target["table_id"]
     name = f"bklog_{table_id.rsplit('.', 1)[-1]}"

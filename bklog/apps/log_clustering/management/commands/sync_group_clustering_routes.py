@@ -1,8 +1,8 @@
 from django.core.management.base import BaseCommand
 
 from apps.log_clustering.constants import ClusteringRuntimePhaseEnum as Phase
-from apps.log_clustering.handlers.group import schedule_group_clustering_route_sync
 from apps.log_clustering.models import LogClusteringRuntime
+from apps.log_clustering.tasks.group import schedule_group_clustering_route_sync
 from apps.log_search.constants import IndexSetDataType
 from apps.log_search.models import LogIndexSetData, Scenario
 

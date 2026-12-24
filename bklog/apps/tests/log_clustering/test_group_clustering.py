@@ -134,7 +134,7 @@ class TestGroupClustering(TestCase):
         sync_group_clustering_routes(10)
         self.assertEqual(api.clean_log_router.call_count, 2)
 
-    @patch("apps.log_clustering.handlers.quix.cleanup.ClusteringAlertCleaner")
+    @patch("apps.log_clustering.handlers.group.ClusteringAlertCleaner")
     @patch("apps.log_clustering.handlers.group.TransferApi")
     def test_scope_change_during_reopen_removes_routes_but_keeps_strategies(self, api, cleaner):
         LogIndexSet.objects.filter(index_set_id=1).update(is_platform_index=True)
@@ -143,7 +143,7 @@ class TestGroupClustering(TestCase):
         cleaner.assert_not_called()
         self.assertEqual(api.clean_log_router.call_count, 2)
 
-    @patch("apps.log_clustering.handlers.quix.cleanup.ClusteringAlertCleaner")
+    @patch("apps.log_clustering.handlers.group.ClusteringAlertCleaner")
     @patch("apps.log_clustering.handlers.group.TransferApi")
     def test_removed_member_during_reopen_is_not_routed(self, api, cleaner):
         remaining = LogClusteringRuntime.objects.filter(index_set_id=2)
@@ -410,7 +410,7 @@ class TestGroupClustering(TestCase):
         monitor.save_alarm_strategy_v3.assert_not_called()
         handler.set_clustering_owner({**params, "owners": []})
 
-    @patch.object(PatternHandler, "sync_notice_owners")
+    @patch("apps.log_clustering.utils.monitor.MonitorUtils.sync_notice_owners")
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils.save_notice_group", return_value={"id": 6})
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi")
     def test_pattern_binding_and_owner_changes(self, monitor, create, sync):

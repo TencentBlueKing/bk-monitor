@@ -25,6 +25,9 @@ from rest_framework.response import Response
 from apps.generic import APIViewSet
 from apps.iam import ActionEnum, ResourceEnum
 from apps.iam.handlers.drf import BatchIAMPermission, InstanceActionPermission
+from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext
+from apps.log_clustering.handlers.quix.query import apply_query_scope, result_query, signature_condition
+from apps.log_search.models import LogIndexSet
 from apps.log_trace.serializers import (
     AggsTermsSerializer,
     DateHistogramSerializer,
@@ -179,12 +182,7 @@ class AggsViewSet(APIViewSet):
         }
         """
         data = self.params_valid(DateHistogramSerializer)
-        from apps.log_clustering.handlers.quix.query import apply_query_scope, result_query, signature_condition
-
         if any(signature_condition(item.get("field", "")) for item in data.get("addition", [])):
-            from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext
-            from apps.log_search.models import LogIndexSet
-
             group = LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first()
             if group and GroupClusteringContext(group).can_drill_down():
                 apply_query_scope(group, data, request)

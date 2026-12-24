@@ -31,8 +31,9 @@ from apps.generic import APIViewSet
 from apps.iam import ActionEnum, ResourceEnum
 from apps.iam.handlers.drf import InstanceActionPermission
 from apps.log_clustering.constants import CLUSTERING_CONFIG_DEFAULT
-from apps.log_clustering.exceptions import ClusteringClosedException
+from apps.log_clustering.exceptions import ClusteringClosedException, ClusteringGroupOperationNotSupportedException
 from apps.log_clustering.handlers.clustering_config import ClusteringConfigHandler
+from apps.log_clustering.handlers.group import GroupClusteringContext
 from apps.log_clustering.handlers.quix.query import ClusteringPreviewQuery, apply_query_scope
 from apps.log_clustering.serializers import (
     ClusteringConfigSerializer,
@@ -75,8 +76,6 @@ class ClusteringConfigViewSet(APIViewSet):
 
     def _reject_group(self, index_set_id):
         if self._is_group(index_set_id):
-            from apps.log_clustering.exceptions import ClusteringGroupOperationNotSupportedException
-
             raise ClusteringGroupOperationNotSupportedException()
 
     @list_route(methods=["GET"], url_path="list_configs")
@@ -135,8 +134,6 @@ class ClusteringConfigViewSet(APIViewSet):
         }
         """
         if group := LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first():
-            from apps.log_clustering.handlers.group import GroupClusteringContext
-
             return Response(GroupClusteringContext(group).config_payload())
         return Response(ClusteringConfigHandler(index_set_id=index_set_id).retrieve())
 
@@ -383,8 +380,6 @@ class ClusteringConfigViewSet(APIViewSet):
         task_id = request.query_params.get("task_id")
         include_update = request.query_params.get("include_update")
         if group := LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first():
-            from apps.log_clustering.handlers.group import GroupClusteringContext
-
             return Response(GroupClusteringContext(group).config_payload())
         return Response(
             ClusteringConfigHandler(index_set_id=index_set_id).get_access_status(

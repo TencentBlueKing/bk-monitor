@@ -24,7 +24,6 @@ from django.db import transaction
 from apps.iam import Permission, ResourceEnum
 from apps.log_search.constants import IndexSetDataType
 from apps.log_search.exceptions import (
-    IndexGroupNotExistException,
     DuplicateIndexGroupException,
     ChildIndexSetNotExistException,
 )
@@ -41,11 +40,7 @@ class IndexGroupHandler(APIModel):
         self.index_set_id = index_set_id
 
     def _get_data(self):
-        """重写父类方法"""
-        index_group = LogIndexSet.objects.filter(is_group=True, index_set_id=self.index_set_id).first()
-        if not index_group:
-            raise IndexGroupNotExistException()
-        return index_group
+        return BaseIndexSetHandler.get_index_group(self.index_set_id)
 
     @staticmethod
     def list_index_groups(params: dict) -> list[dict]:
@@ -124,16 +119,8 @@ class IndexGroupHandler(APIModel):
         self.data.save(update_fields=["index_set_name"])
         return self.data
 
-    @transaction.atomic
     def delete_index_group(self):
-        """
-        删除索引组
-        """
-        LogIndexSetData.objects.filter(index_set_id=self.data.index_set_id).delete()
-        self.data.delete()
-        from apps.log_clustering.handlers.group import schedule_group_clustering_route_sync
-
-        schedule_group_clustering_route_sync([self.index_set_id])
+        BaseIndexSetHandler.delete_index_group(self.index_set_id)
 
     def add_child_index_sets(self, child_index_set_ids: list):
         """

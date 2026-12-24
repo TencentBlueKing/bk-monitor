@@ -45,6 +45,7 @@ from apps.iam.handlers.drf import (
     PlatformAwareIndexSearchPermission,
     ViewBusinessPermission,
 )
+from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext
 from apps.log_clustering.handlers.quix.query import (
     apply_query_scope,
     get_query_runtime,
@@ -432,8 +433,6 @@ class SearchViewSet(APIViewSet):
         _apply_index_set_search_bk_biz_id(index_set, data, request)
         signature_filter = any(signature_condition(item.get("field", "")) for item in data.get("addition", []))
         if signature_filter and index_set.is_group:
-            from apps.log_clustering.handlers.group import GroupClusteringContext, GROUP_QUERY_CONFIG
-
             if GroupClusteringContext(index_set).can_drill_down():
                 apply_query_scope(index_set, data, request)
                 query_handler = result_query(index_set_id, GROUP_QUERY_CONFIG, data, allow_partial_results=True)
@@ -1189,8 +1188,6 @@ class SearchViewSet(APIViewSet):
         custom_config = IndexSetCustomConfigHandler(index_set_id=int(index_set_id)).get_index_set_config()
         fields.update({"custom_config": custom_config})
         if index_set_obj.is_group:
-            from apps.log_clustering.handlers.group import GroupClusteringContext
-
             payload = GroupClusteringContext(index_set_obj).config_payload()
             active = payload["access_finished"]
             entry = {

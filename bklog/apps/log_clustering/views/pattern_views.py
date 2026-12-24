@@ -26,8 +26,10 @@ from rest_framework.response import Response
 
 from apps.generic import APIViewSet
 from apps.iam import ActionEnum, ResourceEnum
+from apps.log_clustering.exceptions import ClusteringGroupOperationNotSupportedException
 from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHandler
 from apps.log_clustering.handlers.placeholder_analysis import PlaceholderAnalysisHandler
+from apps.log_clustering.handlers.group_pattern import GroupPatternHandler
 from apps.log_clustering.handlers.pattern import PatternHandler
 from apps.log_clustering.handlers.quix.query import QuixPatternHandler, apply_query_scope, get_query_runtime
 from apps.log_clustering.models import ClusteringConfig
@@ -54,8 +56,6 @@ def _is_group_index_set(index_set_id) -> bool:
 
 
 def _pattern_handler(index_set_id):
-    from apps.log_clustering.handlers.group_pattern import GroupPatternHandler
-
     group = LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first()
     if group:
         return GroupPatternHandler(group, {})
@@ -64,8 +64,6 @@ def _pattern_handler(index_set_id):
 
 def _reject_group_index_set(index_set_id) -> None:
     if _is_group_index_set(index_set_id):
-        from apps.log_clustering.exceptions import ClusteringGroupOperationNotSupportedException
-
         raise ClusteringGroupOperationNotSupportedException()
 
 
@@ -174,8 +172,6 @@ class PatternViewSet(APIViewSet):
         query_data = self.params_valid(PatternSearchSerlaizer)
         group = LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first()
         if group:
-            from apps.log_clustering.handlers.group_pattern import GroupPatternHandler
-
             apply_query_scope(group, query_data, request)
             return Response(GroupPatternHandler(group, query_data).pattern_search())
         runtime = get_query_runtime(index_set_id)

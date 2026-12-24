@@ -68,6 +68,7 @@ from apps.log_clustering.exceptions import (
     ClusteringIndexSetNotExistException,
     ClusteringOwnersNotExistException,
 )
+from apps.log_clustering.handlers.group import GroupClusteringContext, group_config
 from apps.log_clustering.models import (
     ClusteringConfig,
     ClusteringRemark,
@@ -92,8 +93,6 @@ class ClusteringMonitorHandler:
             )
         self.is_group = self.index_set.is_group
         if self.is_group:
-            from apps.log_clustering.handlers.group import group_config
-
             self.log_index_set_data = {"result_table_id": ""}
             self.clustering_config = group_config(self.index_set)
         else:
@@ -118,8 +117,6 @@ class ClusteringMonitorHandler:
     def _prepare_group_strategy(self):
         if not self.is_group:
             return
-        from apps.log_clustering.handlers.group import GroupClusteringContext, group_config
-
         if not GroupClusteringContext(self.index_set).runtimes:
             raise ValidationError(_("索引组暂无已接入聚类的有效子索引集"))
         self.clustering_config = group_config(self.index_set, for_update=True)
@@ -850,9 +847,7 @@ class ClusteringMonitorHandler:
             binding.notice_group_id = group["id"]
         else:
             if self.is_group and params["strategy_enabled"]:
-                from apps.log_clustering.handlers.pattern import PatternHandler
-
-                PatternHandler.sync_notice_owners(binding.notice_group_id, self.bk_biz_id, remark_obj.owners)
+                MonitorUtils.sync_notice_owners(binding.notice_group_id, self.bk_biz_id, remark_obj.owners)
             user_groups = [binding.notice_group_id]
 
         message_template = GROUP_PATTERN_NOTICE_TEMPLATE if self.is_group else PATTERN_MONITOR_MSG_BY_SWITCH

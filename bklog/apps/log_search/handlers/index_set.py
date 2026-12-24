@@ -50,6 +50,7 @@ from apps.log_desensitize.models import (
     DesensitizeRule,
 )
 from apps.log_clustering.constants import QUIX_SIGNATURE_FIELD, SIGNATURE_FIELD
+from apps.log_clustering.tasks.group import schedule_group_clustering_route_sync
 from apps.log_esquery.utils.es_route import EsRoute
 from apps.log_search.constants import (
     BKDATA_INDEX_RE,
@@ -76,6 +77,7 @@ from apps.log_search.exceptions import (
     DesensitizeConfigDoseNotExistException,
     DesensitizeRuleException,
     IndexCrossClusterException,
+    IndexGroupNotExistException,
     IndexListDataException,
     IndexSetDoseNotExistException,
     IndexSetFieldsConfigAlreadyExistException,
@@ -96,7 +98,6 @@ from apps.log_search.exceptions import (
     PlatformIndexRouterSyncException,
 )
 from apps.log_search.handlers.search.mapping_handlers import MappingHandlers
-from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
 from apps.log_search.models import (
     TAG_TYPE_INNER,
     TAG_TYPE_SCENE,
@@ -116,8 +117,14 @@ from apps.log_search.models import (
 )
 from apps.log_search.tasks.mapping import sync_single_index_set_mapping_snapshot
 from apps.log_search.tasks.sync_index_set_archive import sync_index_set_archive
-from apps.log_search.utils import display_index_set_name, fetch_request_username
+from apps.log_search.utils import (
+    display_index_set_name,
+    fetch_request_username,
+    get_index_set_data_label,
+    get_index_set_rt_id,
+)
 from apps.log_trace.handlers.proto.proto import Proto
+from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
 from apps.models import model_to_dict
 from apps.utils import APIModel
 from apps.utils.bk_data_auth import BkDataAuthHandler
@@ -1556,51 +1563,10 @@ class IndexSetHandler(APIModel):
         }
 
     @staticmethod
-    def _build_rt_alias_settings(multi_result, alias_settings):
-        """根据按 RT 拆分的字段结果生成别名配置。"""
-        result_table_mappings = defaultdict(list)
-        field_name_mappings = {}
-        query_alias_mappings = defaultdict(list)
-        for result_table_id, (field_result, display_fields) in multi_result.items():
-            # 仅字段查询有结果时才认为该 RT 已成功解析；空结果可能表示 mapping 不可用。
-            if field_result:
-                query_alias_mappings[result_table_id] = []
-            field_name_list = []
-            for i in field_result:
-                _filed_name = i["field_name"]
-                field_name_list.append(_filed_name)
-                result_table_mappings[_filed_name].append(result_table_id)
-            field_name_mappings[result_table_id] = field_name_list
-
-        # 存储别名对应的字段及其所属rt列表
-        alias_field_map = defaultdict(list)
-
-        for alias_setting in alias_settings:
-            field_name = alias_setting["field_name"]
-            query_alias = alias_setting["query_alias"]
-
-            # 存储别名对应的字段和rt列表
-            rt_list = result_table_mappings.get(field_name, [])
-            alias_field_map[query_alias].append({"field_name": field_name, "rt_list": rt_list})
-
-            # 为当前字段所属的所有rt添加别名配置
-            for _result_table_id, _field_name_list in field_name_mappings.items():
-                if field_name in _field_name_list:
-                    query_alias_mappings[_result_table_id].append(alias_setting)
-
-        return query_alias_mappings, alias_field_map
-
-    @classmethod
-    def get_rt_alias_settings(cls, index_set_id, alias_settings, *, required_table_ids: set[str] | None = None):
-        """获取每个 RT 对应的别名配置列表。"""
-        index_set = LogIndexSet.objects.filter(index_set_id=index_set_id).first()
-        # 手工接入 Doris 的别名不按 RT 过滤，字段 mapping 无需在此解析。
-        if index_set and str(IndexSetTag.get_tag_id("Doris", tag_type=TAG_TYPE_INNER)) in list(index_set.tag_ids):
-            return defaultdict(list), defaultdict(list)
-        multi_result = UnifyQueryMappingHandler.get_fields_by_result_tables(
-            index_set, required_table_ids=required_table_ids
+    def get_rt_alias_settings(index_set_id, alias_settings, *, required_table_ids: set[str] | None = None):
+        return UnifyQueryMappingHandler.get_rt_alias_settings(
+            index_set_id, alias_settings, required_table_ids=required_table_ids
         )
-        return cls._build_rt_alias_settings(multi_result, alias_settings)
 
     @transaction.atomic()
     def update_alias_settings(self, alias_settings):
@@ -1931,15 +1897,28 @@ class BaseIndexSetHandler:
         logger.info(f"[update_index_set]post_update index_set_name=>{self.index_set_name}")
         return index_set
 
+    @staticmethod
+    def get_index_group(index_set_id):
+        group = LogIndexSet.objects.filter(is_group=True, index_set_id=index_set_id).first()
+        if not group:
+            raise IndexGroupNotExistException()
+        return group
+
+    @classmethod
+    @transaction.atomic
+    def delete_index_group(cls, index_set_id):
+        group = cls.get_index_group(index_set_id)
+        LogIndexSetData.objects.filter(index_set_id=index_set_id).delete()
+        group.delete()
+        schedule_group_clustering_route_sync([index_set_id])
+
     def delete_index_set(self, index_set_obj):
         """
         删除索引集
         :param index_set_obj: 索引集对象
         """
         if index_set_obj.is_group:
-            from apps.log_search.handlers.index_group import IndexGroupHandler
-
-            return IndexGroupHandler(index_set_obj.index_set_id).delete_index_group()
+            return self.delete_index_group(index_set_obj.index_set_id)
 
         self.index_set_obj = index_set_obj
 
@@ -2035,13 +2014,11 @@ class BaseIndexSetHandler:
 
     @staticmethod
     def get_rt_id(index_set_id, result_table_id):
-        return f"bklog_index_set_{index_set_id}_{result_table_id.replace('.', '_')}.__default__"
+        return get_index_set_rt_id(index_set_id, result_table_id)
 
     @staticmethod
     def get_data_label(index_set_id, clustered_rt=False):
-        if clustered_rt:
-            return f"bklog_index_set_{index_set_id}_clustered"
-        return f"bklog_index_set_{index_set_id}"
+        return get_index_set_data_label(index_set_id, clustered_rt)
 
     def post_create(self, index_set):
         # 新建授权
@@ -2273,8 +2250,6 @@ class BaseIndexSetHandler:
         # 成员和别名的变更都经由组路由同步，聚类路由另在事务提交后刷新。
         group_ids = [item.index_set_id for item in index_sets if item.is_group]
         if group_ids:
-            from apps.log_clustering.handlers.group import schedule_group_clustering_route_sync
-
             schedule_group_clustering_route_sync(group_ids)
 
         # data_label -> index_set，用于把并发写入的失败归因回具体索引集
@@ -2543,9 +2518,7 @@ class BaseIndexSetHandler:
             parent_index_sets = LogIndexSet.objects.filter(index_set_id__in=parent_index_set_ids)
             self.sync_router(list(parent_index_sets))
         elif was_platform_index != self.index_set_obj.is_platform_index:
-            from apps.log_clustering.handlers.group import schedule_parent_group_clustering_sync
-
-            schedule_parent_group_clustering_sync(self.index_set_obj.index_set_id)
+            schedule_group_clustering_route_sync(self.index_set_obj.get_parent_index_set_ids())
 
         # 更新字段快照
         self._schedule_index_sync(sync_single_index_set_mapping_snapshot, self.index_set_obj.index_set_id)

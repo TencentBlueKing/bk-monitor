@@ -3,9 +3,13 @@ from django.test import TestCase
 from rest_framework.exceptions import ValidationError
 
 from metadata import config, models
-from metadata.models.data_link.log_clustering import _sync_clustering_routes, active_clustering_route_table_ids
+from metadata.models.data_link.log_clustering import (
+    _sync_clustering_routes,
+    active_clustering_route_table_ids,
+    parse_clustering_virtual_table_id,
+)
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
-from metadata.resources.log_datalink import BulkCreateOrUpdateLogRouter, _parse_clustering_virtual_table_id
+from metadata.resources.log_datalink import BulkCreateOrUpdateLogRouter
 from metadata.task.tasks import retry_clustering_routes
 
 
@@ -89,14 +93,14 @@ def group_route_env(mocker):
 
 
 def test_parse_clustering_virtual_table_id():
-    group = _parse_clustering_virtual_table_id("bklog_index_set_7_c_42_clustered.__default__")
+    group = parse_clustering_virtual_table_id("bklog_index_set_7_c_42_clustered.__default__")
     assert (group.group_id, group.child_id, group.kind) == ("7", "42", "clustered")
 
-    single = _parse_clustering_virtual_table_id("bklog_index_set_42_pattern.__default__")
+    single = parse_clustering_virtual_table_id("bklog_index_set_42_pattern.__default__")
     assert (single.group_id, single.child_id, single.kind) == (None, "42", "pattern")
 
-    assert _parse_clustering_virtual_table_id("2_bklog.group_clustered.__default__") is None
-    assert _parse_clustering_virtual_table_id(f"bklog_index_set_7_c_42_clustered.{'x' * 130}") is None
+    assert parse_clustering_virtual_table_id("2_bklog.group_clustered.__default__") is None
+    assert parse_clustering_virtual_table_id(f"bklog_index_set_7_c_42_clustered.{'x' * 130}") is None
 
 
 @pytest.mark.django_db(databases="__all__")

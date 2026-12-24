@@ -45,6 +45,7 @@ from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
 from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation, LogClusteringRuntime
+from apps.log_clustering.tasks.group import schedule_group_clustering_route_sync
 from apps.log_databus.constants import STORAGE_CLUSTER_TYPE, MetadataTypeEnum
 from apps.log_databus.exceptions import ClusteringSourceTimeMismatch
 from apps.log_databus.models import CollectorConfig
@@ -580,12 +581,11 @@ class QuixClusteringOperationRunner:
             return
         config = self.runtime.active_config or self.runtime.pending_config or {}
         result_mode = config.get("result_mode", "update_original")
-        from apps.log_clustering.handlers.group import schedule_parent_group_clustering_sync
-
-        schedule_parent_group_clustering_sync(
-            self.runtime.index_set_id,
-            sync_normal_route=result_mode == "update_original",
-        )
+        parent_ids = LogIndexSet(index_set_id=self.runtime.index_set_id).get_parent_index_set_ids()
+        if result_mode == "update_original":
+            BaseIndexSetHandler.schedule_sync_router_by_ids(parent_ids)
+        else:
+            schedule_group_clustering_route_sync(parent_ids)
 
     def _finish_update(self):
         ClusteringConfig.objects.filter(index_set_id=self.runtime.index_set_id).update(

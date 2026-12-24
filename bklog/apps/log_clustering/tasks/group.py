@@ -1,3 +1,5 @@
+from django.db import transaction
+
 from apps.log_clustering.exceptions import ClusteringGroupLockException
 from apps.log_clustering.handlers.group import sync_group_clustering_routes
 from apps.utils.lock import RedisLock
@@ -15,3 +17,8 @@ def sync_group_routes(group_id):
         sync_group_clustering_routes(group_id)
     finally:
         lock.release()
+
+
+def schedule_group_clustering_route_sync(group_ids):
+    for group_id in set(group_ids):
+        transaction.on_commit(lambda pk=group_id: sync_group_routes.delay(pk), robust=True)

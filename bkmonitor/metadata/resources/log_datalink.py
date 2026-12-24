@@ -26,6 +26,7 @@ from core.drf_resource import Resource
 from core.errors.alarm_backends import LockError
 from metadata import config, models
 from metadata.models.constants import BULK_CREATE_BATCH_SIZE, BULK_UPDATE_BATCH_SIZE, EsSourceType
+from metadata.models.data_link.log_clustering import clustering_route_origin, parse_clustering_virtual_table_id
 from metadata.models.space.space_table_id_redis import (
     LOG_VIRTUAL_TABLE_PREFIX,
     SpaceTableIDRedis,
@@ -545,12 +546,6 @@ class CreateOrUpdateLogRouter(Resource):
             )
 
 
-def _parse_clustering_virtual_table_id(table_id):
-    from metadata.models.data_link.log_clustering import parse_clustering_virtual_table_id
-
-    return parse_clustering_virtual_table_id(table_id)
-
-
 def _clustering_route_sink_ids(tenant, table_info_list):
     """事务外按索引集定位候选主键，避免加锁扫描 JSON 字段。"""
     index_ids = {}
@@ -560,7 +555,7 @@ def _clustering_route_sink_ids(tenant, table_info_list):
             or info.get("is_enable") is False
         ):
             continue
-        parsed = _parse_clustering_virtual_table_id(info["table_id"])
+        parsed = parse_clustering_virtual_table_id(info["table_id"])
         if parsed:
             index_ids[info["table_id"]] = parsed.child_id
     if not index_ids:
@@ -597,10 +592,8 @@ def _lock_clustering_route_sinks(tenant, sink_ids):
 
 def _clustering_route_cluster(tenant, table_info, sink, data_label=""):
     """旧版重放会携带历史集群，仅接管当前聚类拥有的路由。"""
-    from metadata.models.data_link.log_clustering import clustering_route_origin
-
     if sink:
-        parsed = _parse_clustering_virtual_table_id(table_info["table_id"])
+        parsed = parse_clustering_virtual_table_id(table_info["table_id"])
         if (
             not parsed
             or parsed.child_id != str((sink.binding or {}).get("index_id") or "")
