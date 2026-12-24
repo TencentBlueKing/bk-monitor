@@ -1518,6 +1518,35 @@ def _incident_metadata(raw: dict) -> dict | None:
     return {"incident_id": incident_id, "workspace_version_id": version}
 
 
+# 实体引用和行内代码原样保留，只取配对粗体的正文，避免改写转义符和幂运算。
+_INCIDENT_INLINE = re.compile(
+    r"\$\{[^{}\r\n]+\}|`[^`\r\n]+`"
+    r"|(?<![\\*a-zA-Z0-9_])\*\*(?!\s)([^*\r\n]+)(?<![\\\s])\*\*(?!\*)"
+)
+_INCIDENT_SECTION = re.compile(
+    r"^[ \t]*-[ \t]+(?:(?:影响面分析|因果关系链|告警详情|异常维度分析|日志分析)(?=[\s:：]|$)"
+    r"|基于[ \t]*(?:APM[ \t]*Trace|eBPF))",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def _incident_field_text(value: Any, *, summary: bool) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = _INCIDENT_INLINE.sub(lambda match: match[1] or match[0], value).strip()
+    if not summary:
+        return text
+    # 有明确结论标题或多个报告小节才收束，普通分段和项目列表不按长度截断。
+    sections = _INCIDENT_SECTION.finditer(text)
+    first = next(sections, None)
+    if not first or not first.start():
+        return text
+    core = text[: first.start()].rstrip()
+    if re.fullmatch(r"最终结论\s*[:：]?", core):
+        return text
+    return core if core.startswith("最终结论") or next(sections, None) else text
+
+
 def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dict | None:
     # 故障结论适用于整个故障，不混入同一响应中的单告警摘要。
     fields = []
@@ -1526,9 +1555,9 @@ def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dic
         ("incident_root_cause", "故障根因："),
         ("incident_handling_suggestions", "处理建议："),
     ):
-        value = analysis.get(key)
-        if isinstance(value, str) and value.strip() and not any(f["value"] == value.strip() for f in fields):
-            fields.append({"label": label, "value": value.strip()})
+        value = _incident_field_text(analysis.get(key), summary=key == "incident_summary")
+        if value and not any(f["value"] == value for f in fields):
+            fields.append({"label": label, "value": value})
     if not fields:
         return None
     fields.append({"label": "数据范围：", "value": f"关联故障 #{incident_id} 的已有分析，结论适用于整个故障。"})
@@ -1537,6 +1566,16 @@ def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dic
         "title": f"告警 {alert_id} · 关联故障 #{incident_id}",
         "data": {"variant": "linked", "fields": fields},
     }
+
+
+def _evidence_summary(value: Any, panel: dict, incident_id: str | None) -> str:
+    summary = value.strip() if isinstance(value, str) else ""
+    if not incident_id or panel.get("evidence_scope") != "incident":
+        return summary
+    if re.search(r"关联故障[^。！？\r\n]{0,32}共享|共享(?:分析|证据|结果)[^。！？\r\n]{0,32}关联故障", summary):
+        return summary
+    notice = f"来自关联故障 #{incident_id} 的共享分析证据。"
+    return f"{notice}\n{summary}" if summary else notice
 
 
 def _alert_members(analysis, alert_id):
@@ -1859,7 +1898,7 @@ def project_alert_analysis_result(
             if not readable(comp, scope):
                 continue
             data: dict[str, Any] = {"items": items}
-            if summary:
+            if summary := _evidence_summary(summary, panel, summary_notes.get("incident_id")):
                 data["summary"] = summary
             cards.append(
                 {
@@ -1899,8 +1938,8 @@ def project_alert_analysis_result(
             if not readable(comp, scope):
                 continue
             data = {"items": items}
-            if isinstance(analysis.get("logs_summary"), str) and analysis["logs_summary"].strip():
-                data["summary"] = analysis["logs_summary"].strip()
+            if summary := _evidence_summary(analysis.get("logs_summary"), panel, summary_notes.get("incident_id")):
+                data["summary"] = summary
             cards.append(
                 {
                     "card_type": "alert_log",

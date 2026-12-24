@@ -2,6 +2,7 @@
 
 import sys
 from contextlib import nullcontext
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -268,6 +269,93 @@ def test_incident_report_projects_authorized_panels_in_order(fetch, incident, se
     assert [c["data"]["summary"] for c in cards[2:]] == ["T", "L", "E"]
 
 
+def test_incident_conclusion_shows_only_core_text_and_preserves_entities(incident):
+    incident["analysis"].update(
+        incident_summary=(
+            "**最终结论：${APMService:sample} 异常。**\n涉及 **两项** 指标。\n\n"
+            "- **影响面分析**：附加说明\n- 因果关系链：附加说明\n- 日志分析：附加说明"
+        ),
+        incident_root_cause="**合成原因**与**另一原因**",
+        incident_handling_suggestions="请检查 **${APMService:sample}**。",
+    )
+    original = deepcopy(incident)
+    result = project_alert_analysis_result(incident, components=["conclusion"], alert_id=ALERT)
+    assert incident == original
+    assert [field["value"] for field in result["cards"][0]["data"]["fields"]] == [
+        "最终结论：${APMService:sample} 异常。\n涉及 两项 指标。",
+        "合成原因与另一原因",
+        "请检查 ${APMService:sample}。",
+        "关联故障 #2 的已有分析，结论适用于整个故障。",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "普通结论 - 补充说明\n- 第一点\n- 第二点",
+        "最终结论：请核查以下两点\n- 指标变化\n- 采样时间",
+        "最终结论：\n- 影响面分析：第一点\n- 告警详情：第二点",
+        "普通段落。\n" * 300,
+        r"2**3**4 与 `**字面量**`、${APMService:a**b**}、\**转义\** 和 **未闭合",
+    ],
+)
+def test_incident_conclusion_preserves_unstructured_text(incident, text):
+    incident["analysis"]["incident_summary"] = text
+    result = project_alert_analysis_result(incident, components=["conclusion"], alert_id=ALERT)
+    assert result["cards"][0]["data"]["fields"][0]["value"] == text.strip()
+
+
+def test_incident_conclusion_deduplicates_after_cleaning(incident):
+    incident["analysis"]["incident_root_cause"] = "**合成结论**"
+    result = project_alert_analysis_result(incident, components=["conclusion"], alert_id=ALERT)
+    assert [field["label"] for field in result["cards"][0]["data"]["fields"]] == [
+        "故障结论：",
+        "处理建议：",
+        "数据范围：",
+    ]
+
+
+@pytest.fixture
+def shared_incident(incident):
+    tools = incident["analysis"]["tool_call_results"]
+    for key in ("trace_analysis", "logs_analysis"):
+        tools[key]["evidence_scope"] = "incident"
+    return incident
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_shared_incident_panels_keep_evidence_and_label_scope_once(shared_incident, existing):
+    analysis = shared_incident["analysis"]
+    notice = "来自关联故障 2 的共享分析结果。"
+    analysis.update(
+        trace_summary=notice if existing else None, logs_summary="合成摘要。" + (notice if existing else "")
+    )
+    permission = Mock(return_value="granted")
+    result = project_alert_analysis_result(
+        shared_incident, components=["trace", "log"], alert_id=ALERT, resource_permission=permission
+    )
+    assert permission.call_args_list == [
+        call("search_spans", {"app_name": "app-a"}),
+        call("search_logs", {"index_set_id": 1}),
+    ]
+    trace, log = result["cards"]
+    assert trace["data"]["items"] == [{"id": "trace-1", "appName": "app-a", "pattern": "trace-only"}]
+    assert log["data"]["items"] == [{"id": "log-1", "pattern": "log-only"}]
+    for card in (trace, log):
+        summary = card["data"]["summary"]
+        assert summary.count("共享") == 1
+        assert (notice if existing else "来自关联故障 #2 的共享分析证据。") in summary
+    assert "合成摘要。" in log["data"]["summary"]
+
+
+def test_independent_report_never_adds_incident_scope_from_panel_flag(shared_incident):
+    shared_incident["source"] = {"type": "alert_analysis"}
+    result = project_alert_analysis_result(
+        shared_incident, components=["trace", "log"], alert_id=ALERT, resource_permission=Mock(return_value="granted")
+    )
+    assert [card["data"]["summary"] for card in result["cards"]] == ["T", "L"]
+
+
 def test_incident_report_with_only_dimensions_and_conclusion(incident):
     tools = incident["analysis"]["tool_call_results"]
     incident["analysis"]["tool_call_results"] = {"alerts_analysis": tools["alerts_analysis"]}
@@ -296,8 +384,8 @@ def test_incident_projects_only_requested_panels_without_empty_summaries(inciden
 
 
 @pytest.mark.parametrize("conflict", [False, True])
-def test_incident_panels_require_unambiguous_resources(incident, conflict):
-    tools = incident["analysis"]["tool_call_results"]
+def test_incident_panels_require_unambiguous_resources(shared_incident, conflict):
+    tools = shared_incident["analysis"]["tool_call_results"]
     if conflict:
         tools["trace_analysis"]["app_name"] = "app-b"
         tools["logs_analysis"]["index_set_id"] = 2
@@ -306,7 +394,7 @@ def test_incident_panels_require_unambiguous_resources(incident, conflict):
         del tools["logs_analysis"]["logs_from_alerts"][0]["index_set_id"]
     permission = Mock(return_value="granted")
     result = project_alert_analysis_result(
-        incident, components=["trace", "log"], alert_id=ALERT, resource_permission=permission
+        shared_incident, components=["trace", "log"], alert_id=ALERT, resource_permission=permission
     )
     assert not result["cards"] and result["missing_panels"] == ["trace", "log"]
     assert "trace-only" not in str(result) and "log-only" not in str(result)
@@ -323,15 +411,17 @@ def test_incident_panels_require_unambiguous_resources(incident, conflict):
     ],
 )
 @pytest.mark.parametrize("partial", [True, False])
-def test_incident_panel_failure_never_exposes_data_or_triggers_raw_lookup(incident, panel, decision, hint, partial):
-    analysis = incident["analysis"]
+def test_incident_panel_failure_never_exposes_data_or_triggers_raw_lookup(
+    shared_incident, panel, decision, hint, partial
+):
+    analysis = shared_incident["analysis"]
     analysis.update(trace_summary="hidden", logs_summary="hidden")
     if not partial:
         for key in ("incident_summary", "incident_root_cause", "incident_handling_suggestions"):
             del analysis[key]
     components = ["conclusion", panel]
     result = project_alert_analysis_result(
-        incident,
+        shared_incident,
         components=components,
         alert_id=ALERT,
         resource_permission=Mock(return_value=decision) if decision else None,
@@ -339,6 +429,7 @@ def test_incident_panel_failure_never_exposes_data_or_triggers_raw_lookup(incide
     error = decision or "authorization_unavailable"
     assert result["panel_errors"] == {panel: error} and hint in result["hint"]
     assert "hidden" not in str(result) and "-only" not in str(result) and "app-a" not in str(result)
+    assert "共享" not in str(result)
     if partial:
         assert result["status"] == "ready" and result["missing_panels"] == []
         assert [c["card_type"] for c in result["cards"]] == ["alert_conclusion"]
@@ -386,14 +477,16 @@ def test_unsolicited_incident_panel_is_rejected_before_resource_lookup(fetch, in
 
 
 @pytest.mark.parametrize("denied", [False, True])
-def test_incident_direct_report_never_supplements_denied_panels(fetch, incident, authorized_alert, monkeypatch, denied):
+def test_incident_direct_report_never_supplements_denied_panels(
+    fetch, shared_incident, authorized_alert, monkeypatch, denied
+):
     if denied:
-        tools = incident["analysis"]["tool_call_results"]
-        incident["analysis"] = {"tool_call_results": {"logs_analysis": tools["logs_analysis"]}}
+        tools = shared_incident["analysis"]["tool_call_results"]
+        shared_incident["analysis"] = {"tool_call_results": {"logs_analysis": tools["logs_analysis"]}}
         monkeypatch.setattr(
             permissions, "session_permission_state", Mock(side_effect=[{"authorized": True}, PermissionDenied()])
         )
-    fetch.return_value = incident
+    fetch.return_value = shared_incident
     collector = TurnPublicationCollector(**SCOPE, tenant_id="tenant")
     tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
     reads = Mock(side_effect=AssertionError("unexpected live read"))
@@ -408,3 +501,4 @@ def test_incident_direct_report_never_supplements_denied_panels(fetch, incident,
     authorized_alert.assert_called_once_with("request", 7, ("view_business_v2",))
     assert len(collector.refs) == 5 and "整个故障" in events[-1]["content"]
     assert "trace-only" in str(collector.fences) and "log-only" in str(collector.fences)
+    assert str(collector.fences).count("来自关联故障 #2 的共享分析证据。") == 2
