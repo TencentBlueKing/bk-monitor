@@ -1713,7 +1713,9 @@ class CollectorHandler(object):
                     "instance_id": instance_obj["instance_id"],
                     "instance_name": bk_host_innerip,
                     "task_id": instance_obj.get("task_id", ""),
-                    "bk_supplier_id": instance_obj["instance_info"]["host"].get("bk_supplier_account") or "0",
+                    "bk_supplier_id": instance_obj["instance_info"]["host"].get("bk_supplier_account")
+                    or settings.BK_SUPPLIER_ACCOUNT
+                    or "0",
                     "create_time": instance_obj["create_time"],
                     "steps": {i["id"]: i["action"] for i in instance_obj.get("steps", []) if i["action"]},
                 }
@@ -2124,7 +2126,9 @@ class CollectorHandler(object):
                 "instance_name": instance_obj["instance_info"]["host"]["bk_host_innerip"],
                 "plugin_name": plugin_statuses.get("name"),
                 "plugin_version": plugin_statuses.get("version"),
-                "bk_supplier_id": instance_obj["instance_info"]["host"].get("bk_supplier_account") or "0",
+                "bk_supplier_id": instance_obj["instance_info"]["host"].get("bk_supplier_account")
+                or settings.BK_SUPPLIER_ACCOUNT
+                or "0",
                 "create_time": instance_obj["create_time"],
             }
             instance_list.append(status_obj)

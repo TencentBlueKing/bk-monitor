@@ -105,12 +105,22 @@ class TestBkSupplierAccountCompat(TestCase):
                 },
             }
         ]
-        with patch.object(CollectorHandler, "get_instance_log", return_value=""):
+        with override_settings(BK_SUPPLIER_ACCOUNT=""), patch.object(
+            CollectorHandler, "get_instance_log", return_value=""
+        ):
             task_instances = handler.format_task_instance_status(instance_result)
+            sub_instances = CollectorHandler.format_subscription_instance_status(instance_result, plugin_data=[])
 
         self.assertEqual(len(task_instances), 1)
         self.assertEqual(task_instances[0]["bk_supplier_id"], "0")
-
-        sub_instances = CollectorHandler.format_subscription_instance_status(instance_result, plugin_data=[])
         self.assertEqual(len(sub_instances), 1)
         self.assertEqual(sub_instances[0]["bk_supplier_id"], "0")
+
+        with override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"), patch.object(
+            CollectorHandler, "get_instance_log", return_value=""
+        ):
+            custom_task_instances = handler.format_task_instance_status(instance_result)
+            custom_sub_instances = CollectorHandler.format_subscription_instance_status(instance_result, plugin_data=[])
+
+        self.assertEqual(custom_task_instances[0]["bk_supplier_id"], "custom_vendor")
+        self.assertEqual(custom_sub_instances[0]["bk_supplier_id"], "custom_vendor")
