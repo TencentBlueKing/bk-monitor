@@ -83,7 +83,6 @@ class ResourceQueryHelper:
         filter_inst_ids: typing.Optional[typing.List[int]] = None,
         host_property_filter: typing.Optional[typing.Dict] = None,
     ) -> typing.List[types.HostInfo]:
-
         CC_HOST_FIELDS = [
             "bk_host_id",
             "bk_agent_id",
@@ -106,7 +105,6 @@ class ResourceQueryHelper:
             "bk_province_name",
             "bk_state",
             "bk_state_name",
-            "bk_supplier_account",
         ]
 
         query_params: typing.Dict[str, typing.Union[int, typing.Dict, typing.List[int]]] = {

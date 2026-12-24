@@ -427,7 +427,6 @@ class Host(BaseNode):
         "bk_state_name",
         "bk_isp_name",
         "bk_province_name",
-        "bk_supplier_account",
         "bk_state",
         "bk_os_version",
         "service_template_id",
