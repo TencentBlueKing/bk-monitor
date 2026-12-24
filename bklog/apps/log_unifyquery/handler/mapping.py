@@ -331,23 +331,16 @@ class UnifyQueryMappingHandler:
                 display_fields_list = [
                     _filed_obj for _filed_obj in display_fields if _filed_obj.lower() in final_fields
                 ]
-            # 字段不一致更新字段, 并防止获取mapping失败导致的final_fields_list为空进而将用户默认配置给冲掉
-            if final_fields_list and display_fields != display_fields_list:
-                user_index_set_config_obj.display_fields = display_fields_list
-                user_index_set_config_obj.save()
-
+            # 时间窗口内缺失的字段仅从响应中隐藏，不回写共享模板。
             for final_field in final_fields_list:
                 field_name = final_field["field_name"]
-                if field_name in display_fields_list:
-                    final_field["is_display"] = True
+                final_field["is_display"] = field_name in display_fields_list
             return final_fields_list, display_fields_list
 
         return final_fields_list, display_fields
 
     def get_or_create_default_config(self, scope=SearchScopeEnum.DEFAULT.value):
         """获取默认配置"""
-        # 获取当前请求用户(兼容外部用户)
-        username = get_request_external_username() or get_request_username()
         final_fields_list, display_fields = self.get_default_fields(scope=scope)
         default_sort_tag: bool = False
         # 判断是否有gseindex和_iteration_idx字段
@@ -359,18 +352,13 @@ class UnifyQueryMappingHandler:
         sort_list = self.get_default_sort_list(
             index_set_id=self.index_set_id, scenario_id=self.scenario_id, default_sort_tag=default_sort_tag
         )
-        obj, created = IndexSetFieldsConfig.objects.get_or_create(
+        obj, _ = IndexSetFieldsConfig.objects.get_or_create(
             index_set_id=self.index_set_id,
             name=DEFAULT_INDEX_SET_FIELDS_CONFIG_NAME,
             scope=scope,
             source_app_code=get_request_app_code(),
-            defaults={"display_fields": display_fields, "sort_list": sort_list},
+            defaults={"display_fields": display_fields, "sort_list": sort_list, "is_customized": False},
         )
-        # 创建的时候, 如果存在外部用户, 手动修改created_by为外部用户
-        if created:
-            obj.created_by = username
-            obj.save()
-
         return obj
 
     @property

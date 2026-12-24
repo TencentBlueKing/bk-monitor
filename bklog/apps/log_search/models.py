@@ -36,7 +36,9 @@ from django.db import connection, models
 from django.db.models import Exists, OuterRef, Q, Value
 from django.db.models.fields.json import KeyTransform, KeyTransformExact
 from django.db.models.functions import Cast
-from django.db.transaction import atomic
+from django.db.models.signals import post_delete, post_save
+from django.db.transaction import atomic, on_commit
+from django.dispatch import receiver
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 from jinja2 import FileSystemLoader
@@ -45,7 +47,7 @@ from redis.exceptions import RedisError
 
 from apps.api import TransferApi
 from apps.constants import USERNAME_MAX_LENGTH, SpacePropertyEnum
-from apps.exceptions import BizNotExistError
+from apps.exceptions import BizNotExistError, ValidationError
 from apps.feature_toggle.handlers.toggle import feature_switch
 from apps.log_clustering.constants import PatternEnum, YearOnYearEnum
 from apps.log_databus.constants import DORIS_CLUSTER_TYPE, EsSourceType
@@ -958,6 +960,23 @@ class LogIndexSet(SoftDeleteModel):
             tag_ids.add(add_tag_id)
         index_set.tag_ids = list(tag_ids)
         index_set.save(update_fields=["tag_ids"])
+
+    @classmethod
+    @atomic
+    def replace_report_tags(cls, index_set_id, names):
+        """仅替换自定义上报维护的标签，保留其他来源的标签。"""
+        index = cls.objects.select_for_update().get(pk=index_set_id)
+        source = {"tag_type": TAG_TYPE_INNER, "space_uid": index.space_uid, "value": "report"}
+        existing = {str(pk) for pk in index.tag_ids or []}
+        previous = IndexSetTag.objects.filter(pk__in=existing, **source).values_list("pk", flat=True)
+        remaining = existing.difference(map(str, previous))
+        current = {str(IndexSetTag.get_tag_id(name, **source)) for name in sorted(set(names))}
+        if remaining | current != existing:
+            index.tag_ids = sorted(remaining | current)
+            field = cls._meta.get_field("tag_ids")
+            if len(field.get_prep_value(index.tag_ids)) > field.max_length:
+                raise ValidationError(_("索引集标签过多，请减少上报标签数量"))
+            index.save(update_fields=["tag_ids"])
 
     @classmethod
     def delete_tag_by_name(cls, index_set_id, tag_name):
@@ -2388,8 +2407,44 @@ class SpaceApi(AbstractSpaceApi):
         return [cls._init_space(space) for space in Space.objects.all()]
 
 
+class IndexSetConfigRuleGroup(OperateRecordModel):
+    """按索引集标签提供检索默认配置。"""
+
+    CACHE_KEY = "bklog:index_set_config_rules:v1"
+
+    code = models.CharField(_("规则编码"), max_length=64, unique=True)
+    name = models.CharField(_("规则名称"), max_length=128)
+    is_enabled = models.BooleanField(_("是否启用"), default=True)
+    priority = models.IntegerField(_("优先级"), default=100)
+    match_conditions = models.JSONField(_("匹配条件"), help_text='{"tags": ["example"]}')
+    config = models.JSONField(_("索引配置"), help_text='{"display_fields": ["body"]}')
+    description = models.TextField(_("描述"), blank=True, default="")
+
+    class Meta:
+        ordering = ("-priority", "id")
+        verbose_name = verbose_name_plural = _("索引集配置规则组")
+
+    def clean(self):
+        from apps.log_search.handlers.search.config_rule import validate_rule
+
+        super().clean()
+        validate_rule(self.match_conditions, self.config)
+
+    def __str__(self):
+        return self.name
+
+
+@receiver(post_save, sender=IndexSetConfigRuleGroup)
+@receiver(post_delete, sender=IndexSetConfigRuleGroup)
+def invalidate_config_rules(sender, using, **kwargs):
+    on_commit(lambda: cache.delete(IndexSetConfigRuleGroup.CACHE_KEY), using=using, robust=True)
+
+
 class IndexSetFieldsConfig(models.Model):
     """索引集展示字段以及排序配置"""
+
+    # 历史模板来源未知，只有明确由系统生成的模板才允许规则覆盖。
+    is_customized = models.BooleanField(_("是否手工配置"), null=True, default=None)
 
     name = models.CharField(_("配置名称"), max_length=255)
     index_set_id = models.IntegerField(_("索引集ID"), null=True, blank=True, db_index=True)

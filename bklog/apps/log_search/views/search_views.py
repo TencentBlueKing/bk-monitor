@@ -27,7 +27,7 @@ import arrow
 from django.conf import settings
 from django.db.models import F
 from django.http import StreamingHttpResponse
-from django.shortcuts import redirect
+from django.shortcuts import get_object_or_404, redirect
 from django.utils import timezone
 from django.utils.translation import gettext as _
 from rest_framework import serializers
@@ -82,6 +82,7 @@ from apps.log_search.handlers.index_set import (
     UserIndexSetConfigHandler,
 )
 from apps.log_search.handlers.search.chart_handlers import ChartHandler
+from apps.log_search.handlers.search.config_rule import apply_config_rules
 from apps.log_search.handlers.search.search_handlers_esquery import (
     SearchHandler as SearchHandlerEsquery,
 )
@@ -1161,7 +1162,7 @@ class SearchViewSet(APIViewSet):
 
         if scope == SearchScopeEnum.DEFAULT.value and not is_realtime and not start_time and not end_time:
             # 使用缓存
-            fields = self.get_object().get_fields(use_snapshot=True)
+            fields = index_set_obj.get_fields(use_snapshot=True)
         else:
             if not start_time and not end_time:
                 start_time = arrow.now().shift(days=-1).int_timestamp * 1000
@@ -1174,14 +1175,13 @@ class SearchViewSet(APIViewSet):
             }
             fields = UnifyQueryHandler(search_dict).fields(scope)
 
-        # 添加用户索引集自定义配置
-        index_set_config = UserIndexSetConfigHandler(index_set_id=int(index_set_id)).get_index_set_config()
-        fields.update({"user_custom_config": index_set_config})
-
-        # 添加索引集自定义配置
+        user_handler = UserIndexSetConfigHandler(index_set_id=int(index_set_id))
+        user_config = user_handler.get_index_set_config()
         custom_config = IndexSetCustomConfigHandler(index_set_id=int(index_set_id)).get_index_set_config()
-        fields.update({"custom_config": custom_config})
-        return Response(fields)
+        if scope == SearchScopeEnum.DEFAULT.value:
+            fields, custom_config = apply_config_rules(index_set_obj, fields, user_config, custom_config)
+            user_config = user_handler.apply_default_filters(user_config, custom_config, fields.get("fields") or [])
+        return Response({**fields, "user_custom_config": user_config, "custom_config": custom_config})
 
     @detail_route(methods=["GET"], url_path="bcs_web_console")
     def bcs_web_console(self, request, *args, **kwargs):
@@ -2030,6 +2030,7 @@ class SearchViewSet(APIViewSet):
         @apiDescription 更新或创建索引集自定义配置
         @apiName custom_config
         @apiGroup 11_Search
+        @apiParam {String[]} [index_set_config.default_filter_fields] 单索引集默认常驻筛选字段名，按顺序展示，传 [] 取消
         @apiSuccessExample {json} 成功返回:
         {
             "result": true,
@@ -2051,6 +2052,15 @@ class SearchViewSet(APIViewSet):
         }
         """
         data = self.params_valid(IndexSetCustomConfigSerializer)
+        if "default_filter_fields" in data["index_set_config"]:
+            # 公共默认值影响所有检索用户，按归属校验采集项或索引集管理权限。
+            index_set = get_object_or_404(LogIndexSet.objects.only("collector_config_id"), pk=data["index_set_id"])
+            if index_set.collector_config_id:
+                resource = ResourceEnum.COLLECTION.create_instance(index_set.collector_config_id)
+                self.assert_allowed(ActionEnum.MANAGE_COLLECTION, [resource])
+            else:
+                resource = ResourceEnum.INDICES.create_instance(index_set.index_set_id)
+                self.assert_allowed(ActionEnum.MANAGE_INDICES, [resource])
         return Response(
             IndexSetCustomConfigHandler(
                 index_set_id=data.get("index_set_id"),

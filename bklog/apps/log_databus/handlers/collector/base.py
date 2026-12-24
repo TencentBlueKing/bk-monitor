@@ -751,6 +751,7 @@ class CollectorHandler:
         platform_index_visibility=None,
         platform_index_filter=None,
         owners=None,
+        tags=None,
         preserve_storage_fields=None,
         preserve_base_fields=None,
     ):
@@ -884,6 +885,9 @@ class CollectorHandler:
                 self._sync_scene_tags_to_index_set(etl_params["labels"])
 
         self._authorization_owners(self.data, owners)
+
+        if tags is not None and self.data.index_set_id:
+            LogIndexSet.replace_report_tags(self.data.index_set_id, tags)
 
         custom_config.after_hook(self.data)
 
@@ -1893,6 +1897,7 @@ class CollectorHandler:
         platform_index_filter=None,
         ignore_exists=False,
         owners=None,
+        tags=None,
     ):
         data_link_id = self.get_data_link_id(bk_biz_id=bk_biz_id, data_link_id=int(data_link_id or 0))
         collector_config_params = {
@@ -1965,6 +1970,11 @@ class CollectorHandler:
                 logger.warning(f"collector config name duplicate => [{collector_config_name}]")
                 raise CollectorConfigNameDuplicateException()
 
+            # 先完成本地打标，失败时事务可整体回滚，避免遗留同名远端 DataID 阻塞重试。
+            index_set = self.data.create_index_set()
+            if tags:
+                LogIndexSet.replace_report_tags(index_set.pk, tags)
+
             collector_scenario = CollectorScenario.get_instance(CollectorScenarioEnum.CUSTOM.value)
             self.data.bk_data_id = collector_scenario.update_or_create_data_id(
                 bk_data_id=self.data.bk_data_id,
@@ -1975,9 +1985,6 @@ class CollectorHandler:
                 bk_biz_id=bkdata_biz_id,
             )
             self.data.save()
-
-            # 创建索引集，并添加到归属索引集中
-            index_set = self.data.create_index_set()
 
             parent_index_set_ids = CollectorHandler.obtain_parent_index_set_ids(
                 parent_index_set_ids,
@@ -2038,7 +2045,10 @@ class CollectorHandler:
             if etl_params and fields:
                 params.update({"etl_params": etl_params, "etl_config": etl_config, "fields": fields})
             self.data.index_set_id = etl_handler.update_or_create(**params)["index_set_id"]
-            self.data.save(update_fields=["index_set_id"])
+            with transaction.atomic():
+                if tags and self.data.index_set_id != index_set.pk:
+                    LogIndexSet.replace_report_tags(self.data.index_set_id, tags)
+                self.data.save(update_fields=["index_set_id"])
             self._sync_scene_tags_to_index_set(params["labels"])
 
         # 索引集ID在清洗创建后才最终确定，因此在此处再对 owners 授权
@@ -2153,6 +2163,7 @@ class CollectorHandler:
         return detect_container_stream(container_configs)
 
     @staticmethod
+    @transaction.atomic
     def sync_scene_tags_to_index_set(index_set_id: int | None, labels: dict):
         """
         Persist scene labels as IndexSetTag records and attach them to the
@@ -2163,7 +2174,7 @@ class CollectorHandler:
             return
 
         try:
-            index_set = LogIndexSet.objects.get(index_set_id=index_set_id)
+            index_set = LogIndexSet.objects.select_for_update().get(index_set_id=index_set_id)
         except LogIndexSet.DoesNotExist:
             return
 

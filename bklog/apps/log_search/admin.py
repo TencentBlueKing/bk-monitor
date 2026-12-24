@@ -20,8 +20,10 @@ the project delivered to anyone in the future.
 """
 
 from django.contrib import admin
+from django.utils.translation import gettext_lazy as _
 from apps.utils.admin import AppModelAdmin
 from apps.log_search.models import (
+    IndexSetConfigRuleGroup,
     ProjectInfo,
     LogIndexSet,
     LogIndexSetData,
@@ -37,6 +39,26 @@ from apps.log_search.models import (
     SpaceType,
     StorageClusterRecord,
 )
+
+
+@admin.register(IndexSetConfigRuleGroup)
+class IndexSetConfigRuleGroupAdmin(AppModelAdmin):
+    fieldsets = (
+        (
+            None,
+            {
+                "description": _(
+                    "平台全局规则，适用于所有租户和空间。优先级高的配置项优先，变更后缓存最长保留 60 秒。"
+                ),
+                "fields": ("code", "name", "is_enabled", "priority", "match_conditions", "config", "description"),
+            },
+        ),
+        (None, {"fields": ("created_by", "updated_by", "created_at", "updated_at")}),
+    )
+    list_display = ["code", "name", "is_enabled", "priority", "updated_by", "updated_at"]
+    list_filter = ["is_enabled"]
+    search_fields = ["code", "name"]
+    readonly_fields = ["created_by", "updated_by", "created_at", "updated_at"]
 
 
 @admin.register(ProjectInfo)
