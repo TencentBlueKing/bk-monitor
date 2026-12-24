@@ -82,7 +82,7 @@ from apps.log_search.handlers.index_set import (
     UserIndexSetConfigHandler,
 )
 from apps.log_search.handlers.search.chart_handlers import ChartHandler
-from apps.log_search.handlers.search.config_rule import apply_config_rules
+from apps.log_search.handlers.search.config_rule import apply_config_rules, get_default_search_sort
 from apps.log_search.handlers.search.search_handlers_esquery import (
     SearchHandler as SearchHandlerEsquery,
 )
@@ -440,6 +440,11 @@ class SearchViewSet(APIViewSet):
                     raise serializers.ValidationError(_("聚类配置尚未生效"))
                 query_handler = result_query(index_set_id, runtime.active_config, data)
                 return Response(query_handler.search())
+        # 在两个检索引擎分流前补齐默认排序，显式请求排序始终优先。
+        if not data.get("sort_list"):
+            rule_sort = get_default_search_sort(index_set)
+            if rule_sort:
+                data["sort_list"] = rule_sort
         if data.get("is_scroll_search"):
             search_handler = SearchHandlerEsquery(index_set_id, data)
             return Response(search_handler.scroll_search())

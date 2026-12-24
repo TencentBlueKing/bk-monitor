@@ -1147,7 +1147,9 @@ class IndexSetHandler(APIModel):
         if (
             params["name"] in list(InnerTag.get_dict_choices().values())
             or IndexSetTag.objects.filter(
-                space_uid__in=["", space_uid], name=params["name"], tag_type=TAG_TYPE_USER
+                Q(tag_type=TAG_TYPE_USER, name=params["name"])
+                | Q(tag_type=TAG_TYPE_INNER, name__iexact=params["name"]),
+                space_uid__in=["", space_uid],
             ).exists()
         ):
             raise IndexSetTagNameExistException(IndexSetTagNameExistException.MESSAGE.format(name=params["name"]))
@@ -2900,10 +2902,10 @@ class UserIndexSetConfigHandler:
     # 检索页修改列宽、排序时会原样回传整份配置，用响应中的快照区分继承和个人选择。
     INHERITED_FILTERS = "_inheritedFilterFields"
     FILTER_KEYS = {"filterSetting", "fixedFilterAddition", "filterAddition"}
-    TABLE_KEYS = ("sortList", "displayFields", "fieldsWidth")
+    TABLE_DEFAULTS = {"sortList": [], "displayFields": [], "fieldsWidth": {}}
 
     def _table_snapshot(self, config):
-        return {key: copy.deepcopy(config[key]) for key in self.TABLE_KEYS if key in config}
+        return {key: copy.deepcopy(config[key]) for key in self.TABLE_DEFAULTS if key in config}
 
     def __init__(
         self,
@@ -2983,8 +2985,9 @@ class UserIndexSetConfigHandler:
                 # 整份回传时，未改动的表格设置沿用锁内最新值。兼容没有 table 的旧标记。
                 baseline = marker.get("table")
                 if isinstance(baseline, dict):
-                    for key in self.TABLE_KEYS:
-                        if key in baseline and key in stored and stored[key] == baseline[key]:
+                    # 首次加载没有个人记录，前端仍会补齐空数组和空列宽。
+                    for key, empty in self.TABLE_DEFAULTS.items():
+                        if key in stored and stored[key] == baseline.get(key, empty):
                             stored.pop(key)
                 stored = {**previous, **stored}
                 obj.index_set_config = stored

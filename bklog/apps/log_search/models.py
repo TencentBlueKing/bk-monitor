@@ -36,9 +36,7 @@ from django.db import connection, models
 from django.db.models import Exists, OuterRef, Q, Value
 from django.db.models.fields.json import KeyTransform, KeyTransformExact
 from django.db.models.functions import Cast
-from django.db.models.signals import post_delete, post_save
 from django.db.transaction import atomic, on_commit
-from django.dispatch import receiver
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 from jinja2 import FileSystemLoader
@@ -967,7 +965,7 @@ class LogIndexSet(SoftDeleteModel):
         """仅替换自定义上报维护的标签，保留其他来源的标签。"""
         index = cls.objects.select_for_update().get(pk=index_set_id)
         source = {"tag_type": TAG_TYPE_INNER, "space_uid": index.space_uid, "value": "report"}
-        existing = {str(pk) for pk in index.tag_ids or []}
+        existing = {str(pk) for pk in index.tag_ids or [] if str(pk).isdigit()}
         previous = IndexSetTag.objects.filter(pk__in=existing, **source).values_list("pk", flat=True)
         remaining = existing.difference(map(str, previous))
         current = {str(IndexSetTag.get_tag_id(name, **source)) for name in sorted(set(names))}
@@ -2433,11 +2431,18 @@ class IndexSetConfigRuleGroup(OperateRecordModel):
     def __str__(self):
         return self.name
 
+    @classmethod
+    def invalidate_cache(cls, using=None):
+        on_commit(lambda: cache.delete(cls.CACHE_KEY), using=using, robust=True)
 
-@receiver(post_save, sender=IndexSetConfigRuleGroup)
-@receiver(post_delete, sender=IndexSetConfigRuleGroup)
-def invalidate_config_rules(sender, using, **kwargs):
-    on_commit(lambda: cache.delete(IndexSetConfigRuleGroup.CACHE_KEY), using=using, robust=True)
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        self.invalidate_cache(self._state.db)
+
+    def delete(self, using=None, keep_parents=False):
+        result = super().delete(using=using, keep_parents=keep_parents)
+        self.invalidate_cache(using or self._state.db)
+        return result
 
 
 class IndexSetFieldsConfig(models.Model):

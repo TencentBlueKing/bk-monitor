@@ -770,6 +770,10 @@ class CollectorHandler:
             "is_display": is_display,
         }
 
+        # 在采集项事务内先校验并更新标签，避免超长标签在远端写入后才触发回滚。
+        if tags is not None and self.data.index_set_id:
+            LogIndexSet.replace_report_tags(self.data.index_set_id, tags)
+
         _collector_config_name = self.data.collector_config_name
         bk_data_name = self.build_bk_data_name(
             bk_biz_id=self.data.get_bk_biz_id(), collector_config_name_en=self.data.collector_config_name_en
@@ -879,15 +883,17 @@ class CollectorHandler:
             }
             if self.data.etl_processor == ETLProcessorChoices.TRANSFER.value:
                 etl_handler.write_recovery = self.write_recovery
-                etl_handler.update_or_create(**etl_params, sync_scene_tags=True)
+                result = etl_handler.update_or_create(**etl_params, sync_scene_tags=True)
+                # 首次清洗由 ETL 创建并绑定索引集，当前采集项实例仍保留旧 ID。
+                if not self.data.index_set_id:
+                    self.data.index_set_id = result["index_set_id"]
+                    if tags:
+                        LogIndexSet.replace_report_tags(self.data.index_set_id, tags)
             else:
                 etl_handler.update_or_create(**etl_params)
                 self._sync_scene_tags_to_index_set(etl_params["labels"])
 
         self._authorization_owners(self.data, owners)
-
-        if tags is not None and self.data.index_set_id:
-            LogIndexSet.replace_report_tags(self.data.index_set_id, tags)
 
         custom_config.after_hook(self.data)
 

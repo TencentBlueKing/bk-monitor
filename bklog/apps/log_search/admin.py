@@ -43,6 +43,11 @@ from apps.log_search.models import (
 
 @admin.register(IndexSetConfigRuleGroup)
 class IndexSetConfigRuleGroupAdmin(AppModelAdmin):
+    def delete_queryset(self, request, queryset):
+        # Admin 批量删除不会经过 Model.delete()。
+        super().delete_queryset(request, queryset)
+        IndexSetConfigRuleGroup.invalidate_cache(queryset.db)
+
     fieldsets = (
         (
             None,

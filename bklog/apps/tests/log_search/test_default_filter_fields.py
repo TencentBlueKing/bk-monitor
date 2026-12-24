@@ -2,6 +2,7 @@
 
 from unittest.mock import patch
 
+from django.contrib import admin
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -204,6 +205,7 @@ class DefaultFilterFieldsTests(TestCase):
         self.assertEqual(result["config_id"], self.template.pk)
         self.assertEqual(result["sort_list"], [["b", "asc"]])
         self.assertEqual(result["default_sort_list"], result["sort_list"])
+        self.assertNotIn("has_rule_sort", result)
         self.assertEqual([col["is_display"] for col in result["fields"]], [False, True])
         self.assertEqual(result["fields"][1]["field_alias"], "示例")
         self.assertEqual(result["fields"][1]["query_alias"], "alias")
@@ -259,6 +261,7 @@ class DefaultFilterFieldsTests(TestCase):
 
     def test_rule_priority_and_personal_overrides(self):
         self.attach_rule()
+        self.index.fields_snapshot["fields"][1]["es_doc_values"] = True
         IndexSetConfigRuleGroup.objects.create(
             name="higher",
             code="higher",
@@ -271,7 +274,7 @@ class DefaultFilterFieldsTests(TestCase):
         self.assertEqual(result["custom_config"]["default_filter_fields"], ["a"])
         self.assertEqual(result["fields"][1]["description"], "示例")
         self.assertEqual(result["display_fields"], ["a"])
-        self.assertNotIn("has_rule_sort", result)
+        self.assertEqual(result["sort_list"], [["a", "desc"]])
 
     def test_cache_invalidates_after_edit_and_bulk_delete(self):
         rule = self.attach_rule()
@@ -285,8 +288,80 @@ class DefaultFilterFieldsTests(TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             self.assertEqual(get_matched_config(self.index), rule.config)
         with self.captureOnCommitCallbacks(execute=True):
-            IndexSetConfigRuleGroup.objects.filter(pk=rule.pk).delete()
+            admin.site._registry[IndexSetConfigRuleGroup].delete_queryset(
+                self.factory.post("/"), IndexSetConfigRuleGroup.objects.filter(pk=rule.pk)
+            )
         self.assertEqual(get_matched_config(self.index), {})
+
+    def test_single_delete_invalidates_after_commit(self):
+        rule = self.attach_rule()
+        with self.captureOnCommitCallbacks(execute=True):
+            get_matched_config(self.index)
+        with self.captureOnCommitCallbacks(execute=True):
+            rule.delete()
+            self.assertIsNotNone(cache.get(IndexSetConfigRuleGroup.CACHE_KEY))
+        self.assertIsNone(cache.get(IndexSetConfigRuleGroup.CACHE_KEY))
+
+    def test_no_template_for_other_app_uses_defaults_without_mutating_snapshot(self):
+        self.attach_rule()
+        self.index.fields_snapshot["fields"][1]["es_doc_values"] = True
+        with patch("apps.log_search.models.get_request_app_code", return_value="another-app"):
+            result = self.fields()
+        self.assertEqual(result["display_fields"], ["b"])
+        self.assertEqual(result["sort_list"], [["b", "asc"]])
+        self.assertNotIn("sort_list", self.index.fields_snapshot)
+
+    def test_keep_manual_parent_and_case_insensitive_fields(self):
+        self.attach_rule()
+        self.template.is_customized = True
+        self.template.display_fields = ["resource", "A"]
+        self.template.save()
+        snapshot = self.index.fields_snapshot
+        snapshot["fields"].append(field("resource.env"))
+        snapshot.update(config_id=self.template.pk, display_fields=["resource", "A"])
+        self.assertEqual(self.fields()["display_fields"], ["resource", "A"])
+        snapshot["config_id"] = -1
+        self.assertEqual(self.fields()["display_fields"], ["resource", "A"])
+
+    def test_search_forwards_rule_sort_to_both_engines_only_as_fallback(self):
+        self.attach_rule()
+        self.index.fields_snapshot["fields"][1]["es_doc_values"] = True
+        view = SearchViewSet()
+        view.request = Request(self.factory.post("/"))
+        base = "apps.log_search.views.search_views"
+        for scroll, engine in [(False, "UnifyQueryHandler"), (True, "SearchHandlerEsquery")]:
+            for explicit in ([], [["a", "desc"]]):
+                data = {"sort_list": explicit, "is_scroll_search": scroll}
+                with (
+                    self.subTest(scroll=scroll, explicit=explicit),
+                    patch.object(view, "get_object", return_value=self.index),
+                    patch.object(view, "params_valid", return_value=data),
+                    patch(f"{base}._apply_index_set_search_bk_biz_id"),
+                    patch(f"{base}.{engine}") as handler,
+                ):
+                    handler.return_value.search.return_value = {}
+                    handler.return_value.scroll_search.return_value = {}
+                    view.search(view.request, index_set_id=self.index.pk)
+                    self.assertEqual(handler.call_args.args[-1]["sort_list"], explicit or [["b", "asc"]])
+
+    def test_search_sort_preserves_legacy_manual_and_unsortable_fields(self):
+        from apps.log_search.handlers.search.config_rule import get_default_search_sort
+
+        self.attach_rule()
+        self.assertFalse(get_default_search_sort(self.index))
+        self.index.fields_snapshot["fields"][1]["es_doc_values"] = True
+        for customized in (True, None):
+            self.template.is_customized = customized
+            self.template.save()
+            self.assertFalse(get_default_search_sort(self.index))
+
+    def test_dirty_tag_ids_do_not_block_report_updates(self):
+        self.index.tag_ids = ["bad", "123"]
+        self.index.save(update_fields=["tag_ids"])
+        LogIndexSet.replace_report_tags(self.index.pk, ["example"])
+        self.index.refresh_from_db()
+        self.assertNotIn("bad", self.index.tag_ids)
+        self.assertIn("123", self.index.tag_ids)
 
     def test_unavailable_fields_keep_template_sort_and_display(self):
         rule = self.attach_rule()
@@ -296,7 +371,6 @@ class DefaultFilterFieldsTests(TestCase):
         result = self.fields()
         self.assertEqual(result["display_fields"], ["a"])
         self.assertEqual(result["sort_list"], [["a", "desc"]])
-        self.assertNotIn("has_rule_sort", result)
 
     def test_rule_field_candidates_resolve_in_order(self):
         rule = self.attach_rule()
@@ -334,6 +408,21 @@ class DefaultFilterFieldsTests(TestCase):
             self.assertEqual(saved["filterSetting"], setting)
             self.assertEqual(saved["fieldsWidth"], {"a": 30})
             self.assertNotIn("_inheritedFilterFields", saved)
+
+    def test_first_visit_empty_ui_defaults_do_not_overwrite_another_tab(self):
+        self.attach_rule()
+        stale = self.fields()["user_custom_config"]
+        self.assertEqual(stale["_inheritedFilterFields"]["table"], {})
+        newer = {"sortList": [["b", "asc"]], "displayFields": ["b"]}
+        self.save_config({**stale, **newer}, personal=True)
+        result = self.save_config(
+            {**stale, "sortList": [], "displayFields": [], "fieldsWidth": {"a": 30}}, personal=True
+        )
+        self.assertEqual(self.personal.get_index_set_config(), {**newer, "fieldsWidth": {"a": 30}})
+        self.save_config({**result, "sortList": [], "displayFields": []}, personal=True)
+        self.assertEqual(
+            self.personal.get_index_set_config(), {"sortList": [], "displayFields": [], "fieldsWidth": {"a": 30}}
+        )
 
     def test_stale_table_settings_are_merged_by_changed_key(self):
         self.attach_rule()

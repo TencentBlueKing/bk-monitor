@@ -26,6 +26,7 @@ from django.utils.translation import gettext_lazy as _
 
 from apps.log_search.constants import DEFAULT_INDEX_SET_FIELDS_CONFIG_NAME
 from apps.log_search.models import TAG_TYPE_INNER, IndexSetConfigRuleGroup, IndexSetTag, UserIndexSetFieldsConfig
+from apps.log_search.utils import split_object_fields
 from apps.utils.local import get_request_external_username, get_request_username
 from apps.utils.log import logger
 
@@ -115,7 +116,7 @@ def get_enabled_rules():
 
 
 def get_matched_config(index_set):
-    if not index_set.tag_ids:
+    if not getattr(index_set, "tag_ids", None):
         return {}
     rules = get_enabled_rules()
     if not rules:
@@ -160,6 +161,46 @@ def _resolve_fields(items, available):
     return list(selected)
 
 
+def _current_template(index_set):
+    return UserIndexSetFieldsConfig.get_config(
+        index_set_id=index_set.pk, username=get_request_external_username() or get_request_username()
+    )
+
+
+def _allow_defaults(template):
+    # 外部应用可能只有共享字段快照，没有该 source_app_code 下的模板。
+    return template is None or (
+        template.name == DEFAULT_INDEX_SET_FIELDS_CONFIG_NAME and template.is_customized is False
+    )
+
+
+def _resolve_sort(config, available):
+    return [
+        pair
+        for pair in config.get("sort_list", [])
+        if pair[0] in available
+        and available[pair[0]].get("es_doc_values", False)
+        and available[pair[0]].get("field_type") not in ("object", "text", "__virtual__")
+    ]
+
+
+def get_default_search_sort(index_set):
+    """仅供单索引集检索入口使用，避免改变上下文、导出及联合检索的排序。"""
+    config = get_matched_config(index_set)
+    if not config.get("sort_list") or not _allow_defaults(_current_template(index_set)):
+        return []
+    # 检索请求不主动刷新快照。无法验证字段时沿用原检索排序。
+    snapshot = index_set.fields_snapshot
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("fields"), list):
+        return []
+    available = {
+        field["field_name"]: field
+        for field in snapshot["fields"]
+        if isinstance(field, dict) and field.get("field_name")
+    }
+    return _resolve_sort(config, available)
+
+
 def apply_config_rules(index_set, fields, personal, shared):
     """仅在单索引集检索响应中叠加默认值，绝不回写字段快照或配置模板。"""
     config = get_matched_config(index_set)
@@ -184,36 +225,26 @@ def apply_config_rules(index_set, fields, personal, shared):
     if "display_fields" not in config and "sort_list" not in config:
         return result, shared
 
-    # 快照可能由其他用户生成，按当前用户重新确定生效模板。
-    template = UserIndexSetFieldsConfig.get_config(
-        index_set_id=index_set.pk, username=get_request_external_username() or get_request_username()
-    )
-    if not template:
-        return result, shared
-    result["config_id"] = template.pk
-    auto = template.name == DEFAULT_INDEX_SET_FIELDS_CONFIG_NAME and template.is_customized is False
-    display = template.display_fields or []
+    template = _current_template(index_set)
+    auto = _allow_defaults(template)
+    visible = None
+    if template and fields.get("config_id") != template.pk:
+        result["config_id"] = template.pk
+        result["sort_list"] = [pair for pair in template.sort_list or [] if pair[0] in available]
+        # 仅切换模板时重算手工列，沿用 mapping 的对象父字段与大小写匹配逻辑。
+        if template.display_fields:
+            names = set(split_object_fields([name.lower() for name in available]))
+            visible = [name for name in template.display_fields if name.lower() in names]
     if auto and not personal.get("displayFields"):
-        matched = _resolve_fields(config.get("display_fields", []), available)
-        display = matched or display
-    visible = [name for name in display if name in available]
-    if visible:
+        visible = _resolve_fields(config.get("display_fields", []), available) or visible
+    if visible is not None:
         result["display_fields"] = visible
         selected = set(visible)
         for field in columns:
             field["is_display"] = field["field_name"] in selected
 
-    if fields.get("config_id") != template.pk:
-        result["sort_list"] = [pair for pair in template.sort_list or [] if pair[0] in available]
-    # OTLP 的 sort_fields 同时供上下文和导出使用；这里仅决定默认检索页的排序。
     if auto and not personal.get("sortList"):
-        sort = [
-            pair
-            for pair in config.get("sort_list", [])
-            if pair[0] in available
-            and available[pair[0]].get("es_doc_values", False)
-            and available[pair[0]].get("field_type") not in ("object", "text", "__virtual__")
-        ]
+        sort = _resolve_sort(config, available)
         if sort:
-            result.update(sort_list=sort, default_sort_list=sort, has_rule_sort=True)
+            result.update(sort_list=sort, default_sort_list=sort)
     return result, shared
