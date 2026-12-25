@@ -57,6 +57,8 @@ interface TooltipConfig extends IPluginBaseConfig {
  * - nextTick 后按真实尺寸定位
  */
 export default class TopoTooltip extends Tooltip {
+  /** 仅调用方显式传入 shouldBegin 时，click 才按它拦截；默认 false 不能挡住资源拓扑点击 */
+  private shouldBeginExplicit = false;
   /** 定义不可出现 tips 的情况（resource-graph 传入） */
   disabled: (e: IG6GraphEvent) => boolean;
   /**
@@ -67,6 +69,7 @@ export default class TopoTooltip extends Tooltip {
 
   constructor(config: TooltipConfig, disabled?: (e: IG6GraphEvent) => boolean) {
     super(config);
+    this.shouldBeginExplicit = typeof config.shouldBegin === 'function';
     if (disabled) this.disabled = disabled;
   }
 
@@ -101,8 +104,10 @@ export default class TopoTooltip extends Tooltip {
 
   onClick(e: IG6GraphEvent) {
     if (this.disabled?.(e)) return;
-    const shouldBegin = this.get('shouldBegin') as ((evt?: IG6GraphEvent) => boolean) | undefined;
-    if (typeof shouldBegin === 'function' && !shouldBegin(e)) return;
+    if (this.shouldBeginExplicit) {
+      const shouldBegin = this.get('shouldBegin') as ((evt?: IG6GraphEvent) => boolean) | undefined;
+      if (typeof shouldBegin === 'function' && !shouldBegin(e)) return;
+    }
     const itemTypes = this.get('itemTypes');
     if (e.item?.getType && itemTypes.indexOf(e.item.getType()) === -1) return;
 

@@ -119,6 +119,7 @@ export function useTopoTooltip(
   let nodeTipModel: ITopoNode | null = null;
   /** 点击钉住的节点。钉住后只有点到卡片外面才收起 */
   let pinnedNodeId: null | string = null;
+  let nodeTipDocumentBound = false;
 
   const clearNodeTipHideTimer = () => {
     if (nodeTipHideTimer) {
@@ -449,6 +450,7 @@ export function useTopoTooltip(
     if (nodeInfoTooltip.dataset.tipBound === '1') return;
     nodeInfoTooltip.dataset.tipBound = '1';
     document.addEventListener('mousedown', handleDocumentMouseDown);
+    nodeTipDocumentBound = true;
     nodeInfoTooltip.addEventListener('mouseenter', () => {
       clearNodeTipHideTimer();
     });
@@ -478,6 +480,18 @@ export function useTopoTooltip(
     });
   };
 
+  /** 卸载时去掉全局监听和 body 上的值提示，避免重进页面复用旧闭包 */
+  const disposeNodeInfoTooltip = () => {
+    hideNodeDetailTip();
+    if (nodeTipDocumentBound) {
+      document.removeEventListener('mousedown', handleDocumentMouseDown);
+      nodeTipDocumentBound = false;
+    }
+    const nodeInfoTooltip = document.getElementById('node-detail-tips');
+    if (nodeInfoTooltip) delete nodeInfoTooltip.dataset.tipBound;
+    document.getElementById('node-detail-value-tip')?.remove();
+  };
+
   /** 节点鼠标进入 — 显示详情 tooltip + Combo 悬停联动 */
   const handleNodeMouseEnter = (e: IG6GraphEvent) => {
     const g = graph();
@@ -505,12 +519,17 @@ export function useTopoTooltip(
     showNodeDetailTip(item, pinnedNodeId === model.id ? 'click' : 'hover');
   };
 
+  const hideResourceTooltip = () => {
+    if (state.showResourceGraph.value) state.resourceGraphRef.value?.hideToolTips?.();
+  };
+
   /** 点击普通节点：钉住新卡片，不再弹出旧的操作菜单 */
   const handleNodeClick = (e: IG6GraphEvent) => {
     const item = e.item;
     if (!item) return;
     const model = item.getModel() as ITopoNode;
     if ((model.aggregated_nodes?.length ?? 0) > 0) return;
+    hideResourceTooltip();
     pinnedNodeId = model.id;
     g6TooltipRef.value?.hide?.();
     showNodeDetailTip(item, 'click');
@@ -549,9 +568,7 @@ export function useTopoTooltip(
 
   /** G6 tooltipchange 事件 — 点击 tips 时关闭右侧资源打开的 tips */
   const handleTooltipChange = (e: IG6GraphEvent) => {
-    if (e.action === 'show' && state.showResourceGraph.value) {
-      state.resourceGraphRef.value?.hideToolTips?.();
-    }
+    if (e.action === 'show') hideResourceTooltip();
   };
 
   // ---------------------------------------------------------------------------
@@ -568,6 +585,7 @@ export function useTopoTooltip(
     // DOM tooltip 初始化
     initComboLabelTooltip,
     initNodeInfoTooltip,
+    disposeNodeInfoTooltip,
     // Combo label tooltip handlers
     handleComboMouseEnter,
     handleComboMouseLeave,
@@ -576,6 +594,7 @@ export function useTopoTooltip(
     handleNodeMouseEnter,
     handleNodeMouseLeave,
     handleNodeClick,
+    hideNodeDetailTip,
     dismissPinnedNodeTip,
     // tooltipchange handler
     handleTooltipChange,

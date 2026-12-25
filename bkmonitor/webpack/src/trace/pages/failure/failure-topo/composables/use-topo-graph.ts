@@ -142,6 +142,7 @@ export interface TopoGraphTimeline {
   applyNestedComboVisibility: () => void;
   /** 同步顶层 combo 显隐 */
   applyRootComboVisibility: () => void;
+  handlePositionsChanged: (event: { movedIds: Set<string> }) => void;
   /** 帧切换 */
   handleTimelineChange: (value: number, init?: boolean, keepSidePanel?: boolean) => void;
   installLayout: (latest?: ITopoData) => void;
@@ -169,6 +170,7 @@ export interface TopoGraphTooltip {
   hideComboLabelTooltip: () => void;
   /** 隐藏 G6 Tooltip 插件 */
   hideG6Tooltip: () => void;
+  hideNodeDetailTip: () => void;
   /** 初始化 combo-label-tooltip DOM 元素 */
   initComboLabelTooltip: () => void;
   /** 初始化 node-detail-tips DOM 元素 */
@@ -569,6 +571,13 @@ export function useTopoGraph(
     graph.on('node:mouseenter', whenNotDragging(tooltip.handleNodeMouseEnter));
     graph.on('node:mouseleave', whenNotDragging(tooltip.handleNodeMouseLeave));
     graph.on('node:click', tooltip.handleNodeClick);
+    const hideDragTips = () => {
+      tooltip.hideComboLabelTooltip();
+      tooltip.hideNodeDetailTip();
+    };
+    graph.on('node:dragstart', hideDragTips);
+    graph.on('combo:dragstart', hideDragTips);
+    graph.on('topo:positions-changed', timeline.handlePositionsChanged);
 
     /** 监听手势缩放联动缩放轴数据 */
     graph.on('viewportchange', ({ action }) => {

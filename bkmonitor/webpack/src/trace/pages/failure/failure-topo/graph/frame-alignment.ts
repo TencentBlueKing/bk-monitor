@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 import { topologyEdgeId } from '../snapshot-analysis';
+import { refreshDragRoutes } from './behaviors/drag-routing';
 import { type RoutePath, pathToPoints } from './topo-curves';
 import { ROUTE_INSET } from './topo-routing';
 import { frameEdges, frameNodes } from './topology-history';
@@ -39,18 +40,50 @@ const motions = new WeakMap<Graph, () => void>();
 
 export function createFrameAlignment(graph: Graph, frames: DiffItem[]) {
   const plans = planOffsets(graph, frames);
+  const pendingEdges = new Map<Item, string>();
+  let showingLatest = false;
+  let alignedIndex = -1;
   let previous = 0;
   const restore: Array<() => void> = [];
   return {
+    markMoved(movedIds: Set<string>) {
+      // 最新布局的拖拽由 timeline-layout 独立保存，不影响历史帧。
+      if (showingLatest) return;
+      plans.length = 0;
+      // 锁定手动落点所在帧的偏移，避免 resize 再次居中抵消拖动。其他帧在补线后重新计算。
+      if (alignedIndex >= 0) plans[alignedIndex] = { dx: previous, min: previous, max: previous };
+      for (const edge of graph.getEdges()) {
+        if (edge.isVisible()) continue;
+        const model = edge.getModel() as IEdge;
+        const source = String(model.source);
+        const target = String(model.target);
+        if (movedIds.has(source)) pendingEdges.set(edge, source);
+        else if (movedIds.has(target)) pendingEdges.set(edge, target);
+      }
+    },
     reset(latest: boolean) {
       stopFrameMotion(graph);
       for (const undo of restore) undo();
       restore.length = 0;
+      showingLatest = latest;
       if (latest) previous = 0;
     },
     align(index: number, playing: boolean) {
+      if (!frames[index]) return;
+      // 显隐已切换、尚未叠加本帧 dx，此时两端处于同一套历史坐标。
+      if (pendingEdges.size) {
+        const movedIds = new Set<string>();
+        for (const [edge, id] of pendingEdges) {
+          if (!edge.isVisible()) continue;
+          movedIds.add(id);
+          pendingEdges.delete(edge);
+        }
+        if (movedIds.size) refreshDragRoutes(graph, movedIds);
+      }
+      plans[index] ??= planOffsets(graph, [frames[index]])[0];
       const plan = plans[index];
       if (!plan) return;
+      alignedIndex = index;
       const { dx, min, max } = plan;
       const from = Math.max(min, Math.min(max, previous)) - dx;
       previous = dx;
@@ -67,8 +100,17 @@ export function createFrameAlignment(graph: Graph, frames: DiffItem[]) {
         item.updatePosition({ x: x + dx, y });
         if (bounds) model.bounds = { ...bounds, left: bounds.left + dx, right: bounds.right + dx };
         restore.push(() => {
-          item.updatePosition({ x, y });
-          if (bounds) model.bounds = bounds;
+          if (item.destroyed) return;
+          const current = item.getModel();
+          item.updatePosition({ x: Number(current.x) - dx, y: Number(current.y) });
+          const currentBounds = current.bounds as Rect | undefined;
+          if (currentBounds) {
+            current.bounds = {
+              ...currentBounds,
+              left: currentBounds.left - dx,
+              right: currentBounds.right - dx,
+            };
+          }
         });
       }
       const shift = (p: Point) => ({ x: p.x + dx, y: p.y });
@@ -79,7 +121,9 @@ export function createFrameAlignment(graph: Graph, frames: DiffItem[]) {
         const { source, target, routePath, routePoints, controlPoints } = edge.getModel() as IEdge;
         if (source === target) {
           edge.refresh('move');
-          restore.push(() => edge.refresh('move'));
+          restore.push(() => {
+            if (!edge.destroyed) edge.refresh('move');
+          });
           continue;
         }
         if (!routePoints) continue;
@@ -91,7 +135,19 @@ export function createFrameAlignment(graph: Graph, frames: DiffItem[]) {
           routePoints: path ? pathToPoints(path) : routePoints.map(shift),
           controlPoints: controlPoints?.map(shift) ?? [],
         });
-        restore.push(() => graph.updateItem(edge, { routePath: routePath ?? null, routePoints, controlPoints }));
+        restore.push(() => {
+          if (graph.destroyed || edge.destroyed) return;
+          const current = edge.getModel() as IEdge;
+          const unshift = (p: Point) => ({ x: p.x - dx, y: p.y });
+          const currentPath = (current.routePath as RoutePath | undefined)?.map(cmd =>
+            cmd.map((value, i) => (i % 2 ? Number(value) - dx : value))
+          );
+          graph.updateItem(edge, {
+            routePath: currentPath ?? current.routePath ?? null,
+            routePoints: currentPath ? pathToPoints(currentPath) : current.routePoints?.map(unshift),
+            controlPoints: current.controlPoints?.map(unshift) ?? [],
+          });
+        });
       }
       if (playing) animateOffset(graph, items, from);
     },

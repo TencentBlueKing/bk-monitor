@@ -121,6 +121,7 @@ export default defineComponent({
 
     onUnmounted(() => {
       cleanupGraph();
+      tooltip.disposeNodeInfoTooltip();
       data.clearRefreshTimeout();
       timeline.cleanupTimeline();
       data.cleanupData();

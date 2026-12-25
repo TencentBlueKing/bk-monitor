@@ -358,8 +358,7 @@ export function useTopoInteraction(
     ];
     if (canJumpByType(model)) {
       const title = typeToLinkHandle[model?.entity?.entity_type]?.title ?? state.t('服务详情页');
-      const jumpText = state.t('前往 <{0}> 查看', [title]);
-      const jumpLabel = jumpText.includes('{0}') ? jumpText.replace('{0}', title) : jumpText;
+      const jumpLabel = escapeTooltipText(state.t('跳转至 {0} 查看', [title]));
       actions.push(
         `<button type='button' class='node-detail-tips_action' data-tip-action='link'>
           <i class='icon-monitor icon-fenxiang'></i><span>${jumpLabel}</span>

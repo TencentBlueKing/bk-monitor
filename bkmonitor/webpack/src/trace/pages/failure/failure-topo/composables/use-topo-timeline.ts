@@ -112,6 +112,10 @@ export function useTopoTimeline(
   let switchLayout: ReturnType<typeof createTimelineLayout> | undefined;
   let alignment: ReturnType<typeof createFrameAlignment> | undefined;
 
+  const handlePositionsChanged = ({ movedIds }: { movedIds: Set<string> }) => {
+    alignment?.markMoved(movedIds);
+  };
+
   const syncLayout = () => {
     const graph = graphAccess.getGraph();
     if (graph) activeNodeDrags.get(graph)?.();
@@ -699,6 +703,7 @@ export function useTopoTimeline(
 
   return {
     installLayout,
+    handlePositionsChanged,
     handleResetPlay,
     handlePlay,
     handleTimelineChange,
