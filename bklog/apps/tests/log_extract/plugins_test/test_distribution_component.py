@@ -22,13 +22,6 @@ the project delivered to anyone in the future.
 from datetime import timedelta
 from unittest.mock import MagicMock
 
-from apps.log_extract.components.collections.distribution_component import (
-    FileDistributionComponent,
-)
-from apps.log_extract.constants import DownloadStatus, ExtractLinkType
-from apps.log_extract.models import Tasks
-from apps.log_extract.utils.packing import get_packed_dir_name
-from apps.log_extract.utils.transit_server import TransitServer
 from django.test import TestCase
 from django.utils import timezone
 from pipeline.component_framework.test import (
@@ -39,10 +32,18 @@ from pipeline.component_framework.test import (
     ScheduleAssertion,
 )
 
+from apps.log_extract.components.collections.distribution_component import (
+    FileDistributionComponent,
+)
+from apps.log_extract.constants import DownloadStatus, ExtractLinkType
+from apps.log_extract.models import Tasks
+from apps.log_extract.utils.packing import get_packed_dir_name
+from apps.log_extract.utils.transit_server import TransitServer
+
 
 class HostPatch(object):
     def __init__(self):
-        self.ip = "1.1.1.1"
+        self.ip = "127.0.0.1"
         self.bk_cloud_id = 1
         self.target_dir = ""
 
@@ -56,6 +57,7 @@ class LinkPatch(object):
     def __init__(self):
         self.extractlinkhost_set = HostPatch()
         self.link_type = ExtractLinkType.COMMON.value
+        self.op_bk_biz_id = 111
 
 
 class FileDistributionComponentTest(TestCase, ComponentTestMixin):
@@ -106,7 +108,7 @@ class FileDistributionComponentTest(TestCase, ComponentTestMixin):
         params = {
             "task_id": 123,
             "bk_biz_id": 111,
-            "ip_list": ["1:1.1.1.1"],
+            "ip_list": ["1:127.0.0.1"],
             "file_path": ["/data/test"],
             "filter_type": "match_word",
             "filter_content": {},
@@ -114,7 +116,7 @@ class FileDistributionComponentTest(TestCase, ComponentTestMixin):
             "expiration_date": timezone.now() + timedelta(days=1),
             "remark": "test",
             "preview_directory": "/data",
-            "preview_ip": "1.1.11.1",
+            "preview_ip": "127.0.0.1",
             "preview_time_range": "1d",
             "preview_is_search_child": True,
         }
@@ -123,7 +125,7 @@ class FileDistributionComponentTest(TestCase, ComponentTestMixin):
         link_objects.return_value.first.return_value = test_link
 
         Tasks.objects.create(**params)
-        transit_server = TransitServer(ip="1.1.1.1", target_dir="", bk_cloud_id=1)
+        transit_server = TransitServer(ip="127.0.0.1", target_dir="", bk_cloud_id=1)
         return [
             ComponentTestCase(
                 patchers=[

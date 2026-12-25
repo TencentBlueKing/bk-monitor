@@ -129,7 +129,12 @@ class FileServer(object):
         # target_ip_list:目标IP列表
         # bk_biz_id: 业务ID
         # 打包阶段通常为每台主机构造一个源。统一解析后按原顺序拆分，失败时保留输入供重试。
-        groups = [source["server"]["ip_list"] for source in file_source_list]
+        groups = [
+            source["server"]["ip_list"]
+            if "ip_list" in source["server"]
+            else [{"bk_host_id": host_id} for host_id in source["server"].get("host_id_list", [])]
+            for source in file_source_list
+        ]
         hosts = [host for group in groups for host in group]
         server_key = "host_id_list" if settings.ENABLE_DHCP else "ip_list"
         targets = JobHelper.adapt_hosts_target_server(bk_biz_id=bk_biz_id, hosts=hosts)[server_key]
@@ -137,7 +142,8 @@ class FileServer(object):
         offset = 0
         for source, group in zip(file_source_list, groups):
             server = dict(source["server"])
-            server.pop("ip_list")
+            server.pop("ip_list", None)
+            server.pop("host_id_list", None)
             server[server_key] = targets[offset : offset + len(group)]
             sources.append(dict(source, server=server))
             offset += len(group)

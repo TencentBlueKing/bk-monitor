@@ -659,8 +659,35 @@ class ExplorerHandler(object):
         host_info = batch_request(func=CCApi.list_biz_hosts_topo, params=search_topo_of_host)
         # 数量一致不能证明返回的就是请求的主机，尤其是 IP 在两次查询之间被复用时。
         expected_ids = {item["bk_host_id"] for item in resolved_ip_list if item.get("bk_host_id")}
-        if not host_info or not expected_ids.issubset({row["host"].get("bk_host_id") for row in host_info}):
+        returned_hosts = [
+            row["host"] for row in (host_info or []) if isinstance(row, dict) and isinstance(row.get("host"), dict)
+        ]
+        if not host_info or (expected_ids and not expected_ids.issubset({h.get("bk_host_id") for h in returned_hosts})):
             raise exceptions.ExplorerStrategiesFailed
+        if returned_hosts:
+            from collections import defaultdict
+
+            from apps.log_commons.adapt_ipv6 import (
+                _extract_host_ips,
+                _normalize_ip,
+                normalize_cloud_id,
+            )
+
+            by_cloud_ip = defaultdict(set)
+            for h in returned_hosts:
+                hid = h.get("bk_host_id")
+                if not hid or h.get("bk_cloud_id") is None:
+                    continue
+                cid = normalize_cloud_id(h["bk_cloud_id"])
+                for addr in _extract_host_ips(h):
+                    by_cloud_ip[(cid, addr)].add(hid)
+            for item in resolved_ip_list:
+                if item.get("bk_host_id") or item.get("bk_cloud_id") is None or not item.get("ip"):
+                    continue
+                matches = by_cloud_ip.get((normalize_cloud_id(item["bk_cloud_id"]), _normalize_ip(item["ip"])), set())
+                if len(matches) != 1:
+                    raise exceptions.ExplorerStrategiesFailed
+                item["bk_host_id"] = next(iter(matches))
         return host_info
 
     @classmethod

@@ -42,7 +42,7 @@ def get_ip_field(ip: str) -> str:
     获取ip确认是v4还是v6, 选择CC的字段
     """
     try:
-        version = ipaddress.ip_address(ip).version
+        version = ipaddress.ip_address(str(ip).strip()).version
     except ValueError:
         version = 4
 
@@ -118,27 +118,29 @@ def _query_hosts_by_ip_cloud(
 ) -> Dict[Tuple[int, str], List[Dict[str, Any]]]:
     if not targets:
         return {}
-    rules = []
+    seen_pairs = []
     for item in targets:
         bk_cloud_id = item["bk_cloud_id"] if cloud_id_override is None else cloud_id_override
-        ip = item["ip"]
-        rules.append(
-            {
-                "condition": "AND",
-                "rules": [
-                    {
-                        "field": "bk_cloud_id",
-                        "operator": "equal",
-                        "value": bk_cloud_id,
-                    },
-                    {
-                        "field": get_ip_field(ip),
-                        "operator": "equal",
-                        "value": ip,
-                    },
-                ],
-            }
-        )
+        ip = _normalize_ip(item["ip"])
+        seen_pairs.append((bk_cloud_id, ip))
+    rules = [
+        {
+            "condition": "AND",
+            "rules": [
+                {
+                    "field": "bk_cloud_id",
+                    "operator": "equal",
+                    "value": bk_cloud_id,
+                },
+                {
+                    "field": get_ip_field(ip),
+                    "operator": "equal",
+                    "value": ip,
+                },
+            ],
+        }
+        for bk_cloud_id, ip in dict.fromkeys(seen_pairs)
+    ]
     hosts = _list_biz_hosts_all(bk_biz_id=bk_biz_id, rules=rules)
     matched: Dict[Tuple[int, str], List[Dict[str, Any]]] = defaultdict(list)
     for host in hosts:
@@ -207,11 +209,11 @@ def _resolve_hosts(
     result = [dict(item) for item in ip_list]
     by_id, by_ip = [], []
     for item in result:
-        if "bk_cloud_id" in item:
+        if item.get("bk_cloud_id") is not None:
             item["bk_cloud_id"] = normalize_cloud_id(item["bk_cloud_id"])
         cloud = item.get("bk_cloud_id")
         if item.get("bk_host_id"):
-            if cloud in UNASSIGNED_CLOUD_IDS or (require_ip and (not item.get("ip") or cloud is None)):
+            if resolve_current or require_ip or cloud in UNASSIGNED_CLOUD_IDS:
                 by_id.append(item)
         elif require_id or cloud == LEGACY_UNASSIGNED_CLOUD_ID or (resolve_current and cloud == UNASSIGNED_CLOUD_ID):
             if not item.get("ip") or cloud is None:

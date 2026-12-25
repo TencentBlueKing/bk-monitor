@@ -1699,7 +1699,10 @@ class CollectorHandler(object):
 
             # 历史任务只能按当前唯一主机身份匹配，不能同时放行新旧区的同 IP 实例。
             if legacy_ips and any(str(row["task_id"]) != latest_id for row in instance_data):
-                current_hosts.update(legacy_status_host_ids(legacy_ips, self.data.bk_biz_id))
+                try:
+                    current_hosts.update(legacy_status_host_ids(legacy_ips, self.data.bk_biz_id))
+                except Exception as err:  # pylint: disable=broad-except
+                    logger.warning(f"resolve legacy unassigned hosts for collector status failed: {err}")
 
         for instance_obj in instance_data:
             bk_cloud_id = instance_obj["instance_info"]["host"]["bk_cloud_id"]

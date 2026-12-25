@@ -282,7 +282,7 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
             mock_batch.return_value = [{"host": rows[0], "topo": []}]
             res = ExplorerHandler.get_module_by_ip(TEST_BIZ_ID, original)
             self.assertEqual(len(res), 1)
-            filter_rule = mock_batch.call_args.kwargs["params"]["host_property_filter"]
+            filter_rule = mock_batch.call_args[1]["params"]["host_property_filter"]
             self.assertEqual(
                 filter_rule,
                 {
@@ -450,9 +450,9 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
                     preview_end_time="",
                     link_id=1,
                 )
-                self.assertEqual(invoke.call_args.kwargs["ip_list"], authorized)
+                self.assertEqual(invoke.call_args[1]["ip_list"], authorized)
                 self.assertEqual(
-                    tasks.objects.create.call_args.kwargs["ip_list"], [f"{LEGACY_UNASSIGNED_CLOUD_ID}:{TEST_IPV4}"]
+                    tasks.objects.create.call_args[1]["ip_list"], [f"{LEGACY_UNASSIGNED_CLOUD_ID}:{TEST_IPV4}"]
                 )
 
     @override_settings(
@@ -463,16 +463,19 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
     )
     def test_transit_server_uses_link_business_and_platform_business(self):
         host = SimpleNamespace(ip=TEST_IPV4, bk_cloud_id=LEGACY_UNASSIGNED_CLOUD_ID, target_dir="/tmp/demo")
-        link = SimpleNamespace(op_bk_biz_id=8, extractlinkhost_set=MagicMock())
-        link.extractlinkhost_set.all.return_value = [host]
         service = object.__new__(FileDistributionService)
         for lookup in (LogExtractUtils._get_transit_server, service._get_transit_server):
-            for kind, biz_id in ((ExtractLinkType.COMMON.value, 8), (ExtractLinkType.BK_REPO.value, TEST_BIZ_ID)):
-                link.link_type = kind
+            for kind, op_biz, expected_biz in (
+                (ExtractLinkType.COMMON.value, 8, 8),
+                (ExtractLinkType.BK_REPO.value, 8, 8),
+                (ExtractLinkType.BK_REPO.value, 0, TEST_BIZ_ID),
+            ):
+                link = SimpleNamespace(link_type=kind, op_bk_biz_id=op_biz, extractlinkhost_set=MagicMock())
+                link.extractlinkhost_set.all.return_value = [host]
                 for dhcp in (True, False):
                     with override_settings(ENABLE_DHCP=dhcp), patch(
                         "apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts",
-                        side_effect=_fake_list_biz_hosts([_make_host(-1, 101)], biz_id),
+                        side_effect=_fake_list_biz_hosts([_make_host(-1, 101)], expected_biz),
                     ):
                         servers, _, _ = lookup(link, 1)
                         self.assertEqual((servers[0].bk_cloud_id, servers[0].bk_host_id), (-1, 101))
@@ -501,7 +504,7 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
                 FileServer.file_distribution(*args)
                 self.assertEqual(cc.call_count, 2)
                 self.assertEqual(sources, snapshot)
-                sent = [source["server"] for source in job.call_args.args[0]["file_source_list"]]
+                sent = [source["server"] for source in job.call_args[0][0]["file_source_list"]]
                 if dhcp:
                     self.assertEqual(sent, [{"host_id_list": [101, 102]}, {"host_id_list": [103]}])
                 else:
@@ -530,21 +533,17 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
 
     def test_ipv6_non_canonical_format_normalized(self):
         rows = [_make_host(UNASSIGNED_CLOUD_ID, 101, ipv6="2001:db8::11")]
-        non_canonical = "2001:0DB8::11"
-
-        def _fake_v6(params):
-            assert params["bk_biz_id"] == TEST_BIZ_ID
-            return {"count": len(rows), "info": copy.deepcopy(rows)}
+        non_canonical = " 2001:0DB8::11 "
 
         with override_settings(ENABLE_DHCP=True), patch(
-            "apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_v6
+            "apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows)
         ):
             res = fill_bk_host_id([{"ip": non_canonical, "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}], TEST_BIZ_ID)
             self.assertEqual(res[0]["bk_host_id"], 101)
             self.assertEqual(res[0]["bk_cloud_id"], UNASSIGNED_CLOUD_ID)
 
         with override_settings(ENABLE_DHCP=False), patch(
-            "apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_v6
+            "apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows)
         ):
             res = fill_ip_and_cloud_id(
                 [{"bk_host_id": 101, "ip": non_canonical, "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}],
@@ -564,3 +563,86 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
             res = fill_bk_host_id([{"ip": TEST_IPV4, "bk_cloud_id": UNASSIGNED_CLOUD_ID}])
         self.assertEqual(res[0]["bk_host_id"], 101)
         self.assertEqual(seen_biz_ids, [999])
+
+    def test_normal_cloud_tampered_host_id_and_ip_rejected_and_bound(self):
+        rows = [_make_host(0, 101, ipv4=TEST_IPV4), _make_host(0, 102, ipv4=TEST_IPV4_OTHER)]
+        handler = object.__new__(ExplorerHandler)
+        handler.request_user = "demo"
+        handler.external_user = None
+        handler.get_user_strategies = MagicMock(return_value=[])
+        handler.get_allowed_dir_file_list = MagicMock(return_value=[{"operator": "demo"}])
+
+        # 篡改 {bk_host_id: 101, ip: 102_ip, bk_cloud_id: 0} 在鉴权与下发阶段均被拦截
+        tampered = [{"bk_host_id": 101, "ip": TEST_IPV4_OTHER, "bk_cloud_id": 0}]
+        with patch("apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows)):
+            with self.assertRaises(extract_exceptions.ExplorerStrategiesFailed):
+                handler.get_strategies(TEST_BIZ_ID, tampered)
+            with override_settings(ENABLE_DHCP=False):
+                with self.assertRaises(SearchHostException):
+                    fill_ip_and_cloud_id(tampered, TEST_BIZ_ID)
+
+        # 普通区仅传 {ip, bk_cloud_id=0} 鉴权后也会从拓扑返回绑定 bk_host_id，换机后下发被阻断
+        normal_target = [{"ip": TEST_IPV4, "bk_cloud_id": 0}]
+        with override_settings(ENABLE_DHCP=False), patch(
+            "apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows)
+        ), patch("apps.log_extract.handlers.explorer.batch_request") as topo, patch.object(
+            JobHelper, "execute_script"
+        ) as job:
+            topo.return_value = [{"host": rows[0], "topo": []}]
+            authorized = handler.get_strategies(TEST_BIZ_ID, normal_target)["authorized_hosts"]
+            self.assertEqual(authorized, [{"ip": TEST_IPV4, "bk_cloud_id": 0, "bk_host_id": 101}])
+            rows[:] = [_make_host(0, 999, ipv4=TEST_IPV4)]
+            with self.assertRaises(SearchHostException):
+                FileServer.execute_script("", authorized, TEST_BIZ_ID, "demo", "demo", "demo")
+            job.assert_not_called()
+
+    def test_host_id_with_none_cloud_id_and_host_id_list_retry_and_status_fallback(self):
+        rows = [_make_host(0, 101)]
+        with override_settings(ENABLE_DHCP=True):
+            res = fill_bk_host_id([{"bk_host_id": 101, "bk_cloud_id": None}], TEST_BIZ_ID)
+            self.assertEqual(res[0]["bk_host_id"], 101)
+        with override_settings(ENABLE_DHCP=False), patch(
+            "apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows)
+        ), patch("apps.log_extract.fileserver.JobApi.fast_transfer_file") as job:
+            job.return_value = {"result": True, "data": {}}
+            res = fill_ip_and_cloud_id([{"bk_host_id": 101, "bk_cloud_id": None}], TEST_BIZ_ID)
+            self.assertEqual(res[0], {"bk_host_id": 101, "ip": TEST_IPV4, "bk_cloud_id": 0})
+            target = SimpleNamespace(ip=TEST_IPV4, bk_host_id=101, bk_cloud_id=0)
+            sources = [{"server": {"host_id_list": [101]}, "file_list": ["demo"]}]
+            FileServer.file_distribution(sources, "/tmp/demo", [target], TEST_BIZ_ID, "demo", "demo", "demo")
+            self.assertEqual(
+                job.call_args[0][0]["file_source_list"][0]["server"],
+                {"ip_list": [{"ip": TEST_IPV4, "bk_cloud_id": 0}]},
+            )
+
+        # task_status 遇到 CMDB 异常时 fail-closed 不崩溃，仍正常返回最新任务实例
+        handler = object.__new__(CollectorHandler)
+        handler.data = SimpleNamespace(
+            bk_biz_id=TEST_BIZ_ID,
+            task_id_list=["1", "2"],
+            target_node_type=TargetNodeTypeEnum.INSTANCE.value,
+            target_nodes=[{"ip": TEST_IPV4, "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}],
+        )
+        instance_data = [
+            {
+                "task_id": "2",
+                "status": "SUCCESS",
+                "instance_id": "host|instance|host|2",
+                "create_time": "2026-12-25 10:00:00",
+                "steps": [],
+                "instance_info": {
+                    "host": {
+                        "bk_host_id": 101,
+                        "bk_host_innerip": TEST_IPV4,
+                        "bk_host_innerip_v6": "",
+                        "bk_host_name": "demo-host",
+                        "bk_cloud_id": UNASSIGNED_CLOUD_ID,
+                        "bk_supplier_account": "0",
+                    }
+                },
+            }
+        ]
+        with patch("apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=RuntimeError("cmdb timeout")):
+            status_list = handler.format_task_instance_status(instance_data + [{**instance_data[0], "task_id": "1"}])
+        self.assertEqual(len(status_list), 1)
+        self.assertEqual(status_list[0]["task_id"], "2")

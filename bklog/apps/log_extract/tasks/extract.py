@@ -265,6 +265,7 @@ class LogExtractUtils(object):
                         ip=settings.BKLOG_NODE_IP,
                         target_dir=settings.BKLOG_STORAGE_ROOT_PATH,
                         bk_cloud_id=settings.BKLOG_CLOUD_ID,
+                        bk_biz_id=extract_link.op_bk_biz_id or None,
                     )
                 ],
                 constants.TRANSIT_SERVER_PACKING_PATH,
