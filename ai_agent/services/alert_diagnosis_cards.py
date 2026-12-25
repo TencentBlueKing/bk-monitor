@@ -1323,8 +1323,8 @@ def project_diagnosis_panels(
                 missing_panels.append("dimension")
                 continue
             data: dict[str, Any] = {"items": items}
-            if dim_summary := _clean_panel_summary_text(panel.get("individual_summary")):
-                data["summary"] = dim_summary
+            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
+                data["summary"] = panel["individual_summary"].strip()
             cards.append({"card_type": "alert_dimension", "title": "异常维度分析", "data": data})
             summary_notes["dimension_count"] = len(items)
 
@@ -1370,8 +1370,8 @@ def project_diagnosis_panels(
                 missing_panels.append("trace")
                 continue
             data = {"items": items}
-            if trace_summary := _clean_panel_summary_text(panel.get("individual_summary")):
-                data["summary"] = trace_summary
+            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
+                data["summary"] = panel["individual_summary"].strip()
             cards.append(
                 {
                     "card_type": "alert_trace",
@@ -1422,8 +1422,8 @@ def project_diagnosis_panels(
                 missing_panels.append("log")
                 continue
             data = {"items": items}
-            if log_summary := _clean_panel_summary_text(panel.get("individual_summary")):
-                data["summary"] = log_summary
+            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
+                data["summary"] = panel["individual_summary"].strip()
             cards.append(
                 {
                     "card_type": "alert_log",
@@ -1477,8 +1477,8 @@ def project_diagnosis_panels(
                 missing_panels.append("event")
                 continue
             data = {"groups": groups}
-            if evt_summary := _clean_panel_summary_text(panel.get("individual_summary")):
-                data["summary"] = evt_summary
+            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
+                data["summary"] = panel["individual_summary"].strip()
             cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
             summary_notes["event_groups"] = len(groups)
 
@@ -1621,9 +1621,6 @@ _INCIDENT_INLINE = re.compile(
     r"\$\{[^{}\r\n]+\}|`[^`\r\n]+`"
     r"|(?<![\\*a-zA-Z0-9_])\*\*(?!\s)([^*\r\n]+)(?<![\\\s])\*\*(?!\*)"
 )
-_PANEL_ENTITY_RE = re.compile(
-    r"\$\{(?:APMService|BcsCluster|BcsNamespace|BcsWorkload|BcsService|BcsPod|K8sPod|BkNodeHost|Alert|Strategy):([^{}\r\n]+)\}"
-)
 _EVENT_GROUP_META: dict[str, tuple[str, str]] = {
     "k8s_warning_events": ("Kubernetes 警告事件", "bcs"),
     "k8s_events": ("Kubernetes 事件", "bcs"),
@@ -1643,14 +1640,6 @@ _INCIDENT_SECTION = re.compile(
     r"|基于[ \t]*(?:APM[ \t]*Trace|eBPF))",
     re.MULTILINE | re.IGNORECASE,
 )
-
-
-def _clean_panel_summary_text(value: Any) -> str:
-    """Unwrap paired markdown bold and known incident entity tokens for plain-text panel summaries."""
-    if not isinstance(value, str):
-        return ""
-    text = _INCIDENT_INLINE.sub(lambda match: match[1] or match[0], value)
-    return _PANEL_ENTITY_RE.sub(r"\1", text).strip()
 
 
 def _resolve_event_group_meta(grp_key: Any, grp_val: Any = None, *, display: dict | None = None) -> tuple[str, str]:
@@ -1714,7 +1703,7 @@ def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dic
 
 
 def _evidence_summary(value: Any, panel: dict, incident_id: str | None) -> str:
-    summary = _clean_panel_summary_text(value)
+    summary = value.strip() if isinstance(value, str) else ""
     if not incident_id or panel.get("evidence_scope") != "incident":
         return summary
     if re.search(r"关联故障[^。！？\r\n]{0,32}共享|共享(?:分析|证据|结果)[^。！？\r\n]{0,32}关联故障", summary):
@@ -2000,10 +1989,11 @@ def project_alert_analysis_result(
                 missing_panels.append("dimension")
                 continue
             dim_data: dict[str, Any] = {"items": items}
-            if dim_summary := _clean_panel_summary_text(
-                analysis.get("dimension_summary") or analysis.get("alerts_summary")
-            ):
-                dim_data["summary"] = dim_summary
+            raw_dim_summary = analysis.get("dimension_summary")
+            if not (isinstance(raw_dim_summary, str) and raw_dim_summary.strip()):
+                raw_dim_summary = analysis.get("alerts_summary")
+            if isinstance(raw_dim_summary, str) and raw_dim_summary.strip():
+                dim_data["summary"] = raw_dim_summary.strip()
             cards.append({"card_type": "alert_dimension", "title": "异常维度分析", "data": dim_data})
             summary_notes["dimension_count"] = len(items)
 
@@ -2148,8 +2138,8 @@ def project_alert_analysis_result(
                 missing_panels.append("event")
                 continue
             data = {"groups": groups}
-            if evt_summary := _clean_panel_summary_text(analysis.get("events_summary")):
-                data["summary"] = evt_summary
+            if isinstance(analysis.get("events_summary"), str) and analysis["events_summary"].strip():
+                data["summary"] = analysis["events_summary"].strip()
             cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
             summary_notes["event_groups"] = len(groups)
 
