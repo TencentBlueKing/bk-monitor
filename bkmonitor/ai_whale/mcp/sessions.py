@@ -509,26 +509,34 @@ def _web_actor(session_code, username, bk_biz_id):
 
 
 def _is_web_fork(code, records):
-    # AIDEV creates a UUID and appends one notice pointing to the direct parent.
+    # AIDEV creates a UUID and appends one notice per fork hop pointing to the parent.
     # Both Web paths already retrieved the current session with retrieve_owned_chat_session.
     if not re.fullmatch(r"[a-f0-9]{32}", code):
         return False
     notices = [row for row in records if (row.get("property") or {}).get("fork_info") is not None]
-    if len(notices) != 1 or notices[0].get("role") != "info":
+    if not notices:
         return False
-    info = notices[0]["property"]["fork_info"]
-    if not isinstance(info, dict):
-        return False
-    source = info.get("source_session_code")
-    target, last = info.get("source_content_id"), info.get("last_copied_content_id")
-    return (
-        isinstance(source, str)
-        and source != code
-        and bool(SESSION_CODE_RE.fullmatch(source))
-        and type(target) is int
-        and type(last) is int
-        and 0 < target <= last
-    )
+    seen_sources = set()
+    for notice in notices:
+        if notice.get("role") != "info":
+            return False
+        info = (notice.get("property") or {}).get("fork_info")
+        if not isinstance(info, dict):
+            return False
+        source = info.get("source_session_code")
+        target, last = info.get("source_content_id"), info.get("last_copied_content_id")
+        if not (
+            isinstance(source, str)
+            and source != code
+            and source not in seen_sources
+            and bool(SESSION_CODE_RE.fullmatch(source))
+            and type(target) is int
+            and type(last) is int
+            and 0 < target <= last
+        ):
+            return False
+        seen_sources.add(source)
+    return True
 
 
 def authorized_web_turns(session_code, username, bk_biz_id, session, records, protected):
