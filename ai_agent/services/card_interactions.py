@@ -1129,6 +1129,24 @@ def decorate_trusted_card_data(
                 if not isinstance(content, str) or not content.strip():
                     continue
                 clean_label = str(field.get("label") or "").strip().rstrip("：:")
+                if clean_label == "受限证据":
+                    if isinstance(raw_val, dict):
+                        from ai_agent.services.alert_diagnosis_cards import sanitize_apply_url
+
+                        raw_inter = raw_val.get("interaction") if isinstance(raw_val.get("interaction"), dict) else {}
+                        safe_target = (
+                            sanitize_apply_url(raw_inter.get("target"))
+                            if not is_mock and raw_inter.get("type") == "link"
+                            else ""
+                        )
+                        field["value"] = (
+                            {"content": content, "interaction": {"type": "link", "target": safe_target}}
+                            if safe_target
+                            else content
+                        )
+                    else:
+                        field["value"] = content
+                    continue
                 interaction_url = ""
                 if not is_mock:
                     if clean_label == "数据范围" and summary.get("incident_id") and summary.get("workspace_version_id"):
