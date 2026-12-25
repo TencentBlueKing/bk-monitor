@@ -1,0 +1,102 @@
+.stop-type-dialog-content {
+  width: 100%;
+
+  .type-item {
+      width: 432px;
+      height: 64px;
+      background: var(--bklog-surface);
+      border: 1px solid var(--bk-border-form);
+      border-radius: 2px;
+      margin-top: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      position: relative;
+      .icon-correct {
+        position: absolute;
+        right: 3px;
+        top: 3px;
+        color: var(--bk-text-reverse);
+        z-index: var(--bklog-z-base);
+        display: none;
+      }
+      &.active {
+        border: 1px solid var(--bklog-brand-primary);
+        .item-icon {
+          background: #E1ECFF;
+          color: var(--bklog-brand-primary);
+          border-right: 1px solid var(--bklog-brand-primary);
+        }
+        &::after {
+          content: '';
+          position: absolute;
+          width: 36px;
+          height: 36px;
+          right: 0;
+          top: 0;
+          background: var(--bklog-brand-primary);
+          clip-path: polygon(0 0, 100% 0, 100% 100%);
+        }
+        .icon-correct {
+          display: block;
+        }
+      }
+      .item-icon {
+        width: 60px;
+        height: 62px;
+        background: #FAFBFD;
+        border-right: 1px solid var(--bk-border-form);
+        border-radius: 2px 0 0 2px;
+        text-align: center;
+        line-height: 62px;
+        font-size: 30px;
+        color: var(--bk-text-caption);
+      }
+      .item-main {
+        flex: 1;
+        padding-left: 12px;
+        color: var(--bk-text-strong);
+        .item-tips {
+          font-size: 12px;
+          color: var(--bk-text-body);
+          margin-top: 2px;
+        }
+      }
+    }
+  }
+
+// Preserve the V2 dialog's 480px content, 24px gutters and 47px footer.
+// Scope these measurements to this business dialog; other dialogs have their own contracts.
+body .t-dialog.stop-type-dialog {
+  padding: 0;
+  border: 0;
+  border-radius: var(--bklog-radius-control, 2px);
+
+  .t-dialog__header {
+    height: 54px;
+    padding: 0 24px;
+    color: var(--bklog-text-primary, #313238);
+    font-size: 20px;
+    font-weight: 400;
+    line-height: 24px;
+  }
+
+  .t-dialog__body {
+    padding: 3px 24px 24px;
+    overflow: visible;
+    font-size: var(--bklog-font-action, 14px);
+    line-height: 1.5;
+  }
+
+  .t-dialog__footer:not(.t-dialog__footer--fullscreen) {
+    width: 100%;
+    margin: 0;
+    padding: 7px 24px;
+  }
+
+  .t-dialog__close {
+    inset-block-start: var(--bklog-space-16);
+    inset-inline-end: var(--bklog-space-16);
+  }
+}

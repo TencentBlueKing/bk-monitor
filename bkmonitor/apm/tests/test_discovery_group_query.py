@@ -220,9 +220,6 @@ def test_fallback_real_node_creation_survives_relation_failure(existing_source: 
     if existing_source:
         make_node(name, source=[existing_source])
 
-    def execute(func: Any, params: list[Any], **kwargs: Any) -> list[Any]:
-        return [func(*args) for args in params]
-
     with (
         mock.patch.object(handler, "list_trace_ids", return_value=(page for page in ())),
         mock.patch(
@@ -230,8 +227,6 @@ def test_fallback_real_node_creation_survives_relation_failure(existing_source: 
         ),
         mock.patch.object(TopoHandler, "_trace_target", new_callable=mock.PropertyMock, return_value=SimpleNamespace()),
         mock.patch("apm.core.discover.base.SpanQuery") as query,
-        mock.patch("apm.core.discover.base.ThreadPool") as pool,
-        mock.patch("apm.core.discover.node.ThreadPool") as node_pool,
         mock.patch.object(ApmTopoDiscoverRule, "get_application_rule", return_value=build_rules()),
         mock.patch.object(NodeDiscover, "clear_expired"),
         mock.patch.object(RelationDiscover, "get_remain_data", return_value={}),
@@ -239,8 +234,6 @@ def test_fallback_real_node_creation_survives_relation_failure(existing_source: 
     ):
         query.QUERY_MAX_LIMIT = 10000
         query.return_value.query_group_list.return_value = [span]
-        pool.return_value.map_ignore_exception.side_effect = execute
-        node_pool.return_value.map_ignore_exception.side_effect = execute
         # 节点仍可写入，但关系发现失败不能报告整轮成功。
         assert handler.discover() is False
     node = TopoNode.objects.get(bk_biz_id=2, app_name="app", topo_key=name)
@@ -271,12 +264,6 @@ def trace_discovery(mocker: MockerFixture, settings: Any) -> tuple[TopoHandler, 
     mocker.patch.object(HostDiscover, "list_bk_cloud_id", return_value={})
     # 只隔离原有清理逻辑的时区差异，节点写入、快照读取和缓存刷新均走真实实现。
     mocker.patch.object(CachedDiscoverMixin, "_instance_clear_expired", side_effect=lambda instances: ([], instances))
-
-    def execute(func: Any, params: list[tuple[Any, ...]], **kwargs: Any) -> list[Any]:
-        return [func(*args) for args in params]
-
-    mocker.patch("apm.core.discover.base.ThreadPool").return_value.map_ignore_exception.side_effect = execute
-    mocker.patch("apm.core.discover.node.ThreadPool").return_value.map_ignore_exception.side_effect = execute
     query_class = mocker.patch("apm.core.discover.base.SpanQuery")
     query_class.QUERY_MAX_LIMIT = 10000
     query = query_class.return_value
@@ -322,7 +309,7 @@ def test_fallback_reuses_objects_created_in_regular_round(
     client["attributes"]["peer.service"] = "catalog"
     server = build_trace_span("back", "trace", "server", "client", "GET /catalog", 120000000, 180000000)
     mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["trace"],)))
-    mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root, client, server])
+    mocker.patch.object(handler, "iter_span_batches", return_value=(batch for batch in ([root, client, server],)))
     expected_counts = {
         TopoNode: 3,
         Endpoint: 4,
@@ -369,7 +356,9 @@ def test_fallback_does_not_promote_downstream_endpoint_to_root(
     downstream = build_trace_span("back", "old", "downstream", "root-old", "GET /downstream", 110000000, 130000000)
     root_new = build_trace_span("front", "new", "root-new", "", "GET /new-entry", 180000000, 190000000)
     mocker.patch.object(handler, "list_trace_ids", return_value=(page for page in (["old", "new"],)))
-    mocker.patch.object(handler, "list_span_by_trace_ids", return_value=[root_old, downstream, root_new])
+    mocker.patch.object(
+        handler, "iter_span_batches", return_value=(batch for batch in ([root_old, downstream, root_new],))
+    )
     query.query_group_list.return_value = [root_new, downstream]
 
     assert handler.discover() is True
@@ -489,7 +478,7 @@ def test_repeated_pages_preserve_all_discovery_objects_without_duplicate_creatio
     query.query_group_list.return_value = [client, server, sparse, internal]
     mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[NodeDiscover, *discovers])
     list_ids = mocker.patch.object(handler, "list_trace_ids")
-    fetch = mocker.patch.object(handler, "list_span_by_trace_ids")
+    fetch = mocker.patch.object(handler, "iter_span_batches")
     snapshots = []
     cache = ApmCacheHandler()
     for page_count in [1, 3]:
@@ -498,7 +487,9 @@ def test_repeated_pages_preserve_all_discovery_objects_without_duplicate_creatio
         for cls in discovers:
             cache.redis_client.delete(cache.get_cache_key(cls._get_cache_type(), 2, "app"))
         list_ids.return_value = ([f"page-{i}"] for i in range(page_count))
-        fetch.return_value = spans * (3 if page_count == 1 else 1)
+        fetch.side_effect = lambda *_args, _n=page_count, **_kwargs: (
+            batch for batch in (spans * (3 if _n == 1 else 1),)
+        )
         assert handler.discover() is True
         snapshot = {}
         for cls in discovers:
@@ -767,6 +758,7 @@ def test_discover_shares_single_rule_snapshot_between_projection_and_discoverers
         "resource.service.name": "collector",
         "resource.bk.instance.id": "python:collector:127.0.0.1:8080",
         "resource.net.host.ip": "127.0.0.1",
+        "resource.unused.blob": "drop-me",
         "attributes.http.method": "GET",
         "attributes.custom.route": "/custom",
         "attributes.unused.blob": "drop-me",
@@ -778,11 +770,10 @@ def test_discover_shares_single_rule_snapshot_between_projection_and_discoverers
     def query_raw(**kwargs: Any) -> dict[str, Any]:
         query_item = kwargs["query_list"][0]
         keep_columns = set(query_item["keep_columns"])
-        projected_row = {
-            key: value
-            for key, value in raw_span.items()
-            if key in keep_columns or key.startswith("resource.") or key.startswith("status.")
-        }
+        assert "resource" not in keep_columns
+        assert "resource.unused.blob" not in keep_columns
+        assert "attributes.unused.blob" not in keep_columns
+        projected_row = {key: value for key, value in raw_span.items() if key in keep_columns}
         return {"list": [projected_row], "total": 1}
 
     mocker.patch("core.drf_resource.api.unify_query.query_raw_with_scroll", side_effect=query_scroll)
@@ -793,6 +784,245 @@ def test_discover_shares_single_rule_snapshot_between_projection_and_discoverers
     assert Endpoint.objects.filter(service_name="collector", endpoint_name="/custom").exists()
     assert RootEndpoint.objects.filter(service_name="collector", endpoint_name="/custom").exists()
     assert Endpoint.objects.filter(service_name="sparse", endpoint_name="/fallback-custom").exists()
+
+
+@pytest.mark.parametrize("use_es_fallback", [False, True])
+@pytest.mark.parametrize("child_first", [True, False])
+def test_heavy_trace_same_start_time_parent_child_truncation_selects_root_entry_on_uq_and_es_fallback(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock],
+    mocker: MockerFixture,
+    settings: Any,
+    use_es_fallback: bool,
+    child_first: bool,
+) -> None:
+    """重 Trace 截断前按 (trace_id, start_time, -elapsed_time, span_id) 全局排序，同起点父子 SERVER 不因输入顺序误选子请求。"""
+    handler, query = trace_discovery
+    query.query_group_list.return_value = []
+    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = [handler.bk_biz_id] if use_es_fallback else []
+    _patch_all_rules(mocker)
+    mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_space_uid", return_value="bkcc__2")
+    mocker.patch("apm.core.discover.base.constants.DISCOVER_BATCH_SIZE", 10)
+    mocker.patch(
+        "apm.core.discover.base.DiscoverContainer.list_discovers",
+        return_value=[RootEndpointDiscover],
+    )
+
+    internal_spans: list[dict[str, Any]] = [
+        {
+            "trace_id": "trace-heavy-entry",
+            "span_id": f"span-internal-{idx:02d}",
+            "parent_span_id": "",
+            "span_name": f"internal-{idx}",
+            "start_time": 100_000_000 + idx,
+            "end_time": 100_100_000 + idx,
+            "elapsed_time": 100_000,
+            "kind": SpanKind.SPAN_KIND_INTERNAL,
+            "resource": {"service.name": "collector"},
+        }
+        for idx in range(9)
+    ]
+    parent_server: dict[str, Any] = {
+        "trace_id": "trace-heavy-entry",
+        "span_id": "span-z-entry",
+        "parent_span_id": "",
+        "span_name": "/entry",
+        "start_time": 200_000_000,
+        "end_time": 250_000_000,
+        "elapsed_time": 50_000_000,
+        "kind": SpanKind.SPAN_KIND_SERVER,
+        "resource": {"service.name": "collector"},
+    }
+    child_server: dict[str, Any] = {
+        "trace_id": "trace-heavy-entry",
+        "span_id": "span-a-inner",
+        "parent_span_id": "span-z-entry",
+        "span_name": "/inner",
+        "start_time": 200_000_000,
+        "end_time": 210_000_000,
+        "elapsed_time": 10_000_000,
+        "kind": SpanKind.SPAN_KIND_SERVER,
+        "resource": {"service.name": "collector"},
+    }
+    same_start_servers = [child_server, parent_server] if child_first else [parent_server, child_server]
+    storage_docs: list[dict[str, Any]] = [*internal_spans, *same_start_servers]
+
+    if use_es_fallback:
+        es_calls = 0
+
+        def query_es(_connection: Any, table_id: str, query_body: dict[str, Any]) -> dict[str, Any]:
+            nonlocal es_calls
+            es_calls += 1
+            assert table_id == handler.datasource.result_table_id
+            if query_body["_source"] == ["trace_id"]:
+                hits = [{"_source": {"trace_id": "trace-heavy-entry"}}] if es_calls == 1 else []
+                return {"hits": {"total": len(hits), "hits": hits}}
+
+            assert query_body["sort"] == [
+                {"trace_id": "asc"},
+                {"start_time": "asc"},
+                {"elapsed_time": "desc"},
+                {"span_id": "asc"},
+            ]
+            ordered = sorted(
+                storage_docs,
+                key=lambda doc: (doc["trace_id"], doc["start_time"], -doc["elapsed_time"], doc["span_id"]),
+            )[: query_body["size"]]
+            return {"hits": {"total": len(storage_docs), "hits": [{"_source": doc} for doc in ordered]}}
+
+        mocker.patch(
+            "bkmonitor.data_source.backends.elastic_search.connection.DatabaseConnection.execute",
+            autospec=True,
+            side_effect=query_es,
+        )
+    else:
+        mocker.patch(
+            "core.drf_resource.api.unify_query.query_raw_with_scroll",
+            side_effect=[
+                {"list": [{"trace_id": "trace-heavy-entry"}], "total": 1, "done": True},
+                *([{"list": [], "total": 0, "done": True}] * (TopoHandler.TRACE_ID_SCAN_SLICES - 1)),
+            ],
+        )
+
+        def query_raw(**kwargs: Any) -> dict[str, Any]:
+            assert kwargs["order_by"] == ["trace_id", "start_time", "-elapsed_time", "span_id"]
+            ordered = sorted(
+                storage_docs,
+                key=lambda doc: (doc["trace_id"], doc["start_time"], -doc["elapsed_time"], doc["span_id"]),
+            )[: kwargs["limit"]]
+            flat_rows = [
+                {
+                    **{k: v for k, v in doc.items() if k != "resource"},
+                    "resource.service.name": doc["resource"]["service.name"],
+                }
+                for doc in ordered
+            ]
+            return {"list": flat_rows, "total": len(storage_docs)}
+
+        mocker.patch("core.drf_resource.api.unify_query.query_raw", side_effect=query_raw)
+
+    assert handler.discover() is True
+    assert list(RootEndpoint.objects.values_list("service_name", "endpoint_name")) == [("collector", "/entry")]
+
+
+def test_endpoint_instance_and_root_endpoint_dedup_updated_instances_by_business_key(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock], mocker: MockerFixture
+) -> None:
+    """同一批次多条 Span 命中同一业务键时，Endpoint、Instance、RootEndpoint 更新列表按业务键去重。"""
+    _patch_all_rules(mocker)
+    spans = [
+        build_trace_span("collector", f"trace-{idx}", f"span-{idx}", "", "GET /items", 100_000 + idx, 150_000 + idx)
+        for idx in range(5)
+    ]
+
+    for discover_cls in (EndpointDiscover, InstanceDiscover, RootEndpointDiscover):
+        discoverer = discover_cls(2, "app")
+        remain_data = discoverer.get_remain_data()
+        discoverer.discover(spans, remain_data)
+        assert len(remain_data) == 1
+
+        spy = mocker.spy(discoverer, "handle_cache_refresh_after_create")
+        discoverer.discover(spans, remain_data)
+        assert len(spy.call_args.kwargs["updated_instances"]) == 1
+        assert spy.call_args.kwargs["created_db_instances"] == []
+
+
+def _stub_node_discovery_uq(
+    handler: TopoHandler,
+    mocker: MockerFixture,
+    trace_id_pages: list[list[str]],
+    spans: list[dict[str, Any]],
+) -> mock.MagicMock:
+    handler.TRACE_ID_SCAN_SLICES = 1
+    _patch_all_rules(mocker)
+    mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_space_uid", return_value="bkcc__2")
+    mocker.patch("apm.core.discover.base.DiscoverContainer.list_discovers", return_value=[NodeDiscover])
+    scroll_responses = [
+        {"list": [{"trace_id": tid} for tid in page], "total": len(page), "done": idx == len(trace_id_pages) - 1}
+        for idx, page in enumerate(trace_id_pages)
+    ]
+    mocker.patch("core.drf_resource.api.unify_query.query_raw_with_scroll", side_effect=scroll_responses)
+
+    flat_rows: list[dict[str, Any]] = []
+    for span in spans:
+        row = {k: v for k, v in span.items() if k not in ("resource", "attributes", "status")}
+        row.update({f"resource.{k}": v for k, v in span.get("resource", {}).items()})
+        row.update({f"attributes.{k}": v for k, v in span.get("attributes", {}).items()})
+        flat_rows.append(row)
+
+    def query_raw(**kwargs: Any) -> dict[str, Any]:
+        query_cfg = kwargs["query_list"][0]
+        keep_columns = set(query_cfg["keep_columns"])
+        assert "end_time" in keep_columns
+        target_tids = set(
+            next(c["value"] for c in query_cfg["conditions"]["field_list"] if c["field_name"] == "trace_id")
+        )
+        ordered = sorted(
+            (row for row in flat_rows if row["trace_id"] in target_tids),
+            key=lambda row: (row["trace_id"], row["start_time"], -row["elapsed_time"], row["span_id"]),
+        )
+        return {"list": [{k: v for k, v in row.items() if k in keep_columns} for row in ordered], "total": len(ordered)}
+
+    return mocker.patch("core.drf_resource.api.unify_query.query_raw", side_effect=query_raw)
+
+
+@pytest.mark.parametrize("initial_category", [None, "other", "rpc"])
+@pytest.mark.parametrize("http_has_smaller_trace_id", [True, False])
+def test_discover_node_category_invariant_to_swapped_trace_ids_in_same_batch(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock],
+    mocker: MockerFixture,
+    settings: Any,
+    initial_category: str | None,
+    http_has_smaller_trace_id: bool,
+) -> None:
+    """同一服务较早结束的 HTTP SERVER 与较晚结束的未分类 CLIENT 同批回查（且兜底返回该 CLIENT）时，交换 Trace ID 均落为 http/GET。"""
+    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
+    handler, query = trace_discovery
+    if initial_category is not None:
+        pred = "grpc" if initial_category == "rpc" else None
+        extra = {"category": initial_category, "kind": "service", "predicate_value": pred, "service_language": "java"}
+        make_node("order-svc", extra_data=extra, source=["trace"])
+
+    http_tid, other_tid = ("trace-a", "trace-b") if http_has_smaller_trace_id else ("trace-b", "trace-a")
+    http_span = build_trace_span("order-svc", http_tid, "span-http", "", "GET /orders", 100_000_000, 150_000_000)
+    other_client = build_trace_span(
+        "order-svc", other_tid, "span-other", "", "tcp.dial", 160_000_000, 200_000_000, SpanKind.SPAN_KIND_CLIENT
+    )
+    other_client["attributes"] = {}
+    query_raw = _stub_node_discovery_uq(handler, mocker, [["trace-a", "trace-b"]], [http_span, other_client])
+    query.query_group_list.return_value = [other_client]
+
+    assert handler.discover() is True
+    query_raw.assert_called_once()
+    node = TopoNode.objects.get(bk_biz_id=2, app_name="app", topo_key="order-svc")
+    assert node.extra_data["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP
+    assert node.extra_data["predicate_value"] == "GET"
+
+
+@pytest.mark.parametrize("http_batch_first", [True, False])
+def test_discover_node_category_across_streamed_batches_semantics(
+    trace_discovery: tuple[TopoHandler, mock.MagicMock],
+    mocker: MockerFixture,
+    settings: Any,
+    http_batch_first: bool,
+) -> None:
+    """真实分页跨批交付：http 与未分类 CLIENT 分两批交付时，任一批次顺序均收敛为 http/GET。"""
+    settings.APM_UNIFY_QUERY_BLACK_BIZ_LIST = []
+    handler, query = trace_discovery
+    http_span = build_trace_span("cross-other-svc", "t-batch-a", "s-1", "", "GET /a", 100_000_000, 150_000_000)
+    other_client = build_trace_span(
+        "cross-other-svc", "t-batch-b", "s-2", "", "tcp.dial", 160_000_000, 200_000_000, SpanKind.SPAN_KIND_CLIENT
+    )
+    other_client["attributes"] = {}
+
+    pages = [["t-batch-a"], ["t-batch-b"]] if http_batch_first else [["t-batch-b"], ["t-batch-a"]]
+    query_raw = _stub_node_discovery_uq(handler, mocker, pages, [http_span, other_client])
+    query.query_group_list.return_value = [other_client]
+
+    assert handler.discover() is True
+    assert query_raw.call_count == 2
+    other_node = TopoNode.objects.get(bk_biz_id=2, app_name="app", topo_key="cross-other-svc")
+    assert other_node.extra_data["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP
+    assert other_node.extra_data["predicate_value"] == "GET"
 
 
 @pytest.mark.parametrize(

@@ -174,9 +174,10 @@ class BaseDocument(Document):
         return super().search(using=using, index=index).params(ignore_unavailable=True)
 
     def prepare_action(self, action=BulkActionType.CREATE, skip_empty: bool = True):
+        index_override = getattr(self, "_es_index_override", None)
         data = {
             "_op_type": action,
-            "_index": self._get_index(),
+            "_index": index_override or self._get_index(),
         }
 
         if hasattr(self, "id"):
@@ -186,7 +187,14 @@ class BaseDocument(Document):
         if action == BulkActionType.UPDATE:
             # update 参数需要特殊处理
             # 参考：https://www.elastic.co/guide/en/elasticsearch/reference/current/docs-bulk.html#bulk-update
-            data["doc"] = self.to_dict(skip_empty=skip_empty)
+            update_script = getattr(self, "_es_update_script", None)
+            if update_script is not None:
+                data["script"] = update_script
+                retry_on_conflict = getattr(self, "_es_retry_on_conflict", 3)
+                if retry_on_conflict:
+                    data["retry_on_conflict"] = retry_on_conflict
+            else:
+                data["doc"] = self.to_dict(skip_empty=skip_empty)
         elif action == BulkActionType.UPSERT:
             # 如果存在，就增量更新；如果不存在，就直接插入
             # 参考：https://www.elastic.co/guide/en/elasticsearch/reference/current/docs-update.html#doc_as_upsert

@@ -600,14 +600,11 @@ APM_BEST_PRACTICE_URL = ""
 APM_METRIC_DESCRIPTION_URL = ""
 APM_FUNC_INTRODUCTION_URL = ""
 
-# RUM config
-RUM_ACCESS_URL = ""
-RUM_FUNC_INTRODUCTION_URL = ""
-
 APM_APDEX_T_VALUE = 800
 APM_SAMPLING_PERCENTAGE = 100
 APM_APP_QPS = 500
 
+# APM 和 RUM 应用事件共用同一个上报目标。
 APM_CUSTOM_EVENT_REPORT_CONFIG = {}
 
 # 新建应用时，指定存储集群的路由规则
@@ -684,7 +681,8 @@ APM_RESOURCE_FILTER_METRICS_ENABLED_APPS = {}
 APM_RESOURCE_FILTER_LOGS_ENABLED_APPS = {}
 APM_EBPF_ENABLED = False
 APM_TRPC_ENABLED = False
-# {2:["app1", "app2"], 3:["app_name"]}
+# 按业务配置 tRPC Trace 检索预设；应用列表包含 "*" 时表示该业务下全部应用
+# {"2": ["app1", "app2"], "3": ["*"]}
 APM_TRPC_APPS = {}
 APM_BMW_DEPLOY_BIZ_ID = 0
 # 在列表中业务，才会创建虚拟指标， [2]
@@ -720,10 +718,9 @@ BK_DATA_TOKEN_SALT = "bk"
 BK_DATA_AES_IV = b"bkbkbkbkbkbkbkbk"
 
 # RUM config
-RUM_ENABLED = False
-RUM_ACCESS_URL = ""
-RUM_BEST_PRACTICE_URL = ""
-RUM_METRIC_DESCRIPTION_URL = ""
+# 按优先级配置浏览器可访问的上报根地址（不含 /v1/rum）和别名。
+RUM_REPORT_ENDPOINTS = []
+RUM_GUIDE_URLS = {}
 
 RUM_KAFKA_CLUSTER_ID = None
 RUM_ELASTICSEARCH_CLUSTER_ID = None
@@ -732,8 +729,6 @@ RUM_APP_DEFAULT_ES_RETENTION = 7
 RUM_APP_DEFAULT_ES_SLICE_LIMIT = 100
 RUM_APP_DEFAULT_ES_REPLICAS = 0
 RUM_APP_DEFAULT_ES_SHARDS = 3
-
-RUM_CUSTOM_EVENT_REPORT_CONFIG = {}
 
 # ==============================================================================
 # elasticsearch for fta
@@ -1278,6 +1273,9 @@ TOMCAT_METRIC_DATAID = 1006
 PROCESS_PERF_DATAID = 1007
 PROCESS_PORT_DATAID = 1013
 
+# bkmonitorbeat 全局心跳 dataid
+BEAT_HEARTBEAT_DATAID = 1100001
+
 # 拨测预设dataid
 UPTIMECHECK_HEARTBEAT_DATAID = 1008
 UPTIMECHECK_TCP_DATAID = 1009
@@ -1768,6 +1766,7 @@ AI_AGENT_HERMES_ACCESS_TOKEN = os.getenv("AI_AGENT_HERMES_ACCESS_TOKEN", "")
 AI_AGENT_HERMES_LLM_API_KEY = os.getenv("AI_AGENT_HERMES_LLM_API_KEY", "")
 AI_AGENT_HERMES_LLM_BASE_URL = os.getenv("AI_AGENT_HERMES_LLM_BASE_URL", "")
 AI_AGENT_HERMES_LLM_MODEL = os.getenv("AI_AGENT_HERMES_LLM_MODEL", "")
+AI_AGENT_HERMES_LLM_DIRECT_MODELS = os.getenv("AI_AGENT_HERMES_LLM_DIRECT_MODELS", "")
 AI_AGENT_HERMES_LLM_PROVIDER = os.getenv("AI_AGENT_HERMES_LLM_PROVIDER", "")
 AI_AGENT_HERMES_LLM_REASONING_EFFORT = os.getenv("AI_AGENT_HERMES_LLM_REASONING_EFFORT", "")
 AI_AGENT_HERMES_LLM_TEMPERATURE = os.getenv("AI_AGENT_HERMES_LLM_TEMPERATURE", "")
@@ -1809,6 +1808,8 @@ MCP_NATIVE_PERMISSION_TOOLS: list[str] = []
 # Native log MVP requires an explicitly confirmed V3 current-action model.
 # {"mode": "v3-current", "gateway_url": "https://.../api/bk-iam/prod/"}
 MCP_LOG_IAM_PROFILE: dict = {}
+# 原生 MCP 只读工具的本业务索引集归属元数据缓存，设为 0 仅在单次执行内复用。
+MCP_LOG_INDEX_CATALOG_TTL = 30
 MCP_MAX_TIME_SPAN_SECONDS = 86400  # MCP 查询跨度限制
 # MCP Resource 专用 JSON 响应大小上限，单位为字节。
 MCP_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -1889,6 +1890,10 @@ if not os.getenv("BK_API_URL_TMPL"):
     os.environ["BK_API_URL_TMPL"] = f"{BK_COMPONENT_API_URL}/api/{{api_name}}"
 
 BK_API_URL_TMPL = os.getenv("BK_API_URL_TMPL")
+if ESB_DISABLED:
+    # PaaS（含插件）和蓝盾优先使用部署指定的网关，缺省时禁止回退到组件 API。
+    PAASV3_APIGW_BASE_URL = PAASV3_APIGW_BASE_URL or BK_API_URL_TMPL.format(api_name="bkpaas3").rstrip("/") + "/prod/"
+    DEVOPS_API_BASE_URL = DEVOPS_API_BASE_URL or BK_API_URL_TMPL.format(api_name="devops").rstrip("/") + "/prod/"
 
 # 内网collector域名
 INNER_COLLOCTOR_HOST = ""
@@ -1905,6 +1910,9 @@ ES_CLUSTER_BLACKLIST = []
 
 # BCS 数据合流配置， 默认为 不启用
 BCS_DATA_CONVERGENCE_CONFIG = {}
+
+# BCS 全量导入时经确认的规则改名，键和值分别为 rule/ 下的旧、新相对路径。
+BCS_RULE_PATH_MIGRATIONS = {}
 
 # 独立的vm集群的空间列表
 SINGLE_VM_SPACE_ID_LIST = []
@@ -1950,8 +1958,6 @@ FTA_CLEAN_DATA_IDS = _fta_clean_data_ids(FTA_CLEAN_ENABLED, FTA_CLEAN_ALL)
 
 # 是否启用新版的数据链路，默认开启
 ENABLE_V2_VM_DATA_LINK = os.getenv("ENABLE_V2_VM_DATA_LINK", "true").lower() == "true"
-# 插件数据是否启用接入V4链路，默认开启
-ENABLE_PLUGIN_ACCESS_V4_DATA_LINK = os.getenv("ENABLE_PLUGIN_ACCESS_V4_DATA_LINK", "true").lower() == "true"
 # 是否让拨测默认接入独立 BKData 链路，默认开启
 ENABLE_UPTIMECHECK_BKDATA = os.getenv("ENABLE_UPTIMECHECK_BKDATA", "true").lower() == "true"
 # APM Tracing 是否启用 BKBase 数据链路（仅对新创建的 APM 应用生效，存量应用不自动切换），默认开启
@@ -2044,6 +2050,7 @@ SYNC_BKBASE_META_SUPPORTED_STORAGE_TYPES = ["mysql", "tspider", "hdfs"]
 # access数据批量处理
 ACCESS_DATA_BATCH_PROCESS_SIZE = 50000
 ACCESS_DATA_BATCH_PROCESS_THRESHOLD = 0
+ACD_SINGLE_TIMESTAMP_STRATEGY_IDS = []
 
 # metadata请求es超时配置, 单位为秒，默认10秒
 # 格式: {default: 10, 集群域名: 20}
@@ -2069,6 +2076,8 @@ ENABLE_CHECK_RESULT_CLEAN_HSCAN = False
 CHECK_RESULT_CLEAN_HSCAN_COUNT = 256
 CHECK_RESULT_CLEAN_HSCAN_MAX_FIELDS = 2048
 CHECK_RESULT_CLEAN_PIPELINE_COMMAND_LIMIT = 256
+# 每半小时（:17/:47，避开例行清理和 BCS 同步时刻）额外裁剪的策略 ID，最多 20 个，单次任务内按序处理。空列表保持原有清理频率。
+CHECK_RESULT_TRIM_STRATEGY_IDS = []
 
 # 支持来源 APIGW 列表
 FROM_APIGW_NAME = os.getenv("FROM_APIGW_NAME", "bk-monitor")

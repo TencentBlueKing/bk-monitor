@@ -8,10 +8,35 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import re
+
 from rest_framework import serializers
 
 from bkmonitor.utils.range import SUPPORT_COMPOSITE_METHODS, SUPPORT_SIMPLE_METHODS
 from constants.shield import ShieldCategory, ShieldEndPolicy
+
+
+def validate_shield_dimension_conditions(conditions: list[dict]) -> list[dict]:
+    """校验告警屏蔽维度条件，拦截空值反选或非法正则导致的静默放宽全策略风险。"""
+    for idx, cond in enumerate(conditions or []):
+        key = (cond.get("key") or "").strip()
+        if not key:
+            raise serializers.ValidationError(f"dimension_conditions[{idx}].key 不能为空")
+        method = cond.get("method") or "eq"
+        values = cond.get("value")
+        if not isinstance(values, list) or not values:
+            raise serializers.ValidationError(f"dimension_conditions[{idx}].value 不能为空列表")
+        for val in values:
+            if val is None or not str(val).strip():
+                raise serializers.ValidationError(f"dimension_conditions[{idx}].value 不能包含空值")
+            if method in ("reg", "nreg"):
+                try:
+                    re.compile(str(val))
+                except re.error as exc:
+                    raise serializers.ValidationError(
+                        f"dimension_conditions[{idx}] 正则表达式非法 ({val!r}): {exc}"
+                    ) from exc
+    return conditions
 
 
 class DimensionConditionSlz(serializers.Serializer):
@@ -51,6 +76,7 @@ class BaseSerializer(serializers.Serializer):
     description = serializers.CharField(required=False, label="屏蔽原因", allow_blank=True)
     is_quick = serializers.BooleanField(required=False, label="是否是快捷屏蔽", default=False)
     label = serializers.CharField(required=False, label="标签", default="", allow_blank=True)
+    source = serializers.CharField(required=False, label="屏蔽来源", default="", allow_blank=True)
 
     def validate(self, attrs):
         if attrs["end_policy"] == ShieldEndPolicy.CLOSE and (
@@ -97,7 +123,15 @@ class AlertSerializer(BaseSerializer):
         alert_ids = serializers.ListField(required=False, child=serializers.CharField(allow_blank=False))
         dimensions = serializers.DictField(required=False)
         bk_topo_node = serializers.DictField(required=False)
-        dimension_conditions = serializers.ListField(required=False, child=DimensionConditionSlz(required=True))
+        dimension_conditions = serializers.ListField(
+            required=False, child=DimensionConditionSlz(), validators=[validate_shield_dimension_conditions]
+        )
+        dimension_conditions_map = serializers.DictField(
+            required=False,
+            child=serializers.ListField(
+                child=DimensionConditionSlz(), validators=[validate_shield_dimension_conditions]
+            ),
+        )
 
         def validate(self, attrs):
             if not attrs.get("alert_id") and not attrs.get("alert_ids"):

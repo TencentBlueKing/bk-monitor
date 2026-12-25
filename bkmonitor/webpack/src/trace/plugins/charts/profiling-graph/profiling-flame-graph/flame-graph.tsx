@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { type PropType, computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { shallowRef } from 'vue';
 
 import { addListener, removeListener } from '@blueking/fork-resize-detector';
@@ -32,19 +32,16 @@ import { Exception, Message } from 'bkui-vue';
 import dayjs from 'dayjs';
 import { query } from 'monitor-api/modules/apm_profile';
 import { copyText } from 'monitor-common/utils/utils';
-import {
-  downloadBase64AsPng,
-  getGraphOptions,
-  recursionData,
-} from 'monitor-ui/chart-plugins/hooks/profiling-graph/use-profiling-flame-graph';
-import { COMPARE_DIFF_COLOR_LIST } from 'monitor-ui/chart-plugins/plugins/profiling-graph/flame-graph/utils';
-import { type ICommonMenuItem, CommonMenuList } from 'monitor-ui/chart-plugins/typings/flame-graph';
 import { echarts } from 'monitor-ui/monitor-echarts/types/monitor-echarts';
 import { debounce } from 'throttle-debounce';
 import { useI18n } from 'vue-i18n';
 
-import type { IFlameGraphDataItem, IProfilingGraphData } from 'monitor-ui/chart-plugins/hooks/profiling-graph/types';
-import type { ProfileDataUnit } from 'monitor-ui/chart-plugins/plugins/profiling-graph/utils';
+import { COMPARE_DIFF_COLOR_LIST } from '../../../../utils/compare';
+import { type ICommonMenuItem, createFlameMenu } from '../flame-graph/types';
+import { downloadBase64AsPng, getGraphOptions, recursionData } from './use-profiling-flame-graph';
+
+import type { ProfileDataUnit } from '../utils';
+import type { IFlameGraphData, IProfilingGraphData } from './types';
 
 import './flame-graph.scss';
 
@@ -53,7 +50,7 @@ export default defineComponent({
   name: 'FlameGraph',
   props: {
     data: {
-      type: Object as () => IFlameGraphDataItem,
+      type: [Object, Array] as PropType<IFlameGraphData>,
       default: () => {},
     },
     appName: {
@@ -159,7 +156,7 @@ export default defineComponent({
         chartInstance?.dispose();
         try {
           const { bizId, appName, serviceName, start, end, profileId } = props;
-          const data: IFlameGraphDataItem = props.data
+          const data: IFlameGraphData = props.data
             ? props.data
             : ((
                 await query(
@@ -177,7 +174,8 @@ export default defineComponent({
                   }
                 ).catch(() => false)
               )?.flame_data ?? false);
-          if (data) {
+          const root = Array.isArray(data) ? data[0] : data;
+          if (root) {
             if (props.diffTraceId) {
               emit('diffTraceSuccess');
             }
@@ -189,7 +187,7 @@ export default defineComponent({
             }
             localIsCompared.value = props.isCompared;
             showException.value = false;
-            profilingData.value = recursionData(data);
+            profilingData.value = recursionData(root);
             maxLevel.value = profilingData.value.at(-1)?.level;
             height.value = Math.max(height.value, maxLevel.value * defaultHeight + 40);
             setTimeout(() => {
@@ -385,7 +383,7 @@ export default defineComponent({
           }}
           class='profiling-flame-graph-menu'
         >
-          {CommonMenuList.map(item => (
+          {createFlameMenu(this.t).map(item => (
             <li
               key={item.id}
               class='menu-item'

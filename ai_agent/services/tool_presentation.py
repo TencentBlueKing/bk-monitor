@@ -4,13 +4,15 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from functools import wraps
 import json
+import logging
 import re
 import time
 from uuid import uuid4
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from rest_framework.exceptions import PermissionDenied
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied as DjangoPermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from ai_agent.services.alert_diagnosis_cards import (
     ALERT_DIAGNOSIS_COMPONENTS,
@@ -22,15 +24,21 @@ from ai_agent.services.alert_diagnosis_cards import (
     normalize_event_records_data,
     normalize_log_records_data,
     normalize_metric_series_data,
+    sanitize_apply_url,
     summarize_metric_series,
 )
+from ai_agent.services.manual_alert import ManualAlertSubmission
+from ai_agent.services.alert_followup import verified_alert_detail
+from ai_agent.services.card_interactions import decorate_trusted_card_data
 from ai_agent.services.generative_ui import (
+    CARD_COMPONENT_MAP,
     GENERATIVE_UI_PUBLICATION_MARKER,
     GenerativeUIPublicationStore,
     PublicationStorageError,
     TurnPublicationCollector,
     _safe_close_old_connections,
     normalize_bk_biz_id,
+    resolve_canonical_card_type,
 )
 from ai_agent.services.query_summary import compact_query_result
 
@@ -53,9 +61,17 @@ _PRIMARY_LIST_KEYS = (
 )
 
 _SENSITIVE_KEYS = {"token", "credential", "credentials", "passwd", "bkticket", "bktoken"}
+_COOKIE_SEGMENT = r"(?:[A-Za-z0-9_.-]+=(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"'<>,;]*)|[^\s&\"'<>,;]+)"
 _SENSITIVE_VALUE = re.compile(
-    r"(?i)(bearer\s+)[^\s\"'<>]+|"
-    r"((?:api[_-]?key|access[_-]?token|refresh[_-]?token|app[_-]?secret|password|bk[_-]?ticket)=)[^&\s\"'<>]+"
+    r"(?i)((?:bearer|basic)\s+)[^\s\"'<>]+|"
+    rf"((?<![A-Za-z0-9_-])(?:[A-Za-z0-9]+[_-])?cookie[\"']?\s*[=:]\s*)"
+    rf"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|{_COOKIE_SEGMENT}(?:\s*;\s*{_COOKIE_SEGMENT})*)|"
+    r"((?<![A-Za-z0-9_-])(?:(?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
+    r"id[_-]?token|bk[_-]?token|bk[_-]?ticket|app[_-]?secret|app[_-]?token|client[_-]?secret|secret[_-]?key|"
+    r"session[_-]?token|csrf[_-]?token|private[_-]?key|password|passwd|secret)|(?:token|pwd))[\"']?\s*[=:]\s*)"
+    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s&\"'<>,;{}]+)|"
+    r"((?<![A-Za-z0-9_-])(?:[A-Za-z0-9]+[_-])*authorization[\"']?\s*[=:]\s*(?!bearer\b|basic\b))"
+    r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*'|\{[^}\r\n]*\}|[^\s&\"'<>,;]+)"
 )
 
 GENERATIVE_UI_TOOL_NAMES = frozenset(
@@ -97,33 +113,92 @@ _PUBLIC_ARG_WHITELIST = {
 }
 
 
-def sanitize_value(value):
+def is_sensitive_key(key: str, *, dotted_keys: bool = False) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", key.lower())
+    if normalized in _SENSITIVE_KEYS or normalized.endswith(
+        (
+            "authorization",
+            "cookie",
+            "password",
+            "passwd",
+            "secret",
+            "apikey",
+            "accesstoken",
+            "refreshtoken",
+            "authtoken",
+            "idtoken",
+            "bktoken",
+            "bkticket",
+        )
+    ):
+        return True
+    return dotted_keys and "." in key and is_sensitive_key(key.rsplit(".", 1)[-1])
+
+
+def sanitize_value(value, *, dotted_keys: bool = False):
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
-            normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
-            sensitive = normalized in _SENSITIVE_KEYS or normalized.endswith(
-                ("authorization", "cookie", "password", "secret", "apikey", "accesstoken", "refreshtoken")
-            )
-            result[str(key)] = "[REDACTED]" if sensitive else sanitize_value(item)
+            key = str(key)
+            if is_sensitive_key(key, dotted_keys=dotted_keys):
+                result[key] = "[REDACTED]"
+            else:
+                result[key] = sanitize_value(item, dotted_keys=dotted_keys)
         return result
     if isinstance(value, list | tuple):
-        return [sanitize_value(item) for item in value]
+        return [sanitize_value(item, dotted_keys=dotted_keys) for item in value]
     if isinstance(value, str):
         value = re.sub(r"(https?://)[^/\s@]+@", r"\1[REDACTED]@", value)
-        return _SENSITIVE_VALUE.sub(lambda match: (match.group(1) or match.group(2)) + "[REDACTED]", value)
+        return _SENSITIVE_VALUE.sub(
+            lambda match: (match.group(1) or match.group(2) or match.group(3) or match.group(4)) + "[REDACTED]",
+            value,
+        )
     return value
+
+
+_CATEGORY_DISPLAY_NAMES = {
+    "metrics": "指标",
+    "log": "日志",
+    "alert": "告警",
+    "event": "事件",
+    "apm": "链路追踪",
+    "dashboard": "仪表盘",
+    "relation": "关联关系",
+    "alert_handling": "告警处理",
+    "metadata": "元数据",
+}
 
 
 def tool_display_name(tool_name: str, arguments=None) -> str:
     # 只展示目录内的标题。模型传入的未知工具名和查询参数不拼进描述。
     if tool_name in ("lookup_tool_schema", "execute_tool") and isinstance(arguments, dict):
+        target = arguments.get("tool_name")
+        if tool_name == "execute_tool" and target == "alert_graph_query":
+            return "读取告警原图曲线"
         # 只有挂载内联观测工具时才依赖监控的工具目录。
         from kernel_api.unified_mcp.registry import TITLES
 
-        target = arguments.get("tool_name")
         if isinstance(target, str) and (title := TITLES.get(target)):
             return f"查看参数 · {title}" if tool_name == "lookup_tool_schema" else title
+    if tool_name == "lookup_tool" and isinstance(arguments, dict):
+        target = arguments.get("tool_name")
+        if isinstance(target, str) and target.strip():
+            from kernel_api.unified_mcp.registry import TITLES
+
+            if title := TITLES.get(target.strip()):
+                return f"检索工具 · {title}"
+        category = arguments.get("category")
+        if isinstance(category, str) and (cat_label := _CATEGORY_DISPLAY_NAMES.get(category.strip())):
+            return f"检索{cat_label}工具"
+    if tool_name in ("publish_component", "lookup_component") and isinstance(arguments, dict):
+        comp = arguments.get("component")
+        if isinstance(comp, str) and comp.strip():
+            try:
+                canonical = resolve_canonical_card_type(comp.strip())
+            except ValueError:
+                canonical = ""
+            if comp_title := CARD_COMPONENT_MAP.get(canonical, {}).get("title"):
+                return f"发布卡片 · {comp_title}" if tool_name == "publish_component" else f"查看组件 · {comp_title}"
     name = str(tool_name or "")
     return TOOL_DISPLAY_NAMES.get(name, name)
 
@@ -351,7 +426,7 @@ def format_public_tool_arguments(tool_name: str, arguments) -> str:
         projected = {}
         for key in _PUBLIC_ARG_WHITELIST[name]:
             if key in raw and raw[key] is not None:
-                projected[key] = sanitize_value(raw[key])
+                projected[key] = _trim_large_strings(sanitize_value(raw[key]), max_str_len=500)
         for list_key, count_key in (
             ("series", "series_count"),
             ("alerts", "alert_count"),
@@ -362,7 +437,17 @@ def format_public_tool_arguments(tool_name: str, arguments) -> str:
             if isinstance(raw.get(list_key), list):
                 projected[count_key] = len(raw[list_key])
         return json.dumps(projected, ensure_ascii=False, default=str)
-    return json.dumps(sanitize_value(raw), ensure_ascii=False, default=str)
+    sanitized = _trim_large_strings(sanitize_value(raw), max_str_len=500)
+    serialized = json.dumps(sanitized, ensure_ascii=False, default=str)
+    if len(serialized) > 2000:
+        compact = {
+            k: _trim_large_strings(v, max_str_len=160)
+            if isinstance(v, str | int | float | bool)
+            else f"<{type(v).__name__}>"
+            for k, v in list(sanitized.items())[:12]
+        }
+        return json.dumps(compact, ensure_ascii=False, default=str)
+    return serialized
 
 
 def format_public_tool_result(tool_name: str, result) -> tuple[str, bool]:
@@ -379,9 +464,12 @@ def format_public_tool_result(tool_name: str, result) -> tuple[str, bool]:
     )
 
     if isinstance(parsed, dict) and parsed.get(GENERATIVE_UI_PUBLICATION_MARKER) is True:
+        raw_title = str(parsed.get("title") or tool_display_name(tool_name))
+        safe_title = sanitize_value(raw_title)
+        clean_title = (safe_title if isinstance(safe_title, str) else tool_display_name(tool_name))[:160]
         summary = {
             "status": str(parsed.get("status") or "staged"),
-            "title": str(parsed.get("title") or tool_display_name(tool_name)),
+            "title": clean_title,
             "card_count": int(parsed.get("card_count") or 1),
             "components": list(
                 parsed.get("components") or ([parsed.get("component")] if parsed.get("component") else [])
@@ -425,8 +513,11 @@ def build_runtime_system_prompt(
             "不要把查询点当成告警事件值或当前值。监控自定义时序表不能当作 BkBase 表改用 SQL。"
             '没有原图查询时再用 `find_metrics` 的 `{"mode":"diagnostic","alert_id":"<告警ID>"}`，'
             "核对实体绑定、策略条件和时间分段，复用 analysis_window.segments 中的 time_range。"
-            "用返回的 PromQL 模板和策略过滤条件调用 `execute_range_query`（promql、step、顶层 time_range）。"
-            "series_summary 按曲线统计，末值取图上最后一个有效点并标注时间，不用查询结束时间代替。发卡用原 result_ref。空序列不可放宽条件冒充原指标，不拿告警触发值当实测峰值。\n"
+            "用返回的 PromQL 模板和策略过滤条件调用 `execute_range_query`（promql、step、顶层 time_range）；"
+            "需要按对象或实例区分曲线时加上 `by (<关键维度>)`。"
+            "series_summary 按曲线统计，末值取图上最后一个有效点并标注时间，不用查询结束时间代替。发卡用原 result_ref。"
+            "空序列不可放宽条件冒充原指标，不拿告警触发值当实测峰值；严禁臆测或换算未返回的指标单位（如 0~1 比值不能写成 %）。"
+            "实时查证告警时交代峰值、时间、单位与已核实的数据源或指标，不把告警条数或告警级别直接当成业务影响。\n"
             "- 告警日志：优先用 `get_alert_log_relations`（alert_id）定位索引，已知索引可直接用 `search_logs`"
             "（index_set_id、query_string、limit、顶层 time_range）。索引集精确过滤先核对字段，再传"
             ' conditions={"field_list":[{"field_name":"<字段>","op":"eq","value":["<值>"]}],"condition_list":[]}。'
@@ -439,8 +530,10 @@ def build_runtime_system_prompt(
             '- 查日志索引目录：`tool_name="list_index_sets"`，`tool_args={}`；row_keyword 匹配整行。按名称查询须再逐条核对 index_set_name，不匹配的不列出。\n'
             '- 已知 APM 应用和 Trace ID：`tool_name="get_trace_detail"`，'
             '`tool_args={"app_name":"<应用>","trace_id":"<Trace ID>"}`，无需先搜索 Span。'
-            "先看 trace_summary 的入口候选 root_samples、错误样本 error_samples 和最慢子调用，足以回答时不要再查 Span。"
+            "追问具体 Trace/Span 详情或报错原因时直接查 `get_trace_detail` 或 `get_span_detail`，不要重复读取告警概要分析报告。"
+            "先看 trace_summary 的入口候选 root_samples、错误样本 error_samples（含 status_message/error_events/diagnostic_attributes）和最慢子调用，足以回答时不要再查 Span。"
             "status.code 只有 2 是错误，1 正常，0 未设置。耗时高、Apdex 不满意不等于失败。"
+            "若 Span 中未记录更细的报错字段或属性，如实说明已核实的信息与缺失项，不要臆测原因。"
             "详情超限后用 search_spans 或 get_span_detail 仅报告已核实的样本，不推断整条链的错误数、入口或根因。\n"
             "- AI 问答耗时：仅分析耗时时，以下每次 execute_tool 都传顶层 timing_only=true。"
             "应用或服务未知时各查一次 list_apm_applications（{}）和 list_apm_services（app_name），"
@@ -515,14 +608,21 @@ def build_generative_ui_system_prompt(mounted_tool_names: set[str] | list[str] |
     if "publish_alert_diagnosis" in names:
         paragraphs.append(
             "用户问某条告警的原因、影响或关联线索时，调用 `publish_alert_diagnosis` 读取这条告警的独立分析。"
+            "报告和结论优先采用独立分析。返回 `source_type=incident_context` 时，卡片仅提供关联故障线索，"
+            "不能将其当成单条告警的独立结论或已经确认的根因，不要另查整份故障诊断。"
+            "返回关联故障报告时注明范围为整个故障，告警聚合报告也需注明覆盖范围。"
             "原样传用户给出的纯数字 `alert_id`；明确追问刚展示的同一条告警时可省略 `alert_id`；"
             "只问日志、Trace、维度或事件等单项时，仅传对应 `components`（`report` 不可与其他项混传）。"
+            "若用户追问的是某条具体 Trace ID / Span 详情或错误原因，不要调用 `publish_alert_diagnosis`，应直接查询 Trace/Span 详情。"
             "对象有歧义或缺少 ID 时请用户确认。"
         )
         paragraphs.append(
             "没有可展示结果或无分析任务时，按用户要求查证实时数据。工具返回 `alert_summary` 时直接沿用已知告警和时间，"
             "只查推断所需的证据，除非缺少必要字段才另取告警详情。"
             "分析仍在运行、分析失败、查询超时或读取失败时，说明对应状态。权限不足时停止读取该对象。"
+            "当 `publish_alert_diagnosis` 返回 `panel_notices` 或 `panel_errors` 时，"
+            "正文必须如实说明对应日志或 Trace 分析结果因缺少权限（或暂不支持、无法核验权限）未展示，"
+            "并在有 `apply_url` 时提供申请权限链接，严禁将其表述为无日志或无 Trace。"
             "区分独立报告和本轮查到的监控事实。报告完成后有新事件时单独说明，不能把旧结论当成当前状态。"
             "先说触发条件、影响对象和恢复状态，再列支持判断的证据。只有时间重合时标为线索，"
             "不能据此认定根因或建议重启。证据不足时说明还需核对哪项数据。"
@@ -625,13 +725,24 @@ def _publication_tool_handler(handler):
     return invoke
 
 
-def build_generative_ui_tools(collector: TurnPublicationCollector):
-    """Build the 6 reviewed HermesTool instances for controlled Generative UI publishing."""
+def build_generative_ui_tools(
+    collector: TurnPublicationCollector,
+    *,
+    suggested_alert_id: str | None = None,
+    manual: ManualAlertSubmission | tuple[str, str] | None = None,
+):
+    """Build reviewed card tools. A manual request is bound only to the direct user turn."""
     from hermes_core import HermesTool
 
     from ai_agent.services.direct_trace import alert_timing_span
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
-    from kernel_api.unified_mcp.permissions import AuthorizationUnavailable, session_permission_state
+    from bkmonitor.iam import ActionEnum
+    from kernel_api.unified_mcp.permissions import (
+        AuthorizationUnavailable,
+        UnsupportedLogIndexSet,
+        ensure_session_monitor_business_permission,
+        session_permission_state,
+    )
     from kernel_api.unified_mcp.registry import get_tool_registry
 
     user_ctx = capture_user_context()
@@ -642,10 +753,19 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         if comp_err:
             return _err("validation_error", comp_err, field_path="components")
         biz_id = normalize_bk_biz_id(collector.bk_biz_id)
-        if user_ctx is None or user_ctx.username != collector.username or biz_id in (None, 0, -1):
+        if (
+            user_ctx is None
+            or user_ctx.username != collector.username
+            or (collector.tenant_id and user_ctx.tenant_id != collector.tenant_id)
+            or biz_id in (None, 0, -1, -2)
+        ):
             return _err("permission_denied", "当前会话缺少已验证的用户或业务空间。")
 
         resolved_alert_id = str(alert_id).strip() if isinstance(alert_id, str) and alert_id.strip() else ""
+        if suggested_alert_id:
+            if resolved_alert_id and resolved_alert_id != suggested_alert_id:
+                return _err("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
+            resolved_alert_id = suggested_alert_id
         if not resolved_alert_id:
             candidates = GenerativeUIPublicationStore.latest_bound_alert_ids(
                 session_code=collector.session_code,
@@ -671,32 +791,143 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                 ready = time.monotonic()
                 span.set_attribute("bk.alert_analysis.registry_seconds", ready - started)
                 try:
-                    state = session_permission_state(tool, request, biz_id, include_apply_guide=True)
+                    native_only = manual is not None
+                    # 回执依赖原生告警权限。这里不传 id，避免在 IAM 判定前读取告警，归属由后续 mget 核验。
+                    state = session_permission_state(
+                        tool,
+                        request,
+                        biz_id,
+                        include_apply_guide=True,
+                        native_only=native_only,
+                    )
                 finally:
                     span.set_attribute("bk.alert_analysis.permission_seconds", time.monotonic() - ready)
                 if not state["authorized"]:
-                    extra = {"action_id": state.get("action_id") or tool.iam_action}
-                    if state.get("apply_url"):
-                        extra["apply_url"] = state["apply_url"]
+                    # 权限接口始终把原生权限指引放在 fallback_permission，顶层指引属于 MCP。
+                    guide = (state.get("fallback_permission") or {}) if native_only else state
+                    extra = {
+                        "action_id": guide.get("action_id") or ("view_event_v2" if native_only else tool.iam_action)
+                    }
+                    if guide.get("apply_url"):
+                        extra["apply_url"] = guide["apply_url"]
                     return _err("permission_denied", "当前用户缺少告警查看权限。", extra=extra)
+
+                # 与历史回放使用相同的原生资源权限，单个面板不可用时保留报告其余内容。
+                def resource_permission(tool_name, scope):
+                    tool_def = get_tool_registry().get(tool_name)
+                    try:
+                        try:
+                            permission = session_permission_state(
+                                tool_def,
+                                request,
+                                biz_id,
+                                scope,
+                                include_apply_guide=True,
+                                native_only=True,
+                            )
+                        except TypeError as type_err:
+                            if "include_apply_guide" not in str(type_err):
+                                raise
+                            permission = session_permission_state(
+                                tool_def,
+                                request,
+                                biz_id,
+                                scope,
+                                native_only=True,
+                            )
+                    except (PermissionDenied, DjangoPermissionDenied):
+                        return {"decision": "permission_denied", "resource_verified": False}
+                    except UnsupportedLogIndexSet:
+                        return {"decision": "unsupported_log_index_set", "resource_verified": False}
+                    except (AuthorizationUnavailable, ImproperlyConfigured, ValidationError):
+                        return {"decision": "authorization_unavailable", "resource_verified": False}
+                    except Exception as error:
+                        # 资源目录或 IAM 客户端异常只影响当前面板，不向用户或日志透出资源明细。
+                        logging.getLogger("ai_whale").warning(
+                            "Diagnosis panel IAM unavailable: tool=%s error_type=%s", tool_name, type(error).__name__
+                        )
+                        return {"decision": "authorization_unavailable", "resource_verified": False}
+                    decision = permission.get("state") if isinstance(permission, dict) else None
+                    if decision == "granted" and permission.get("authorization_source") == "native":
+                        return "granted"
+                    if decision in {"missing", "granted"}:
+                        # 原生资源权限指引始终放在 fallback_permission，顶层指引属于旧 MCP 权限。
+                        guide = (
+                            permission
+                            if getattr(tool_def, "native_only", False)
+                            else (permission.get("fallback_permission") or {})
+                        )
+                        guide = guide if isinstance(guide, dict) else {}
+                        res_meta = permission.get("resource") if isinstance(permission.get("resource"), dict) else {}
+                        if tool_name == "search_logs":
+                            verified_id = str(res_meta.get("index_set_id") or "").strip()
+                        elif tool_name == "search_spans":
+                            verified_id = str((scope or {}).get("app_name") or "").strip()
+                        else:
+                            verified_id = ""
+                        return {
+                            "decision": "permission_denied",
+                            "resource_verified": bool(verified_id),
+                            "resource_id": verified_id,
+                            "action_id": str(guide.get("action_id") or "").strip(),
+                            "apply_url": sanitize_apply_url(guide.get("apply_url")),
+                        }
+                    return {"decision": "authorization_unavailable", "resource_verified": False}
+
                 result = load_and_project_alert_diagnosis(
                     alert_id=resolved_alert_id,
                     bk_biz_id=biz_id,
                     components=selected,
+                    resource_permission=resource_permission,
                     username=user_ctx.username,
                     tenant_id=user_ctx.tenant_id,
+                    **({"manual": manual} if manual else {}),
                 )
+                linked = result.get("source_type") in {"incident_context", "incident_analysis"}
+                if linked:
+                    if not collector.tenant_id:
+                        return _err("permission_denied", "无法核实当前会话的租户。")
+                    # 已通过告警权限和归属检查，故障模块统一校验 VIEW_BUSINESS；不可见时仍可返回监控自己的时间线。
+                    try:
+                        ensure_session_monitor_business_permission(request, biz_id, (ActionEnum.VIEW_BUSINESS.id,))
+                    except (PermissionDenied, AuthorizationUnavailable) as error:
+                        unavailable = isinstance(error, AuthorizationUnavailable)
+                        # 仅带回已鉴权的监控告警字段，不能带出故障摘要及报告说明。
+                        summary = result.get("alert_summary") or {}
+                        public_keys = (
+                            "alert_id",
+                            "alert_name",
+                            "severity",
+                            "status",
+                            "begin_time",
+                            "end_time",
+                            "timeline",
+                            "trigger_note",
+                        )
+                        return _err(
+                            "incident_authorization_unavailable" if unavailable else "incident_permission_denied",
+                            "暂时无法核实关联故障查看权限。" if unavailable else "当前用户无权查看关联故障诊断。",
+                            extra={"alert_summary": {key: summary[key] for key in public_keys if key in summary}},
+                        )
         except PermissionDenied:
             return _err("permission_denied", "当前用户无权查看目标业务的告警分析。")
         except AuthorizationUnavailable:
             return _err("authorization_unavailable", "权限服务暂时不可用，请稍后重试。")
         status = result.get("status")
+        if manual and status == "running" and result.get("analysis_id"):
+            return json.dumps(
+                {"status": "running", "analysis_id": result["analysis_id"], "alert_id": resolved_alert_id}
+            )
         if status != "ready":
             extra = {}
             if result.get("alert_summary"):
                 extra["alert_summary"] = result["alert_summary"]
             if result.get("running_panels"):
                 extra["running_panels"] = result["running_panels"]
+            if result.get("panel_errors"):
+                extra["panel_errors"] = result["panel_errors"]
+            if result.get("panel_notices"):
+                extra["panel_notices"] = result["panel_notices"]
             if result.get("missing_panels"):
                 extra["missing_panels"] = result["missing_panels"]
             if http_status := result.get("upstream_http_status"):
@@ -709,13 +940,43 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         window = {
             key: value for key in ("begin_time", "end_time") if type(value := alert_summary.get(key)) in (int, str)
         }
-        followup_context = {"alert_window": window} if window else {}
+        followup_context = {"requires_alert_view": True}
+        if window:
+            followup_context["alert_window"] = window
+        is_mock = bool(result.get("is_mock"))
+        if is_mock:
+            followup_context["is_mock"] = True
+        else:
+            followup_context["trusted_trace_source"] = "alert_diagnosis"
+        if linked:
+            followup_context["requires_incident_view"] = True
+
+        def _diagnosis_card_window(card: dict) -> dict | None:
+            if card.get("card_type") != "alert_list":
+                return window or None
+            end_bound = window.get("end_time") or int(time.time())
+            if "begin_time" in window:
+                return {"begin_time": window["begin_time"], "end_time": end_bound}
+            alerts = ((card.get("data") or {}).get("result") or {}).get("alerts") or []
+            begins = [row["beginTime"] for row in alerts if isinstance(row, dict) and type(row.get("beginTime")) is int]
+            return {"begin_time": min(begins), "end_time": end_bound} if begins else None
+
         try:
             staged_refs = collector.publish_many(
                 [
                     {
                         "card_type": card["card_type"],
-                        "data": card["data"],
+                        "data": decorate_trusted_card_data(
+                            card["card_type"],
+                            card["data"],
+                            is_mock=is_mock,
+                            bk_biz_id=biz_id,
+                            time_window=_diagnosis_card_window(card),
+                            query_context=card.get("query_context"),
+                            diagnosis_summary=result.get("summary"),
+                            source_alert_id=resolved_alert_id,
+                        ),
+                        "query_context": card.get("query_context") or {},
                         "title": card.get("title") or "",
                         "block_id": f"{card['card_type']}-{resolved_alert_id}-{uuid4().hex[:6]}",
                     }
@@ -735,9 +996,12 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             extra={
                 "alert_id": resolved_alert_id,
                 "source_type": result["source_type"],
+                "bk_biz_id": biz_id,
                 "is_mock": bool(result.get("is_mock")),
                 "shown_panels": [c["card_type"] for c in result["cards"]],
                 "missing_panels": result.get("missing_panels") or [],
+                **({"panel_errors": result["panel_errors"]} if result.get("panel_errors") else {}),
+                **({"panel_notices": result["panel_notices"]} if result.get("panel_notices") else {}),
                 "running_panels": result.get("running_panels") or [],
                 "evidence_summary": result.get("summary") or {},
                 **({"report_note": alert_summary["report_note"]} if alert_summary.get("report_note") else {}),
@@ -754,16 +1018,32 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         alert_id: str = "",
         title: str = "",
     ) -> str:
+        detail = None
+        if suggested_alert_id:
+            if alert_id and str(alert_id).strip() != suggested_alert_id:
+                return _err("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
+            detail = verified_alert_detail(collector, suggested_alert_id)
+            if not detail:
+                return _err(
+                    "unverified_alert",
+                    "本轮尚未核实当前业务的完整告警详情，无法发布实时结论。请先通过 get_alert_info 核实目标。",
+                )
+            alert_id = suggested_alert_id
         verified_refs = []
         if evidence_refs:
             for ref_id in evidence_refs:
-                if collector.evidence_store.get(str(ref_id)) is None:
+                entry = collector.evidence_store.get(ref_id)
+                if not entry or (
+                    detail and entry["tool_name"] == "get_alert_info" and entry["ref_id"] != detail["ref_id"]
+                ):
                     return _err(
                         "validation_error",
-                        f"evidence_refs 中的引用 {ref_id} 不存在或对应查询已失败，请仅引用本轮成功的查询结果。",
+                        "请仅引用本轮成功的查询结果，告警详情请引用最近一次核实的结果。",
                         field_path="evidence_refs",
                     )
-                verified_refs.append(str(ref_id))
+                verified_refs.append(entry["ref_id"])
+        if detail and detail["ref_id"] not in verified_refs:
+            verified_refs.append(detail["ref_id"])
         try:
             data = normalize_alert_conclusion_data(
                 assessment=assessment,
@@ -771,7 +1051,12 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                 suggestions=suggestions,
                 extra_fields=extra_fields,
                 variant="unlinked",
-                source_label="本轮实时查证",
+            )
+            data = decorate_trusted_card_data(
+                "alert_conclusion",
+                data,
+                bk_biz_id=collector.bk_biz_id,
+                source_alert_id=str(suggested_alert_id or "").strip(),
             )
             ref = collector.publish(
                 "alert_conclusion",
@@ -803,8 +1088,15 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                 if entry is None:
                     return _err("validation_error", f"未找到有效的成功查询引用 {result_ref}", field_path="result_ref")
                 data, meta = extract_observability_from_evidence(
-                    "metric_series", entry, title=title, series_keys=series_keys
+                    "metric_series",
+                    entry,
+                    title=title,
+                    series_keys=series_keys,
+                    unit=unit,
+                    dimensions=dimensions,
+                    window_label=window_label,
                 )
+                data = decorate_trusted_card_data("metric_series", data)
             else:
                 data, meta = normalize_metric_series_data(
                     title=title,
@@ -825,14 +1117,25 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
     @_publication_tool_handler
     def handle_alert_list(result_ref: str = "", title: str = "", alerts: list[dict] | None = None) -> str:
         try:
+            context = {}
             if result_ref:
                 entry = collector.evidence_store.get(result_ref)
                 if entry is None:
                     return _err("validation_error", f"未找到有效的成功查询引用 {result_ref}", field_path="result_ref")
                 data, meta = extract_observability_from_evidence("alert_list", entry, title=title)
+                data = decorate_trusted_card_data(
+                    "alert_list",
+                    data,
+                    bk_biz_id=collector.bk_biz_id,
+                    time_window=entry.get("time_window"),
+                )
+                if isinstance(entry.get("tool_name"), str) and entry["tool_name"].strip():
+                    context["source_tool"] = entry["tool_name"].strip()
+                if isinstance(entry.get("time_window"), dict):
+                    context["time_window"] = entry["time_window"]
             else:
                 data, meta = normalize_alert_list_data(alerts=alerts or [])
-            ref = collector.publish("alert_list", data, title=title or "告警列表")
+            ref = collector.publish("alert_list", data, title=title or "告警列表", query_context=context)
         except CardNormalizationError as error:
             return _err("validation_error", str(error), field_path=error.field_path)
         except PublicationStorageError as error:
@@ -852,12 +1155,36 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         series: list[dict] | None = None,
     ) -> str:
         try:
+            context = {}
             if result_ref:
                 entry = collector.evidence_store.get(result_ref)
                 if entry is None:
                     return _err("validation_error", f"未找到有效的成功查询引用 {result_ref}", field_path="result_ref")
                 data, meta = extract_observability_from_evidence(
                     "log_records", entry, title=title, sample_count=sample_count
+                )
+                log_query_ctx = {}
+                if entry["tool_name"] == "search_logs":
+                    scope = entry.get("resource_scope") or entry["arguments"]
+                    context = {
+                        "source_tool": "search_logs",
+                        "bk_biz_id": entry["bk_biz_id"],
+                        **(
+                            {"target_type": "scene", "index_set_ids": scope.get("index_set_ids", [])}
+                            if scope.get("target_type") == "scene"
+                            else {"index_set_id": scope.get("index_set_id")}
+                        ),
+                    }
+                    log_query_ctx = {
+                        **context,
+                        "query_string": (entry.get("arguments") or {}).get("query_string"),
+                    }
+                data = decorate_trusted_card_data(
+                    "log_records",
+                    data,
+                    bk_biz_id=collector.bk_biz_id,
+                    time_window=entry.get("time_window"),
+                    query_context=log_query_ctx,
                 )
             else:
                 safe_samples = sanitize_value(samples or [])
@@ -868,7 +1195,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     sample_count=sample_count,
                     series=series or [],
                 )
-            ref = collector.publish("log_records", data, title=title or "日志明细")
+            ref = collector.publish("log_records", data, title=title or "日志明细", query_context=context)
         except CardNormalizationError as error:
             return _err("validation_error", str(error), field_path=error.field_path)
         except PublicationStorageError as error:
@@ -885,14 +1212,35 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         items: list[dict] | None = None,
     ) -> str:
         try:
+            context = {}
             if result_ref:
                 entry = collector.evidence_store.get(result_ref)
                 if entry is None:
                     return _err("validation_error", f"未找到有效的成功查询引用 {result_ref}", field_path="result_ref")
                 data, meta = extract_observability_from_evidence("event_records", entry, title=title)
+                merged_query = {**(entry.get("arguments") or {}), **(entry.get("resource_scope") or {})}
+                data = decorate_trusted_card_data(
+                    "event_records",
+                    data,
+                    bk_biz_id=collector.bk_biz_id,
+                    event_query=merged_query,
+                    time_window=entry.get("time_window"),
+                )
+                if entry.get("tool_name") == "search_event_log":
+                    context = {
+                        "source_tool": "search_event_log",
+                        "bk_biz_id": entry["bk_biz_id"],
+                        **{
+                            k: v.strip()
+                            for k in ("table", "data_source_label", "data_type_label", "app_name", "service_name")
+                            if isinstance(v := merged_query.get(k), str) and v.strip()
+                        },
+                    }
+                    if isinstance(entry.get("time_window"), dict):
+                        context["time_window"] = entry["time_window"]
             else:
                 data, meta = normalize_event_records_data(total=total, items=sanitize_value(items or []))
-            ref = collector.publish("event_records", data, title=title or "事件明细")
+            ref = collector.publish("event_records", data, title=title or "事件明细", query_context=context)
         except CardNormalizationError as error:
             return _err("validation_error", str(error), field_path=error.field_path)
         except PublicationStorageError as error:
@@ -905,8 +1253,10 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
         HermesTool(
             name="publish_alert_diagnosis",
             description=(
-                "读取指定告警已有的独立分析并展示为结构化卡片。已有明确告警 ID 时逐字传入 alert_id；"
+                "优先展示指定告警的独立或聚合分析，无报告时可展示有权查看的关联故障分析或线索。"
+                "已有明确告警 ID 时逐字传入 alert_id；"
                 "追问上一轮刚展示的同一条告警（如只看日志或 Trace）时省略 alert_id，仅传所需 components。"
+                "仅用于读取告警分析报告或面板；追问具体 Trace ID / Span 详情或错误原因时不要调用本工具，应直接查 Trace/Span 详情。"
                 "服务端负责 report 排他校验、权限隔离与数据投影。"
             ),
             parameters={
@@ -944,7 +1294,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
                     "evidence_refs": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "可选，支撑本结论的本轮成功查询引用 ID（如 ev-1）",
+                        "description": "可选，原样传入支撑本结论的本轮成功查询引用 ID",
                     },
                     "extra_fields": {
                         "type": "array",
@@ -971,7 +1321,7 @@ def build_generative_ui_tools(collector: TurnPublicationCollector):
             parameters={
                 "type": "object",
                 "properties": {
-                    "result_ref": {"type": "string", "description": "本轮成功查询工具返回的引用 ID（如 ev-1）"},
+                    "result_ref": {"type": "string", "description": "原样传入本轮成功查询工具返回的引用 ID"},
                     "series_keys": {
                         "type": "array",
                         "items": {"type": "string"},

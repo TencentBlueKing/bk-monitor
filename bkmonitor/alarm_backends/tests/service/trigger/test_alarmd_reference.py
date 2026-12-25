@@ -121,11 +121,12 @@ def test_trigger_reference_uses_shadow_switches_and_excludes_double_check():
     ):
         assert processor.is_alarmd_reference_selected(strategy=strategy, strategy_snapshot_key="snapshot")
 
-    with (
-        mock.patch.object(settings, "ALARMD_SHADOW_ENABLED", True, create=True),
-        mock.patch.object(settings, "DOUBLE_CHECK_SUM_STRATEGY_IDS", [1], create=True),
-    ):
-        assert not processor.is_alarmd_reference_selected(strategy=strategy, strategy_snapshot_key="snapshot")
+    for listed in ([1], ["7, 1"]):
+        with (
+            mock.patch.object(settings, "ALARMD_SHADOW_ENABLED", True, create=True),
+            mock.patch.object(settings, "DOUBLE_CHECK_SUM_STRATEGY_IDS", listed, create=True),
+        ):
+            assert not processor.is_alarmd_reference_selected(strategy=strategy, strategy_snapshot_key="snapshot")
 
 
 def test_trigger_reference_switch_fails_closed_without_snapshot():

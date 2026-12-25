@@ -11,9 +11,8 @@ specific language governing permissions and limitations under the License.
 from django.conf import settings
 from django.db.models import TextChoices
 from django.utils.translation import gettext as _
-from opentelemetry.semconv.trace import SpanAttributes
 
-from constants.apm import OtlpKey, SpanKind, TrpcAttributes
+from constants.apm import OtlpKey, SpanKind
 
 
 class ApdexEnum:
@@ -43,40 +42,6 @@ DATABASE_CONNECTION_NAME = getattr(settings, "BACKEND_DATABASE_NAME", "monitor_a
 #############################################################################
 DISCOVER_BATCH_SIZE = 10000
 AIDEV_APP_PREFIX = "bkapp_ai0us0"
-
-# 常规拓扑发现所需的外层核心字段与完整 resource 对象
-TRACE_DISCOVER_BASE_FIELDS: tuple[str, ...] = (
-    OtlpKey.TRACE_ID,
-    OtlpKey.SPAN_ID,
-    OtlpKey.PARENT_SPAN_ID,
-    OtlpKey.SPAN_NAME,
-    OtlpKey.KIND,
-    OtlpKey.START_TIME,
-    OtlpKey.END_TIME,
-    OtlpKey.ELAPSED_TIME,
-    OtlpKey.RESOURCE,
-)
-TRACE_DISCOVER_ATTRIBUTE_FIELDS: tuple[str, ...] = (
-    # 常规发现与内置分类规则字段
-    OtlpKey.get_attributes_key(SpanAttributes.NET_HOST_IP),
-    OtlpKey.get_attributes_key(SpanAttributes.HTTP_METHOD),
-    OtlpKey.get_attributes_key(SpanAttributes.RPC_SYSTEM),
-    OtlpKey.get_attributes_key(SpanAttributes.DB_SYSTEM),
-    OtlpKey.get_attributes_key(SpanAttributes.MESSAGING_SYSTEM),
-    OtlpKey.get_attributes_key(SpanAttributes.MESSAGING_DESTINATION),
-    OtlpKey.get_attributes_key(TrpcAttributes.TRPC_NAMESPACE),
-    OtlpKey.get_attributes_key(SpanAttributes.NET_PEER_NAME),
-    OtlpKey.get_attributes_key(SpanAttributes.NET_PEER_IP),
-    OtlpKey.get_attributes_key(SpanAttributes.NET_PEER_PORT),
-    OtlpKey.get_attributes_key(SpanAttributes.PEER_SERVICE),
-    # GenAI / Galileo / AgentLens / Langfuse 核心识别字段
-    OtlpKey.get_attributes_key("gen_ai.operation.name"),
-    OtlpKey.get_attributes_key("gen_ai.provider.name"),
-    OtlpKey.get_attributes_key("gen_ai.system"),
-    OtlpKey.get_attributes_key("gen_ai.request.model"),
-    OtlpKey.get_attributes_key("gen_ai.span.kind"),
-    OtlpKey.get_attributes_key("langfuse.observation.type"),
-)
 TRACE_DISCOVER_AIDEV_ATTRIBUTE_FIELDS: tuple[str, ...] = (
     OtlpKey.get_attributes_key("chain.type"),
     OtlpKey.get_attributes_key("agent.info.code"),
@@ -594,6 +559,7 @@ class ConfigTypes:
     DROP_FIELDS_CONFIG = "drop_fields_config"
     ATTRIBUTES_CONFIG_LOGS = "attributes_config_logs"
     CODE_RELABEL_CONFIG = "code_relabel_config"
+    SDK_REMOTE_CONFIG = "sdk_remote_config"
 
     ALL_APP_CONFIG = "all_app_config"
     ALL_SERVICE_CONFIG = "all_service_config"
@@ -611,6 +577,7 @@ class ConfigTypes:
             (cls.DROP_FIELDS_CONFIG, _("后台 drop 字段配置")),
             (cls.ATTRIBUTES_CONFIG_LOGS, _("attributes 配置(logs)")),
             (cls.CODE_RELABEL_CONFIG, _("返回码重定义配置")),
+            (cls.SDK_REMOTE_CONFIG, _("SDK 远程配置")),
             (cls.ALL_APP_CONFIG, _("app全量配置")),
             (cls.ALL_SERVICE_CONFIG, _("service全量配置")),
             (cls.ALL_INSTANCE_CONFIG, _("instance全量配置")),

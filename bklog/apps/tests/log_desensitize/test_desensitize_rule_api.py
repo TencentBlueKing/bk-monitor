@@ -31,8 +31,8 @@ from apps.log_desensitize.views.desensitize_rule_views import DesensitizeRuleVie
 IP_PATTERN = r"\d{1,3}(?:\.\d{1,3}){3}"
 SPACE_UID = "bkcc__2"
 NESTED_LOG = {
-    "log": "client ip 10.20.30.40",
-    "__ext_json": {"http": {"client": {"ip": "10.20.30.40", "port": 12345}}},
+    "log": "client ip 192.0.2.100",
+    "__ext_json": {"http": {"client": {"ip": "192.0.2.100", "port": 12345}}},
 }
 
 
@@ -83,7 +83,7 @@ class TestDesensitizeRuleApi(TestCase):
         request = APIRequestFactory().post(
             "/api/v1/desensitize/rule/preview/",
             {
-                "logs": [{"__ext_json": {"http": {"client": {"ip": "10.20.30.40"}}}}],
+                "logs": [{"__ext_json": {"http": {"client": {"ip": "192.0.2.100"}}}}],
                 "field_configs": [
                     {"field_name": "__ext_json.http.client", "rules": [{"rule_id": rule.id}]}
                 ],

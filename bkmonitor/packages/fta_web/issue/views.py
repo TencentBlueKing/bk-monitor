@@ -18,6 +18,7 @@ from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from core.drf_resource import resource
 from core.drf_resource.exceptions import CustomException
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
+from fta_web.issue.serializers import IssuePermissionSerializer
 from fta_web.issue.utils.tapd import generate_auth_url, normalize_redirect_url
 
 
@@ -82,6 +83,8 @@ class IssueViewSet(ResourceViewSet):
         "issue/recent_assignees",
         "issue/merge_sources",
         "issue/alert_enrich",
+        "issue/alert_issues",
+        "issue/shields",
         "issue/log_content",
         "tapd/workspace",
         "issue/get_tapd_fields",
@@ -114,33 +117,31 @@ class IssueViewSet(ResourceViewSet):
         """
         Issue 功能专用业务权限校验。
 
-        Issue 接口的 bk_biz_id 来源有三种情况：
-        1. 批量写操作：bk_biz_id 嵌套在请求体的 issues[*].bk_biz_id 中；
-        2. 查询接口（issue/search）：bk_biz_id 以列表形式存放在 bk_biz_ids 字段中；
-        3. 其他接口（GET 接口等）：bk_biz_id 为顶层单值字段，或由框架从 URL 注入 request.biz_id。
-
-        框架默认的 BusinessActionPermission 只提取顶层 bk_biz_id，
-        导致上述情况 1、2 时 request.biz_id 为空，跳过 IAM 校验。
-
-        本类按优先级依次尝试三种来源提取所有唯一 bk_biz_id，
-        对每个业务 ID 分别做 IAM 校验，全部通过才放行。
+        按资源实际接收的业务字段逐个做 IAM 校验，全部通过才放行。
         """
 
         def has_permission(self, request, view):
-            body = request.data or {}
-            issues = body.get("issues") if isinstance(body, dict) else None
+            route = next((route for route in view.resource_routes if route.endpoint == view.action), None)
+            if route is None:
+                return False
 
-            if issues:
-                # 批量写操作：从 issues[*].bk_biz_id 提取
-                biz_ids = {item["bk_biz_id"] for item in issues if isinstance(item, dict) and item.get("bk_biz_id")}
-            elif isinstance(body, dict) and body.get("bk_biz_ids"):
-                # 查询issue列表接口：bk_biz_ids 为列表
-                biz_ids = set(body["bk_biz_ids"])
-            else:
-                # 其他接口：request.biz_id 由 RequestProvider middleware 在 process_view 阶段注入，
-                # 提取来源依次为：URL 路径参数、GET query string（bk_biz_id）、POST 表单（bk_biz_id）、JSON body（bk_biz_id）
-                biz_id = getattr(request, "biz_id", None)
-                biz_ids = {biz_id} if biz_id else set()
+            # 和 ResourceViewSet 使用同一参数来源。前端自动附带的当前空间不一定是操作目标。
+            params = request.query_params if route.method == "GET" else request.data
+            serializer = IssuePermissionSerializer(data=params or {})
+            resource_fields = route.resource_class.RequestSerializer().fields
+            for field in serializer.fields.keys() - resource_fields.keys():
+                serializer.fields.pop(field)
+            try:
+                if not serializer.is_valid():
+                    return False
+            except ValueError:
+                # 非数字的业务空间 UID 在转换为业务 ID 时会抛出 ValueError。
+                return False
+            data = serializer.validated_data
+            biz_ids = set(data.get("bk_biz_ids") or [])
+            biz_ids.update(item["bk_biz_id"] for item in data.get("issues") or [])
+            if data.get("bk_biz_id") is not None:
+                biz_ids.add(data["bk_biz_id"])
 
             if not biz_ids:
                 # 部分接口允许不传业务 ID（见 NO_BIZ_REQUIRED_ENDPOINTS），此时由业务层自行限制数据范围
@@ -218,10 +219,15 @@ class IssueViewSet(ResourceViewSet):
 
     def get_permissions(self):
         # 查询变更记录为只读操作，使用 VIEW_EVENT 权限
+        # 为 Issue 创建快捷屏蔽同时校验 MANAGE_EVENT 与 MANAGE_DOWNTIME
         # 其余写操作（指派、解决、改优先级、添加跟进）使用 MANAGE_EVENT 权限
-        base_perm = self.IssueBusinessActionPermission(
-            [ActionEnum.VIEW_EVENT if self.action in self.READ_ONLY_ENDPOINTS else ActionEnum.MANAGE_EVENT]
-        )
+        if self.action in self.READ_ONLY_ENDPOINTS:
+            actions = [ActionEnum.VIEW_EVENT]
+        elif self.action == "issue/create_shields":
+            actions = [ActionEnum.MANAGE_EVENT, ActionEnum.MANAGE_DOWNTIME]
+        else:
+            actions = [ActionEnum.MANAGE_EVENT]
+        base_perm = self.IssueBusinessActionPermission(actions)
         # 所有 TAPD 相关接口需前置校验 TAPD 用户态授权
         if self.action in self.TAPD_ENDPOINTS:
             return [base_perm, self.TAPDAuthPermission(actions=[])]
@@ -276,6 +282,13 @@ class IssueViewSet(ResourceViewSet):
         ResourceRoute("GET", resource.issue.list_merge_sources, endpoint="issue/merge_sources"),
         # alert.issue_id → 主 Issue 展示信息 enrich（前端按需调用，模块解耦）
         ResourceRoute("POST", resource.issue.alert_issue_enrich, endpoint="issue/alert_enrich"),
+        # 告警跟进与 Issue 跟踪（FR-1 / FR-3 / FR-4 / FR-5）
+        ResourceRoute("GET", resource.issue.alert_issues, endpoint="issue/alert_issues"),
+        ResourceRoute("POST", resource.issue.create_issue_from_alert, endpoint="issue/create_from_alert"),
+        ResourceRoute("POST", resource.issue.link_alert_to_issue, endpoint="issue/link_alert"),
+        ResourceRoute("POST", resource.issue.update_issue_deadline, endpoint="issue/update_deadline"),
+        ResourceRoute("POST", resource.issue.create_issue_shields, endpoint="issue/create_shields"),
+        ResourceRoute("GET", resource.issue.list_issue_shields, endpoint="issue/shields"),
         # 批量查询 Issue 关联日志内容（针对日志类别告警）
         ResourceRoute("POST", resource.issue.issue_log_content, endpoint="issue/log_content"),
         # 获取已授权的tapd项目列表

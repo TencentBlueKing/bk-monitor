@@ -23,20 +23,23 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { type VNode, computed, defineComponent, shallowRef, watch } from 'vue';
+import { computed, defineComponent, onBeforeUnmount, shallowRef, watch } from 'vue';
 import type { PropType } from 'vue';
 
 import { Exception } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
+import RumColumnSort from '../../../components/rum-explore-table/components/column-sort/column-sort';
 import { RATING_META, RumTimelineEllipsisEnum, RumTimelineViewTabEnum } from '../../constants';
+import { sortTimelineItems } from '../../utils/timeline-transform';
 import WaterfallChart from '../detail-sections/waterfall-chart';
 import TimelineSpanRow from './timeline-span-row';
 import TimelineViewHeader from './timeline-view-header';
 
-import type { IRumTraceInfo } from '../../../typings';
+import type { IRumTraceInfo, RumSortOrder } from '../../../typings';
 import type {
   IRumTimelineSpanVM,
+  RumTimelineSortFieldType,
   IRumTimelineViewVM,
   RumTimelineEllipsisType,
   RumTimelineViewTabType,
@@ -56,6 +59,7 @@ const TAB_OPTIONS: { icon: string; label: string; name: RumTimelineViewTabType }
 /**
  * 「链路上下文」tab 内容：当前 Span 所属 View 的全部 Span 链路。
  * 只负责加载 / 异常 / 空态与列表编排，数据与展开状态由 useTraceContext 提供。
+ * 事件列表排序为受控模式：排序态由数据层持有，与命中定位顺序共用同一份状态。
  */
 export default defineComponent({
   name: 'TraceContextPanel',
@@ -95,10 +99,27 @@ export default defineComponent({
       type: Boolean,
       default: false,
     },
+    /** 当前定位到的搜索命中项 span_id：命中行中该行加橙色描边 */
+    activeMatchSpanId: {
+      type: String,
+      default: '',
+    },
+    /** 事件列表当前排序的列：由数据层持有（受控），空串表示不排序 */
+    sortField: {
+      type: String as PropType<RumTimelineSortFieldType>,
+      default: '',
+    },
+    /** 事件列表当前排序方向，sortField 为空时无意义 */
+    sortOrder: {
+      type: String as PropType<RumSortOrder>,
+      default: '',
+    },
   },
   emits: {
     toggleExpand: () => true,
     fold: (_spanId: string, _kind: 'children' | 'same') => true,
+    /** 事件列表排序态变化：把当前列与方向回传数据层，由其统一维护展示顺序与命中定位 */
+    sortChange: (_field: RumTimelineSortFieldType, _order: RumSortOrder) => true,
     spanClick: (_span: IRumTimelineSpanVM) => true,
     traceClick: (_trace: IRumTraceInfo) => true,
     viewClick: (_view: IRumTimelineViewVM) => true,
@@ -117,7 +138,22 @@ export default defineComponent({
       hasWaterfall.value ? TAB_OPTIONS : TAB_OPTIONS.filter(tab => tab.name !== RumTimelineViewTabEnum.WATERFALL)
     );
 
-    /** 切换 View（卡片复用时）把子 tab 复位到事件列表，避免沿用上一张卡片的选中 */
+    /**
+     * 事件列表最终渲染的行序：不排序时保持接口顺序；
+     * 排序时只对顶层行（depth = 0，含折叠展开的同类兄弟行）重排，其下的子事件跟随父行，
+     * 保持缩进引导线与吸顶分组的父子连续关系。排序键取自行的原始数值，缺失值统一排到末尾。
+     * 行序与数据层 `orderedMatchIds` 共用同一套排序工具，保证翻页定位与视觉顺序一致。
+     */
+    const displayItems = computed<IRumTimelineSpanVM[]>(() =>
+      sortTimelineItems(props.items, props.sortField, props.sortOrder)
+    );
+
+    /** 点击排序图标：三态循环 升序 → 降序 → 取消；切换列时回到升序。排序态回传数据层维护 */
+    function handleSortChange(field: 'duration' | 'size' | 'time', order: RumSortOrder) {
+      emit('sortChange', order ? field : '', order);
+    }
+
+    /** 切换 View（卡片复用时）把子 tab 复位，避免沿用上一张卡片的状态；排序态由数据层在维度切换时复位 */
     watch(
       () => props.view?.spanId,
       () => {
@@ -130,6 +166,14 @@ export default defineComponent({
       if (!value && activeTab.value === RumTimelineViewTabEnum.WATERFALL) {
         activeTab.value = RumTimelineViewTabEnum.EVENTS;
       }
+    });
+
+    /**
+     * 卡片被类别筛选卸载（未命中 View 整卡移除）时，若仍处于排序态则复位数据层排序，
+     * 避免筛选恢复后卡片重新挂载、表头已回到未排序，但数据层仍按排序态继续取消「连续同类事件」合并。
+     */
+    onBeforeUnmount(() => {
+      if (props.sortField || props.sortOrder) emit('sortChange', '', '');
     });
 
     function renderTabs() {
@@ -194,16 +238,29 @@ export default defineComponent({
       );
     }
 
-    /** 事件列表表头列，顺序与行内列一致 */
+    /** 可排序列头：文字 + 双三角排序图标，点击图标在升序 / 降序 / 取消之间循环 */
+    function renderSortableHeader(field: 'duration' | 'size' | 'time', label: string) {
+      return (
+        <span class='col-sort-header'>
+          <span class='col-sort-label'>{label}</span>
+          <RumColumnSort
+            sort={props.sortField === field ? props.sortOrder : ''}
+            onSortChange={order => handleSortChange(field, order)}
+          />
+        </span>
+      );
+    }
+
+    /** 事件列表表头列，顺序与行内列一致；「时间」「资源大小」「耗时」支持排序 */
     function renderTableHeader() {
       return (
         <div class='trace-context-table-header'>
-          <span class='col-time'>{t('时间')}</span>
+          <span class='col-time'>{renderSortableHeader('time', t('时间'))}</span>
           <span class='col-name'>{t('事件名称')}</span>
-          <span class='col-fold'></span>
+          <span class='col-fold' />
           <span class='col-supplement'>{t('补充信息')}</span>
-          <span class='col-size'>{t('资源大小')}</span>
-          <span class='col-duration'>{t('耗时')}</span>
+          <span class='col-size'>{renderSortableHeader('size', t('资源大小'))}</span>
+          <span class='col-duration'>{renderSortableHeader('duration', t('耗时'))}</span>
         </div>
       );
     }
@@ -212,6 +269,7 @@ export default defineComponent({
       return (
         <TimelineSpanRow
           key={item.spanId}
+          activeMatchSpanId={props.activeMatchSpanId}
           data={item}
           ellipsis={props.ellipsis}
           locateActive={props.locateActive}
@@ -223,7 +281,8 @@ export default defineComponent({
     }
 
     function renderItems() {
-      if (!props.items.length) {
+      const items = displayItems.value;
+      if (!items.length) {
         return (
           <Exception
             class='trace-context-empty'
@@ -237,13 +296,13 @@ export default defineComponent({
        * 展开子事件的第一级父行（groupSize > 1）与其展开的后代行包进同一分组容器，
        * 父行在容器内吸顶：滚到该组之上时父行固定在事件表头下方，滚出该组后自然离开。
        */
-      const rows: VNode[] = [];
+      const rows: JSX.Element[] = [];
       let index = 0;
-      while (index < props.items.length) {
-        const item = props.items[index];
+      while (index < items.length) {
+        const item = items[index];
         const groupSize = item.groupSize ?? 1;
         if (groupSize > 1) {
-          const group = props.items.slice(index, index + groupSize);
+          const group = items.slice(index, index + groupSize);
           rows.push(
             <div
               key={item.spanId}

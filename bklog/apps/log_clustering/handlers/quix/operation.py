@@ -40,6 +40,7 @@ from apps.log_clustering.exceptions import (
     QuixClusteringParamsInvalidException,
 )
 from apps.log_clustering.handlers.quix.adapter import build_binding, build_store_targets
+from apps.log_clustering.handlers.quix import bkdata
 from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.handlers.quix.payload import build_create_task_payload
 from apps.log_clustering.handlers.quix.config import get_quix_config
@@ -140,6 +141,11 @@ class QuixClusteringOperationRunner:
             if self.operation.status not in ClusteringOperationStatusEnum.runnable_statuses():
                 return None
             self.runtime.refresh_from_db()
+            if self.runtime.is_bkdata and self.operation.operation_type not in (
+                ClusteringOperationTypeEnum.UPDATE.value,
+                ClusteringOperationTypeEnum.UPDATE_MODEL.value,
+            ):
+                return self._fail("check_source", "已接管的数据平台聚类任务暂不支持此操作")
             self.operation.status = ClusteringOperationStatusEnum.RUNNING.value
             self.operation.save(update_fields=["status", "updated_at", "updated_by"])
 
@@ -372,9 +378,7 @@ class QuixClusteringOperationRunner:
         )
         cluster_id = ((source.get("mq_config") or {}).get("cluster_config") or {}).get("cluster_id")
         if type(cluster_id) is not int or cluster_id <= 0:
-            raise QuixClusteringConfigInvalidException(
-                f"Invalid Kafka cluster ID for DataID {self.runtime.bk_data_id}"
-            )
+            raise QuixClusteringConfigInvalidException(f"Invalid Kafka cluster ID for DataID {self.runtime.bk_data_id}")
         pending["kafka_cluster_id"] = cluster_id
         self._save_runtime(pending_config=pending)
 
@@ -402,6 +406,8 @@ class QuixClusteringOperationRunner:
         return True
 
     def _step_metadata_set(self) -> bool:
+        if self.runtime.is_bkdata:
+            return bkdata.update_inputs(self.runtime)
         clustering_config = self.runtime.pending_config or self.runtime.active_config
 
         def build_payload():
@@ -428,12 +434,17 @@ class QuixClusteringOperationRunner:
             return params
 
         params = self.operation.get_request_payload("metadata_set", build_payload)
-        result = TransferApi.set_log_clustering_config(params.copy())
+        # 旧快照可能携带切换前的集群。保留原始幂等快照，只在发送副本上移除存储位置。
+        request = params.copy()
+        for key in ("pattern_store", "result_store"):
+            if key in request:
+                request[key] = {"table_id": request[key]["table_id"]}
+        result = TransferApi.set_log_clustering_config(request)
         self._save_runtime(sink=result["sink"])
         return True
 
     def _clustering_config_params(self, result_mode: str, **params) -> dict:
-        """聚类配置请求：Pattern 表与独立结果表的名称和集群由日志平台决定。"""
+        """聚类配置请求：只声明表名，集群由 metadata 按源表当前存储解析。"""
         config = self.runtime.pending_config or self.runtime.active_config
         params["kafka_cluster_id"] = config["kafka_cluster_id"]
         targets = build_store_targets(self.runtime, result_mode)
@@ -443,6 +454,9 @@ class QuixClusteringOperationRunner:
         return self._metadata_params(**params)
 
     def _step_register_query_routes(self) -> bool:
+        if self.runtime.is_bkdata:
+            # 输入变更不涉及表或路由变更，只等独立链路回读。
+            return bkdata.update_inputs(self.runtime, confirm=True)
         status = TransferApi.get_log_clustering_status(self._metadata_params())
         errors = status.get("errors") or []
         if errors:
@@ -450,12 +464,11 @@ class QuixClusteringOperationRunner:
             raise RuntimeError("; ".join(f"{error['source']}: {error['message']}" for error in errors))
         if not link_is_ready(status):
             return False
-        # 路由指向本次下发给 metadata 的表与集群
+        # 历史请求中的集群可能已过期，路由跟随实体表。
         request = self.operation.request_payloads["metadata_set"]
         index_set = LogIndexSet.objects.get(index_set_id=self.runtime.index_set_id)
         clustered = request.get("result_store") or {
             "table_id": self.runtime.table_id,
-            "cluster_id": index_set.storage_cluster_id,
         }
         space_type, space_id = parse_space_uid(index_set.space_uid)
         clustered_label = BaseIndexSetHandler.get_data_label(index_set.index_set_id, clustered_rt=True)
@@ -482,7 +495,7 @@ class QuixClusteringOperationRunner:
                             "origin_table_id": target["table_id"],
                             "storage_type": STORAGE_CLUSTER_TYPE,
                             "source_type": Scenario.LOG,
-                            "cluster_id": target["cluster_id"],
+                            "follow_origin_storage": True,
                             "index_set": target["table_id"].replace(".", "_"),
                             "options": [{"name": "need_add_time", "value_type": "bool", "value": "true"}],
                             **extra,
@@ -505,11 +518,25 @@ class QuixClusteringOperationRunner:
         if not self.operation.request_snapshot.get("update_model"):
             return True
 
+        if self.runtime.is_bkdata:
+            # 重试会复用已保存的请求体，每次重放前仍需校验当前链路归属。
+            bkdata.check_source(LogIndexSet.objects.get(index_set_id=self.runtime.index_set_id), self.runtime)
+            replay = "update_model_parameters" in self.operation.request_payloads
+            if not bkdata.check_task(self.runtime, replaying_model=replay):
+                return False
+            resource, ready = bkdata.read_sink(self.runtime)
+            if not ready:
+                return False
+            bkdata.require(bkdata.input_matches(resource, self.runtime.active_config), "现有聚类链路输入配置已变化")
+
         def build_payload():
-            current = BkFaraApi.get_task_parameters({"task_id": self.runtime.bkfara_task_id})
+            if self.runtime.is_bkdata:
+                version = self.runtime.control_version
+            else:
+                version = BkFaraApi.get_task_parameters({"task_id": self.runtime.bkfara_task_id})["control_version"]
             return {
                 "task_id": self.runtime.bkfara_task_id,
-                "expected_control_version": current["control_version"],
+                "expected_control_version": version,
                 "training": {"parameters": self.operation.request_snapshot["model_parameters"]},
             }
 

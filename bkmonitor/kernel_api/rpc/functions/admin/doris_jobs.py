@@ -71,6 +71,8 @@ def query_jobs(params, *, tasks=False):
         raise CustomException(message="cluster_id、page 必须为正数，page_size 必须在 1 到 100 之间")
     job_id = str(params.get("job_id") or "")
     job_name = str(params.get("job_name") or "")
+    if job_id and not tasks and (not job_id.isascii() or not job_id.isdigit() or job_type != "insert"):
+        raise CustomException(message="仅定时 Job 支持按 job_id（数字字符串）查询")
     if tasks and (not job_id.isascii() or not job_id.isdigit() or not job_name):
         raise CustomException(message="执行记录需要 job_id（数字字符串）及 job_name")
     cluster = models.ClusterInfo.objects.get(
@@ -117,6 +119,9 @@ def query_jobs(params, *, tasks=False):
                 conditions, values = [], []
                 if tasks:
                     conditions.append("JobId = %s")
+                    values.append(job_id)
+                elif job_id:
+                    conditions.append("Id = %s")
                     values.append(job_id)
                 if database:
                     conditions.append("MvDatabaseName = %s")
@@ -180,7 +185,7 @@ PARAMS = {
     "admin.cluster_info.doris_job_list",
     summary="Admin 按需查询 Doris 任务",
     description="只读分页查询 Job 定义；不自动遍历数据库，不修改任务。",
-    params_schema=PARAMS,
+    params_schema={**PARAMS, "job_id": "可选，仅 insert 支持，精确匹配 FE Job ID（数字字符串）"},
     example_params={"bk_tenant_id": "system", "cluster_id": 40, "job_type": "insert", "page": 1, "page_size": 20},
 )
 def list_doris_jobs(params):

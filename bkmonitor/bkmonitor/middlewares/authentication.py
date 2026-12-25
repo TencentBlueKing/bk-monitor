@@ -24,6 +24,7 @@ from rest_framework.exceptions import PermissionDenied
 from bkmonitor.models import logger
 from bkmonitor.utils.user import get_admin_username, get_backend_username
 from constants.common import DEFAULT_TENANT_ID
+from core.drf_resource.exceptions import CsrfTokenMismatch
 
 
 class NoCsrfSessionAuthentication(SessionAuthentication):
@@ -47,15 +48,16 @@ class BrowserCsrfSessionAuthentication(SessionAuthentication):
     def enforce_csrf(self, request):
         if getattr(request, "api_token_authenticated", False):
             return
-        if not is_internal_dev_origin(request):
-            return super().enforce_csrf(request)
-
-        # 仅扩展本次 DRF 检查实例的信任来源，保留会话中 CSRF 密钥和请求 Token 的校验。
         check = CSRFCheck(lambda request: None)
-        check.allowed_origins_exact.add(request.META["HTTP_ORIGIN"])
+        if is_internal_dev_origin(request):
+            # 仅扩展本次 DRF 检查实例的信任来源。
+            check.allowed_origins_exact.add(request.META["HTTP_ORIGIN"])
         check.process_request(request)
         reason = check.process_view(request, None, (), {})
         if reason:
+            # Django 只返回拒绝原因，精确匹配请求头失配，排除来源、表单和格式错误。
+            if reason == check._bad_token_message("incorrect", settings.CSRF_HEADER_NAME):
+                raise CsrfTokenMismatch(f"CSRF Failed: {reason}")
             raise PermissionDenied(f"CSRF Failed: {reason}")
 
 
@@ -112,6 +114,8 @@ class ApiTokenAuthenticationMiddleware(LoginRequiredMiddleware):
             user = auth.authenticate(username=username, tenant_id=record.bk_tenant_id)
             auth.login(request, user)
             request.skip_check = True
+            # 普通业务也能申请自己的 As Code 令牌，不能仅凭上传的分组名赋予平台维护权限。
+            request.can_manage_bcs_rules = record.can_manage_bcs_rules
         elif token_type == "entity":
             # 实体关系权限模式：替换请求用户为令牌创建者
             username = record.create_user or get_backend_username(bk_tenant_id=record.bk_tenant_id)

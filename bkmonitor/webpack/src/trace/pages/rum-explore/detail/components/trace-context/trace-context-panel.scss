@@ -1,4 +1,11 @@
 .rum-trace-context {
+  /* 事件列表 / View 表头共用的列宽：固定列在此定义一次，事件行（.col-*）、事件表头与
+     View 表头的列网格统一引用，改列宽只需改这一处，避免表头与行再次错位 */
+  --timeline-col-time: 59px;
+  --timeline-col-fold: 80px;
+  --timeline-col-size: 69px;
+  --timeline-col-duration: 64px;
+
   /* 当前行左缘的蓝色旗标伸出卡片左缘，卡片不能裁剪溢出内容 */
   overflow: visible;
 
@@ -41,13 +48,13 @@
     padding: 0 16px 16px;
   }
 
-  /* 事件列表列宽与列排布：表头与行共用，改列宽只需改这一处 */
+  /* 事件列表列宽与列排布：表头与行共用固定列宽变量（定义在 .rum-trace-context 上） */
   .trace-context-timeline,
   .timeline-span-row {
     /* 时间列只容纳时间文本，缩进引导线归入事件名称列 */
     .col-time {
       flex-shrink: 0;
-      width: 59px;
+      width: var(--timeline-col-time);
     }
 
     .col-name {
@@ -58,7 +65,7 @@
     /* 折叠列固定宽度，保证表头「折叠」与行内 Tag 对齐 */
     .col-fold {
       flex-shrink: 0;
-      width: 80px;
+      width: var(--timeline-col-fold);
     }
 
     .col-supplement {
@@ -69,14 +76,14 @@
     /* 资源大小左对齐（与表头「资源大小」同一左缘），耗时右对齐 */
     .col-size {
       flex-shrink: 0;
-      width: 69px;
+      width: var(--timeline-col-size);
       font-family: Arial, sans-serif;
       text-align: left;
     }
 
     .col-duration {
       flex-shrink: 0;
-      width: 64px;
+      width: var(--timeline-col-duration);
       font-family: Arial, sans-serif;
       text-align: right;
       white-space: nowrap;
@@ -84,16 +91,18 @@
   }
 
   /* 事件列表表头：列顺序与行一致。
-     吸顶在 View 头部（44px）与 tabs（43px）之下：87px 再减去滚动容器的 24px 上内边距 */
+     吸顶在 View 头部（44px）与 tabs（43px）之下：87px 再减去滚动容器的 24px 上内边距；
+     详情 Tab 栏高度（--rum-tabs-height）与顶部吸顶的筛选栏高度（--timeline-sticky-top）依次顺延到其下方 */
   .trace-context-table-header {
     position: sticky;
-    top: 63px;
+    top: calc(63px + var(--rum-tabs-height, 0px) + var(--timeline-sticky-top, 0px));
     z-index: 2;
     display: flex;
     gap: 16px;
     align-items: center;
     height: 36px;
     padding: 0 12px;
+    font-family: 'PingFang SC', sans-serif;
     font-size: 12px;
     font-weight: 500;
     line-height: 20px;
@@ -107,19 +116,27 @@
     .col-name {
       text-indent: 26px;
     }
+
+    /* 可排序列头：列名 + 双三角排序图标，图标跟在文字后，间距对齐设计稿（4px） */
+    .col-sort-header {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+    }
   }
 
   /* 卡片内子 tab：事件列表 / 页面加载时序，下划线样式。
-     吸顶在 View 头部（44px）之下：20px = 44px 减去滚动容器的 24px 上内边距；
+     吸顶在 View 头部（44px）之下：20px = 44px 减去滚动容器的 24px 上内边距，
+     再叠加详情 Tab 栏高度 --rum-tabs-height 与顶部筛选栏高度 --timeline-sticky-top 顺延到其下方；
      需要不透明白底遮住滚动上来的事件行 */
   .trace-context-tabs {
     position: sticky;
-    top: 20px;
+    top: calc(20px + var(--rum-tabs-height, 0px) + var(--timeline-sticky-top, 0px));
     z-index: 3;
     display: flex;
-    gap: 24px;
+    gap: 32px;
     align-items: center;
-    padding: 0 24px;
+    margin: 0 16px;
     background: #fff;
     border-bottom: 1px solid #e4e9f2;
 
@@ -184,11 +201,12 @@
     /* 无布局副作用：仅作为父行粘性吸顶的边界容器 */
     display: block;
 
-    /* 组首行（第一级父行）吸顶在事件表头下缘：63px 表头偏移 + 36px 表头高度；
+    /* 组首行（第一级父行）吸顶在事件表头下缘：63px 表头偏移 + 36px 表头高度，
+       再叠加详情 Tab 栏高度 --rum-tabs-height 与顶部筛选栏高度 --timeline-sticky-top 顺延到其下方；
        行内定位旗标（z-index:1）需压在父行之下，故父行取 z-index:1 */
     > .timeline-span-row:first-child {
       position: sticky;
-      top: 99px;
+      top: calc(99px + var(--rum-tabs-height, 0px) + var(--timeline-sticky-top, 0px));
       z-index: 1;
 
       /* 吸顶父行下方会滚出其他行，必须是实色底；错误行原为半透明浅红，这里合成不透明等价色 */
@@ -217,13 +235,14 @@
     border-radius: 4px;
   }
 
-  /* 骨架屏尺寸与真实 View 头部 / Span 行对齐，加载完成时布局不跳动 */
+  /* 骨架屏尺寸与真实 View 头部 / Span 行对齐，加载完成时布局不跳动。
+     头部内容区左右内边距与 View 头部一致（时间轴容器 16 + 行 12 = 28px） */
   .trace-context-skeleton-header {
     display: flex;
     gap: 8px;
     align-items: center;
     height: 44px;
-    padding: 0 16px;
+    padding: 0 28px;
     background: #edf1f7;
 
     .skeleton-title {

@@ -1,0 +1,97 @@
+.archive-slider-content {
+  min-height: 394px;
+
+  > .bklog-table-empty-region {
+    min-height: inherit;
+  }
+
+  .king-form {
+    padding: 10px 0 36px 36px;
+
+    .t-form__item {
+      margin-top: 18px;
+      margin-bottom: 0;
+
+      & + .t-form__item {
+        margin-top: 8px;
+      }
+    }
+
+    .t-select__wrap,
+    .archive-collector-select {
+      width: min(300px, 100%);
+    }
+  }
+}
+
+.archive-retention-extension {
+  box-sizing: border-box;
+  padding: 8px 16px;
+  border-top: var(--bklog-border-width) solid var(--td-component-stroke);
+  background-color: var(--td-bg-color-component-disabled);
+  --td-bg-color-specialcomponent: var(--td-bg-color-container);
+}
+
+.archive-collector-dropdown {
+  .t-select__dropdown-inner .t-tree {
+    padding-right: 0;
+    padding-left: 0;
+  }
+
+  .t-tree__icon {
+    display: none;
+  }
+
+  .t-tree__item {
+    padding-left: 0;
+  }
+
+  .t-tree__label {
+    padding-right: 16px;
+    padding-left: calc(8px + 16px * var(--level));
+    margin-left: 0;
+    border-radius: 0;
+  }
+
+  .t-tree__item:not([data-level='0']) {
+    .t-tree__label {
+      box-sizing: border-box;
+      height: var(--bklog-control-size-medium, 32px);
+      padding-top: 0;
+      padding-bottom: 0;
+      font-weight: normal;
+      line-height: var(--bklog-control-size-medium, 32px);
+      color: var(--td-text-color-secondary);
+    }
+
+    &.t-is-active:not(.t-is-disabled) .t-tree__label {
+      color: var(--td-text-color-primary);
+      background-color: var(--td-brand-color-light);
+    }
+
+    &:not(.t-is-active, .t-is-disabled):hover .t-tree__label {
+      background-color: var(--td-bg-color-container-hover);
+    }
+
+    &.t-is-disabled .t-tree__label,
+    &.t-is-disabled:hover .t-tree__label {
+      color: var(--td-text-color-disabled);
+      background-color: var(--td-bg-color-container);
+      cursor: not-allowed;
+    }
+  }
+
+  .t-tree__item[data-level='0'] {
+    margin: 0 8px 8px;
+    border-bottom: var(--bklog-border-width) solid var(--td-component-stroke);
+
+    .t-tree__label {
+      padding: 8px 0;
+      color: var(--td-text-color-placeholder);
+
+      &:hover {
+        background: transparent;
+      }
+    }
+  }
+}

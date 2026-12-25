@@ -37,7 +37,14 @@ import {
   storageFieldInfo,
 } from 'monitor-api/modules/rum_meta';
 
-import type { ApplicationOperationType, IIndicesInfo, IStorageField, IStorageInfo } from '../../typings/rum-app-config';
+import type {
+  AppBasicInfoChange,
+  ApplicationOperationType,
+  IIndicesInfo,
+  IRumAppConfig,
+  IStorageField,
+  IStorageInfo,
+} from '../../typings/rum-app-config';
 
 /** 应用基础请求参数 */
 interface IAppBaseParams {
@@ -52,12 +59,6 @@ interface IUpdateApdexConfigParams extends IAppBaseParams {
     apdex_api_request: number;
     apdex_view_load: number;
   };
-}
-
-/** 更新应用基本信息参数 */
-interface IUpdateAppBasicInfoParams extends IAppBaseParams {
-  app_alias: string;
-  description: string;
 }
 
 /** 更新存储配置参数 */
@@ -84,15 +85,18 @@ export const getEsClusterList = async (signal?: AbortSignal) => {
  * 查询应用 TOKEN
  * @param applicationId 应用ID
  */
-export const queryAppToken = async (params: { app_name: string; bk_biz_id: number }) => {
-  return queryRumTokenInfo(params).catch(() => '');
+export const queryAppToken = async (
+  params: IAppBaseParams,
+  options?: { signal?: AbortSignal; needMessage?: boolean }
+): Promise<string> => {
+  return queryRumTokenInfo(params, options).catch(() => '');
 };
 
 /**
- * 更新应用基本信息（别名、描述）
+ * 更新应用基本信息（别名、描述、负责人）
  * @param params 更新参数
  */
-export const updateAppBasicInfo = async (params: IUpdateAppBasicInfoParams) => {
+export const updateAppBasicInfo = async (params: IAppBaseParams & AppBasicInfoChange): Promise<IRumAppConfig> => {
   return setupApplication(params);
 };
 

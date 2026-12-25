@@ -1,8 +1,11 @@
 .rum-span-detail-slider {
+  /* 详情 Tab 栏高度：作为滚动卡片内吸顶栈的天花板，其下各吸顶元素依次顺延该高度 */
+  --rum-tabs-height: 42px;
+
   /* stylelint-disable-next-line selector-class-pattern */
   .bk-sideslider-header {
     height: 52px;
-    border-bottom: 1px solid #dcdee5;
+    border-bottom: 1px solid #dde3f0;
   }
 
   /* 收起按钮按设计稿改为主蓝色块，贴左侧贯通标题栏 */
@@ -12,7 +15,7 @@
     width: 30px;
     height: 52px;
     color: #fff;
-    background: #3a84ff;
+    background: #3974ff;
   }
 
   /* stylelint-disable-next-line selector-class-pattern */
@@ -28,44 +31,46 @@
     background: #f7f9fc;
   }
 
-  .temporary-share-icon {
-    margin-left: 0;
+  .title-share {
+    display: inline-flex;
+    align-items: center;
+
+    .temporary-share-icon {
+      width: 16px;
+      height: 16px;
+      margin-left: 0;
+      font-size: 16px;
+      color: #3974ff;
+    }
   }
 
   .rum-detail-title {
     display: flex;
     gap: 8px;
     align-items: center;
+    font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
     font-size: 16px;
     line-height: 24px;
-    color: #313238;
+    color: #232529;
   }
 
   .title-sub {
     display: inline-flex;
     gap: 8px;
     align-items: center;
+    font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif;
     font-size: 14px;
     line-height: 22px;
+    color: #7b8ba8;
 
     .sub-divider {
       width: 1px;
       height: 12px;
-      background: #e4e9f2;
+      background: #dde3f0;
     }
 
-    .sub-label {
-      color: #8f9fbd;
-    }
-
-    .sub-value {
-      color: #4e5e7a;
-    }
-
-    .sub-copy {
-      font-size: 16px;
-      color: #3a84ff;
-      cursor: pointer;
+    .sub-text {
+      color: #7b8ba8;
     }
   }
 
@@ -75,23 +80,112 @@
     height: calc(100vh - 52px);
   }
 
+  /* 标题栏的会话 / 页面跳转入口 */
+  .title-jumps {
+    display: inline-flex;
+    gap: 16px;
+    align-items: center;
+    margin-left: 8px;
+  }
+
+  .title-jump {
+    display: inline-flex;
+    gap: 0;
+    align-items: center;
+    height: 18px;
+    padding: 0;
+    font-family: Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 14px;
+    letter-spacing: -0.48px;
+    color: #4681c5;
+    cursor: pointer;
+    background: #fff;
+    border-radius: 4px;
+
+    .title-jump-icon {
+      font-size: 12px;
+      color: inherit;
+    }
+  }
+
+  /* 顶部「原始数据」开关：复用标题栏按钮的排版，开关在上、文案在下 */
+  .origin-data-switch {
+    gap: 2px;
+
+    .origin-data-switch-text {
+      cursor: pointer;
+      user-select: none;
+    }
+  }
+
+  /* 原始数据视图：整体替换常规详情区，沿用 Tracing 的深色 JSON 样式 */
+  .rum-detail-origin-json {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    color: #c4c6cc;
+    background: #313238;
+
+    /* 复制按钮固定在外层右上角，不随 JSON 内容滚动 */
+    .origin-json-copy {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      z-index: 1;
+      font-size: 16px;
+      color: #979ba5;
+      cursor: pointer;
+
+      &:hover {
+        color: #3a84ff;
+      }
+    }
+
+    .origin-json-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+    }
+
+    .vjs-tree {
+      padding: 20px;
+
+      .vjs-key {
+        white-space: nowrap;
+      }
+    }
+  }
+
   .detail-loading,
   .detail-empty {
     padding-top: 120px;
   }
 
+  /* 标题区随滚动卡片内容滚出视野后，Tab 栏成为常驻吸顶的天花板：
+     用负边距抵消滚动卡片 .rum-detail-card 的左右内边距铺满卡片宽度，
+     负 top 与过滤栏一致（-24px 抵消卡片上内边距），吸附在卡片顶缘；z-index 取最高盖住滚上来的标题区 */
   .rum-detail-tabs {
+    position: sticky;
+    top: -24px;
+    z-index: 6;
     display: flex;
+    flex: none;
     gap: 8px;
     align-items: flex-end;
-    height: 40px;
+    height: 42px;
     padding: 0 40px;
+    margin: 0 -40px;
     background: #f2f6fc;
   }
 
   .detail-tab {
     display: flex;
-    gap: 6px;
+    gap: 4px;
     align-items: center;
     justify-content: center;
     height: 100%;
@@ -99,15 +193,15 @@
     font-size: 14px;
     font-weight: 500;
     line-height: 22px;
-    color: #4e5e7a;
+    color: #49576b;
     cursor: pointer;
-    background: #e4e9f2;
-    border-radius: 8px 8px 0 0;
+    background: #e6ebf5;
+    border-radius: 6px 6px 0 0;
 
     &.is-active {
       color: #3974ff;
       background: #fff;
-      box-shadow: 0 -1px 1px 0 rgb(25 25 41 / 4%);
+      box-shadow: 0 -1px 6px 0 rgb(25 25 41 / 4%);
     }
   }
 
@@ -118,6 +212,14 @@
     padding: 24px 40px;
     overflow-y: auto;
     background: #fff;
+
+    /* 标题区 / Tab 栏移入卡片后已用负边距抵消卡片上内边距，
+       基础信息内容需自行补回与 Tab 栏之间的 24px 间距 */
+    .rum-detail-basic-content {
+      display: flex;
+      flex-direction: column;
+      padding-top: 24px;
+    }
 
     .related-trace-alert {
       margin-bottom: 12px;
@@ -145,7 +247,7 @@
     }
 
     .rum-detail-sections {
-      margin-bottom: 40px;
+      margin-bottom: 24px;
     }
   }
 
@@ -158,6 +260,8 @@
 
     .rum-detail-card {
       width: 100%;
+      /* 时间轴顶部筛选栏吸顶，其左右负边距会用满卡片宽度，裁掉横向溢出避免出现横向滚动条 */
+      overflow-x: hidden;
     }
   }
 

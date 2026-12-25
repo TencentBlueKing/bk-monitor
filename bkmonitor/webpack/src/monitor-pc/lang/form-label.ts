@@ -45,6 +45,8 @@ export default {
   轮值时间: 'Rotation Time',
   生效时间段: 'Effective Period',
   时间范围: 'Time Range',
+  查询时间段: 'Query Time Range',
+  锁定查询时间: 'Lock Query Time',
   生效时间范围: 'Effective Range',
   通知时间: 'Notification Time',
   异常时间: 'Exception Time',
@@ -1337,6 +1339,7 @@ export default {
   采集: 'Collection',
   新建采集: 'New Collection',
   采集状态: 'Collection Status',
+  运营状态: 'Operation Status',
   插件采集: 'Plugin Collection',
   监控采集: 'Monitoring Collection',
   脚本采集: 'Script Collection',
@@ -1390,7 +1393,6 @@ export default {
   导入历史: 'Import History',
   时序数据: 'Time series data',
   历史搜索: 'Search History',
-  返回概览: 'Return',
   默认方案: 'Default solution',
   关闭对象: 'Close object',
   迁移指引: 'Migration guide',
@@ -1763,7 +1765,6 @@ export default {
   自定义输入: 'Custom Input',
 
   // 告警
-  异常指标数: 'Abnormal metrics',
   异常维度值: 'Unusual dimension value',
   异常维度值占比: 'Abnormal dimension Proportion',
   告警中的主机: 'Host in Alarm',

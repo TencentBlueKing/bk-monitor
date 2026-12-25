@@ -249,6 +249,7 @@ class TestTimelineBuilder:
             "error",
             attrs={
                 "action.ids": ["action-1"],
+                "blank_screen.id": "bs-1",
                 "code.filepath": "dashboard.js",
                 "code.lineno": 142,
                 "code.column": 18,
@@ -256,14 +257,23 @@ class TestTimelineBuilder:
             },
             events=[{"attributes": {"exception.type": "TypeError", "exception.stacktrace": "hidden"}}],
         )
+        websocket = _span(
+            "websocket",
+            "websocket",
+            attrs={"websocket.connection.id": "ws-1", "websocket.close.reason": "ignored"},
+        )
         custom = _span("custom", "custom", status={"code": 2, "message": "Refresh failed"})
         view = _view(attrs={"view.version": 42})
-        spans = [view, resource, action, long_task, error, custom]
+        spans = [view, resource, action, long_task, error, websocket, custom]
         before = deepcopy(spans)
 
         records = {record["span_id"]: record for record in build_timeline(spans)["records"]}
 
-        assert records[view["span_id"]]["origin_data"]["attributes"] == {"span_type": "view", "view.id": "view-1"}
+        assert records[view["span_id"]]["origin_data"]["attributes"] == {
+            "span_type": "view",
+            "session.id": "session-1",
+            "view.id": "view-1",
+        }
         assert records["resource"] == {
             "span_id": "resource",
             "origin_data": {
@@ -272,6 +282,9 @@ class TestTimelineBuilder:
                 "elapsed_time": 0,
                 "attributes": {
                     "span_type": "resource",
+                    "session.id": "session-1",
+                    "view.id": "view-1",
+                    "action.id": "legacy-action",
                     "action.ids": ["action-1"],
                     "resource.type": "fetch",
                     "url.full": "https://example.com/orders",
@@ -285,6 +298,8 @@ class TestTimelineBuilder:
         }
         assert records["action"]["origin_data"]["attributes"] == {
             "span_type": "action",
+            "session.id": "session-1",
+            "view.id": "view-1",
             "action.id": "action-1",
             "action.type": "click",
             "action.target.tag": "button",
@@ -296,6 +311,8 @@ class TestTimelineBuilder:
         long_origin = records["long"]["origin_data"]
         assert long_origin["attributes"] == {
             "span_type": "long_task",
+            "session.id": "session-1",
+            "view.id": "view-1",
             "action.ids": ["action-1"],
             "long_task.entry_type": "long-animation-frame",
             "long_task.blocking_duration": 0,
@@ -310,11 +327,20 @@ class TestTimelineBuilder:
         ]
         assert records["error"]["origin_data"]["attributes"] == {
             "span_type": "error",
+            "session.id": "session-1",
+            "view.id": "view-1",
             "action.ids": ["action-1"],
+            "blank_screen.id": "bs-1",
             "code.filepath": "dashboard.js",
             "code.lineno": 142,
             "code.column": 18,
             "error.source": "window.error",
+        }
+        assert records["websocket"]["origin_data"]["attributes"] == {
+            "span_type": "websocket",
+            "session.id": "session-1",
+            "view.id": "view-1",
+            "websocket.connection.id": "ws-1",
         }
         assert "events" not in records["error"]["origin_data"]
         assert records["error"]["sections"] == [
@@ -379,7 +405,14 @@ class TestTimelineBuilder:
             ("other-view", 3000),
         ]
 
-    def test_snapshot_selection_uses_end_time_for_node_and_display(self):
+    def test_missing_view_timestamps_omit_lifecycle_fields(self):
+        view = _view(start_time=None, end_time=None, attrs={"view.loading_time": 100})
+        (record,) = build_timeline([view])["records"]
+        key_info = next(section for section in record["sections"] if section["key"] == "key_info")
+        assert "duration" not in key_info["data"]
+
+    def test_snapshot_selection_uses_end_time_for_node_and_display(self, mocker):
+        mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=5 * 3600)
         first = _view("view-first", start_time=1000, end_time=2000)
         middle = _view("view-middle", start_time=1000, end_time=3000, attrs={"view.loading_time": 100})
         latest = _view("view-last", start_time=1000, end_time=4000, attrs={"view.loading_time": 200})
@@ -393,7 +426,7 @@ class TestTimelineBuilder:
         assert "overview" not in record
         key_info = next(section for section in record["sections"] if section["key"] == "key_info")
         assert key_info["data"] == {
-            "duration": {"duration": 3000},
+            "duration": {"duration": 3000, "is_active": False},
             "loading": {"attributes.view.loading_time": 200},
         }
 
@@ -432,6 +465,7 @@ class TestTimelineBuilder:
         assert timing["data"]["groups"]
         for record in (detail, node):
             key_info = next(section for section in record["sections"] if section["key"] == "key_info")
+            assert key_info["data"]["duration"]["is_active"] is False
             assert key_info["data"]["loading"]["attributes.view.loading_time"] == 820
             timing = next(section for section in record["sections"] if section["key"] == "loading_timing")
             assert {point["key"]: point["value"] for point in timing["data"]["milestones"]}["dom_complete"] == 680
@@ -487,7 +521,7 @@ class TestTimelineBuilder:
             "span_name": canonical["span_name"],
             "start_time": canonical["start_time"],
             "elapsed_time": 0,
-            "attributes": {"span_type": "view", "view.id": "view-1"},
+            "attributes": {"span_type": "view", "session.id": "session-1", "view.id": "view-1"},
             "status": {},
         }
         vitals = next(section["data"] for section in record["sections"] if section["key"] == "web_vitals")
@@ -666,6 +700,33 @@ class TestTimelineHandler:
         query.assert_called_once()
         assert query.call_args.kwargs["offset"] == 0
 
+    @pytest.mark.parametrize(
+        ("now", "session_status", "second_active"), [(4, "active", True), (4 * 3600 + 4, "expired", False)]
+    )
+    def test_session_timeline_reports_activity_per_view(self, mocker, now, session_status, second_active):
+        handler = _handler()
+        mocker.patch("rum_web.handlers.builder.lifecycle.time.time", return_value=now)
+        spans = [
+            _span("session", "session", view_id=None, attrs={"session.phase": "start"}),
+            _view("first"),
+            _view("closed", attrs={"view.phase": "end"}, end_time=2_000_000),
+            _view("second", "view-2", start_time=3_000_000),
+        ]
+        mocker.patch.object(handler.query, "query_timeline", return_value=spans)
+
+        result = handler.timeline(session_id="session-1")
+
+        assert result["status"] == session_status
+        assert {
+            record["span_id"]: section["data"]["duration"]
+            for record in result["records"]
+            for section in record["sections"]
+            if section["key"] == "key_info"
+        } == {
+            "first": {"duration": 1_000_000, "is_active": False},
+            "second": {"duration": 0, "is_active": second_active},
+        }
+
     @pytest.mark.parametrize("ended", [False, True])
     def test_single_view_uses_snapshot_start_and_end(self, mocker, ended):
         handler = _handler()
@@ -683,6 +744,8 @@ class TestTimelineHandler:
         assert result["duration"] == 700
         assert result["status"] == ("ended" if ended else "active")
         assert result["tree"] == [{"span_id": "view-span-1"}]
+        key_info = next(section for section in result["records"][0]["sections"] if section["key"] == "key_info")
+        assert key_info["data"]["duration"]["is_active"] is (not ended)
 
     @pytest.mark.parametrize("scope", [{"session_id": "absent"}, {"view_id": "absent"}])
     def test_missing_record_returns_not_found(self, mocker, scope):
@@ -861,6 +924,12 @@ class TestTimelineQuery:
             events=[{"attributes": {"exception.stacktrace": "ignored"}}],
             links=[{"trace_id": "related-trace"}],
         )
+        websocket = _span(
+            "websocket-1",
+            "websocket",
+            start_time=1_205_000,
+            attrs={"websocket.connection.id": "ws-1"},
+        )
         unknown = _span("unknown-type", "unknown", 1_210_000)
         untyped = _span("untyped", "custom", 1_220_000)
         del untyped["attributes"]["span_type"]
@@ -878,9 +947,24 @@ class TestTimelineQuery:
             "error",
             1_700_000,
             "view-2",
+            attrs={"blank_screen.id": "bs-1"},
             events=[{"attributes": {"exception.type": "TypeError", "exception.stacktrace": "hidden"}}],
         )
-        spans = [start, first, second, old_vital, new_vital, action, resource, unknown, untyped, long_task, error, end]
+        spans = [
+            start,
+            first,
+            second,
+            old_vital,
+            new_vital,
+            action,
+            resource,
+            websocket,
+            unknown,
+            untyped,
+            long_task,
+            error,
+            end,
+        ]
 
         def query_raw(**params):
             (query,) = params["query_list"]
@@ -925,6 +1009,8 @@ class TestTimelineQuery:
         assert records["view-span-1"]["origin_data"]["attributes"]["view.id"] == "view-1"
         assert records["action-1-span"]["origin_data"]["attributes"]["action.id"] == "action-1"
         assert records["resource-1"]["origin_data"]["attributes"]["action.ids"] == ["action-1"]
+        assert records["websocket-1"]["origin_data"]["attributes"]["websocket.connection.id"] == "ws-1"
+        assert records["error"]["origin_data"]["attributes"]["blank_screen.id"] == "bs-1"
         assert execute.call_count == 3
         registered_fields = {spec.get_full_field_name() for spec in SpanSpec.fields()}
         field_sets = []
@@ -953,11 +1039,18 @@ class TestTimelineQuery:
             "attributes.timing.start_time",
             "attributes.vital.metric",
         }
-        assert event_fields >= {"events", "attributes.action.id", "attributes.action.ids", "attributes.error.source"}
+        assert event_fields >= {
+            "events",
+            "attributes.action.id",
+            "attributes.action.ids",
+            "attributes.blank_screen.id",
+            "attributes.error.source",
+        }
         assert member_fields >= {
             "attributes.action.id",
             "attributes.action.ids",
             "attributes.url.full",
+            "attributes.websocket.connection.id",
             "attributes.http.response.status_code",
         }
         assert "events" not in lifecycle_fields | member_fields

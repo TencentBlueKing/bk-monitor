@@ -1,0 +1,90 @@
+@use '../../../../../shared/styles/mixins/flex.scss' as *;
+.icon-date-picker {
+  font-size: 16px;
+  color: var(--bk-text-caption);
+}
+
+.icon-check-line {
+  font-size: 16px;
+  color: #2dcb56;
+}
+
+.masking-tag {
+  .masking-popover {
+    color: var(--bk-text-body);
+
+    > :not(:first-child) {
+      margin-top: 6px;
+    }
+
+    .label-box {
+      @include flex-align(flex-start);
+
+      .label {
+        flex-shrink: 0;
+        height: 24px;
+        line-height: 24px;
+      }
+
+      .rule {
+        flex-direction: column;
+        line-height: 24px;
+
+        @include flex-align(flex-start);
+
+        span {
+          height: 24px;
+          line-height: 24px;
+        }
+      }
+    }
+
+    .preview-result {
+      max-width: 400px;
+
+      @include flex-align(center);
+
+      .old {
+        color: var(--bk-text-body);
+      }
+
+      .icon-arrows-right {
+        font-size: 24px;
+        color: var(--bk-text-disabled);
+      }
+
+      .result {
+        min-width: 20px;
+        color: #ff9c01;
+      }
+    }
+  }
+}
+
+.masking-tag-box {
+  height: 20px;
+  padding: 2px 6px;
+  margin-left: 4px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bklog-brand-primary);
+  cursor: pointer;
+  background: #edf4ff;
+  border-radius: 2px;
+}
+
+.field-info-table {
+  .t-table td.field-tokenize-cell {
+    padding-top: 0;
+    padding-bottom: 0;
+    line-height: var(--bklog-line-height-small, 16px);
+  }
+
+  .edit-btn-container {
+    justify-content: end;
+    width: 100%;
+    margin-bottom: 10px;
+
+    @include flex-align(center);
+  }
+}

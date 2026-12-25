@@ -51,6 +51,9 @@ def v4_data_source_records():
             "metric",
             None,
         ),
+        ("bk_standard", "standard_source", "bkmonitor", "metric", None),
+        ("bk_exporter", "exporter_source", "bkmonitor", "metric", None),
+        ("bk_fta_event", "fta_source", "bklog", "log", None),
         ("bk_standard_v2_event", "v4_log_data_source", "bklog", "log", None),
         (
             "bk_multi_tenancy_basereport",
@@ -85,9 +88,15 @@ def test_create_v4_data_source_applies_from_gse_then_registers_to_bkbase(
     bkbase_biz = mocker.Mock(label_biz_id=0, data_biz_id=0)
     mocker.patch("metadata.models.data_source.get_tenant_datalink_biz_id", return_value=bkbase_biz)
     mocker.patch("metadata.models.data_link.data_link_configs.get_tenant_datalink_biz_id", return_value=bkbase_biz)
+
+    def apply_link(**kwargs):
+        # 注册前首次落库就应属于 BKData。
+        assert models.DataSource.objects.get(bk_data_id=bk_data_id).created_from == "bkdata"
+        operations.append("bkbase")
+
     apply_data_link = mocker.patch(
         "metadata.models.data_source.api.bkdata.apply_data_link",
-        side_effect=lambda *args, **kwargs: operations.append("bkbase"),
+        side_effect=apply_link,
     )
     refresh_gse_config = mocker.patch.object(
         models.DataSource,
@@ -143,6 +152,7 @@ def test_space_datasource_uses_persisted_data_id(v4_data_source_records, mocker,
         space_uid="bkcc__42",
         is_refresh_config=False,
     )
+    assert ds.created_from == "bkgse"
     if by_gse:
         assign.assert_called_once()
         assert ds.pk == 1800001
@@ -156,3 +166,60 @@ def test_space_datasource_uses_persisted_data_id(v4_data_source_records, mocker,
         from_authorization=False,
     )
     assert relation.bk_data_id == ds.bk_data_id
+
+
+@pytest.mark.parametrize(
+    ("etl_config", "params"),
+    [
+        ("bk_flat_batch", {}),
+        ("bk_exporter", {"created_from": "bkgse"}),
+        ("bk_standard_v2_time_series", {"bk_data_id": 1800002}),
+    ],
+)
+def test_create_legacy_data_source(v4_data_source_records, mocker, settings, etl_config, params):
+    """保留原日志链路、显式指定的来源和已有 DataID 的归属。"""
+    settings.IS_ASSIGN_DATAID_BY_GSE = True
+    settings.ENABLE_V2_VM_DATA_LINK = True
+    assign = mocker.patch.object(models.DataSource, "apply_for_data_id_from_gse", return_value=1800001)
+    register = mocker.patch.object(models.DataSource, "register_to_bkbase")
+    mocker.patch.object(models.DataSource, "refresh_gse_config_to_gse")
+
+    ds = models.DataSource.create_data_source(
+        data_name="legacy_source",
+        etl_config=etl_config,
+        operator="operator",
+        type_label="test_v4_type",
+        source_label="test_v4_source",
+        is_refresh_config=False,
+        **params,
+    )
+
+    assert ds.created_from == "bkgse"
+    assert ds.bk_data_id == params.get("bk_data_id", 1800001)
+    assert assign.called == ("bk_data_id" not in params)
+    register.assert_not_called()
+
+
+@pytest.mark.parametrize("source", [None, "bkgse", "bkdata"])
+def test_create_data_id_preserves_source_choice(source):
+    """两层接口均保留调用方的选择，未指定时由模型决定。"""
+    from api.metadata.default import CreateDataIdResource
+    from metadata.resources.resources import CreateDataIDResource
+
+    params = {
+        "data_name": "event_source",
+        "etl_config": "bk_fta_event",
+        "operator": "operator",
+        "source_label": "test_source",
+        "type_label": "event",
+    }
+    if source is not None:
+        params["created_from"] = source
+    client = CreateDataIdResource.RequestSerializer(data=params)
+    client.is_valid(raise_exception=True)
+    request = CreateDataIDResource.RequestSerializer(data={**client.validated_data, "bk_tenant_id": DEFAULT_TENANT_ID})
+    request.is_valid(raise_exception=True)
+    if source is None:
+        assert "created_from" not in request.validated_data
+    else:
+        assert request.validated_data["created_from"] == source

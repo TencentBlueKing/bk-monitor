@@ -11,5 +11,6 @@
 [查看详情]({{alarm.detail_url}})
 {{- "    [告警确认](%s)" % alarm.quick_ack_url if alarm.quick_ack_url else "" -}}
 {{- "    [告警屏蔽](%s)" % alarm.quick_shield_url if alarm.quick_shield_url else "" -}}
+{{- "    [跟进处理](%s)" % alarm.quick_followup_url if alarm.quick_followup_url else "" -}}
 {%- for info in alarm.redirect_infos[1:] %}    [{{ info.text }}]({{ info.url }}){% endfor %}
 {% endif %}

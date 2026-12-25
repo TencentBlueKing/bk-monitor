@@ -1,0 +1,291 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+
+import {
+  relatedLogSearchRowRepository,
+  retrieveRowRepository,
+  sanitizeCopyRow,
+  type RetrieveRowRepository,
+} from '../repositories/retrieve-row.repository';
+import { createRequestId, PAGE_INSTANCE_ID } from '../utils/page-instance';
+import type { RetrieveRowRenderMeta } from '../utils/retrieve-render-meta';
+import { diagnoseIndexedDB, IndexedDBSearchError } from '../utils/indexeddb-diagnostic';
+import { estimateValueBytes } from './retrieve-row-projection.service';
+import { storageHealthService } from './storage-health.service';
+
+interface RenderMemoryEntry {
+  value: Record<string, any>;
+  renderMeta?: RetrieveRowRenderMeta;
+  bytes: number;
+}
+
+interface WriteOptions {
+  fieldNames?: string[];
+  copyExcludedFields?: string[];
+  renderRows?: Record<string, any>[];
+  renderMetas?: RetrieveRowRenderMeta[];
+}
+
+interface CopyRowsOptions {
+  includeFields?: string[];
+}
+
+export class RetrieveRowCacheService {
+  private rowMemory = new Map<string, RenderMemoryEntry>();
+  private maxRowMemoryBytes = 24 * 1024 * 1024;
+  private rowMemoryBytes = 0;
+  private readonly repository: RetrieveRowRepository;
+  private readonly queryKeyPrefix: string;
+  private readonly logTag: string;
+
+  constructor(
+    repository: RetrieveRowRepository = retrieveRowRepository,
+    queryKeyPrefix = 'retrieve',
+    logTag = 'retrieve-row-cache',
+  ) {
+    this.repository = repository;
+    this.queryKeyPrefix = queryKeyPrefix;
+    this.logTag = logTag;
+  }
+
+  createQueryKey(params: Record<string, any>) {
+    const seed = JSON.stringify(params ?? {});
+    let hash = 0;
+    for (let i = 0; i < seed.length; i++) {
+      hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+    }
+
+    return [this.queryKeyPrefix, PAGE_INSTANCE_ID, Math.abs(hash), createRequestId('query')].join(':');
+  }
+
+  private async access<T>(stage: 'read' | 'write', operation: () => Promise<T>): Promise<T> {
+    const failure = await storageHealthService.checkIndexedDB();
+    if (failure) throw new IndexedDBSearchError(failure);
+    try {
+      return await operation();
+    } catch (error) {
+      storageHealthService.resetIndexedDBUsable();
+      throw new IndexedDBSearchError(diagnoseIndexedDB(error, stage));
+    }
+  }
+
+  async replaceRows(queryKey: string, rows: Record<string, any>[], options: WriteOptions = {}) {
+    const keys = await this.access('write', () => this.repository.replaceRows(queryKey, rows, 0, options));
+    this.clearMemory();
+    this.rememberRows(keys, rows, options.renderMetas);
+    this.repository.gc().catch(error => {
+      console.warn(`[${this.logTag}] gc failed`, error);
+    });
+    return keys;
+  }
+
+  async appendRows(queryKey: string, rows: Record<string, any>[], startSeq: number, options: WriteOptions = {}) {
+    const keys = await this.access('write', () => this.repository.appendRows(queryKey, rows, startSeq, options));
+    this.rememberRows(keys, rows, options.renderMetas);
+    return keys;
+  }
+
+  getMemoryRows(keys: string[]) {
+    return keys.map(key => this.rowMemory.get(key)?.value).filter(Boolean);
+  }
+
+  getCopyRowsFromMemory(keys: string[], options: CopyRowsOptions = {}) {
+    if (!keys.length) return [];
+    return keys.map(key => this.sanitizeMemoryCopyRow(key, options)).filter(Boolean);
+  }
+
+  async getRenderRows(keys: string[]) {
+    const entries = await this.getRenderEntries(keys);
+    return entries.map(entry => entry?.row).filter(Boolean);
+  }
+
+  async getRenderEntries(keys: string[], { allowPending = false } = {}) {
+    if (!keys.length) return [];
+    const entities = await this.access('read', () => this.repository.getEntitiesByKeys(keys));
+    const entries = entities.map((entity, index) => {
+      if (!entity) return undefined;
+      const renderRow = this.repository.resolveRenderRow(entity);
+      if (entity.row) this.setRowMemory(keys[index], entity.row, entity.renderMeta);
+      return renderRow ? { row: renderRow, renderMeta: entity.renderMeta } : undefined;
+    });
+    // 流式进度可先于批次落盘。最终结果不能跳过缺失行，否则展示索引和行键会错位。
+    if (!allowPending && (entries.length !== keys.length || entries.some(entry => !entry))) {
+      throw new IndexedDBSearchError(diagnoseIndexedDB(undefined, 'read'));
+    }
+    return entries;
+  }
+
+  async getRenderMetas(keys: string[]) {
+    if (!keys.length) return [];
+    return this.access('read', () => this.repository.getRenderMetasByKeys(keys));
+  }
+
+  async getRows(keys: string[]) {
+    const missingKeySet = new Set<string>();
+    const output = keys.map(key => {
+      const value = this.touchRow(key);
+      if (!value) missingKeySet.add(key);
+      return value;
+    });
+
+    if (missingKeySet.size) {
+      const missingKeys = Array.from(missingKeySet);
+      try {
+        const dbRows = await this.access('read', () => this.repository.getRowsByKeys(missingKeys));
+        const rowMap = new Map<string, Record<string, any>>();
+        missingKeys.forEach((key, index) => {
+          const row = dbRows[index];
+          if (row) {
+            rowMap.set(key, row);
+            this.setRowMemory(key, row);
+          }
+        });
+        output.forEach((row, index) => {
+          if (!row) {
+            output[index] = rowMap.get(keys[index]);
+          }
+        });
+      } catch {
+        storageHealthService.notifyCompatibilityIssue();
+        return [];
+      }
+    }
+
+    return output.filter(Boolean);
+  }
+
+  async getCopyRows(keys: string[], options: CopyRowsOptions = {}) {
+    if (!keys.length) return [];
+
+    const output = keys.map(key => this.sanitizeMemoryCopyRow(key, options));
+    const missingIndexes = output.map((row, index) => (row ? -1 : index)).filter(index => index >= 0);
+
+    if (missingIndexes.length) {
+      const missingKeys = missingIndexes.map(index => keys[index]);
+      try {
+        const dbRows = await this.access('read', () => this.repository.getCopyRowsByKeys(missingKeys, options));
+        missingIndexes.forEach((outputIndex, dbIndex) => {
+          output[outputIndex] = dbRows[dbIndex];
+        });
+      } catch {
+        storageHealthService.notifyCompatibilityIssue();
+        return [];
+      }
+    }
+
+    return output.filter(Boolean);
+  }
+
+  async getRowsByQuery(queryKey: string, offset = 0, limit?: number) {
+    try {
+      const entities = await this.access('read', () => this.repository.getEntitiesByQuery(queryKey, offset, limit));
+      entities.forEach(entity => {
+        if (entity?.row) this.setRowMemory(entity.key, entity.row);
+      });
+      return entities.map(entity => entity?.row).filter(Boolean);
+    } catch {
+      storageHealthService.notifyCompatibilityIssue();
+      return [];
+    }
+  }
+
+  async getAllRowsByQuery(queryKey: string) {
+    return this.getRowsByQuery(queryKey);
+  }
+
+  clearMemory() {
+    this.rowMemory.clear();
+    this.rowMemoryBytes = 0;
+  }
+
+  async gc(options: { excludeQueryKeys?: string[] } = {}) {
+    return this.repository.gc(Date.now(), options);
+  }
+
+  releaseQuery(queryKey: string) {
+    this.deleteByPrefix(this.rowMemory, queryKey);
+  }
+
+  async clearQuery(queryKey: string) {
+    if (!queryKey) return;
+    this.releaseQuery(queryKey);
+    await this.repository.clearQuery(queryKey);
+  }
+
+  private sanitizeMemoryCopyRow(key: string, options: CopyRowsOptions = {}) {
+    const row = this.rowMemory.get(key)?.value;
+    return sanitizeCopyRow(row, [], options.includeFields ?? []);
+  }
+
+  private rememberRows(keys: string[], rows: Record<string, any>[], renderMetas?: RetrieveRowRenderMeta[]) {
+    keys.forEach((key, index) => {
+      this.setRowMemory(key, rows[index], renderMetas?.[index]);
+    });
+  }
+
+  private touchRow(key: string) {
+    const entry = this.rowMemory.get(key);
+    if (!entry) return undefined;
+    this.rowMemory.delete(key);
+    this.rowMemory.set(key, entry);
+    return entry.value;
+  }
+
+  private setRowMemory(key: string, row: Record<string, any>, renderMeta?: RetrieveRowRenderMeta) {
+    const bytes = estimateValueBytes(row);
+    if (bytes > this.maxRowMemoryBytes / 2) return;
+    const old = this.rowMemory.get(key);
+    if (old) this.rowMemoryBytes -= old.bytes;
+    this.rowMemory.set(key, { value: row, bytes, renderMeta });
+    this.rowMemoryBytes += bytes;
+    this.pruneMemory(this.rowMemory);
+  }
+
+  private pruneMemory(memory: Map<string, RenderMemoryEntry>) {
+    while (this.rowMemoryBytes > this.maxRowMemoryBytes && memory.size) {
+      const key = memory.keys().next().value;
+      const entry = memory.get(key);
+      memory.delete(key);
+      this.rowMemoryBytes -= entry?.bytes ?? 0;
+    }
+  }
+
+  private deleteByPrefix(memory: Map<string, RenderMemoryEntry>, queryKey: string) {
+    Array.from(memory.keys()).forEach(key => {
+      if (!key.startsWith(`${queryKey}:`)) return;
+      const entry = memory.get(key);
+      memory.delete(key);
+      this.rowMemoryBytes -= entry?.bytes ?? 0;
+    });
+  }
+}
+
+export const retrieveRowCacheService = new RetrieveRowCacheService(
+  retrieveRowRepository,
+  'retrieve',
+  'retrieve-row-cache',
+);
+
+/** 上下文/实时「原始日志检索结果」本地 Stream：独立表 + 独立内存 LRU */
+export const relatedLogSearchRowCacheService = new RetrieveRowCacheService(
+  relatedLogSearchRowRepository,
+  'related-log-search',
+  'related-log-search-row-cache',
+);

@@ -93,6 +93,7 @@ class ViewSpec(FieldSpec):
     CLOSE_TIME = common.CLOSE_TIME
     DURATION = common.DURATION
     START_TIME = common.START_TIME
+    END_TIME = common.END_TIME
     CLS = replace(SpanSpec.from_field("CLS"), field_name="web_vitals.cls")
     LCP = replace(SpanSpec.from_field("LCP"), field_name="web_vitals.lcp")
     FCP = replace(SpanSpec.from_field("FCP"), field_name="web_vitals.fcp")

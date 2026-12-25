@@ -1,36 +1,59 @@
-.rum-create-app-sideslider {
-  .rum-create-app-content {
-    padding: 24px 40px;
+.rum-create-app-content {
+  padding: 24px 40px;
+  color: #49576b;
 
-    .select-tag-title {
-      color: #4d4f56;
+  .bk-form {
+    margin-top: 24px;
+  }
+
+  .bk-form-item {
+    margin-bottom: 24px;
+  }
+
+  .bk-form-label {
+    margin-bottom: 6px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #49576b;
+  }
+
+  .bk-input {
+    border-radius: 4px;
+
+    &:not(.is-focused, .is-error, :hover) {
+      border-color: #c1cde5;
     }
 
-    .select-tag-subtitle {
-      margin-left: 6px;
-      color: #8896b3;
+    input::placeholder {
+      color: #c1cde5;
     }
+  }
 
-    .select-tag-tip {
-      display: inline-flex;
-      align-items: center;
-      height: 18px;
-      padding: 0 8px;
-      margin-left: 13px;
-      font-size: 12px;
+  .rum-create-config {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    min-height: 40px;
+    padding: 8px 12px;
+    margin-bottom: 24px;
+    background: #f7f9fc;
+    border: 1px solid #e6ebf5;
+    border-radius: 4px;
+
+    strong {
+      flex: 1;
       font-weight: 500;
-      color: #e38b02;
-      background: #fdeed8;
-      border-radius: 9px;
-
-      & > span {
-        display: inline-block;
-        scale: 0.9;
-      }
+      color: #232529;
     }
 
-    .bk-form-label {
-      font-size: 12px;
+    .bk-tag {
+      height: 22px;
+      padding: 0 8px;
+      margin: 0;
+      line-height: 22px;
+      color: #3069f0;
+      background: #e5edff;
+      border-radius: 4px;
     }
   }
 }

@@ -357,8 +357,11 @@ def create_space(
     # 针对 bksaas 授权使用的集群及 PaaS 特定的数据源
     try:
         if space_type_id == SpaceTypes.BKSAAS.value:
-            authorize_data_id_list(space_type_id, space_id, settings.metadata.bkpaas_authorized_data_id_list)
-            create_bksaas_space_resource(space_type_id, space_id, creator)
+            tenant_id = DEFAULT_TENANT_ID if settings.blueking.esb_enabled else bk_tenant_id
+            authorize_data_id_list(
+                space_type_id, space_id, settings.metadata.bkpaas_authorized_data_id_list, bk_tenant_id=tenant_id
+            )
+            create_bksaas_space_resource(space_type_id, space_id, creator, bk_tenant_id=tenant_id)
     except Exception as e:
         logger.error(
             "create space datasource error, space_type: %s, space_id: %s, error: %s",
@@ -405,21 +408,32 @@ def create_space(
 
 
 def bulk_create_space_data_source(
-    space_type: str, space_id: str, data_id_list: list, from_authorization: bool | None = True
-):
+    space_type: str,
+    space_id: str,
+    data_id_list: list[int],
+    from_authorization: bool | None = True,
+    *,
+    bk_tenant_id: str = DEFAULT_TENANT_ID,
+) -> None:
     """批量创建空间和数据源关系"""
     bulk_create_records = []
     for data_id in data_id_list:
         bulk_create_records.append(
             SpaceDataSource(
-                space_type_id=space_type, space_id=space_id, bk_data_id=data_id, from_authorization=from_authorization
+                bk_tenant_id=bk_tenant_id,
+                space_type_id=space_type,
+                space_id=space_id,
+                bk_data_id=data_id,
+                from_authorization=from_authorization,
             )
         )
     # 批量创建
     SpaceDataSource.objects.bulk_create(bulk_create_records, batch_size=BULK_CREATE_BATCH_SIZE)
 
 
-def authorize_data_id_list(space_type: str, space_id: str, data_id_list: list):
+def authorize_data_id_list(
+    space_type: str, space_id: str, data_id_list: list[int], *, bk_tenant_id: str = DEFAULT_TENANT_ID
+) -> None:
     """针对指定类型授权特定的数据源"""
     logger.info(
         "start to authorize data id, space_type: %s, space_id: %s, data_id_list: %s",
@@ -434,7 +448,9 @@ def authorize_data_id_list(space_type: str, space_id: str, data_id_list: list):
     ).values_list("bk_data_id", flat=True)
     need_created_data_ids = set(data_id_list) - set(used_data_ids)
     try:
-        bulk_create_space_data_source(space_type, space_id, list(need_created_data_ids), from_authorization=True)
+        bulk_create_space_data_source(
+            space_type, space_id, list(need_created_data_ids), from_authorization=True, bk_tenant_id=bk_tenant_id
+        )
     except Exception as e:
         logger.error(
             "bulk create space datasource failed, data_id_list: %s, error: %s", json.dumps(need_created_data_ids), e
@@ -445,11 +461,13 @@ def authorize_data_id_list(space_type: str, space_id: str, data_id_list: list):
 
 
 @atomic(config.DATABASE_CONNECTION_NAME)
-def create_bksaas_space_resource(space_type: str, space_id: str, creator: str):
+def create_bksaas_space_resource(
+    space_type: str, space_id: str, creator: str, *, bk_tenant_id: str = DEFAULT_TENANT_ID
+) -> None:
     """创建蓝鲸应用类型关联的空间资源"""
     logger.info("create and authorize bksaas space resource, space_type: %s, space_id: %s", space_type, space_id)
     # 通过蓝鲸应用的空间 ID 获取使用的集群信息
-    cluster_namespaces = api.bk_paas.get_app_cluster_namespace(bk_tenant_id=DEFAULT_TENANT_ID, app_code=space_id)
+    cluster_namespaces = api.bk_paas.get_app_cluster_namespace(bk_tenant_id=bk_tenant_id, app_code=space_id)
     if not cluster_namespaces:
         return
 
@@ -472,6 +490,7 @@ def create_bksaas_space_resource(space_type: str, space_id: str, creator: str):
     try:
         SpaceResource.objects.create(
             creator=creator,
+            bk_tenant_id=bk_tenant_id,
             space_type_id=space_type,
             space_id=space_id,
             resource_type=space_type,
@@ -495,7 +514,9 @@ def create_bksaas_space_resource(space_type: str, space_id: str, creator: str):
     )
     # 然后进行批量授权
     try:
-        bulk_create_space_data_source(space_type, space_id, ks8_metric_data_ids, from_authorization=True)
+        bulk_create_space_data_source(
+            space_type, space_id, ks8_metric_data_ids, from_authorization=True, bk_tenant_id=bk_tenant_id
+        )
     except Exception as e:
         logger.error(
             "bulk create space datasource of k8s metric failed, data_id_list: %s, error: %s",

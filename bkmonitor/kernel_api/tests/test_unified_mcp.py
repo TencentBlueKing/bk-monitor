@@ -60,7 +60,7 @@ def test_registry_loads_all_repository_mcp_tools():
     root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     registry = load_tool_registry(root)
 
-    assert len(registry) == 148
+    assert len(registry) == 156
     expected_category_counts = {
         "metrics": 5,
         "log": 10,
@@ -76,6 +76,7 @@ def test_registry_loads_all_repository_mcp_tools():
         "recording_rule": 7,
         "uptime_check": 13,
         "metric_collection": 12,
+        "rum": 8,
     }
     assert {category: len(registry.list(category=category)) for category in unified_registry.CATEGORIES} == (
         expected_category_counts
@@ -91,6 +92,9 @@ def test_registry_loads_all_repository_mcp_tools():
     assert export.requires_confirmation and export.forwards_confirmation
     assert export.iam_action == "using_apm_mcp"
     assert unified_registry.NATIVE_PERMISSIONS["llm_mcp_search_spans"]["resource_type"] == "apm_application"
+    assert unified_registry.NATIVE_PERMISSIONS["search_rum_records"]["resource_type"] == "rum_application"
+    assert registry.get("search_rum_records").prerequisites == ("list_rum_applications", "list_rum_fields")
+    assert registry.get("list_rum_applications").iam_action == "view_business_v2"
     assert "apm_mcp_calculate_by_range" not in registry.names
 
 
@@ -136,11 +140,19 @@ def test_private_mcp_sources_are_excluded_from_tool_search():
     registry = load_tool_registry(root)
 
     assert unified_registry.IGNORED_SOURCE_FILES == {
+        "ai_whale_mcp.yaml",
         "openclaw_recovering_mcp.yaml",
         "operation_mcp.yaml",
         "ops_mcp.yaml",
     }
     for tool_name in (
+        "whale_list_spaces",
+        "whale_get_duty_brief",
+        "whale_get_alert_evidence",
+        "whale_list_sessions",
+        "whale_get_session",
+        "whale_ask",
+        "whale_cancel_run",
         "search_openclaw_spans",
         "get_openclaw_trace_detail",
         "search_openclaw_logs",
@@ -713,6 +725,25 @@ def test_execute_tool_requires_confirmation_and_strips_unified_only_field(monkey
 
     assert result["data"] == {"ok": True}
     dispatch.assert_called_once_with("create_dashboard", args)
+
+
+def test_unified_probe_requires_and_forwards_explicit_confirmation(monkeypatch, execute_request):
+    name = "run_uptime_check_test"
+    permission = FakePermission(allowed_biz={(789, "using_uptime_check_edit_mcp")})
+    monkeypatch.setattr(unified_mcp, "get_permission_client", lambda: permission)
+    dispatch = Mock(return_value={"ok": True})
+    monkeypatch.setattr(unified_mcp, "dispatch_tool", dispatch)
+    args = {"bk_biz_id": "789", "protocol": "ICMP", "config": {}, "node_id_list": [11]}
+
+    for extra in ({}, {"confirm": False}, {"confirm": "true"}, {"confirm": 1}):
+        with pytest.raises(ValidationError):
+            unified_mcp.ExecuteToolResource().request(tool_name=name, tool_args={**args, **extra})
+    dispatch.assert_not_called()
+
+    confirmed = {**args, "confirm": True}
+    unified_mcp.ExecuteToolResource().request(tool_name=name, tool_args=confirmed)
+    assert permission.checked == [(789, "using_uptime_check_edit_mcp", True)]
+    dispatch.assert_called_once_with(name, confirmed)
 
 
 def test_execute_tool_preserves_permission_exempt_space_discovery(monkeypatch):

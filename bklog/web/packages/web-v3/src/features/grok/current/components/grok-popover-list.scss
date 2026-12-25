@@ -1,0 +1,321 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ */
+
+.grok-popover-list {
+  display: grid;
+  box-sizing: border-box;
+  grid-template-rows: minmax(0, 1fr) minmax(48px, auto);
+  grid-template-columns: minmax(0, 10fr) minmax(0, 11fr);
+  width: 840px;
+  max-width: 100%;
+  height: 520px;
+  max-height: var(--grok-popover-max-height, 520px);
+  overflow: hidden;
+  font-size: 12px;
+  background: var(--bklog-surface, var(--td-bg-color-container));
+  border: 1px solid var(--bklog-border-muted, var(--td-component-stroke));
+  border-radius: 4px;
+  box-shadow: 0 4px 12px 0 rgb(0 0 0 / 12%);
+
+  // ====== 左侧面板 400px ======
+  .grok-popover-list-left {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    height: 100%;
+    border-right: 1px solid var(--bklog-border-muted, var(--td-component-stroke));
+  }
+
+  // 搜索框区域
+  .grok-popover-search {
+    flex-shrink: 0;
+    padding: var(--bklog-space-8) var(--bklog-space-12);
+    border-bottom: 1px solid var(--bklog-border-muted, var(--td-component-stroke));
+  }
+
+  // 列表区域
+  .grok-popover-list-body {
+    flex: 1;
+    min-height: 0;
+    padding: 4px 0;
+    overflow-y: auto;
+
+    &::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    &::-webkit-scrollbar-track {
+      background-color: #f1f1f1;
+      border-radius: 3px;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background-color: #c1c1c1;
+      border-radius: 3px;
+    }
+  }
+
+  .grok-popover-list-row {
+    padding: var(--bklog-space-8) var(--bklog-space-16);
+    color: var(--bklog-text-secondary, var(--td-text-color-secondary));
+    cursor: pointer;
+
+    &:hover {
+      background: var(--bklog-surface-hover, var(--td-bg-color-component-hover));
+    }
+
+    &.active {
+      color: var(--bklog-brand-primary, var(--td-brand-color));
+      background: var(--bklog-brand-tint, var(--td-brand-color-light));
+    }
+
+    .grok-popover-list-name {
+      overflow: hidden;
+      font-weight: 700;
+      line-height: var(--bklog-line-height-body);
+      color: var(--bklog-text-primary, var(--td-text-color-primary));
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .grok-popover-list-description {
+      overflow: hidden;
+      line-height: var(--bklog-line-height-body);
+      color: var(--bklog-text-secondary, var(--td-text-color-secondary));
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+
+
+  .grok-popover-list-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px 0;
+    color: var(--bklog-text-placeholder, var(--td-text-color-placeholder));
+  }
+
+  .grok-popover-list-no-more {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 0;
+    font-size: 12px;
+    color: var(--bklog-text-disabled, var(--td-text-color-disabled));
+  }
+
+  .grok-popover-list-skeleton {
+    padding: var(--bklog-space-8) var(--bklog-space-16);
+  }
+
+  .grok-popover-list-more-skeleton {
+    padding: 0 16px 8px;
+  }
+
+  // ====== 右侧面板 440px ======
+  .grok-popover-list-right {
+    min-width: 0;
+    height: 100%;
+    overflow-y: auto;
+    background: var(--bklog-surface-hover, var(--td-bg-color-component-hover));
+  }
+
+  .grok-popover-debug {
+    height: 100%;
+    min-height: 200px;
+    padding: 16px 24px;
+
+    &-content {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    // name
+    &-name {
+      margin-bottom: 12px;
+      font-family: Arial, sans-serif;
+      font-size: 12px;
+      font-style: normal;
+      font-weight: 700;
+      line-height: var(--bklog-line-height-body);
+      color: var(--bklog-text-primary, var(--td-text-color-primary));
+    }
+
+    // 每个区块（定义/样例/输出结果）
+    &-section {
+      margin-bottom: 12px;
+
+      &:last-child {
+        margin-bottom: 0;
+      }
+    }
+
+    // label 标签
+    &-label {
+      margin-bottom: 4px;
+      font-size: 12px;
+      line-height: var(--bklog-line-height-body);
+      color: var(--bklog-text-secondary, var(--td-text-color-secondary));
+    }
+
+    // value 值
+    &-value {
+      font-size: 12px;
+      line-height: var(--bklog-line-height-body);
+      color: var(--bklog-text-strong, var(--td-text-color-primary));
+    }
+
+    // 定义区域的 pattern 值
+    &-pattern {
+      padding: var(--bklog-space-8) var(--bklog-space-12);
+      word-break: break-all;
+      // background: var(--bklog-surface-hover, var(--td-bg-color-component-hover));
+      border-radius: 2px;
+    }
+
+    // 样例区域的值
+    &-sample {
+      padding: var(--bklog-space-8) var(--bklog-space-12);
+      word-break: break-all;
+      // background: var(--bklog-surface-hover, var(--td-bg-color-component-hover));
+      border-radius: 2px;
+    }
+
+    // 输出结果表格
+    &-table {
+      width: 100%;
+      margin-top: 4px;
+      border-collapse: collapse;
+      border: none;
+
+      th, td {
+        padding: var(--bklog-space-8) var(--bklog-space-12);
+        font-size: 12px;
+        text-align: left;
+        border: none;
+      }
+
+      th {
+        font-weight: 400;
+        color: var(--bklog-text-secondary, var(--td-text-color-secondary));
+        background: transparent;
+        border-bottom: 1px solid var(--bklog-border-muted, var(--td-component-stroke));
+      }
+
+      td {
+        color: var(--bklog-text-strong, var(--td-text-color-primary));
+        border-bottom: 1px solid var(--bklog-panel-divider, var(--td-component-stroke));
+      }
+
+      tr:last-child td {
+        border-bottom: none;
+      }
+    }
+
+    &-field {
+      flex-shrink: 0;
+      width: 120px;
+      color: var(--bklog-text-strong, var(--td-text-color-primary));
+    }
+
+    &-skeleton {
+      padding-top: 2px;
+    }
+
+    &-value {
+      word-break: break-all;
+    }
+
+    &-empty {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      min-height: 100px;
+      font-size: 12px;
+      color: var(--bklog-text-disabled, var(--td-text-color-disabled));
+    }
+  }
+
+  // ====== Footer ======
+  .grok-popover-list-footer {
+    display: flex;
+    grid-column: 1 / -1;
+    align-items: center;
+    justify-content: space-between;
+    box-sizing: border-box;
+    flex-wrap: wrap;
+    gap: var(--bklog-space-4) var(--bklog-space-8);
+    min-width: 0;
+    min-height: 48px;
+    padding: 8px 24px 8px 16px;
+    background: var(--Neutral-10, var(--bklog-surface-disabled, var(--td-bg-color-secondarycontainer)));
+    border-top: 1px solid var(--Neutral-6--, var(--bklog-border-muted, var(--td-component-stroke)));
+  }
+
+  .grok-popover-list-shortcut {
+    display: inline-flex;
+    align-items: center;
+    margin-right: 24px;
+    font-size: 12px;
+    line-height: 16px;
+
+    .label {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 16px;
+      padding: 0 4px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #a3b1cc;
+      background-color: #a3b1cc29;
+      border: 1px solid #a3b1cc4d;
+      border-radius: 2px;
+
+      &.bklog-arrow-down-filled {
+        padding: 0;
+        font-size: 14px;
+      }
+
+      &.up {
+        margin-right: 2px;
+        transform: rotate(-180deg);
+      }
+    }
+
+    .value {
+      margin-left: 4px;
+      color: #7a8599;
+    }
+  }
+
+  .grok-popover-list-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+}
+
+// 快捷键图标旋转
+// ↑ 向上箭头：bofang 图标旋转 270°
+// ↓ 向下箭头：bofang 图标旋转 90°
+.shortcut-icon-up {
+  display: inline-block;
+  transform: rotate(270deg);
+}
+
+.shortcut-icon-down {
+  display: inline-block;
+  transform: rotate(90deg);
+}

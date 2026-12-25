@@ -1,0 +1,1402 @@
+<!--
+* Tencent is pleased to support the open source community by making
+* 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+*
+* Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+*
+* 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+*
+* License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+*
+* ---------------------------------------------------
+* Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+* documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+* to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+* the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+* THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+* AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+* CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+* IN THE SOFTWARE.
+-->
+
+<template>
+  <section
+    class="collection-item-container"
+    data-test-id="logCollection_div_logCollectionBox"
+  >
+    <section class="top-operation">
+      <t-button
+        v-cursor="{ active: isAllowedCreate === false }"
+        class="fl"
+        :disabled="!collectProject || isAllowedCreate === null || isTableLoading"
+        data-test-id="logCollectionBox_button_addNewCollectionItem"
+        theme="primary"
+        @click="operateHandler({}, 'add')"
+      >
+        {{ $t('新建采集项') }}
+      </t-button>
+      <div class="collect-search fr">
+        <t-input
+          v-model="searchKeyword"
+          data-test-id="logCollectionBox_input_searchCollectionItems"
+          :placeholder="$t('搜索名称、存储索引名')"
+          :clearable="true"
+          @change="handleSearchChange"
+          @enter="search"
+        >
+          <template #suffix>
+            <i class="bk-icon icon-search"></i>
+          </template>
+        </t-input>
+      </div>
+    </section>
+    <section class="collect-list">
+      <management-list-loading :loading="isTableLoading">
+        <t-table
+        ref="collectTable"
+        :data="collectShowList"
+        data-test-id="logCollectionBox_table_logCollectionTable"
+        :class="['bklog-legacy-table', 'collect-table']"
+        :row-key="'collector_config_id'"
+        :size="size === 'mini' ? 'small' : size"
+        :hover="true"
+        :pagination="tablePagination(pagination, pagination.limitList)"
+        :disable-data-page="true"
+        :row-class-name="handleRowClassName"
+        :columns="[
+          ...((checkcFields('bk_data_id')) ? [{ colKey: 'column-1', title: tableTitle($renderHeader, $t('数据ID')), minWidth: '60' }] : []),
+          { colKey: 'column-2', title: tableTitle($renderHeader, $t('名称')), minWidth: '90' },
+          { colKey: 'column-3', title: tableTitle($renderHeader, $t('日用量/总用量')), minWidth: '80' },
+          ...((checkcFields('table_id')) ? [{ colKey: 'column-4', title: tableTitle($renderHeader, $t('存储名')), minWidth: '80' }] : []),
+          ...((checkcFields('storage_display_name')) ? [{ colKey: 'storage_display_name', title: tableTitle($renderHeader, $t('存储集群')), minWidth: '70', className: 'filter-column', filter: tableFilterOptions(checkcFields('storage_display_name') ? filterStorageLabelList : [], false) }] : []),
+          ...((checkcFields('collector_scenario_name')) ? [{ colKey: 'collector_scenario_id', title: tableTitle($renderHeader, $t('日志类型')), minWidth: '50', className: 'filter-column', filter: tableFilterOptions(checkcFields('collector_scenario_name') ? scenarioFilters : [], false) }] : []),
+          ...((checkcFields('category_name')) ? [{ colKey: 'category_id', title: tableTitle($renderHeader, $t('数据类型')), minWidth: '50', className: 'filter-column', filter: tableFilterOptions(checkcFields('category_name') ? categoryFilters : [], false) }] : []),
+          ...((checkcFields('retention')) ? [{ colKey: 'column-8', title: tableTitle($renderHeader, $t('过期时间')), minWidth: '50' }] : []),
+          ...((checkcFields('label')) ? [{ colKey: 'tags', title: tableTitle(renderTagsHeader, $t('标签')), width: '200', minWidth: '200', className: 'filter-column' }] : []),
+          ...((checkcFields('es_host_state')) ? [{ colKey: 'status', title: tableTitle($renderHeader, $t('采集状态')), minWidth: '55', className: 'td-status filter-column', filter: tableFilterOptions(checkcFields('es_host_state') ? statusEnum : [], false) }] : []),
+          ...((checkcFields('updated_by')) ? [{ colKey: 'column-11', title: tableTitle($renderHeader, $t('更新人')), minWidth: '55' }] : []),
+          ...((checkcFields('updated_at')) ? [{ colKey: 'column-12', title: tableTitle($renderHeader, $t('更新时间')), width: '190' }] : []),
+          { colKey: 'column-13', title: tableTitle($renderHeader, $t('操作')), width: '160', className: 'operate-column' },
+          { colKey: 'table-settings', title: 'table-settings', width: 42, fixed: 'right', className: 'bklog-table-setting-column', cell: () => '' },
+        ]"
+        @page-change="next => updateTablePage(pagination, next, handleCollectPageChange, handleCollectLimitChange)"
+        @filter-change="value => (handleFilterChange)(tableFilterValues(value))"
+        @row-mouseenter="handleRowMouseEnter"
+        @row-mouseleave="handleRowMouseLeave"
+      >
+        <template #column-1="props" v-if="(checkcFields('bk_data_id'))">
+            <span>
+              {{ props.row.bk_data_id || '--' }}
+            </span>
+          </template>
+        <template #column-2="props">
+            <span
+              v-cursor="{ active: !(props.row.permission && props.row.permission[authorityMap.VIEW_COLLECTION_AUTH]) }"
+              class="text-active"
+              @click="operateHandler(props.row, 'view')"
+            >
+              {{ props.row.collector_config_name }}
+            </span>
+            <span
+              v-if="props.row.is_desensitize"
+              v-log-tooltip.top="$t('已脱敏')"
+              class="bk-icon bklog-icon bklog-masking"
+            >
+            </span>
+            <span
+              v-if="!props.row.table_id"
+              class="table-mark mark-mini mark-default"
+            >
+              {{ $t('未完成') }}
+            </span>
+          </template>
+        <template #column-3="props">
+            <span :class="{ 'text-disabled': props.row.status === 'stop' }">
+              {{ props.row.table_id ? formatUsage(props.row.daily_usage, props.row.total_usage) : '--' }}
+            </span>
+          </template>
+        <template #column-4="props" v-if="(checkcFields('table_id'))">
+            <span :class="{ 'text-disabled': props.row.status === 'stop' }">
+              {{ props.row.table_id ? props.row.table_id_prefix + props.row.table_id : '--' }}
+            </span>
+          </template>
+        <template #storage_display_name="props" v-if="(checkcFields('storage_display_name'))">
+            <span :class="{ 'text-disabled': props.row.status === 'stop' }">
+              {{ props.row.storage_display_name || '--' }}
+            </span>
+          </template>
+        <template #collector_scenario_id="props" v-if="(checkcFields('collector_scenario_name'))">
+            <span :class="{ 'text-disabled': props.row.status === 'stop' }">
+              {{ props.row.collector_scenario_name }}
+            </span>
+          </template>
+        <template #category_id="props" v-if="(checkcFields('category_name'))">
+            <span :class="{ 'text-disabled': props.row.status === 'stop' }">
+              {{ props.row.category_name }}
+            </span>
+          </template>
+        <template #column-8="props" v-if="(checkcFields('retention'))">
+            <span :class="{ 'text-disabled': props.row.status === 'stop' }">
+              {{ props.row.retention ? `${props.row.retention} ${$t('天')}` : '--' }}
+            </span>
+          </template>
+        <template #tags="props" v-if="(checkcFields('label'))">
+            <index-set-label-select
+              v-model:label="props.row.tags"
+              :row-data="props.row"
+              :select-label-list="selectLabelList"
+              @refresh-label-list="initLabelSelectList"
+            />
+          </template>
+        <template #status="props" v-if="(checkcFields('es_host_state'))">
+            <TPopup
+              v-if="needGuide && props.rowIndex === 0"
+              :visible="true"
+              attach="body"
+              placement="bottom"
+              show-arrow
+              :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [0, 8] } }] }"
+            >
+              <div @click.stop="operateHandler(props.row, 'status')">
+                <span
+                  v-if="['prepare', 'pending', 'unknown', 'running'].includes(props.row.status)"
+                  class="status status-running"
+                >
+                  <i class="bk-icon icon-refresh"></i>
+                  {{ props.row.status_name || '--' }}
+                </span>
+                <span
+                  v-else-if="props.row.status === 'stop'"
+                  class="text-disabled"
+                >
+                  {{ props.row.status_name || '--' }}
+                </span>
+                <span
+                  v-else-if="props.row.status === 'terminated'"
+                  class="text-disabled cursor-disabled"
+                >
+                  {{ props.row.status_name || '--' }}
+                </span>
+                <span
+                  v-else
+                  :class="['status', 'status-' + props.row.status, { 'cursor-disabled': !loadingStatus }]"
+                >
+                  <span v-if="props.row.status">
+                    <i class="icon-circle"></i>
+                    {{ props.row.status_name || '--' }}
+                  </span>
+                  <span
+                    v-if="props.row.status === ''"
+                    class="status status-running"
+                  >
+                    <i class="bk-icon icon-refresh"></i>
+                  </span>
+                </span>
+              </div>
+              <template #content>
+                <div style="padding: 7px 6px">
+                  <span style="color: #d2d5dd"> {{ $t('点击查看') }} </span>{{ $t('采集状态') }}
+                </div>
+              </template>
+            </TPopup>
+            <div
+              v-else
+              v-cursor="{
+                active:
+                  !(props.row.permission && props.row.permission[authorityMap.VIEW_COLLECTION_AUTH]) &&
+                  props.row.status !== 'terminated',
+              }"
+              @click.stop="operateHandler(props.row, 'status')"
+            >
+              <span
+                v-if="['prepare', 'pending', 'unknown', 'running'].includes(props.row.status)"
+                class="status status-running"
+              >
+                <i class="bk-icon icon-refresh"></i>
+                {{ props.row.status_name || '--' }}
+              </span>
+              <span
+                v-else-if="props.row.status === 'stop'"
+                class="text-disabled"
+              >
+                {{ props.row.status_name || '--' }}
+              </span>
+              <span
+                v-else-if="props.row.status === 'terminated'"
+                class="text-disabled cursor-disabled"
+              >
+                {{ props.row.status_name || '--' }}
+              </span>
+              <span
+                v-else
+                :class="['status', 'status-' + props.row.status, { 'cursor-disabled': !loadingStatus }]"
+              >
+                <span v-if="props.row.status">
+                  <i class="icon-circle"></i>
+                  {{ props.row.status_name || '--' }}
+                </span>
+                <span
+                  v-if="props.row.status === ''"
+                  class="status status-running"
+                >
+                  <i class="bk-icon icon-refresh"></i>
+                </span>
+              </span>
+            </div>
+          </template>
+        <template #column-11="props" v-if="(checkcFields('updated_by'))">
+            <span :class="{ 'text-disabled': props.row.status === 'stop' }">
+              <bk-user-display-name :user-id="props.row.updated_by"></bk-user-display-name>
+            </span>
+          </template>
+        <template #column-12="props" v-if="(checkcFields('updated_at'))">
+            <span :class="{ 'text-disabled': props.row.status === 'stop' }">{{ props.row.updated_at }}</span>
+          </template>
+        <template #column-13="props">
+            <div class="collect-table-operate">
+              <!-- 检索 -->
+              <!-- 启用状态下 且存在 index_set_id 才能检索 -->
+              <span
+                v-log-tooltip.top="{
+                  content: getDisabledTipsMessage(props.row, 'search'),
+                  disabled: getOperatorCanClick(props.row, 'search'),
+                  delay: 500,
+                }"
+                class="king-button"
+              >
+                <t-button :variant="(true) ? 'text' : ('base')"
+                  v-cursor="{ active: !(props.row.permission && props.row.permission[authorityMap.SEARCH_LOG_AUTH]) }"
+                  :disabled="!getOperatorCanClick(props.row, 'search')"
+                  theme="primary"
+
+                  @click="operateHandler(props.row, 'search')"
+                >
+                  {{ $t('检索') }}
+                </t-button>
+              </span>
+              <!-- 编辑 -->
+              <span
+                v-log-tooltip.top="{
+                  content: getDisabledTipsMessage(props.row, 'edit'),
+                  disabled: getOperatorCanClick(props.row, 'edit'),
+                  delay: 500,
+                }"
+                class="king-button"
+              >
+                <t-button :variant="(true) ? 'text' : ('base')"
+                  v-cursor="{
+                    active: !(props.row.permission && props.row.permission[authorityMap.MANAGE_COLLECTION_AUTH]),
+                  }"
+                  :disabled="!getOperatorCanClick(props.row, 'edit')"
+                  theme="primary"
+
+                  @click.stop="operateHandler(props.row, 'edit')"
+                >
+                  {{ $t('编辑') }}
+                </t-button>
+              </span>
+
+              <!-- 清洗 -->
+              <span
+                v-log-tooltip.top="{
+                  content: getDisabledTipsMessage(props.row, 'clean'),
+                  disabled: getOperatorCanClick(props.row, 'clean'),
+                  delay: 500,
+                }"
+                class="king-button"
+              >
+                <t-button :variant="(true) ? 'text' : ('base')"
+                  v-cursor="{
+                    active: !(props.row.permission && props.row.permission[authorityMap.MANAGE_COLLECTION_AUTH]),
+                  }"
+                  :disabled="!getOperatorCanClick(props.row, 'clean')"
+                  theme="primary"
+
+                  @click.stop="operateHandler(props.row, 'clean')"
+                >
+                  {{ $t('清洗') }}
+                </t-button>
+              </span>
+
+              <TPopup
+                attach="body"
+                placement="bottom-left"
+                :overlay-inner-style="{ padding: 0, backgroundColor: 'var(--bklog-surface)' }"
+                :popper-options="{ strategy: 'fixed', modifiers: [{ name: 'offset', options: { offset: [15, 0] } }] }"
+              >
+                <i
+                  style="margin-left: 5px; font-size: 14px; font-weight: bold"
+                  class="bk-icon icon-more dot-menu"
+                >
+                </i>
+                <template #content>
+                  <ul class="collection-operation-list">
+                    <!-- 查看详情 -->
+                    <li>
+                      <a
+                        v-log-tooltip.top="{
+                          content: getDisabledTipsMessage(props.row, 'view'),
+                          disabled: getOperatorCanClick(props.row, 'view'),
+                          delay: 500,
+                        }"
+                        v-cursor="{
+                          active: !(props.row.permission && props.row.permission[authorityMap.VIEW_COLLECTION_AUTH]),
+                        }"
+                        :class="{ 'text-disabled': !getOperatorCanClick(props.row, 'view') }"
+                        href="javascript:;"
+                        @click="operateHandler(props.row, 'view')"
+                      >
+                        {{ $t('详情') }}
+                      </a>
+                    </li>
+                    <li v-if="isShowMaskingTemplate">
+                      <a
+                        v-log-tooltip.top="{
+                          content: getDisabledTipsMessage(props.row, 'masking'),
+                          disabled: getOperatorCanClick(props.row, 'masking'),
+                          delay: 500,
+                        }"
+                        :class="{ 'text-disabled': !getOperatorCanClick(props.row, 'masking') }"
+                        href="javascript:;"
+                        @click.stop="operateHandler(props.row, 'masking')"
+                      >
+                        {{ $t('日志脱敏') }}
+                      </a>
+                    </li>
+                    <!-- 存储设置 -->
+                    <li>
+                      <a
+                        v-log-tooltip.top="{
+                          content: getDisabledTipsMessage(props.row, 'storage'),
+                          disabled: getOperatorCanClick(props.row, 'storage'),
+                          delay: 500,
+                        }"
+                        v-cursor="{
+                          active: !(props.row.permission && props.row.permission[authorityMap.MANAGE_COLLECTION_AUTH]),
+                        }"
+                        :class="{ 'text-disabled': !getOperatorCanClick(props.row, 'storage') }"
+                        href="javascript:;"
+                        @click.stop="operateHandler(props.row, 'storage')"
+                        >{{ $t('存储设置') }}</a
+                      >
+                    </li>
+                    <!-- 克隆 -->
+                    <li>
+                      <a
+                        v-log-tooltip.top="{
+                          content: getDisabledTipsMessage(props.row, 'clone'),
+                          disabled: getOperatorCanClick(props.row, 'clone'),
+                          delay: 500,
+                        }"
+                        v-cursor="{
+                          active: !(props.row.permission && props.row.permission[authorityMap.MANAGE_COLLECTION_AUTH]),
+                        }"
+                        :class="{ 'text-disabled': !getOperatorCanClick(props.row, 'clone') }"
+                        href="javascript:;"
+                        @click.stop="operateHandler(props.row, 'clone')"
+                      >
+                        {{ $t('克隆') }}
+                      </a>
+                    </li>
+                    <li v-if="props.row.is_active">
+                      <a
+                        v-log-tooltip.top="{
+                          content: getDisabledTipsMessage(props.row, 'stop'),
+                          disabled: getOperatorCanClick(props.row, 'stop'),
+                          delay: 500,
+                        }"
+                        v-cursor="{
+                          active: !(props.row.permission && props.row.permission[authorityMap.MANAGE_COLLECTION_AUTH]),
+                        }"
+                        :class="{ 'text-disabled': !getOperatorCanClick(props.row, 'stop') }"
+                        href="javascript:;"
+                        @click.stop="stopCollectHandler(props.row)"
+                      >
+                        {{ $t('停用') }}
+                      </a>
+                    </li>
+                    <li v-else>
+                      <a
+                        v-log-tooltip.top="{
+                          content: getDisabledTipsMessage(props.row, 'start'),
+                          disabled: getOperatorCanClick(props.row, 'start'),
+                          delay: 500,
+                        }"
+                        v-cursor="{
+                          active: !(props.row.permission && props.row.permission[authorityMap.MANAGE_COLLECTION_AUTH]),
+                        }"
+                        :class="{ 'text-disabled': !getOperatorCanClick(props.row, 'start') }"
+                        href="javascript:;"
+                        @click.stop="operateHandler(props.row, 'start')"
+                      >
+                        {{ $t('启用') }}
+                      </a>
+                    </li>
+                    <li>
+                      <a
+                        v-log-tooltip.top="{
+                          content: getDisabledTipsMessage(props.row, 'delete'),
+                          disabled: getOperatorCanClick(props.row, 'delete'),
+                          delay: 500,
+                        }"
+                        v-cursor="{
+                          active: !(props.row.permission && props.row.permission[authorityMap.MANAGE_COLLECTION_AUTH]),
+                        }"
+                        :class="{ 'text-disabled': !getOperatorCanClick(props.row, 'delete') }"
+                        href="javascript:;"
+                        @click.stop="operateHandler(props.row, 'delete')"
+                      >
+                        {{ $t('删除') }}
+                      </a>
+                    </li>
+                    <li v-if="enableCheckCollector">
+                      <a
+                        v-log-tooltip.top="{
+                          content: getDisabledTipsMessage(props.row, 'report'),
+                          disabled: getOperatorCanClick(props.row, 'report'),
+                          delay: 500,
+                        }"
+                        :class="{ 'text-disabled': !getOperatorCanClick(props.row, 'report') }"
+                        href="javascript:;"
+                        @click.stop="handleShowReport(props.row)"
+                      >
+                        {{ $t('一键检测') }}
+                      </a>
+                    </li>
+                  </ul>
+                </template>
+              </TPopup>
+            </div>
+          </template>
+        <template #table-settings><bk-table-setting-content
+            v-en-style="'width: 500px'"
+            :fields="columnSetting.fields"
+            :selected="columnSetting.selectedFields"
+            :size="columnSetting.size"
+            @setting-change="handleSettingChange"
+          >
+          </bk-table-setting-content></template>
+        <template #empty>
+          <div class="bklog-table-empty-region">
+            <empty-status
+              v-if="!isTableLoading"
+              :empty-type="emptyType"
+              @operation="handleOperation"
+            />
+          </div>
+        </template>
+      </t-table>
+      </management-list-loading>
+    </section>
+    <collection-report-view
+      v-model:value="reportDetailShow"
+      :check-record-id="checkRecordId"
+    />
+    <issuedSlider
+      ref="issuedSliderRef"
+      :is-finish-create-step="true"
+      :is-switch="true"
+      :operate-type="'stop'"
+      :is-stop-collection="true"
+      :collector-config-id="currentRowCollectorConfigId"
+    ></issuedSlider>
+  </section>
+</template>
+
+<script>
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { createAnchorPopover } from '@/shared/global/overlay/anchor-popover';
+import { tableFilterOptions, tableFilterValues, tablePagination, tableTitle, updateTablePage } from '@/shared/ui/table/table-state';
+import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
+
+import { Popup as TPopup } from 'tdesign-vue-next';
+import { mapState as mapPiniaState } from 'pinia';
+import { useGlobalsStore } from '@/app/state/domains/globals-store';
+
+import { useApplicationStore } from '@/app/state/domains/application-store';
+import { useCollectionStore } from '@/app/state/domains/collection-store';
+import { ServicesInstance } from '@/platform/services';
+
+  import {
+    projectManages,
+    clearTableFilter,
+    getDefaultSettingSelectFiled,
+    setDefaultSettingSelectFiled,
+    updateLastSelectedIndexId,
+  } from '@/shared/lib/util';
+  import { getCurrentInstance } from 'vue';
+  import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
+  import { useCollectedItems } from '@/features/collection/composables/use-collected-items';
+
+  import { formatBytes, requestStorageUsage } from '../../util.ts';
+  import * as authorityMap from '../../../../shared/lib/authority-map';
+  import EmptyStatus from '../../../../shared/ui/empty-status/index';
+  import IndexSetLabelSelect from '../../label-select/index';
+  import CollectionReportView from '../../components/collection-report-view/index';
+  import ControlledHeaderFilter from '@/shared/ui/table/controlled-header-filter';
+  import issuedSlider from '@/features/collection/access/issued-slider.vue';
+
+  export default {
+    setup() {
+      const instance=getCurrentInstance();
+      return useCollectedItems(() => instance.proxy);
+    },
+    name: 'CollectionItem',
+    components: {
+    ManagementListLoading,
+      TPopup,
+      CollectionReportView,
+      EmptyStatus,
+      IndexSetLabelSelect,
+      issuedSlider,
+    },
+    data() {
+      const settingFields = [
+        // 数据ID
+        {
+          id: 'bk_data_id',
+          label: this.$t('数据ID'),
+        },
+        // 采集配置名称
+        {
+          id: 'collector_config_name',
+          label: this.$t('名称'),
+          disabled: true,
+        },
+        // 用量展示
+        {
+          id: 'storage_usage',
+          label: this.$t('日用量/总用量'),
+          disabled: true,
+        },
+        // 存储名
+        {
+          id: 'table_id',
+          label: this.$t('存储名'),
+        },
+        // 日志类型
+        {
+          id: 'collector_scenario_name',
+          label: this.$t('日志类型'),
+        },
+        // 过期时间
+        {
+          id: 'retention',
+          label: this.$t('过期时间'),
+        },
+        {
+          id: 'label',
+          label: this.$t('标签'),
+        },
+        // 采集状态
+        {
+          id: 'es_host_state',
+          label: this.$t('采集状态'),
+        },
+        // 更新人
+        {
+          id: 'updated_by',
+          label: this.$t('更新人'),
+        },
+        // 更新时间
+        {
+          id: 'updated_at',
+          label: this.$t('更新时间'),
+        },
+        // 存储集群
+        {
+          id: 'storage_display_name',
+          label: this.$t('存储集群'),
+        },
+        // 数据类型
+        {
+          id: 'category_name',
+          label: this.$t('数据类型'),
+        },
+        // 操作
+        {
+          id: 'operation',
+          label: this.$t('操作'),
+          disabled: true,
+        },
+      ];
+      const statusEnum = [
+        {
+          text: this.$t('label-正常').replace('label-', ''),
+          value: 'success',
+        },
+        {
+          text: this.$t('label-失败').replace('label-', ''),
+          value: 'failed',
+        },
+        {
+          text: this.$t('label-部署中').replace('label-', ''),
+          value: 'running',
+        },
+        {
+          text: this.$t('label-已停用').replace('label-', ''),
+          value: 'terminated',
+        },
+        {
+          text: this.$t('label-未知').replace('label-', ''),
+          value: 'unknown',
+        },
+        {
+          text: this.$t('label-准备中').replace('label-', ''),
+          value: 'prepare',
+        },
+      ];
+
+      return {
+        keyword: '',
+        searchKeyword: '',
+        count: 0,
+        size: 'small',
+        needGuide: false,
+        timer: null,
+        loadingStatus: false,
+        isTableLoading: true,
+        pagination: {
+          current: 1,
+          count: 0,
+          limit: 10,
+          limitList: [10, 20, 50, 100],
+        },
+        collectList: [],
+        collectorIdStr: '',
+        collectProject: projectManages(useApplicationStore().topMenu, 'collection-item'),
+        filterParams: {
+          status: '',
+          collector_scenario_id: '',
+          category_id: '',
+          tags: '',
+          storage_display_name: '',
+        },
+        isAllowedCreate: null,
+        columnSetting: {
+          fields: settingFields,
+          selectedFields: [...settingFields.slice(3, 8), settingFields[2]],
+        },
+        statusEnum,
+        // 是否支持一键检测
+        enableCheckCollector: readRuntimeFlag('ENABLE_CHECK_COLLECTOR'),
+        // 一键检测弹窗配置
+        reportDetailShow: false,
+        // 一键检测采集项标识
+        checkRecordId: '',
+        emptyType: 'empty',
+        filterSearchObj: {},
+        isShouldPollCollect: false, // 当前列表是否需要轮询
+        settingCacheKey: 'clusterList',
+        selectLabelList: [],
+        filterLabelList: [],
+        tagSelect: ['all'],
+        tagsData: {
+          tags: [],
+        },
+        tagBaseList: [
+          {
+            id: 'all',
+            name: this.$t('全部'),
+          },
+        ],
+        filterStorageLabelList: [],
+        currentRowCollectorConfigId: '',
+        isDestroyed: false,
+      };
+    },
+    computed: {
+      ...mapPiniaState(useApplicationStore, {
+        spaceUid: 'spaceUid',
+        bkBizId: 'bkBizId',
+        authGlobalInfo: state => state.globals.authContainerInfo,
+        isShowMaskingTemplate: 'isShowMaskingTemplate',
+      }),
+      ...mapPiniaState(useGlobalsStore, ['globalsData']),
+      authorityMap() {
+        return authorityMap;
+      },
+      scenarioFilters() {
+        const { collector_scenario: collectorScenario } = this.globalsData;
+        const target = [];
+
+        collectorScenario?.forEach(data => {
+          if (data.is_active) {
+            target.push({
+              text: data.name,
+              value: data.id,
+            });
+          }
+        });
+        return target;
+      },
+      categoryFilters() {
+        const { category } = this.globalsData;
+        const target = [];
+        category?.forEach(data => {
+          data.children.forEach(val => {
+            target.push({
+              text: val.name,
+              value: val.id,
+            });
+          });
+        });
+        return target;
+      },
+      collectShowList() {
+        let collect = this.collectList;
+        if (this.isFilterSearch) {
+          const fParams = this.filterParams;
+          collect = collect.filter(item =>
+            Object.keys(fParams).every(key =>
+              this.filterIsNotCompared(fParams[key]) ? true : this.compareFilter(item[key], fParams[key], key),
+            ),
+          );
+        }
+        if (this.keyword) {
+          collect = collect.filter(item =>
+            item.collector_config_name.toString().toLowerCase().includes(this.keyword.toLowerCase()),
+          );
+        }
+        this.emptyType = this.keyword || this.isFilterSearch ? 'search-empty' : 'empty';
+        this.changePagination({ count: collect.length });
+        const { current, limit } = this.pagination;
+        const startIndex = (current - 1) * limit;
+        const endIndex = current * limit;
+        return collect.slice(startIndex, endIndex);
+      },
+      isFilterSearch() {
+        return !!Object.values(this.filterParams).some(item => !this.filterIsNotCompared(item));
+      },
+    },
+    watch: {
+      collectShowList: {
+        handler(val) {
+          if (val) {
+            const callbackFn = (item, key, value) => {
+              this.$set(item, key, value[key]);
+            };
+            requestStorageUsage(this.bkBizId, val, true, callbackFn)
+              .catch(error => {
+                console.error('Error loading data:', error);
+              })
+              .finally(() => {
+                this.isTableLoading = false;
+              });
+          }
+        },
+      },
+    },
+    created() {
+      !this.authGlobalInfo && this.checkCreateAuth();
+      const { selectedFields } = this.columnSetting;
+      this.columnSetting.selectedFields = getDefaultSettingSelectFiled(this.settingCacheKey, selectedFields);
+    },
+    async mounted() {
+      this.needGuide = !localStorage.getItem('needGuide');
+      !this.authGlobalInfo && (await this.initLabelSelectList());
+      !this.authGlobalInfo && this.requestData();
+    },
+    beforeDestroy() {
+      this.isDestroyed = true;
+      this.isShouldPollCollect = false;
+      this.stopStatusPolling();
+    },
+    methods: {
+    tableTitle,
+    tableFilterOptions,
+    tablePagination,
+    updateTablePage,
+    tableFilterValues,
+      async stopCollectHandler(row) {
+        if (this.getOperatorCanClick(row, 'stop')) {
+          useCollectionStore().setCurCollect(row);
+          await this.$refs.issuedSliderRef.requestIssuedClusterList();
+          this.$refs.issuedSliderRef?.viewDetail();
+          this.currentRowCollectorConfigId = row?.collector_config_id ?? '';
+        }
+      },
+      handleSearchChange(val) {
+        if (val === '') {
+          this.changePagination({ current: 1 });
+          this.keyword = '';
+          this.searchKeyword = '';
+        }
+      },
+      search() {
+        this.keyword = this.searchKeyword;
+        this.emptyType = this.keyword || this.isFilterSearch ? 'search-empty' : 'empty';
+      },
+      checkcFields(field) {
+        return this.columnSetting.selectedFields.some(item => item.id === field);
+      },
+      // 离开当前页路由操作
+      leaveCurrentPage(row, operateType) {
+        if (operateType === 'status' && (!this.loadingStatus || row.status === 'terminated')) return; // 已停用禁止操作
+        if (operateType === 'status' && (!row.status || row.status === 'prepare')) {
+          return this.operateHandler(row, 'edit');
+        }
+        // running、prepare 状态不能启用、停用
+        if (operateType === 'start' || operateType === 'stop') {
+          if (!this.loadingStatus || row.status === 'running' || row.status === 'prepare' || !this.collectProject)
+            return;
+          if (operateType === 'start') {
+            // 启用
+            this.toggleCollect(row);
+          } else {
+            // 如果是容器采集项则停用页显示状态页
+            this.$router.push({
+              name: 'collectStop',
+              params: {
+                collectorId: row.collector_config_id || '',
+              },
+              query: {
+                spaceUid: useApplicationStore().spaceUid,
+              },
+            });
+          }
+          return;
+        }
+        // running 状态不能删除
+        if (operateType === 'delete') {
+          if (!this.collectProject) return;
+          if (!row.is_active && row.status !== 'running') {
+            showConfirmation({
+              type: 'warning',
+              subTitle: this.$t('当前采集项名称为{n}，确认要删除？', { n: row.collector_config_name }),
+              confirmFn: () => {
+                this.requestDeleteCollect(row);
+              },
+            });
+          }
+          return;
+        }
+
+        let backRoute = undefined;
+        const params = {};
+        const query = {};
+        const routeMap = {
+          add: 'collectAdd',
+          view: 'manage-collection',
+          status: 'manage-collection',
+          edit: 'collectEdit',
+          field: 'collectField',
+          search: 'retrieve',
+          clean: 'clean-edit',
+          storage: 'collectStorage',
+          clone: 'collectAdd',
+          masking: 'collectMasking',
+        };
+        const targetRoute = routeMap[operateType];
+        // 查看详情 - 如果处于未完成状态，应该跳转到编辑页面
+        if (targetRoute === 'manage-collection') {
+          if (!row.table_id) {
+            return this.operateHandler(row, 'edit');
+          }
+        }
+        if (
+          ['manage-collection', 'collectEdit', 'collectField', 'collectStorage', 'collectMasking'].includes(targetRoute)
+        ) {
+          params.collectorId = row.collector_config_id;
+        }
+        if (operateType === 'status') {
+          query.type = 'collectionStatus';
+        }
+        if (operateType === 'search') {
+          updateLastSelectedIndexId(this.spaceUid, row.index_set_id);
+          if (!row.index_set_id && !row.bkdata_index_set_ids.length) return;
+          params.indexId = row.index_set_id ? row.index_set_id : row.bkdata_index_set_ids[0];
+        }
+        if (operateType === 'clean') {
+          params.collectorId = row.collector_config_id;
+          if (row.itsm_ticket_status === 'applying') {
+            return this.operateHandler(row, 'field');
+          }
+          backRoute = this.$route.name;
+        }
+        // 克隆操作需要ID进行数据回显
+        if (operateType === 'clone') {
+          params.collectorId = row.collector_config_id;
+          query.collectorId = row.collector_config_id;
+          query.type = 'clone';
+        }
+        if (operateType === 'masking') {
+          // 直接跳转到脱敏页隐藏左侧的步骤
+          query.type = 'masking';
+        }
+        useCollectionStore().setCurCollect(row);
+
+        this.$router.push({
+          name: targetRoute,
+          params,
+          query: {
+            ...query,
+            spaceUid: useApplicationStore().spaceUid,
+            backRoute,
+          },
+        });
+      },
+      // 表头过滤
+      handleFilterChange(data) {
+        this.changePagination({ current: 1 });
+        Object.keys(data).forEach(item => {
+          this.filterParams[item] = item !== 'tags' ? data[item].join('') : data[item];
+        });
+      },
+      handleSettingChange({ fields }) {
+        this.columnSetting.selectedFields = fields;
+        setDefaultSettingSelectFiled(this.settingCacheKey, fields);
+      },
+      // 轮询
+      startStatusPolling() {
+        this.stopStatusPolling();
+        this.timer = setTimeout(() => {
+          this.isShouldPollCollect && this.collectorIdStr && this.requestCollectStatus(true);
+        }, 10000);
+      },
+      stopStatusPolling() {
+        clearTimeout(this.timer);
+      },
+      requestData() {
+        this.isTableLoading = true;
+        const ids = this.$route.query.ids; // 根据id来检索
+        const collectorIdList = ids ? decodeURIComponent(ids) : [];
+        ServicesInstance.collect.getAllCollectors({
+            query: {
+              bk_biz_id: this.bkBizId,
+              collector_id_list: collectorIdList,
+              have_data_id: 1,
+              not_custom: 1,
+            },
+          })
+          .then(async res => {
+            const { data } = res;
+            if (data && data.length) {
+              const idList = [];
+              const indexIdList = data.filter(item => !!item.index_set_id).map(item => item.index_set_id);
+              const { data: desensitizeStatus } = await this.getDesensitizeStatus(indexIdList);
+              const setStorageDisplayName = new Set();
+              data.forEach(row => {
+                row.status = '';
+                row.status_name = '';
+                idList.push(row.collector_config_id);
+                row.is_desensitize = desensitizeStatus[row.index_set_id]?.is_desensitize ?? false;
+                if (row.storage_display_name) setStorageDisplayName.add(row.storage_display_name);
+              });
+              this.filterStorageLabelList = Array.from(setStorageDisplayName).map(item => ({
+                text: item,
+                value: item,
+              }));
+              this.collectList = data;
+              this.changePagination({ count: data.length });
+              this.collectorIdStr = idList.join(',');
+              if (this.needGuide) {
+                setTimeout(() => {
+                  localStorage.setItem('needGuide', 'false');
+                  this.needGuide = false;
+                }, 3000);
+              }
+            }
+            if (this.collectorIdStr) {
+              this.requestCollectStatus();
+            }
+          })
+          .catch(() => {
+            this.emptyType = '500';
+          })
+          .finally(() => {
+            this.isTableLoading = false;
+            // 如果有ids 重置路由
+            if (ids)
+              this.$router.replace({
+                query: {
+                  spaceUid: this.$route.query.spaceUid,
+                },
+              });
+          });
+      },
+      handleOperation(type) {
+        if (type === 'clear-filter') {
+          this.keyword = '';
+          this.searchKeyword = '';
+          this.changePagination({ current: 1 });
+          clearTableFilter(this.$refs.collectTable);
+          return;
+        }
+
+        if (type === 'refresh') {
+          this.emptyType = 'empty';
+          this.changePagination({ current: 1 });
+          this.requestData();
+          return;
+        }
+      },
+      requestCollectStatus(isPrivate) {
+        if (this.isDestroyed) return; // 组件已销毁，直接返回
+        ServicesInstance.collect.getCollectStatus({
+            query: {
+              collector_id_list: this.collectorIdStr,
+            },
+          })
+          .then(res => {
+            if (this.isDestroyed) return; // 再次检查组件状态
+            this.statusHandler(res.data || []);
+            if (this.isShouldPollCollect) this.startStatusPolling();
+            if (!isPrivate) this.loadingStatus = true;
+          })
+          .catch(() => {
+            if (isPrivate) this.stopStatusPolling();
+          });
+      },
+      // 启用
+      toggleCollect(row) {
+        const { isActive, status, statusName } = row;
+        row.status = 'running';
+        row.status_name = this.$t('部署中');
+        ServicesInstance.collect.startCollect({
+            params: {
+              collector_config_id: row.collector_config_id,
+            },
+          })
+          .then(res => {
+            if (res.result) {
+              row.is_active = !row.is_active;
+              this.startStatusPolling();
+            }
+          })
+          .catch(() => {
+            row.is_active = isActive;
+            row.status = status;
+            row.status_name = statusName;
+          });
+      },
+      // PREPARE  RUNNING  UNKNOWN
+      statusHandler(data) {
+        this.isShouldPollCollect = false;
+        data.forEach(item => {
+          if (['prepare', 'running', 'unknown'].includes(item.status.toLowerCase())) this.isShouldPollCollect = true;
+          this.collectList.forEach(row => {
+            if (row.collector_config_id === item.collector_id) {
+              row.status = item.status.toLowerCase();
+              row.status_name = item.status_name;
+            }
+          });
+        });
+      },
+      handleShowReport(row) {
+        ServicesInstance.collect.runCheck({
+            data: {
+              collector_config_id: row.collector_config_id,
+            },
+          })
+          .then(res => {
+            if (res.data?.check_record_id) {
+              this.reportDetailShow = true;
+              this.checkRecordId = res.data.check_record_id;
+            }
+          });
+      },
+      async getDesensitizeStatus(indexIdList = []) {
+        try {
+          return await ServicesInstance.masking.getDesensitizeState({
+            data: { index_set_ids: indexIdList },
+          });
+        } catch {
+          return [];
+        }
+      },
+      /** 初始化标签列表 */
+      async initLabelSelectList() {
+        try {
+          const res = await ServicesInstance.unionSearch.unionLabelList({
+            query: {
+              space_uid: useApplicationStore().spaceUid,
+            },
+          });
+          this.selectLabelList = res.data;
+          const cloneTagBase = structuredClone(this.tagBaseList);
+          const notBuiltInList = res.data
+            .filter(item => !item.is_built_in)
+            .map(item => ({
+              id: item.name,
+              name: item.name,
+            }));
+          this.filterLabelList = cloneTagBase.concat(notBuiltInList);
+        } catch {
+          this.selectLabelList = [];
+          this.filterLabelList = [];
+        }
+      },
+      handleRowClassName({ row }) {
+        if (row.itsm_ticket_status === 'applying') {
+          return 'itsm-ticket-applying';
+        }
+
+        return '';
+      },
+      handleRowMouseEnter({ e, row }) {
+        if (row.itsm_ticket_status === 'applying') {
+          if (!this.itsmApplyingPopoverInstance) {
+            this.itsmApplyingPopoverInstance = createAnchorPopover(e.currentTarget, {
+              content: this.$t('容量审核中，请等待'),
+              placement: 'top',
+              arrow: true,
+              extCls: 'itsm-applying-popover',
+              onHidden: () => {
+                this.itsmApplyingPopoverInstance?.destroy();
+                this.itsmApplyingPopoverInstance = null;
+              },
+            });
+          }
+          this.itsmApplyingPopoverInstance?.show(300);
+        }
+      },
+      handleRowMouseLeave() {
+        this.itsmApplyingPopoverInstance?.destroy();
+        this.itsmApplyingPopoverInstance = null;
+      },
+      handleCollectPageChange(current) {
+        this.changePagination({ current });
+      },
+      handleCollectLimitChange(limit) {
+        this.changePagination({ limit, current: 1 });
+      },
+      changePagination(pagination = {}) {
+        Object.assign(this.pagination, pagination);
+      },
+      filterIsNotCompared(val) {
+        if (typeof val === 'string' && val === '') return true;
+        if (typeof val === 'object' && JSON.stringify(val) === '{}') return true;
+        if (Array.isArray(val) && !val.length) return true;
+        return false;
+      },
+      compareFilter(compare, fCompare, key) {
+        if (key === 'tags') return compare.some(item => fCompare.includes(item.name));
+        return compare === fCompare;
+      },
+      handleTagSelectChange(v) {
+        if (!v.length) {
+          this.tagSelect = ['all'];
+          return;
+        }
+        const lastSelect = v[v.length - 1];
+        if (lastSelect === 'all') {
+          this.tagSelect = [lastSelect];
+        } else {
+          this.tagSelect = v.filter(item => !(item === 'all'));
+        }
+      },
+      handleTagSubmit(v) {
+        this.tagsData.tags = !v.includes('all') ? v : [];
+        this.handleFilterChange(this.tagsData);
+      },
+      handleToggleTagSelect() {
+        this.tagSelect = this.tagsData.tags.length ? structuredClone(this.tagsData.tags) : ['all'];
+      },
+      renderTagsHeader(h, { column }) {
+        const isActive = !!this.filterLabelList.length && !this.tagSelect.includes('all');
+        return h(ControlledHeaderFilter, {
+          title: column.label,
+          select: this.tagSelect,
+          selectList: this.filterLabelList,
+          toggle: this.handleToggleTagSelect,
+          isActive,
+          onSelected: this.handleTagSelectChange,
+          onSubmit: this.handleTagSubmit,
+        });
+      },
+      formatUsage(dailyUsage, totalUsage) {
+        return `${formatBytes(dailyUsage)} / ${formatBytes(totalUsage)}`;
+      },
+    },
+  };
+</script>
+
+<style lang="scss">
+@use '@/shared/ui/loading/shimmer' as *;
+@use '../../../../shared/styles/mixins/clearfix' as *;
+  @use '../../../../shared/styles/conf' as *;
+  @use '../../../../shared/styles/devops-common.scss' as *;
+  .collection-item-container {
+    padding: 20px 24px;
+
+    .top-operation {
+      margin-bottom: 20px;
+
+      @include clearfix;
+
+      .t-button {
+        width: auto;
+        min-width: 0;
+      }
+    }
+
+    .collect-search {
+      width: 360px;
+    }
+
+    .collect-table {
+      overflow: visible;
+
+      .text-disabled {
+        color: var(--bk-text-disabled);
+      }
+
+      .text-active {
+        color: var(--bklog-brand-primary);
+        cursor: pointer;
+      }
+
+      .filter-column {
+        .cell {
+          /* stylelint-disable-next-line declaration-no-important */
+          display: flex !important;
+        }
+      }
+
+      .itsm-ticket-applying {
+        .cell {
+          pointer-events: none;
+        }
+      }
+    }
+
+    .bk-table-body-wrapper {
+      overflow-x: auto;
+    }
+
+    /* stylelint-disable-next-line no-descending-specificity */
+    .operate-column .cell {
+      overflow: visible;
+    }
+
+    .td-status .cursor-disabled {
+      cursor: not-allowed;
+    }
+
+    .table-mark {
+      display: inline-block;
+      height: 17px;
+      padding: 0 2px;
+      margin-left: 4px;
+      font-size: 10px;
+      line-height: 17px;
+      color: var(--bk-text-reverse);
+      background: var(--bk-text-caption);
+      border-radius: 2px;
+    }
+
+    .icon-masking {
+      color: #ff9c01;
+    }
+
+    .status {
+      cursor: pointer;
+
+      .icon-circle {
+        display: inline-block;
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        transform: translateY(-2px);
+
+        &::before {
+          content: '';
+        }
+      }
+
+      &.status-running i {
+        display: inline-block;
+        @include loading-shimmer;
+          color: transparent;
+          border: 0;
+          border-radius: 4px;
+      }
+
+      &.status-success i {
+        background: $iconSuccessColor;
+      }
+
+      &.status-failed i {
+        background: $iconFailColor;
+      }
+    }
+
+    .collect-table-operate {
+      display: flex;
+      align-items: center;
+
+      .king-button {
+        margin-right: 14px;
+
+        &:last-child {
+          margin-right: 0;
+        }
+      }
+    }
+  }
+
+  .dot-menu {
+    display: inline-block;
+    vertical-align: middle;
+  }
+
+  .collection-operation-list {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 50px;
+    margin: 0;
+    list-style: none;
+
+    li {
+      padding: 4px 16px;
+      font-size: 12px;
+      line-height: 26px;
+      cursor: pointer;
+
+      &:hover {
+        background-color: #eaf3ff;
+      }
+    }
+
+    a {
+      display: inline-block;
+      width: 100%;
+      height: 100%;
+      color: var(--bk-text-body);
+    }
+
+    /* stylelint-disable-next-line no-descending-specificity */
+    .text-disabled {
+      color: var(--bk-text-disabled);
+
+      &:hover {
+        cursor: not-allowed;
+      }
+    }
+
+    li:hover > a:not(.text-disabled) {
+      color: var(--bklog-brand-primary);
+    }
+  }
+
+  .bk-table-setting-popover-content-theme.tippy-tooltip {
+    padding: 15px 0 0;
+
+    .bk-table-setting-content .content-line-height {
+      display: none;
+    }
+  }
+
+  .itsm-applying-popover {
+    .tippy-content {
+      font-size: 12px;
+    }
+  }
+</style>

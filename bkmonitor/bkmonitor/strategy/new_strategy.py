@@ -46,6 +46,7 @@ from bkmonitor.data_source import load_data_source
 from bkmonitor.data_source.promql_expression import compile_promql_expression
 from bkmonitor.data_source.unify_query.functions import add_expression_functions
 from bkmonitor.dataflow.constant import AccessStatus
+from bkmonitor.db_routers import using_db
 from bkmonitor.middlewares.source import get_source_app_code
 from bkmonitor.models import Action as ActionModel
 from bkmonitor.models import ActionConfig, ActionNoticeMapping, NoticeTemplate, UserGroup
@@ -99,6 +100,7 @@ from bkmonitor.strategy.strict_kpi import (
     KPI_BKM,
     KPI_STRICT_LEGACY_ROUTE_KEY,
     KPI_STRICT_PLAN_ID,
+    clear_stale_strict_model,
     is_strict_kpi,
     reset_bkm_preparation,
 )
@@ -1026,6 +1028,7 @@ class Algorithm(AbstractConfig):
         }
 
     def _create(self):
+        clear_stale_strict_model(self.type, self.config)
         algorithm = AlgorithmModel.objects.create(
             type=self.type,
             config=self.config,
@@ -1100,6 +1103,7 @@ class Algorithm(AbstractConfig):
             or not isinstance(algorithm.config, Mapping)
             or not isinstance(self.config, Mapping)
         ):
+            clear_stale_strict_model(self.type, self.config)
             return self.config
 
         serializer_class = self.Serializer.AlgorithmSerializers.get(self.type)
@@ -1120,16 +1124,8 @@ class Algorithm(AbstractConfig):
         base_ai_service_control_config = {
             key: value for key, value in algorithm.config.items() if key in ai_service_control_field_names
         }
-        if (
-            algorithm.type == AlgorithmModel.AlgorithmChoices.IntelligentDetect
-            and algorithm.config.get("service_name") in ("strict", "strict_mode")
-            and not is_strict_kpi(self.type, self.config)
-            and (
-                algorithm.config.get("plan_id") != self.config.get("plan_id")
-                or self.config.get("service_name") not in (None, "", "default")
-            )
-        ):
-            # A different ordinary plan must not inherit the strict model or its deployment.
+        if is_strict_kpi(algorithm.type, algorithm.config) and not is_strict_kpi(self.type, self.config):
+            # 切出严格方案时不继承其专用部署。同方案修正旧模型名时保留灰度开关。
             base_ai_service_control_config.pop("service_name", None)
             base_ai_service_control_config.pop("grey_to_bkfara", None)
         request_ai_service_control_config = {
@@ -1140,6 +1136,7 @@ class Algorithm(AbstractConfig):
         )
 
         merged_config.update(merged_ai_service_control_config)
+        clear_stale_strict_model(self.type, merged_config)
         if self.persist_route_service_name:
             # On route rollback "default" is the saved model, not a serializer default to ignore.
             merged_config["service_name"] = self.config["service_name"]
@@ -2505,6 +2502,7 @@ class Strategy(AbstractConfig):
                 # 自动生成优先级分组key
                 priority_group_key = self.get_priority_group_key(self.bk_biz_id, self.items)
 
+        is_bcs_managed = bool(self.id and self.instance and self.instance.bcs_rule_key)
         config = {
             "id": self.id,
             "version": self.version,
@@ -2529,7 +2527,8 @@ class Strategy(AbstractConfig):
             "path": self.path,
             "priority": self.priority,
             "priority_group_key": priority_group_key,
-            "edit_allowed": self.source != DATALINK_SOURCE,
+            "is_bcs_managed": is_bcs_managed,
+            "edit_allowed": self.source != DATALINK_SOURCE and not is_bcs_managed,
         }
 
         config["metric_type"] = config["items"][0]["metric_type"] if config["items"] else ""
@@ -3169,7 +3168,15 @@ class Strategy(AbstractConfig):
 
         return content
 
-    def save(self, rollback=False, *, audit_operator=None, save_algorithm=True):
+    def save(
+        self,
+        rollback=False,
+        *,
+        audit_operator=None,
+        save_algorithm=True,
+        bcs_rule_key: str | None = None,
+        check_current=None,
+    ):
         """
         保存策略配置
 
@@ -3224,12 +3231,19 @@ class Strategy(AbstractConfig):
 
         try:
             # select_for_update uses the write router, which need not select the default connection.
-            with transaction.atomic(using=router.db_for_write(StrategyModel)):
+            write_db = router.db_for_write(StrategyModel)
+            with transaction.atomic(using=write_db):
                 if self.id > 0:
-                    strategies = StrategyModel.objects
-                    if strict_route_save:
-                        strategies = strategies.select_for_update()
-                    strategy = strategies.get(id=self.id, bk_biz_id=self.bk_biz_id)
+                    strategy = StrategyModel.objects.select_for_update().get(id=self.id, bk_biz_id=self.bk_biz_id)
+                    if strategy.bcs_rule_key and strategy.bcs_rule_key != bcs_rule_key:
+                        raise ValidationError(_("BCS 内置策略仅支持启停和克隆"))
+                    if bcs_rule_key:
+                        # 以加锁时的开关为准，避免导入覆盖用户刚刚做的启停。
+                        self.is_enabled = strategy.is_enabled
+                    if check_current is not None:
+                        # 锁定主记录后从同一写库重读子配置，校验通过前不能改动主表或子表。
+                        with using_db(write_db):
+                            check_current(strategy)
                     if strict_route_save:
                         # A full save can omit the backend-owned route and delay.
                         previous = Strategy.from_models([strategy])[0]
@@ -3422,7 +3436,15 @@ class Strategy(AbstractConfig):
             algorithm.config = algorithm._merge_with_db_config(old_algorithm.instance)
         if not is_strict_kpi(algorithm.type, algorithm.config):
             requested_route = getattr(query, "intelligent_detect", {}) or {}
-            if requested_route.get(BKFARA_RESOURCE) == KPI_BKM:
+            clear_stale_strict_model(algorithm.type, algorithm.config)
+            if requested_route.get(BKFARA_RESOURCE) == KPI_BKM or (
+                requested_route.get("use_sdk")
+                and (
+                    is_strict_kpi(algorithm.type, old_config)
+                    or requested_route.get("strict_mode")
+                    or requested_route.get(KPI_STRICT_LEGACY_ROUTE_KEY)
+                )
+            ):
                 # Drop the old strict target without forcing SDK on a replacement Flow plan.
                 query.intelligent_detect = (
                     {"use_sdk": True, "status": SDKDetectStatus.PREPARING} if requested_route.get("use_sdk") else {}
@@ -3447,6 +3469,7 @@ class Strategy(AbstractConfig):
             route[KPI_STRICT_LEGACY_ROUTE_KEY] = snapshot
         if (
             same_metric
+            and is_strict_kpi(algorithm.type, old_config)
             and old_route.get(BKFARA_RESOURCE) == KPI_BKM
             and (keep_deployment or old_config.get("grey_to_bkfara") is True)
             and old_item.target == item.target
@@ -3786,9 +3809,10 @@ class Strategy(AbstractConfig):
                 query_config.agg_dimension = list(agg_dimension | target_dimensions)
 
     def delete(self):
-        if id == 0:
+        if self.id == 0:
             return
 
+        StrategyModel.ensure_editable([self.id])
         StrategyModel.objects.filter(id=self.id).delete()
         RelationModel.objects.filter(strategy_id=self.id).delete()
         DetectModel.objects.filter(strategy_id=self.id).delete()
@@ -3799,12 +3823,14 @@ class Strategy(AbstractConfig):
         IssueConfig.delete(self.id)
 
     @classmethod
-    def delete_by_strategy_ids(cls, strategy_ids: list[int]):
+    def delete_by_strategy_ids(cls, strategy_ids: list[int], *, bcs_cleanup: bool = False):
         """
         批量删除策略
         """
         from bkmonitor.models.issue import StrategyIssueConfig
 
+        if not bcs_cleanup:
+            StrategyModel.ensure_editable(strategy_ids)
         histories = []
         for strategy_id in strategy_ids:
             histories.append(

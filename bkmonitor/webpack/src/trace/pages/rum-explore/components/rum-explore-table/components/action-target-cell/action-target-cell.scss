@@ -4,9 +4,12 @@
   // 占满复合单元格正文的剩余宽度，作为 CollapseTags 溢出测量的可用宽度。
   flex: 1 1 0;
   min-width: 0;
+  font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;
   font-size: 12px;
+  font-style: normal;
+  font-weight: 400;
   line-height: 20px;
-  color: inherit;
+  color: var(--Text-caption, #7b8ba8);
 
   // 单元格空白区域不参与命中，悬浮与点击只由路径内容触发（命中区由 CollapseArrayCell 恢复）。
   pointer-events: none;
@@ -17,9 +20,40 @@
   }
 
   .collapse-array-col.bk-common-tag-show {
-    --collapse-array-accent-color: #7b8ba8;
+    --collapse-array-accent-color: var(--Text-caption, #7b8ba8);
     --collapse-array-underline-color: transparent;
 
+    // 路径根节点同样带 .explore-col，显式继承文字色并统一 Menlo 字体，避免被列表通用列规则覆盖。
+    &.explore-col.is-clickable {
+      font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;
+      font-size: 12px;
+      font-style: normal;
+      font-weight: 400;
+      line-height: 20px;
+      color: inherit;
+    }
+
+    // 路径下划线由整行容器连续绘制，贯穿全部分段间距与 +N，并跟随文字颜色变化；
+    // 行框底边距字形过远，改用上移的伪元素贴合文字基线，同时禁用组件默认行框底边线。
+    .item-tags,
+    .collapse-tag-visible {
+      position: relative;
+      border-bottom-color: transparent;
+    }
+
+    .item-tags::after,
+    .collapse-tag-visible::after {
+      position: absolute;
+      right: 0;
+      bottom: 2px;
+      left: 0;
+      height: 1px;
+      pointer-events: none;
+      content: '';
+      background-color: currentColor;
+    }
+
+    // +N 折叠标识按设计稿单独加粗，路径正文保持 400。
     .collapse-tag {
       font-weight: 700;
     }
@@ -37,10 +71,10 @@
 
   // 悬浮路径任意位置时整条路径（含分隔符与 +N）按可点击色高亮。
   &:has(.item-tags:hover, .collapse-tag-visible:hover) {
-    color: #3a84ff;
+    color: #3974ff;
 
     .collapse-array-col.bk-common-tag-show {
-      --collapse-array-accent-color: #3a84ff;
+      --collapse-array-accent-color: #3974ff;
     }
   }
 }

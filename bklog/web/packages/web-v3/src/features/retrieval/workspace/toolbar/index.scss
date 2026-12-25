@@ -1,0 +1,81 @@
+.v3-bklog-toolbar {
+  --td-radius-default: var(--bklog-standard-control-radius);
+  --td-radius-medium: var(--bklog-standard-control-radius);
+  z-index: var(--bklog-z-toolbar, 5);
+  display: flex;
+  align-items: center;
+  justify-items: center;
+  color: var(--bklog-standard-control-text);
+  background-color: var(--bklog-surface);
+
+  .collection-box {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    font-size: 18px;
+    color: var(--bklog-standard-control-text);
+    cursor: pointer;
+    background-color: var(--bklog-surface-subtle);
+    border-radius: var(--bklog-standard-control-radius);
+
+    &.active {
+      background-color: var(--bklog-brand-tint);
+
+      .bklog-icon {
+        color: var(--bklog-brand-primary);
+      }
+    }
+
+    &:hover {
+      background-color: var(--bklog-surface-component-hover);
+    }
+  }
+
+  .subbar-container {
+    flex: 1;
+    min-width: 0;
+
+    .retrieve-type-switch {
+      flex-shrink: 0;
+    }
+
+    .box-biz-select {
+      display: grid;
+      grid-template-columns: minmax(0, max-content) auto;
+      justify-content: flex-start;
+      min-width: 0;
+
+      // 与索引集共用一列，提供 400px 的首选宽度；列宽不足时占位随之收缩。
+      &:has(> .bklog-v3-indexset-container)::before {
+        grid-area: 1 / 1;
+        width: 400px;
+        max-width: 100%;
+        pointer-events: none;
+        content: '';
+      }
+
+      .bklog-v3-indexset-container {
+        grid-area: 1 / 1;
+        min-width: 0;
+      }
+
+      .retrieve-tab-item-title {
+        grid-area: 1 / 2;
+      }
+    }
+
+    .box-right-option {
+      position: static;
+      flex-shrink: 0;
+      align-self: stretch;
+      margin-left: auto;
+    }
+
+    .bkdp-trigger {
+      border-radius: var(--bklog-standard-control-radius);
+    }
+  }
+}

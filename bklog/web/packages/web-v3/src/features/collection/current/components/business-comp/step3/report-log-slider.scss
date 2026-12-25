@@ -1,0 +1,15 @@
+.report-log-slider-main {
+  .t-drawer__header { padding: 0 56px 0 24px; height: 52px; flex-shrink: 0; }
+  .t-drawer__header-content { min-width: 0; width: 100%; padding-right: 24px; }
+  .report-log-slider-header {
+    display: flex; align-items: center; gap: 16px; width: 100%;
+    .title { flex: 1; font-size: 16px; font-weight: normal; color: var(--td-text-color-primary); min-width: 0; overflow-wrap: anywhere; }
+    .copy-btn { flex-shrink: 0; height: 32px; min-width: 64px; }
+  }
+  .t-drawer__body { padding: 0; min-height: 0; background: var(--td-bg-color-container); }
+  .json-text-style {
+    box-sizing: border-box; min-height: 100%; padding: var(--bklog-space-20);
+    color: var(--td-text-color-secondary); background: var(--td-bg-color-container); overflow-wrap: anywhere;
+    .json-pagination-wrapper { max-height: none; }
+  }
+}

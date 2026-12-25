@@ -21,6 +21,9 @@ the project delivered to anyone in the future.
 
 import copy
 import json
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 from django.conf import settings
 from django.db import transaction
@@ -33,7 +36,7 @@ from apps.feature_toggle.plugins.constants import (
     FEATURE_COLLECTOR_ITSM,
     ITSM_SERVICE_ID,
 )
-from apps.log_databus.constants import CollectItsmStatus
+from apps.log_databus.constants import CollectItsmStatus, ETLProcessorChoices
 from apps.log_databus.exceptions import (
     CollectItsmHasApply,
     CollectItsmNotExists,
@@ -44,6 +47,42 @@ from apps.log_search.constants import CollectorScenarioEnum
 from apps.utils.local import get_request, get_request_username
 from apps.utils.local import single_tenant_backend_username
 from apps.utils.log import logger
+
+
+@dataclass
+class CollectorWriteRecovery:
+    """一次采集项事务对应一次结果表写入，审批建表时还需核对工单。"""
+
+    ticket_sn: str = ""
+    enqueue: Callable[..., None] | None = None
+    custom_state: dict | None = None
+    current_table: dict | None = None
+    undo_subscription: Callable[[], None] | None = None
+
+    def clear(self):
+        self.enqueue = None
+        self.custom_state = None
+        self.current_table = None
+        self.undo_subscription = None
+
+
+@contextmanager
+def collector_write_transaction():
+    recovery = CollectorWriteRecovery()
+    try:
+        with transaction.atomic():
+            # 先于后续提交回调清除恢复操作。提交后投递任务失败不代表本地事务回滚。
+            transaction.on_commit(recovery.clear)
+            yield recovery
+    except Exception as err:
+        if recovery.enqueue:
+            recovery.enqueue(err)
+        if recovery.undo_subscription:
+            try:
+                recovery.undo_subscription()
+            except Exception:
+                logger.exception("Failed to restore subscription after collector start rollback")
+        raise
 
 
 class ItsmHandler:
@@ -137,23 +176,32 @@ class ItsmHandler:
                 continue
 
     def update_collect_itsm_status(self, ticket_info: dict):
-        collector_process = CollectorConfig.objects.get(itsm_ticket_sn=ticket_info.get("sn"))
-        ticket_detail_info = self.ticket_info(ticket_info.get("sn"))
-
-        if collector_process.itsm_has_success():
-            logger.info("don't set itsm status, because it has success")
+        if not self._ticket_is_finish(ticket_info):
             return
-        if self._ticket_is_finish(ticket_info):
-            if self._ticket_approve_result(ticket_detail_info):
-                self._create_task(collector_process.collector_config_id, ticket_info.get("sn"))
-                collector_process.set_itsm_success()
+        sn = ticket_info["sn"]
+        collector_id = CollectorConfig.objects.values_list("pk", flat=True).get(itsm_ticket_sn=sn)
+        ticket_detail_info = self.ticket_info(sn)
+        with collector_write_transaction() as recovery:
+            # 单号没有索引。查询工单后按主键锁定，和启停串行，并排除已被新申请替换的回调。
+            collector = CollectorConfig.objects.select_for_update().get(pk=collector_id, is_deleted=False)
+            if collector.itsm_ticket_sn != sn or collector.itsm_has_success():
                 return
-            collector_process.set_itsm_fail()
+            if self._ticket_approve_result(ticket_detail_info):
+                # 停用期间不建表。当前已批准工单的 ItsmEtlConfig 保留到显式启用时再应用。
+                if (
+                    collector.is_active
+                    or collector.table_id
+                    or collector.etl_processor != ETLProcessorChoices.TRANSFER.value
+                ):
+                    self.apply_approved_config(collector.pk, sn, recovery=recovery)
+                collector.set_itsm_success()
+                return
+            collector.set_itsm_fail()
 
-    def _create_task(self, collect_id, sn):
+    def apply_approved_config(self, collect_id, sn, *, recovery=None):
         itsm_etl_config = ItsmEtlConfig.objects.filter(ticket_sn=sn).first()
         if not itsm_etl_config:
-            logger.error(f"itsm etl config not found, ticket_sn: {sn} {collect_id}")
+            # 单独申请采集接入的工单没有清洗配置。
             return
         request_param = copy.deepcopy(itsm_etl_config.request_param or {})
         from apps.log_databus.handlers.etl import EtlHandler
@@ -163,6 +211,10 @@ class ItsmHandler:
             request_param.pop(key, None)
         storage_only = request_param.pop("storage_only", False)
         etl_handler = EtlHandler.get_instance(collect_id)
+        if recovery is not None:
+            # 只在本次处理器实例上传递，不能由清洗请求参数指定工单。
+            recovery.ticket_sn = sn
+            etl_handler.write_recovery = recovery
         collector_handler = CollectorHandler.get_instance(collect_id)
         labels = collector_handler.build_scene_labels()
         if storage_only:

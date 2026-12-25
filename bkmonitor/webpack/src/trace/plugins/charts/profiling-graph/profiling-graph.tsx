@@ -31,7 +31,6 @@ import { Exception, Loading } from 'bkui-vue';
 import { CancelToken } from 'monitor-api/cancel';
 import { query } from 'monitor-api/modules/apm_profile';
 import { typeTools } from 'monitor-common/utils';
-import { type BaseDataType, type ProfilingTableItem, ViewModeType } from 'monitor-ui/chart-plugins/typings';
 import { useI18n } from 'vue-i18n';
 
 import { handleTransformToTimestamp } from '../../../components/time-range/utils';
@@ -41,9 +40,11 @@ import ChartTitle from './chart-title/chart-title';
 import FrameGraph from './profiling-flame-graph/flame-graph';
 import TableGraph from './table-graph/table-graph';
 import TopoGraph from './topo-graph/topo-graph';
+import { type ProfilingTableItem, ViewModeType } from './types';
 
 import type { DirectionType, IQueryParams } from '../../../typings';
-import type { ProfileDataUnit } from 'monitor-ui/chart-plugins/plugins/profiling-graph/utils';
+import type { IFlameGraphData } from './profiling-flame-graph/types';
+import type { ProfileDataUnit } from './utils';
 
 import './profiling-graph.scss';
 
@@ -77,11 +78,7 @@ export default defineComponent({
     const textDirection = ref<DirectionType>('ltr');
     const isLoading = ref(false);
     const tableData = shallowRef<ProfilingTableItem[]>([]);
-    const flameData = shallowRef<BaseDataType>({
-      name: '',
-      children: undefined,
-      id: '',
-    });
+    const flameData = shallowRef<IFlameGraphData>([]);
     const unit = ref<ProfileDataUnit>('nanoseconds');
     const highlightId = ref('');
     const highlightName = ref('');
@@ -99,11 +96,7 @@ export default defineComponent({
         }
       }
       tableData.value = [];
-      flameData.value = {
-        name: '',
-        children: undefined,
-        id: '',
-      };
+      flameData.value = [];
       unit.value = 'nanoseconds';
       topoSrc.value = '';
     }
@@ -291,9 +284,10 @@ export default defineComponent({
       });
     }
     const needQuery = computed(() => {
-      if (activeMode.value === ViewModeType.Flame && flameData.value?.value) return false;
+      const root = Array.isArray(flameData.value) ? flameData.value[0] : flameData.value;
+      if (activeMode.value === ViewModeType.Flame && root?.value) return false;
       if (activeMode.value === ViewModeType.Table && tableData.value?.length) return false;
-      if (activeMode.value === ViewModeType.Combine && flameData.value?.value && tableData.value?.length) return false;
+      if (activeMode.value === ViewModeType.Combine && root?.value && tableData.value?.length) return false;
       if (activeMode.value === ViewModeType.Topo && topoSrc.value) return false;
       return true;
     });

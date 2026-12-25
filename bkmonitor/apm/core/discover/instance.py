@@ -8,6 +8,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from typing import Any
+
 from opentelemetry.semconv.resource import ResourceAttributes
 
 from apm.constants import ApmCacheType
@@ -27,6 +29,12 @@ class InstanceDiscover(CachedDiscoverMixin, DiscoverBase):
     MAX_COUNT = 100000
     INSTANCE_ID_SPLIT = ":"
     model = TopoInstance
+    SPAN_FIELDS: tuple[str, ...] = (
+        OtlpKey.get_resource_key(OtlpKey.BK_INSTANCE_ID),
+        OtlpKey.get_resource_key(ResourceAttributes.TELEMETRY_SDK_NAME),
+        OtlpKey.get_resource_key(ResourceAttributes.TELEMETRY_SDK_VERSION),
+        OtlpKey.get_resource_key(ResourceAttributes.TELEMETRY_SDK_LANGUAGE),
+    )
 
     @classmethod
     def _get_cache_type(cls) -> str:
@@ -83,13 +91,10 @@ class InstanceDiscover(CachedDiscoverMixin, DiscoverBase):
         *_instance_keys -> {"243:mysql:::3306", "244:elasticsearch:::"}
         """
         component_rules = self.filter_rules(ApmTopoDiscoverRule.TOPO_COMPONENT)
-
-        need_update_instances = list()
-        need_create_instances = set()
+        found_keys: set[tuple[Any, ...]] = set()
 
         for span in origin_data:
             # service/components have different sources that can be discovered in parallel
-            found_keys = []
 
             # SERVICE: supplemented by bk_collector
             instance_id = extract_field_value((OtlpKey.RESOURCE, OtlpKey.BK_INSTANCE_ID), span)
@@ -99,7 +104,7 @@ class InstanceDiscover(CachedDiscoverMixin, DiscoverBase):
                 sdk_version = extract_field_value((OtlpKey.RESOURCE, ResourceAttributes.TELEMETRY_SDK_VERSION), span)
                 sdk_language = extract_field_value((OtlpKey.RESOURCE, ResourceAttributes.TELEMETRY_SDK_LANGUAGE), span)
 
-                found_keys.append(
+                found_keys.add(
                     (
                         service_name,
                         instance_id,
@@ -130,7 +135,7 @@ class InstanceDiscover(CachedDiscoverMixin, DiscoverBase):
                         span,
                         component_predicate_key=match_component_rule.predicate_key,
                     )
-                    found_keys.append(
+                    found_keys.add(
                         (
                             f"{service_name}-{topo_key}",
                             component_instance_id,
@@ -142,11 +147,9 @@ class InstanceDiscover(CachedDiscoverMixin, DiscoverBase):
                             sdk_language,
                         )
                     )
-            for key in found_keys:
-                if key in remain_data:
-                    need_update_instances.append(remain_data[key])
-                else:
-                    need_create_instances.add(key)
+
+        need_create_instances: set[tuple[Any, ...]] = found_keys.difference(remain_data)
+        need_update_instances: list[TopoInstanceData] = [remain_data[key] for key in found_keys if key in remain_data]
 
         created_instances = [
             TopoInstance(

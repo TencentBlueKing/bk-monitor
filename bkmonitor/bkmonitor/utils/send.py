@@ -1051,6 +1051,11 @@ class IncidentSender(Sender):
     与告警通知的主要区别在于：故障数据中alarm可能是字典类型而非对象
     """
 
+    @classmethod
+    def get_content_limit(cls, notice_way):
+        # 故障个人企微沿用逻辑渠道的长度配置，避免告警 RTX 默认截断末尾的诊断链接。
+        return super().get_content_limit(NoticeWay.ALIASES.get(notice_way, notice_way))
+
     def send_mail(self, notice_receivers, action_plugin=ActionPluginType.NOTICE):
         """
         发送邮件通知（覆盖父类方法以支持字典类型的alarm）

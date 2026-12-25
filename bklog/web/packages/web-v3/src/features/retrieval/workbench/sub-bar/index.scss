@@ -1,0 +1,180 @@
+.subbar-container {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 52px;
+  padding-left: var(--bklog-space-8);
+  gap: var(--bklog-space-8);
+  background: var(--bklog-surface);
+  box-shadow: var(--bklog-notification-shadow);
+
+  .box-biz-select {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+
+    >div {
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+
+      &.retrieve-index-select {
+        .bk-select-dropdown {
+          width: 100%;
+
+          .bk-select-name,
+          .index-select-tag-container {
+            position: relative;
+            padding: 0 6px;
+            padding-right: 20px;
+            border-color: var(--bklog-border-control);
+
+            .bklog-arrow-down-filled {
+              position: absolute;
+              top: 50%;
+              right: 6px;
+              font-size: 18px;
+              color: var(--bklog-standard-control-text);
+              transform: translateY(-50%);
+            }
+          }
+        }
+      }
+
+      &.retrieve-tab-item-title {
+        padding-left: 8px;
+        border-right: none;
+      }
+    }
+
+    .bk-select {
+      background-color: var(--bklog-surface-subtle);
+      border: 1px solid transparent;
+
+      &:hover {
+        background-color: var(--bklog-surface-component-hover);
+      }
+    }
+
+    .is-focus {
+      background-color: transparent;
+      border: 1px solid var(--bklog-brand-primary);
+      box-shadow: 0 0 4px var(--td-brand-color-focus);
+    }
+  }
+
+  .box-right-option {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    font-size: 12px;
+    color: var(--bklog-standard-control-text);
+
+    .field-setting {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100px;
+      height: 30px;
+      cursor: pointer;
+
+      span {
+        margin-right: 4px;
+        font-size: 16px;
+      }
+
+      .bklog-icon {
+        margin-right: 4px;
+        font-size: 16px;
+      }
+
+      &:hover {
+        color: var(--bklog-brand-primary);
+        cursor: pointer;
+        background-color: var(--bklog-brand-tint);
+        border-radius: var(--bklog-standard-control-radius);
+      }
+    }
+
+    .more-setting {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 60px;
+      cursor: pointer;
+    }
+  }
+}
+
+.bk-select-dropdown-expand-theme {
+  --td-radius-medium: var(--bklog-standard-control-radius);
+  --td-shadow-2: var(--bklog-shadow-popup);
+
+  overflow: hidden;
+  color: var(--bk-text-body);
+  background-color: var(--bklog-surface);
+  border: var(--bklog-border-width) solid var(--bk-border-weak);
+  border-radius: var(--bklog-standard-control-radius);
+  box-shadow: var(--bklog-shadow-popup);
+}
+
+[data-tippy-root] .tippy-box[data-theme~='bk-select-dropdown'],
+[data-tippy-root] .tippy-box:has(.bklog-warning-wrapper),
+[data-tippy-root] .tippy-box:has(.fields-setting-container),
+.bklog-fields-setting-popup > .t-popup__content {
+  overflow: hidden;
+  color: var(--bk-text-body);
+  background-color: var(--bklog-surface);
+  border: var(--bklog-border-width) solid var(--bk-border-weak);
+  border-radius: var(--bklog-standard-control-radius);
+  box-shadow: var(--bklog-shadow-popup);
+}
+
+.bklog-fields-setting-popup > .t-popup__content {
+  overflow: visible;
+  padding: 0;
+}
+
+.retrieve-setting-container {
+  .list-menu {
+    display: flex;
+    flex-direction: column;
+    padding: 6px 0;
+    color: var(--bk-text-body);
+    background-color: var(--bklog-surface);
+
+    .list-menu-item {
+      display: flex;
+      align-items: center;
+      min-width: 150px;
+      height: 32px;
+      padding: 0 10px;
+
+      &:hover {
+        color: var(--bklog-brand-primary);
+        cursor: pointer;
+        background-color: var(--bklog-brand-tint-subtle);
+      }
+    }
+  }
+}
+
+.custom-border {
+  width: 1px;
+  height: 14px;
+  transform: scaleX(-1);
+  background: var(--bklog-panel-divider);
+}
+
+.subbar-container > .custom-border {
+  align-self: stretch;
+  height: 100%;
+  transform: none;
+}

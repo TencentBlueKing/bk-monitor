@@ -1,0 +1,109 @@
+@use '../../../shared/styles/theme/components/contracts' as bklogControls;
+.filter-rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+
+  .filter-rule-item {
+    display: flex;
+    align-items: center;
+
+    .bk-select-angle {
+      display: none;
+    }
+
+    .t-select__wrap > .t-input,
+    .t-tag-input > .t-input {
+      border-radius: var(--bklog-radius-none);
+    }
+
+    .t-input__wrap {
+      @include bklogControls.filter-operator;
+    }
+
+    .condition {
+      // padding: 0 10px;
+      line-height: 30px;
+      color: var(--bklog-brand-primary);
+    }
+
+    .min-100 {
+      min-width: 100px;
+      max-height: 32px;
+    }
+
+    .mr-neg1 {
+      position: relative;
+      margin-right: -1px;
+    }
+
+    .above {
+      z-index: var(--bklog-z-dropdown);
+    }
+
+    .is-not-error {
+      &.bk-select,
+      &.t-tag-input > .t-input:not(.t-input--focused, :focus-within) {
+        border: var(--bklog-border-width) solid var(--bklog-border-control, #c4c6cc);
+      }
+    }
+
+    .alarm-config {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .icon-box {
+      flex: 0 0 22px;
+      width: 22px;
+      height: 40px;
+      font-family: RobotoMono-Medium;
+      background: color-mix(in srgb, var(--bklog-status-warning, #f59500) 16%, var(--bklog-surface, #fff));
+      font-weight: 500;
+      border-radius: 2px;
+      line-height: 40px;
+      font-size: 12px;
+      text-align: center;
+      cursor: pointer;
+      color: var(--bklog-status-warning, #f59500);
+      border: none;
+      outline: none;
+      margin-right: 4px;
+      box-shadow: none;
+
+      .t-select-input {
+        color: inherit;
+        font: inherit;
+      }
+
+      .t-input__wrap,
+      .t-input {
+        width: 100%;
+        height: 40px;
+        padding: 0;
+        border: 0;
+        border-radius: inherit;
+        background: transparent;
+        box-shadow: none;
+        color: inherit;
+        font: inherit;
+      }
+
+      .t-input__inner {
+        color: inherit;
+        text-align: center;
+        cursor: pointer;
+      }
+
+      .t-input__suffix {
+        display: none;
+      }
+    }
+  }
+}
+
+.filter-rule-operator-popup .t-popup__content {
+  width: 100px;
+}

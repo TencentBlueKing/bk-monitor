@@ -8,7 +8,7 @@
 
 | 参数名称     | 类型     | 必填 | 描述                     |
 |----------|--------|----|------------------------|
-| key      | String | 是  | 查询键                    |
+| key      | String | 是  | 查询键，`*` 表示跨字段模糊检索，忽略 `operator` |
 | operator | String | 是  | 操作符                    |
 | value    | Array  | 是  | 查询值列表，支持字符串、数值和布尔值  |
 | options  | Object | 否  | 操作符选项，见 Filter.options |
@@ -93,7 +93,7 @@ POST /rum/search/list_records/
 | limit        | Integer       | 否   | 每页数量，默认 10，最小 1                                                     |
 | sort         | Array[String] | 否   | 排序条件，字段名前加 `-` 表示降序，默认 `[]`，为空时使用 `view_config.default_sort`        |
 | filters      | Array[Filter] | 否   | 过滤条件，见 [1.1 Filter](#11-filter)，默认 `[]`                             |
-| query_string | String        | 否   | 查询字符串，默认 `""`                                                       |
+| query_string | String        | 否   | 普通关键词自动模糊匹配，保留显式查询语法，默认 `""`                         |
 
 ```json
 {
@@ -183,8 +183,8 @@ View 请求与响应节选：
 }
 ```
 
-`frustration_count` 为挫败行为数：包含 `rage_click`、`dead_click`、`error_click` 任一类型的 Action 计一次，同一 Action 命中多个类型也只计一次，无匹配记录时为 `0`。
-`js_error_count` 为 JS 异常数量：统计 `attributes.error.source` 为 `window.error` 或 `unhandledrejection` 的 Error 记录数，无匹配记录时为 `0`。
+`frustration_count` 表示异常点击数。包含 `rage_click`、`dead_click`、`error_click` 任一类型的 Action 计一次，同一 Action 命中多个类型也只计一次，无匹配记录时为 `0`。
+`js_error_count` 表示 JS 异常数。统计 `attributes.error.source` 为 `window.error` 或 `unhandledrejection` 的 Error 记录数，无匹配记录时为 `0`。
 
 ### 2.2 view_config - 页面视图配置
 
@@ -238,7 +238,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | origin_field         | String              | 顶层字段名（如 `attributes.url.full` 对应 `attributes`，`virtual.viewport` 对应 `virtual`）                  |
 | is_real              | Boolean             | 是否为真实字段（`true` 表示数据中实际存在的字段，`false` 表示计算/虚拟字段）                                                  |
 | is_searchable        | Boolean             | 是否支持搜索                                                                                          |
-| is_agg               | Boolean             | 是否支持字段分析。时间展示字段和记录 ID（含会话 ID、View ID）不作为分析维度。 |
+| is_agg               | Boolean             | 是否支持字段分析。时间展示字段、记录 ID（含会话 ID、View ID）和 WebSocket 连接 ID 不作为分析维度。 |
 | is_list              | Boolean             | 是否支持在列表中展示                                                                                      |
 | supported_operations | Array[Operation]    | 支持的操作符列表                                                                                        |
 | option_values        | Array[OptionValue]  | 预设枚举值列表（可选，分析/候选值显示 {alias}（{value}），列表只显示 {alias}）                                             |
@@ -312,6 +312,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | NETWORK_GEO    | 网络 & 地域          |
 | USER           | 用户               |
 | RESOURCE       | 资源加载             |
+| WEBSOCKET      | WebSocket          |
 | VIEW           | 视图               |
 | ACTION         | 用户交互             |
 | WEB_VITALS     | 网页指标（Web Vitals） |
@@ -342,6 +343,15 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
       "virtual.browser",
       "attributes.user.id",
       "end_time"
+    ],
+    "websocket": [
+      "span_name",
+      "attributes.websocket.phase",
+      "attributes.websocket.connection.id",
+      "attributes.view.url_template",
+      "virtual.browser",
+      "attributes.user.id",
+      "start_time"
     ]
   },
   "span_type_resident_fields": {
@@ -354,6 +364,16 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
       "attributes.http.request.method",
       "attributes.http.response.status_code",
       "elapsed_time"
+    ],
+    "websocket": [
+      "span_name",
+      "attributes.websocket.phase",
+      "attributes.websocket.connection.id",
+      "attributes.url.full",
+      "attributes.view.url_template",
+      "resource.user_agent.name",
+      "resource.service.version",
+      "attributes.user.id"
     ]
   },
   "fields": [
@@ -452,9 +472,11 @@ View 默认列（响应节选）：
 
 **【必须遵循】当字段的 `extra_config.composite` 存在时，列表页面必须读取该配置，动态渲染复合字段。**
 
-| Span 名称                                                                               | 页面                                                                            | 终端                                                                                  | 错误位置 / 来源                                                                         | ...                                                       |
+| Span 名称                                                                               | 页面                                                                            | 终端                                                                                  | 错误来源 / 位置                                                                         | ...                                                       |
 | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| <img src="assets/composite-span-name.png" width="300" alt="Span 名称按记录类型展示标签和第二行内容" /> | <img src="assets/composite-page.png" width="300" alt="页面路径、视口、加载类型与完整 URL" /> | <img src="assets/composite-environment.png" width="160" alt="浏览器与操作系统、网络质量分两行展示" /> | <img src="assets/composite-error-location.png" width="240" alt="错误文件位置与来源分行展示" /> | 复合字段需按 `extra_config.composite` 配置动态渲染，<br />后续会定义更多复合字段。 |
+| <img src="assets/composite-span-name.png" width="300" alt="Span 名称按记录类型展示标签和第二行内容" /> | <img src="assets/composite-page.png" width="300" alt="页面路径、视口、加载类型与完整 URL" /> | <img src="assets/composite-environment.png" width="160" alt="浏览器与操作系统、网络质量分两行展示" /> | 第一行展示错误来源，第二行按需展示文件位置 | 复合字段需按 `extra_config.composite` 配置动态渲染，<br />后续会定义更多复合字段。 |
+
+不展示空成员和空行，整列为空时显示 `--`。
 
 **1）终端（Span / View / Session）**
 
@@ -528,7 +550,8 @@ View 默认列（响应节选）：
             {"field_name": "attributes.action.target.selector", "show_if": {"attributes.span_type": ["action"]}},
             {"field_name": "status.message", "show_if": {"attributes.span_type": ["error"]}},
             {"field_name": "attributes.view.url", "type": "link", "show_if": {"attributes.span_type": ["view"]}},
-            {"field_name": "attributes.url.full", "type": "link", "show_if": {"attributes.span_type": ["resource"]}}
+            {"field_name": "attributes.url.full", "type": "link", "show_if": {"attributes.span_type": ["resource"]}},
+            {"field_name": "attributes.url.full", "show_if": {"attributes.span_type": ["websocket"]}}
           ]
         }
       ]
@@ -548,6 +571,7 @@ View 默认列（响应节选）：
 | Vital     | 无标签                                                                                                                                                                                                            | <pre>第一行：INP</pre>                                                                                                                                                                                                                       |
 | Long task | `attributes.long_task.entry_type` → 长动画帧                                                                                                                                                                       | <pre>第一行：long-animation-frame [长动画帧]</pre>                                                                                                                                                                                               |
 | Action    | `attributes.action.type` → `click`<br />`attributes.action.frustration.type` → 无响应点击<br />`attributes.action.target.selector` → `button.submit`                                                                | <pre>第一行：提交 [click] [无响应点击]<br />--------------------------<br />第二行：button.submit</pre>                                                                                                                                                 |
+| WebSocket | `attributes.url.full` → `wss://example.com/stream`（纯文本） | <pre>第一行：websocket.close<br />--------------------------<br />第二行：wss://example.com/stream</pre> |
 
 **3）页面（Span / View）**
 
@@ -575,7 +599,7 @@ View 默认列（响应节选）：
 | --- | --- |
 | `attributes.view.url_template` → `/trace/home`<br />`attributes.view.loading_type` → 路由切换<br />`virtual.viewport` → `1440 x 900`<br />`attributes.view.url` → `https://example.com/trace/home` | <pre>第一行：/trace/home [路由切换] [1440 x 900]<br />--------------------------<br />第二行：https://example.com/trace/home</pre> |
 
-**4）错误位置 / 来源**
+**4）错误来源 / 位置**
 
 `fields[]` 中的布局配置：
 
@@ -586,6 +610,7 @@ View 默认列（响应节选）：
     "composite": {
       "primary": "attributes.error.source",
       "sections": [
+        {"items": [{"field_name": "attributes.error.source"}]},
         {
           "items": [
             {"field_name": "attributes.code.filepath"},
@@ -593,8 +618,7 @@ View 默认列（响应节选）：
             {"field_name": "attributes.code.column"}
           ],
           "separator": ":"
-        },
-        {"items": [{"field_name": "attributes.error.source"}]}
+        }
       ]
     }
   }
@@ -613,12 +637,12 @@ View 默认列（响应节选）：
 ```
 
 ```text
-第一行：event-view.js:90:12
+第一行：未捕获的 JS 异常
 --------------------------
-第二行：脚本错误
+第二行：event-view.js:90:12
 ```
 
-来源按 `option_values` 展示别名，截图中的 `window.error` 对应“脚本错误”。
+来源按 `option_values` 展示别名，缺少文件位置时只展示来源。
 
 | record | 列表展示 |
 | --- | --- |
@@ -663,7 +687,35 @@ View 默认列（响应节选）：
 第二行：/data-retrieval [1440 x 900]
 ```
 
-空成员、空行不展示；整列无内容时显示 `--`。
+**6）连接阶段（WebSocket）**
+
+`fields[]` 中的布局配置：
+
+```json
+{
+  "field_name": "attributes.websocket.phase",
+  "extra_config": {
+    "composite": {
+      "primary": "attributes.websocket.phase",
+      "sections": [
+        {"items": [{"field_name": "attributes.websocket.phase"}]},
+        {
+          "items": [
+            {"field_name": "attributes.websocket.error.phase", "show_if": {"attributes.websocket.phase": ["error"]}},
+            {"field_name": "attributes.websocket.close.code", "show_if": {"attributes.websocket.phase": ["close"]}}
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+| 取值字段 → 示例 | 列表展示 |
+| --- | --- |
+| `attributes.websocket.phase` → `open` | <pre>第一行：连接成功</pre> |
+| `attributes.websocket.phase` → `error`<br />`attributes.websocket.error.phase` → `connect` | <pre>第一行：发生错误<br />--------------------------<br />第二行：建立连接时</pre> |
+| `attributes.websocket.phase` → `close`<br />`attributes.websocket.close.code` → `1000` | <pre>第一行：连接关闭<br />--------------------------<br />第二行：1000</pre> |
 
 ### 2.3 get_fields_option_values - 批量查询字段可选枚举值
 
@@ -1987,7 +2039,7 @@ POST /rum/search/timeline/
 | start_time | Number | 会话或 View 的开始时间，Unix 毫秒级时间戳 |
 | end_time   | Number | 会话或 View 的结束或观测截止时间，Unix 毫秒级时间戳 |
 | duration | Number | 会话或 View 的持续时长，单位毫秒 |
-| status | String | 会话或 View 的状态，见下表 |
+| status | String | 按 `session_id` 查询时表示会话状态，按 `view_id` 查询时表示该页面的状态，见下表 |
 | tree       | Array[Node]    | 节点树，顶层为 View 节点，按 `origin_data.start_time` 升序。按 `view_id` 查询时只有一个 View 节点 |
 | records    | Array[TimelineRecord] | 通过 `span_id` 关联节点。每项包含 `origin_data` 中的展示字段和可选的 `sections` |
 
@@ -2244,6 +2296,7 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 | 时间 | `origin_data.start_time` | 微秒，展示为 `HH:mm:ss` |
 | 路由类型 | `origin_data.attributes.view.loading_type` | -- |
 | 停留时长 | `sections.key_info.data.duration.duration` | 微秒 |
+| 页面是否活跃 | `sections.key_info.data.duration.is_active` | 页面关闭或过期后为 `false` |
 | Vitals 值 | `sections.web_vitals.data.<metric>.attributes.vital.value` | `<metric>` 取 `ttfb`、`fcp`、`lcp`、`inp`、`cls` |
 | Vitals 评级 | `sections.web_vitals.data.<metric>.display.rating_config` | -- |
 | 加载时序 | `sections.loading_timing.data` | -- |
@@ -2339,11 +2392,13 @@ View 的 `origin_data.start_time` 取同组 View 快照中最小的有效 `start
 | ------------- | ------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | Action        | `attributes.span_type = action`，且 `children` 缺省或为 `[]` *[2]*                                | 无，`span_name` 可不同                  |
 | 静态 Resource | `attributes.span_type = resource`，且 `attributes.resource.type` 取 `xhr`、`fetch` 以外的资源类型 | `attributes.resource.type`              |
-| 请求 Resource | `attributes.span_type = resource`，且 `attributes.resource.type` 取 `xhr` 或 `fetch`              | `attributes.resource.type`、`span_name` |
+| Fetch 静态资源 | `attributes.span_type = resource`，且 `attributes.resource.type = fetch`，URL 命中静态资源后缀 *[3]* | `attributes.resource.type`，`span_name` 可不同 |
+| 请求 Resource | `attributes.span_type = resource`，且 `attributes.resource.type` 为 `xhr` 或未命中静态资源后缀的 `fetch` | `attributes.resource.type`、`span_name` |
 | 其他 Span     | 其余事件类型                                                                                      | `attributes.span_type`、`span_name`     |
 
 - *[1] 开启「连续同类事件」后，按 `tree` 顺序合并同一父节点下连续满足条件的事件。`children` 取自树节点，其余字段相对 `origin_data`。*
 - *[2] 有子节点的 Action 单独成行，前后分别分组。「Action 关联事件」控制该行子事件的收起与展开。*
+- *[3] 取 `attributes.url.full` 路径最后一段的扩展名，忽略大小写、查询参数和片段。静态资源后缀为 `js`、`mjs`、`css`、`png`、`jpg`、`jpeg`、`gif`、`svg`、`webp`、`avif`、`ico`、`woff`、`woff2`、`ttf`、`otf`、`eot`、`mp3`、`mp4`、`webm`、`ogg`、`wasm`。Fetch 请求的 URL 缺失、无后缀或以 `.json` 结尾时，按普通请求处理。*
 
 **折叠标记中的事件数与异常数**
 
@@ -2692,7 +2747,7 @@ POST /rum/search/statistics/
 
 POST /rum/search/list_records/
 
-点击「查看连接记录」跳转到当前应用的 Span 列表，按连接 ID 筛选同一 WebSocket 连接的各阶段记录 *[1]*（响应结构见 [2.1.2 Response](#212-response)）。
+点击「查看连接记录」跳转到当前应用的 Span 列表，按连接 ID 筛选同一 WebSocket 连接的各阶段记录 *[1]*。[返回列表](#212-response)中每条记录对应一次连接事件，`start_time` 为事件发生时间。
 
 **请求**
 

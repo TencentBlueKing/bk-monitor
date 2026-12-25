@@ -39,6 +39,90 @@ def entity_set(*llm_service_names: str) -> mock.Mock:
     )
 
 
+class TraceErrorClassificationTests(TestCase):
+    @override_settings(LLM_BIZ_LIST=[11])
+    def error_cards(self, *operations: tuple[str, int]) -> list[dict]:
+        from apm_web.trace.resources import TraceDetailResource
+
+        spans = []
+        for index, (operation, status) in enumerate(operations, start=1):
+            span = raw_span(f"{index:016x}", operation)
+            span.update(kind=1, trace_state="", links=[], parent_span_id=spans[0]["span_id"] if spans else "")
+            span["status"]["code"] = status
+            spans.append(span)
+        with (
+            mock.patch(f"{DETAIL_MODULE}.EntitySet", return_value=entity_set("agent-service")),
+            mock.patch(
+                "apm_web.trace.resources.api.apm_api.query_trace_detail",
+                return_value={"trace_data": spans, "relation_mapping": {}, "options": {}},
+            ),
+            mock.patch("apm_web.trace.diagram.config.DiagramConfigController.read", return_value=None),
+        ):
+            result = TraceDetailResource().request(
+                {
+                    "bk_biz_id": 11,
+                    "app_name": "agent-app",
+                    "trace_id": spans[0]["trace_id"],
+                    "reduce_span_details": True,
+                }
+            )
+        self.assertEqual(result["trace_info"]["error"], any(status == 2 for _, status in operations))
+        return [card for card in result["span_classify"] if card["type"] == "error"]
+
+    def test_trace_errors_split_into_model_and_other_calls(self):
+        (error,) = self.error_cards(
+            ("invoke_agent", 1), ("invoke_agent", 2), ("chat", 2), ("execute_tool", 2), ("execute_tool", 2), ("", 2)
+        )
+        self.assertEqual(error["name"], "总错误")
+        self.assertEqual(error["count"], 5)
+        self.assertEqual(error["filter_key"], "status.code")
+        self.assertEqual(error["filter_value"], 2)
+        model, other = error["children"]
+        self.assertEqual(model["type"], "llm_error")
+        self.assertEqual(model["name"], "模型执行错误")
+        self.assertEqual(model["count"], 4)
+        self.assertEqual(model["filter_key"], "llm_detail.span_type")
+        self.assertEqual(model["filter_operator"], "in")
+        self.assertEqual(model["filter_value"], ["AGENT", "LLM", "TOOL"])
+        self.assertEqual(model["distribution"], {"AGENT": 1, "LLM": 1, "TOOL": 2})
+        self.assertEqual(other["type"], "other_error")
+        self.assertEqual(other["name"], "其他调用错误")
+        self.assertEqual(other["count"], 1)
+        self.assertEqual(other["filter_key"], model["filter_key"])
+        self.assertEqual(other["filter_operator"], "not_in")
+        self.assertEqual(other["filter_value"], model["filter_value"])
+
+    def test_only_model_errors_keep_zero_other_count(self):
+        (error,) = self.error_cards(("execute_tool", 2), ("", 1))
+        model, other = error["children"]
+        self.assertEqual(model["count"], 1)
+        self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 1})
+        self.assertEqual(other["count"], 0)
+
+    def test_successful_llm_trace_omits_error_card(self):
+        for operation in ("invoke_agent", "chat", "execute_tool"):
+            with self.subTest(operation=operation):
+                self.assertEqual(self.error_cards((operation, 1)), [])
+
+    def test_llm_trace_with_only_other_errors_keeps_zero_model_count(self):
+        (error,) = self.error_cards(("chat", 1), ("", 2))
+        self.assertEqual(error["count"], 1)
+        model, other = error["children"]
+        self.assertEqual(model["type"], "llm_error")
+        self.assertEqual(model["count"], 0)
+        self.assertEqual(model["distribution"], {"AGENT": 0, "LLM": 0, "TOOL": 0})
+        self.assertEqual(other["count"], 1)
+
+    def test_regular_trace_only_shows_clickable_total_on_error(self):
+        (error,) = self.error_cards(("", 2))
+        self.assertEqual(error["name"], "总错误")
+        self.assertEqual(error["count"], 1)
+        self.assertEqual(error["filter_key"], "status.code")
+        self.assertEqual(error["filter_value"], 2)
+        self.assertEqual(error["children"], [])
+        self.assertEqual(self.error_cards(("", 1)), [])
+
+
 class AttachLLMDetailTests(TestCase):
     @override_settings(LLM_BIZ_LIST=[11])
     def test_trace_topology_failure_is_not_retried_by_lazy_helpers(self):

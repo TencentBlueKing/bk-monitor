@@ -12,15 +12,43 @@ specific language governing permissions and limitations under the License.
 UNIFYQUERY 模块，调用接口汇总
 """
 
+import copy
+import json
+
 from django.utils.translation import gettext_lazy as _  # noqa
 
 from apps.api.base import DataAPI  # noqa
 from apps.api.modules.utils import add_esb_info_before_request, biz_to_tenant_getter  # noqa
+from apps.feature_toggle.handlers.toggle import FeatureToggleObject
+from apps.feature_toggle.plugins.constants import DORIS_DIRECT_QUERY
 from apps.utils.local import get_request, get_request_tenant_id
 from bkm_space.utils import bk_biz_id_to_space_uid
 from config.domains import UNIFYQUERY_APIGATEWAY_ROOT  # noqa
 
 QUERY_USERNAME_HEADER = "X-Bk-Query-Username"
+QUERY_FLAGS_HEADER = "X-Bk-Query-Flags"
+DORIS_DIRECT_QUERY_FLAGS = json.dumps({"doris_direct_query": True}, separators=(",", ":"))
+
+
+def _doris_direct_query_enabled(params: dict) -> bool:
+    raw_biz_id = params.get("bk_biz_id")
+    try:
+        biz_id = 0 if isinstance(raw_biz_id, bool) else int(raw_biz_id or 0)
+    except (TypeError, ValueError):
+        biz_id = 0
+    return FeatureToggleObject.switch(DORIS_DIRECT_QUERY, biz_id=biz_id)
+
+
+class ScrollQueryParams(dict):
+    """直查标志参与 UQ 滚动会话标识，整次导出沿用首批的灰度结果。"""
+
+    def __init__(self, base_dict: dict):
+        super().__init__(copy.deepcopy(base_dict))
+        # 仅保存在对象属性上，避免被外部请求体指定或传入 UQ。
+        self.doris_direct_query = _doris_direct_query_enabled(self)
+
+    def copy(self):
+        return copy.copy(self)
 
 
 class _UnifyQueryDataAPI(DataAPI):
@@ -47,6 +75,11 @@ class _UnifyQueryDataAPI(DataAPI):
 
 def add_unify_query_header_before(params):
     use_backend_username = params.pop("_use_backend_query_username", False) is True
+    # 请求体中的同名字段会被 DataAPI 透传为请求头，先清理掉，仅由灰度配置统一注入。
+    params.pop(QUERY_FLAGS_HEADER, None)
+    direct_query = (
+        params.doris_direct_query if isinstance(params, ScrollQueryParams) else _doris_direct_query_enabled(params)
+    )
     params = add_esb_info_before_request(params)
     space_uid = None
     if params.get("bk_biz_id"):
@@ -55,6 +88,9 @@ def add_unify_query_header_before(params):
             params["X-Bk-Scope-Space-Uid"] = space_uid
     else:
         params["X-Bk-Scope-Skip-Space"] = "skip"
+
+    if direct_query:
+        params[QUERY_FLAGS_HEADER] = DORIS_DIRECT_QUERY_FLAGS
 
     request = get_request(peaceful=True)
     username = getattr(getattr(request, "user", None), "username", "")
@@ -87,7 +123,13 @@ def add_data_after_request(response_data):
 class _UnifyQueryApi:
     MODULE = _("UNIFYQUERY模块")
 
-    HEADER_KEYS = ["X-Bk-Scope-Skip-Space", "X-Bk-Scope-Space-Uid", "Bk-Query-Source", QUERY_USERNAME_HEADER]
+    HEADER_KEYS = [
+        "X-Bk-Scope-Skip-Space",
+        "X-Bk-Scope-Space-Uid",
+        "Bk-Query-Source",
+        QUERY_USERNAME_HEADER,
+        QUERY_FLAGS_HEADER,
+    ]
 
     def __init__(self):
         self.query_ts = _UnifyQueryDataAPI(

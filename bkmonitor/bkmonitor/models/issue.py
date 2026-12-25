@@ -16,7 +16,15 @@ from django.dispatch import receiver
 from bkmonitor.utils.db import JsonField
 from bkmonitor.utils.model_manager import AbstractRecordModel
 
-__all__ = ["StrategyIssueConfig", "StrategyIssueConfigService", "IssueMergeRelation"]
+__all__ = [
+    "StrategyIssueConfig",
+    "StrategyIssueConfigService",
+    "IssueMergeRelation",
+    "IssueTapdRelation",
+    "IssueAlertRelation",
+    "IssueShieldRelation",
+    "IssueReminderSchedule",
+]
 
 
 class IssueMergeRelation(AbstractRecordModel):
@@ -274,3 +282,79 @@ class IssueTapdRelation(AbstractRecordModel):
         constraints = [
             models.UniqueConstraint(fields=["bk_biz_id", "issue_id", "workspace_id", "tapd_id"], name="uniq_issue_tapd")
         ]
+
+
+class IssueAlertRelation(AbstractRecordModel):
+    """告警与 Issue 多对多关联关系表（人工跟进权威写源，保证写后立即可读与并发不覆盖）。"""
+
+    SOURCE_MANUAL = "manual"
+    SOURCE_AUTO = "auto"
+
+    bk_biz_id = models.IntegerField(verbose_name="业务 ID")
+    alert_id = models.CharField(max_length=64, verbose_name="告警 ID")
+    issue_id = models.CharField(max_length=64, verbose_name="Issue ID")
+    source = models.CharField(max_length=16, default=SOURCE_MANUAL, verbose_name="关联来源")
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True, default=None, verbose_name="幂等键")
+
+    class Meta:
+        db_table = "bkmonitor_issue_alert_relation"
+        verbose_name = "Issue 告警关联关系"
+        indexes = [
+            models.Index(fields=["bk_biz_id", "alert_id"], name="idx_iar_biz_alert"),
+            models.Index(fields=["bk_biz_id", "issue_id"], name="idx_iar_biz_issue"),
+            models.Index(fields=["issue_id"], name="idx_iar_issue"),
+            models.Index(fields=["bk_biz_id", "idempotency_key"], name="idx_iar_biz_idem"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["bk_biz_id", "alert_id", "issue_id"], name="uniq_issue_alert_relation")
+        ]
+
+
+class IssueShieldRelation(AbstractRecordModel):
+    """Issue 与告警屏蔽规则关联关系表（用于回溯规则来源、展示屏蔽状态与覆盖评估）。"""
+
+    bk_biz_id = models.IntegerField(verbose_name="业务 ID")
+    issue_id = models.CharField(max_length=64, verbose_name="Issue ID")
+    shield_id = models.IntegerField(verbose_name="屏蔽规则 ID")
+    alert_ids = JsonField(default=list, blank=True, verbose_name="创建时指定的告警 ID 列表")
+    strategy_id = models.IntegerField(default=0, verbose_name="策略 ID")
+    source = models.CharField(max_length=32, default="issue_followup", verbose_name="创建来源")
+
+    class Meta:
+        db_table = "bkmonitor_issue_shield_relation"
+        verbose_name = "Issue 屏蔽规则关联关系"
+        indexes = [
+            models.Index(fields=["bk_biz_id", "issue_id"], name="idx_isr_biz_issue"),
+            models.Index(fields=["shield_id"], name="idx_isr_shield"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["bk_biz_id", "issue_id", "shield_id"], name="uniq_issue_shield_relation")
+        ]
+
+
+class IssueReminderSchedule(AbstractRecordModel):
+    """Issue 预期解决时间、提醒人配置与到期前提醒 / 超时通知调度表。"""
+
+    bk_biz_id = models.IntegerField(db_index=True, verbose_name="业务 ID")
+    issue_id = models.CharField(max_length=64, unique=True, verbose_name="Issue ID")
+    expected_resolve_time = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="预期解决时间")
+    remind_receivers = JsonField(default=list, blank=True, verbose_name="提醒人配置")
+    schedule_version = models.IntegerField(default=1, verbose_name="计划版本号")
+    pre_remind_at = models.DateTimeField(null=True, blank=True, db_index=True, verbose_name="到期前提醒时间")
+    pre_reminded_version = models.IntegerField(default=0, verbose_name="已发到期前提醒版本号")
+    pre_reminded_time = models.DateTimeField(null=True, blank=True, verbose_name="最近到期前提醒时间")
+    timeout_notified_version = models.IntegerField(default=0, verbose_name="已发超时通知版本号")
+    timeout_notified_time = models.DateTimeField(null=True, blank=True, verbose_name="最近超时通知时间")
+    is_active = models.BooleanField(default=True, db_index=True, verbose_name="调度是否启用")
+    last_error = models.TextField(default="", blank=True, verbose_name="最近一次发送异常")
+    last_error_time = models.DateTimeField(null=True, blank=True, verbose_name="最近异常时间")
+    create_request_id = models.CharField(max_length=64, null=True, blank=True, default=None, verbose_name="建单幂等键")
+
+    class Meta:
+        db_table = "bkmonitor_issue_reminder_schedule"
+        verbose_name = "Issue 期限提醒计划"
+        indexes = [
+            models.Index(fields=["is_active", "pre_remind_at"], name="idx_irs_active_pre"),
+            models.Index(fields=["is_active", "expected_resolve_time"], name="idx_irs_active_due"),
+        ]
+        constraints = [models.UniqueConstraint(fields=["bk_biz_id", "create_request_id"], name="uniq_irs_biz_req_id")]

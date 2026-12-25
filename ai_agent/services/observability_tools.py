@@ -6,8 +6,10 @@ from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -30,6 +32,7 @@ from kernel_api.unified_mcp.permissions import (
     INTERNAL_FIELDS,
     AuthorizationUnavailable,
     authenticated_session_user,
+    log_index_sets,
     log_mcp_event,
     normalize_biz_id_arg,
     session_permission_state,
@@ -103,6 +106,64 @@ def _result_rows(result: Any):
     return None, None
 
 
+def _scene_index_set_ids(route, user, biz):
+    """Resolve the complete server routing result, never infer sources from sampled rows."""
+    if not isinstance(route, dict) or route.get("is_partial"):
+        return []
+    explicit = route.get("index_set_ids")
+    if explicit is not None and (
+        not isinstance(explicit, list) or not explicit or not all(type(i) is int and i > 0 for i in explicit)
+    ):
+        return []
+    indices = set(explicit or [])
+    tables = route.get("result_table_id")
+    if tables is None:
+        return sorted(indices)
+    if not isinstance(tables, list) or not tables or not all(isinstance(t, str) and t for t in tables):
+        return []
+    physical = set()
+    for table in tables:
+        if match := re.fullmatch(r"bklog_index_set_([1-9][0-9]{0,18})(?:_.+)?", table):
+            indices.add(int(match[1]))
+        else:
+            physical.add(table)
+    if physical:
+        try:
+            catalog = log_index_sets(user, biz)
+        except AuthorizationUnavailable:
+            return []
+        matched = set()
+        for item in catalog:
+            if not isinstance(item, dict) or not isinstance(item.get("indices"), list):
+                continue
+            for source in item["indices"]:
+                table = source.get("result_table_id") if isinstance(source, dict) else None
+                if isinstance(table, str) and table in physical:
+                    index = item.get("index_set_id")
+                    if type(index) is not int or index <= 0:
+                        return []
+                    indices.add(index)
+                    matched.add(table)
+        if physical != matched:
+            return []
+    return sorted(indices)
+
+
+def _complete_alert_result(result: dict) -> bool:
+    """告警详情只有在宿主未裁剪、关键词过滤未丢行时，才能作为完整证据。"""
+    if result.get("status") != "success" or result.get("host_truncation"):
+        return False
+    filtered = result.get("host_filter")
+    if filtered is None:
+        return True
+    return (
+        isinstance(filtered, dict)
+        and type(filtered.get("matched_rows")) is int
+        and type(filtered.get("upstream_rows")) is int
+        and 0 <= filtered["matched_rows"] == filtered["upstream_rows"]
+    )
+
+
 def _dashboard_rows(folders):
     """先展开已授权的仪表盘，再按条目过滤与截断，避免首个目录过大导致整页为空。"""
     return [
@@ -114,8 +175,15 @@ def _dashboard_rows(folders):
     ]
 
 
-def _event_samples(data):
-    """事件检索只返回当前页，不能用 limit、样本数或过滤后的条数推算命中总数。"""
+def _valid_event_total(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    total = int(value)
+    return total if total >= 0 and float(value) == total else None
+
+
+def _event_samples(data: dict[str, Any], *, host_filtered: bool = False) -> dict[str, Any]:
+    """裁剪事件检索的模型展示字段；无可靠命中总数或经过本地二次过滤时禁止推断总数发卡。"""
 
     def display(field):
         if isinstance(field, dict):
@@ -124,12 +192,26 @@ def _event_samples(data):
 
     keys = ("time", "source", "event_name", "type", "target", "event.content")
     items = [{key: display(row[key]) for key in keys if key in row} for row in data["list"] if isinstance(row, dict)]
-    return {
+    upstream_total = _valid_event_total(data.get("total"))
+    if not host_filtered and upstream_total is not None:
+        return {
+            "list": items,
+            "sample_count": len(items),
+            "total": upstream_total,
+        }
+    out: dict[str, Any] = {
         "list": items,
         "sample_count": len(items),
         "total": None,
-        "display_hint": "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不调用发卡工具。",
+        "display_hint": (
+            "row_keyword 仅过滤当前页样本，无法代表全量命中事件总数。直接用文字列出匹配样本，不调用发卡工具。"
+            if host_filtered
+            else "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不调用发卡工具。"
+        ),
     }
+    if host_filtered and upstream_total is not None:
+        out["upstream_total"] = upstream_total
+    return out
 
 
 def schema_outline(schema: dict[str, Any], *, limit: int = 3000) -> dict[str, Any]:
@@ -401,7 +483,9 @@ class InlineObservabilitySession:
         time_anchor: datetime | None = None,
         followup_context: dict | None = None,
         direct_alert_id: str = "",
+        alert_reader=None,
     ):
+        self._alert_reader = alert_reader
         self.user_ctx = user_ctx
         self.biz_id_int = _parse_strict_biz_id(bk_biz_id)
         self.biz_id = str(self.biz_id_int)
@@ -730,7 +814,7 @@ class InlineObservabilitySession:
             self._timing_directories[key] = deepcopy(data)
         return data
 
-    def execute_tool(self, args: dict[str, Any]) -> dict[str, Any]:
+    def execute_tool(self, args: dict[str, Any], *, graph_access_checker=None) -> dict[str, Any]:
         # 只有标准趋势追问的宿主能绑定原图。沿用指标范围查询的目录、参数、时间及权限检查，
         # 但以告警详情页的图表服务读取样本，避免 PromQL 计算时刻与原图桶起点错位。
         graph = args.get("tool_name") == "alert_graph_query"
@@ -742,6 +826,9 @@ class InlineObservabilitySession:
                 raise InlineObservabilityError("invalid_alert_graph", "请先核对本轮告警详情。")
             args = self._authorized_graph
         tool_name = str(args.get("tool_name") or "").strip()
+        if tool_name == "get_alert_info":
+            # 后续查询只能使用最近一次完整详情生成的原图参数。
+            self._authorized_graph = None
         raw_tool_args = args.get("tool_args")
         if not isinstance(raw_tool_args, dict):
             raise InlineObservabilityError("invalid_tool_args", "tool_args 必须是 JSON 对象。")
@@ -775,10 +862,17 @@ class InlineObservabilitySession:
 
         schema = tool.input_schema
         properties = schema.get("properties") or {}
+        # 快照与告警详情的 id 都是告警 ID，当前策略详情的 id 则是策略 ID。
+        id_is_alert = tool_name in {"get_alert_info", "get_strategy_snapshot"}
+        if self.followup_context.get("dynamic_alert"):
+            # 动态推荐只继承服务端确认的告警，不能让模型提供的参数替换查询目标。
+            fields = ("alert_id", "id") if id_is_alert else ("alert_id",)
+            if any(key in values and values[key] != self.followup_context["alert_id"] for key in fields):
+                raise InlineObservabilityError("alert_target_mismatch", "追问目标与上一轮已确认的告警不一致。")
         for key in ("alert_id", "app_name", "trace_id", "span_id", "index_set_id"):
             if key in properties and key in self.followup_context:
                 values.setdefault(key, self.followup_context[key])
-        if tool_name == "get_alert_info" and self.followup_context.get("alert_id"):
+        if id_is_alert and self.followup_context.get("alert_id"):
             values.setdefault("id", str(self.followup_context["alert_id"]))
         biz_type = (properties.get("bk_biz_id") or {}).get("type")
         if biz_type == "integer":
@@ -874,10 +968,28 @@ class InlineObservabilitySession:
                     hint=f"{required_arg}: required for target_type={target_type}",
                     expected_input=schema_outline(schema),
                 )
+            if target_type == "scene":
+                # The caller's optional index (including a card default) does not select the tables.
+                values.pop("index_set_id", None)
 
         # Strict user-level IAM authorization + isolated request execution
         with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
-            state = session_permission_state(tool, scoped_request, self.biz_id_int, values, include_apply_guide=True)
+            strict = (self._alert_reader or self._direct_alert_id) and tool_name in {
+                "get_alert_info",
+                "search_spans",
+                "get_trace_detail",
+                "get_span_detail",
+                "search_logs",
+                "get_index_set_fields",
+            }
+            state = session_permission_state(
+                tool,
+                scoped_request,
+                self.biz_id_int,
+                values,
+                include_apply_guide=True,
+                **({"native_only": True} if strict else {}),
+            )
             if state["state"] != "granted":
                 action_id = state.get("action_id") or tool.iam_action
                 action_name = _action_display_name(action_id)
@@ -895,19 +1007,58 @@ class InlineObservabilitySession:
                 scoped_request.native_mcp_tool = tool.name
             if tool_name == "get_trace_detail" and not args.get("row_keyword"):
                 # 仅本次进程内查询可在 MCP 超限时改为同一批 Span 的摘要，不能跳过本地行过滤。
-                scoped_request.inline_trace_summary = trace_detail_summary
-            if graph:
+                scoped_request.inline_trace_summary = partial(
+                    trace_detail_summary, app_name=str(values.get("app_name") or "")
+                )
+            # Follow-ups may inherit the actual resource from a server-bound card.
+            resource_scope = {
+                key: values[key]
+                for key in (
+                    "index_set_id",
+                    "app_name",
+                    "service_name",
+                    "alert_id",
+                    "id",
+                    "dashboard_uid",
+                    "table_id",
+                    "table",
+                    "data_source_label",
+                    "data_type_label",
+                )
+                if type(values.get(key)) is int or (isinstance(values.get(key), str) and values[key].strip())
+            }
+            if tool_name in {"search_logs", "analyze_field"}:
+                resource_scope["target_type"] = target_type
+                if target_type == "scene":
+                    scoped_request.inline_scene_route = None
+            if self._alert_reader and (graph or tool_name == "get_alert_traces"):
+                if graph:
+                    tool_name = "alert_graph_query"
+                    data, resource_scope = self._alert_reader(
+                        tool_name,
+                        self._direct_alert_id,
+                        start_time=int(values["start_time"]),
+                        end_time=int(values["end_time"]),
+                    )
+                else:
+                    data, resource_scope = self._alert_reader(tool_name, values["alert_id"])
+                    resource_scope = {**resource_scope, "alert_id": values["alert_id"]}
+            elif graph:
                 data = _read_alert_graph(
                     alert_id=self._direct_alert_id,
                     bk_biz_id=self.biz_id_int,
                     start_time=int(values["start_time"]),
                     end_time=int(values["end_time"]),
+                    **({"authorize_graph": graph_access_checker} if graph_access_checker else {}),
                 )
                 tool_name = "alert_graph_query"
             elif timing_only:
                 data = self._query_timing(tool_name, values, state)
             else:
                 data = dispatch_tool(tool_name, dict(values))
+            if resource_scope.get("target_type") == "scene":
+                route = scoped_request.inline_scene_route or data
+                resource_scope["index_set_ids"] = _scene_index_set_ids(route, scoped_request.user, self.biz_id_int)
 
         if tool_name == "search_spans" and self._direct_alert_id:
             from ai_agent.services.alert_instances import project_spans
@@ -951,6 +1102,53 @@ class InlineObservabilitySession:
                 "sum_us 仅含 timed_count 个有耗时的节点，可能并行或嵌套，不能相加当作整轮耗时。"
             )
         final_data = bounded.get("data")
+        if tool_name == "get_span_detail":
+            # 在结果压缩为 trace_summary 之前，优先从原始 Span 响应提取真实 trace_id。
+            actual_trace = ""
+            if isinstance(data, dict):
+                actual_trace = str(data.get("trace_id") or data.get("traceId") or "").strip().lower()
+            if not actual_trace and isinstance(final_data, dict):
+                actual_trace = str(final_data.get("trace_id") or final_data.get("traceId") or "").strip().lower()
+                if not actual_trace:
+                    summary_span = (
+                        final_data.get("trace_summary", {}).get("span")
+                        if isinstance(final_data.get("trace_summary"), dict)
+                        else None
+                    )
+                    if isinstance(summary_span, dict):
+                        actual_trace = (
+                            str(summary_span.get("traceId") or summary_span.get("trace_id") or "").strip().lower()
+                        )
+            req_app = str(values.get("app_name") or "").strip()
+            req_span = str(values.get("span_id") or "").strip().lower()
+            span_trace_map = self.followup_context.get("span_trace_map")
+            mapped_expected = (
+                str(span_trace_map.get(f"{req_app}:{req_span}") or "").strip().lower()
+                if isinstance(span_trace_map, dict) and req_app and req_span
+                else ""
+            )
+            if mapped_expected:
+                expected_traces = [mapped_expected]
+            else:
+                expected_traces = [
+                    str(tid).strip().lower()
+                    for tid in (self.followup_context.get("trace_ids") or ())
+                    if str(tid or "").strip()
+                ]
+                single_expected = str(self.followup_context.get("trace_id") or "").strip().lower()
+                if single_expected and single_expected not in expected_traces:
+                    expected_traces.append(single_expected)
+            if expected_traces and actual_trace and actual_trace not in expected_traces:
+                facts["trace_id_mismatch"] = True
+                if len(expected_traces) == 1:
+                    facts["expected_trace_id"] = expected_traces[0]
+                else:
+                    facts["expected_trace_ids"] = expected_traces
+                facts["actual_trace_id"] = actual_trace
+                facts["mismatch_hint"] = (
+                    "单 Span 查询按 span_id 返回最新记录，其所属 trace_id 与当前追问的目标 Trace 不一致，"
+                    "不能把该 Span 当作目标 Trace 的证据。"
+                )
         if tool_name == "get_index_set_fields" and isinstance(data, dict) and isinstance(data.get("config"), list):
             for item in data["config"]:
                 if (
@@ -960,7 +1158,7 @@ class InlineObservabilitySession:
                 ):
                     facts["clustering_enabled"] = item["is_active"]
                     break
-        if tool_name == "get_alert_info" and bounded["status"] == "success" and not bounded.get("host_truncation"):
+        if tool_name == "get_alert_info" and _complete_alert_result(bounded):
             from ai_agent.services.alert_metric_query import alert_metric_query
 
             query = alert_metric_query(final_data, alert_id=values.get("id"), bk_biz_id=self.biz_id)
@@ -1003,6 +1201,7 @@ class InlineObservabilitySession:
                 "tool_name": tool_name,
             },
             **({"host_evidence": facts} if facts else {}),
+            **({"_resource_scope": resource_scope} if resource_scope else {}),
             **bounded,
         }
 
@@ -1029,11 +1228,17 @@ class InlineObservabilitySession:
                 raise
 
 
-def _read_alert_graph(*, alert_id, bk_biz_id, start_time, end_time):
+def _read_alert_graph(*, alert_id, bk_biz_id, start_time, end_time, authorize_graph=None):
     """不接收客户端查询配置。由告警服务从原策略重建，去掉对照曲线和无关的 Trace。"""
     from core.drf_resource import resource
 
-    result = resource.alert_v2.alert_graph_query.request(
+    if authorize_graph is not None:
+        from fta_web.alert_v2.resources import AlertGraphQueryResource
+
+        reader = AlertGraphQueryResource(context={"authorize_graph": authorize_graph})
+    else:
+        reader = resource.alert_v2.alert_graph_query
+    result = reader.request(
         id=alert_id, bk_biz_id=bk_biz_id, start_time=start_time, end_time=end_time, expression="a", include_trace=False
     )
     if not isinstance(result, dict) or not isinstance(result.get("series"), list):
@@ -1169,6 +1374,7 @@ def build_inline_observability_tools(
     direct_alert_id: str = "",
     captured_user: CapturedUserContext | None = None,
     deadline: float | None = None,
+    alert_reader=None,
 ) -> list[Any]:
     """Build the 5 in-process Unified MCP read-only HermesTool instances for the current user & biz."""
     from hermes_core import HermesTool
@@ -1188,6 +1394,7 @@ def build_inline_observability_tools(
             time_anchor=time_anchor,
             followup_context=followup_context,
             direct_alert_id=direct_alert_id,
+            alert_reader=alert_reader,
         )
     except InlineObservabilityError as error:
         logger.info("build_inline_observability_tools: invalid bk_biz_id (%s); skipping inline tools", error.code)
@@ -1238,11 +1445,26 @@ def build_inline_observability_tools(
                         if tool := (res.get("host_query") or {}).get("tool_name"):
                             span.set_attribute("bk.observability.query", tool)
 
+                resource_scope = res.pop("_resource_scope", None)
                 ref_id = ""
-                if evidence_store is not None and not is_error and name == "execute_tool":
-                    underlying_name = str(arguments.get("tool_name") or name)
+                underlying_name = str(arguments.get("tool_name") or name).strip()
+                if (
+                    evidence_store is not None
+                    and name == "execute_tool"
+                    and underlying_name == "get_alert_info"
+                    and (is_error or not _complete_alert_result(res))
+                ):
+                    # 不保留失败内容，也不让先前的成功详情替代最近一次被拒、超时或不完整的读取。
+                    evidence_store.record(underlying_name, None, is_error=True)
+                elif evidence_store is not None and not is_error and name == "execute_tool":
                     # Record full data payload so publish_*_card(result_ref=...) can project without truncation.
                     evidence_payload = res.get("data") if isinstance(res, dict) and "data" in res else res
+                    if (
+                        underlying_name == "search_event_log"
+                        and isinstance(evidence_payload, dict)
+                        and res.get("host_filter")
+                    ):
+                        evidence_payload = {**evidence_payload, "total": None, "host_filtered": True}
                     ref_id = evidence_store.record(
                         underlying_name,
                         evidence_payload,
@@ -1250,6 +1472,7 @@ def build_inline_observability_tools(
                         if isinstance(arguments.get("tool_args"), dict)
                         else arguments,
                         time_window=(res.get("host_query") or {}).get("time_window"),
+                        resource_scope=resource_scope,
                         is_error=False,
                     )
                     # 直接查询只消费本轮证据，跳过给模型用的深拷贝、序列化和长序列摘要。
@@ -1264,8 +1487,8 @@ def build_inline_observability_tools(
                 # 保留本轮原始证据；只给模型发送展示字段，避免重复的原始事件和查询配置挤占预算。
                 if not is_error and res.get("tool_name") == "search_event_log":
                     data = res.get("data")
-                    if isinstance(data, dict) and data.get("total") is None and isinstance(data.get("list"), list):
-                        res = {**res, "data": _event_samples(data)}
+                    if isinstance(data, dict) and isinstance(data.get("list"), list):
+                        res = {**res, "data": _event_samples(data, host_filtered=bool(res.get("host_filter")))}
                 bounded = (
                     bound_tool_result_for_model(res)
                     if is_error

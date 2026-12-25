@@ -332,6 +332,7 @@ ${MOCK_RAW_NGINX_LOG_1}
 // 调用 create_log_extract_task
 {
   "body_param": {
+    "confirm": true,
     "bk_biz_id": "<bk_biz_id>",
     "ip_list": [
       {"bk_host_id": "<bk_host_id>"}

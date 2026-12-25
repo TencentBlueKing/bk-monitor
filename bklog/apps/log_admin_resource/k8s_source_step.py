@@ -24,12 +24,16 @@ from apps.log_databus.constants import ContainerCollectorType
 
 
 def _collector_has_host_root(pod):
-    spec = object_to_dict(pod)["spec"]
-    volumes = {v["name"]: v.get("host_path") or v.get("hostPath") or {} for v in spec["volumes"]}
-    container = next(c for c in spec["containers"] if c["name"] == COLLECTOR_CONTAINER_NAME)
+    spec = object_to_dict(pod).get("spec") or {}
+    volumes = {
+        v["name"]: v.get("host_path") or v.get("hostPath") or {} for v in spec.get("volumes") or [] if v.get("name")
+    }
+    container = next((c for c in spec.get("containers") or [] if c.get("name") == COLLECTOR_CONTAINER_NAME), None)
+    if not container:
+        return False
     return any(
         (m.get("mount_path") or m.get("mountPath") or "").rstrip("/") == "/var/host"
-        and volumes[m["name"]].get("path") == "/"
+        and (volumes.get(m.get("name")) or {}).get("path") == "/"
         and not (m.get("sub_path") or m.get("subPath") or m.get("sub_path_expr") or m.get("subPathExpr"))
         for m in container.get("volume_mounts") or container.get("volumeMounts") or []
     )

@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { Component, Provide, Watch } from 'vue-property-decorator';
+import { Component, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { deleteApplication, listApplication } from 'monitor-api/modules/apm_meta';
@@ -37,7 +37,6 @@ import { getDefaultTimezone } from 'monitor-pc/i18n/dayjs';
 // import AlarmTools from 'monitor-pc/pages/monitor-k8s/components/alarm-tools';
 import DashboardTools from 'monitor-pc/pages/monitor-k8s/components/dashboard-tools';
 // import { PanelModel } from 'monitor-ui/chart-plugins/typings';
-import OperateOptions from 'monitor-pc/pages/uptime-check/components/operate-options';
 
 // import ListMenu, { type IMenuItem } from '../../components/list-menu/list-menu';
 import authorityStore from '../../store/modules/authority';
@@ -46,9 +45,10 @@ import ServiceAddSide from '../service/service-add-side';
 import AddAppSide from './add-app/add-app-side';
 import AppHomeList from './components/apm-home-list';
 import ApmHomeResizeLayout from './components/apm-home-resize-layout';
+import AppOperateOptions from './components/app-operate-options';
 import NavBar from './nav-bar';
 import ApmHomeSkeleton from './skeleton/apm-home-skeleton';
-import { charColor, OPERATE_OPTIONS } from './utils'; // ALERT_PANEL_DATA
+import { charColor } from './utils'; // ALERT_PANEL_DATA
 
 import type { IAppListItem } from './typings/app';
 import type { TimeRangeType } from 'monitor-pc/components/time-range/time-range';
@@ -186,10 +186,6 @@ export default class AppList extends tsc<undefined> {
       if (rowRect.top < listRect.top) list.scrollTop += rowRect.top - listRect.top;
       else if (rowRect.bottom > listRect.bottom) list.scrollTop += rowRect.bottom - listRect.bottom;
     });
-  }
-  @Provide('handleShowAuthorityDetail')
-  handleShowAuthorityDetail(actionIds: string | string[]) {
-    authorityStore.getAuthorityDetail(actionIds);
   }
 
   created() {
@@ -580,7 +576,6 @@ export default class AppList extends tsc<undefined> {
                   this.keyboardAppName = '';
                 }}
                 onKeydown={this.handleAppListKeydown}
-                tabIndex='0'
               >
                 {this.appList.map(item => (
                   <li
@@ -601,7 +596,10 @@ export default class AppList extends tsc<undefined> {
                         }
                         this.handleAppClick(item);
                       } else {
-                        this.handleShowAuthorityDetail(authorityMap.VIEW_AUTH);
+                        authorityStore.getAppAuthorityDetail({
+                          actionId: authorityMap.VIEW_AUTH,
+                          applicationId: item.application_id,
+                        });
                       }
                     }}
                   >
@@ -637,46 +635,10 @@ export default class AppList extends tsc<undefined> {
                     )}
                     <div class='item-content'>
                       <span class='item-service-count'>{item?.service_count}</span>
-                      <OperateOptions
-                        class={[
-                          [
-                            'operate',
-                            { 'more-btn-disabled': !item.metric_result_table_id && !item.trace_result_table_id },
-                          ],
-                        ]}
-                        v-bk-tooltips={{
-                          content: this.$t('接入中'),
-                          disabled: Boolean(item.metric_result_table_id || item.trace_result_table_id),
-                        }}
-                        options={{
-                          outside: [],
-                          popover: OPERATE_OPTIONS.map(o => ({
-                            ...o,
-                            authority:
-                              o.id === 'delete'
-                                ? item?.permission[authorityMap.VIEW_AUTH] && item?.permission[authorityMap.MANAGE_AUTH]
-                                : item?.permission[authorityMap.VIEW_AUTH],
-                            authorityDetail:
-                              o.id === 'delete'
-                                ? !item?.permission[authorityMap.VIEW_AUTH]
-                                  ? authorityMap.VIEW_AUTH
-                                  : !item?.permission[authorityMap.MANAGE_AUTH]
-                                    ? authorityMap.MANAGE_AUTH
-                                    : null
-                                : authorityMap.VIEW_AUTH,
-                          })),
-                        }}
-                        isClickShow={false}
-                        isMouseOverShow={Boolean(item.metric_result_table_id || item.trace_result_table_id)}
+                      <AppOperateOptions
+                        app={item}
                         onOptionClick={id => this.handleConfig(id, item)}
-                      >
-                        <div
-                          class='more-btn'
-                          slot='trigger'
-                        >
-                          <span class='icon-monitor icon-mc-more' />
-                        </div>
-                      </OperateOptions>
+                      />
                     </div>
                   </li>
                 ))}

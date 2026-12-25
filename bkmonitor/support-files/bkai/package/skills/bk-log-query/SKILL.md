@@ -160,18 +160,20 @@ Host Scene 与指定索引集中的 `serverIp` 可能使用不同场景表和字
 1. **获取拓扑**：调用 `list_log_extract_topology` 获取用户可访问的拓扑节点。
 2. **查询主机**：调用 `search_log_extract_hosts` 定位目标主机。
 3. **校验路径**：调用 `list_log_extract_allowed_paths` 确认允许的目录和文件类型。
-4. **发现文件**（可选）：调用 `search_log_extract_files` 预览匹配的文件列表。
+4. **发现文件**（可选）：`search_log_extract_files` 会在主机上执行作业。展示主机、路径和时间范围，用户明确确认后再调用。
 5. **展示确认**：向用户展示目标主机、路径、时间范围、过滤条件，获得明确确认。
 6. **创建任务**：调用 `create_log_extract_task` 创建提取任务。
 7. **轮询状态**：调用 `get_log_extract_task` 轮询任务状态，直到 `terminal: true`。
 8. **获取下载**：若 `downloadable: true`，在用户请求时调用 `get_log_extract_download_url`。
 
+发现文件、创建任务和获取下载地址都需要用户明确同意本次操作。确认后在对应工具的 `body_param` 内传 `"confirm": true`，与 `bk_biz_id` 同级。不得自动确认或沿用上一步的确认。
+
 每次提取调用都必须以实时公开 schema 为准，并核对以下契约完整性：
 
 - allowed-path：能表达 `bk_biz_id` 和服务端要求的主机对象；
-- file-search：能表达业务、主机、路径、递归和时间范围；
-- create-task：能表达业务、主机、文件路径、过滤类型和过滤内容；
-- poll/download：能表达业务和任务 ID。
+- file-search：能表达业务、主机、路径、递归、时间范围和 `confirm`。
+- create-task：能表达业务、主机、文件路径、过滤类型、过滤内容和 `confirm`。
+- poll/download：能表达业务和任务 ID，获取下载地址还需要 `confirm`。
 
 任一步 schema 缺失关键字段或类型与上一步返回对象不兼容时，停止执行，输出缺失字段、工具名和 request_id（若有），不得依据示例强行提交。
 

@@ -1,0 +1,164 @@
+.new-table-component-box {
+  width: 100%;
+  height: 100%;
+  position: relative;
+    .table-set {
+    position: absolute;
+    top: 0;
+    right: 8px;
+    z-index: var(--bklog-z-float);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: var(--bklog-table-header-medium);
+    .column-config-trigger {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      color:var(--bk-text-caption);
+      font-size: 14px;
+      line-height: 1;
+      padding: 0;
+      border-radius: var(--bklog-standard-control-radius);
+      transition: all 0.2s;
+      .bk-icon {
+        font-size: 14px;
+        line-height: 1;
+      }
+    }
+  }
+  .filter-empty {
+    width: calc(100% - 10px);
+    position: absolute;
+    top: 80px;
+    z-index: var(--bklog-z-local);
+    height: 400px;
+    background:var(--bklog-surface);
+  }
+  .new-table-component-main {
+    width: 100%;
+    height: 100%;
+    font-family: "PingFang SC","Microsoft Yahei",monospace;
+    .table-skeleton-box {
+      background: var(--bklog-surface);
+      width: 100%;
+      height: calc(100% - 40px);
+      position: absolute;
+      top: 40px;
+      left: 0px;
+      z-index: var(--bklog-z-sticky);
+    }
+    .table-empty-content {
+      width: 100%;
+      height: 100%;
+      background: var(--bklog-surface);
+    }
+    .sort-icon {
+      display: inline-block;
+      color: var(--bk-text-disabled);
+      font-size: 10px;
+      height: 11px;
+      line-height: 10px;
+    }
+    .t-table__sort-icon--active {
+      .sort-icon {
+        color: var(--bklog-brand-primary, #3a84ff);
+      }
+    }
+    td {
+      font-size: 12px;
+      padding: 4px 10px 4px 12px;
+    }
+    .t-table__header th {
+      line-height: 22px;
+      background-color: var(--bklog-surface-hover, #f5f7fa) !important;
+      padding: 8px 10px 6px 12px;
+    }
+    .t-table__content {
+      border: none;
+    }
+    .t-table__header .t-table__th-cell-inner {
+      font-size: var(--bklog-font-body, 12px);
+      color: var(--bklog-text-primary, #313238);
+    }
+    .t-table__body {
+      td {
+        font-size: var(--bklog-font-body, 12px);
+        line-height: 22px;
+        color: var(--bklog-text-strong, #4D4F56);
+        padding: 8px 10px 8px 12px;
+      }
+    }
+    .t-table__first-full-row {
+      display: none;
+    }
+    .t-table:not(.t-table__content--scrollable-to-left) .t-table__cell--fixed-left-last::after {
+      display: none;
+    }
+    .t-table__pagination {
+      display: flex;
+      border-top: var(--bklog-border-width, 1px) solid var(--bk-border-strong);
+      .t-pagination__total {
+        width: auto;
+        flex: none;
+        margin-right: var(--bklog-space-8);
+        font-size: var(--bklog-font-body);
+      }
+      .t-input--focused {
+        box-shadow: none;
+      }
+      .t-pagination__select {
+        flex: 1;
+        margin-left: 0;
+        .t-input {
+          border: none;
+          background: var(--bk-bg-strong);
+          &:focus {
+            box-shadow: none;
+          }
+        }
+        .t-input__inner {
+          font-size: var(--bklog-font-body, 12px);
+          color: var(--bklog-text-secondary, #63656e);
+        }
+      }
+      .t-pagination__number {
+        border: none;
+        color: var(--bklog-text-strong, #4D4F56);
+        font-size: var(--bklog-font-body, 12px);
+        border-radius: var(--bklog-standard-control-radius);
+      }
+      .t-pagination__number.t-is-current {
+        background-color: var(--bklog-brand-tint, #E1ECFF) !important;
+        border-radius: var(--bklog-standard-control-radius) !important;
+        color: var(--bklog-brand-primary, #3a84ff);
+        font-weight: 600;
+      }
+    }
+}
+}
+// 针对 TTable 组件超出内容显示的 tooltip
+.t-tooltip__content,
+.t-popup__content {
+  font-size: var(--bklog-font-body, 12px) !important;
+  .link {
+    color: var(--bklog-text-inverse, #fff) !important;
+  }
+}
+.t-select__dropdown.t-popup {
+  .t-select__list {
+    padding: 8px 0;
+  }
+  .t-select-option {
+    font-size: 13px;
+    color: var(--bklog-text-secondary, #63656e);
+    padding: 6px 16px;
+    border-radius: 0;
+    &.t-is-selected {
+      background-color: var(--bklog-brand-tint-subtle, #eaf3ff);
+      color:var(--bklog-brand-primary, #3a84ff);
+    }
+  }
+}

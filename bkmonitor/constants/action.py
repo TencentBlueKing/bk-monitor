@@ -28,6 +28,12 @@ class AssignActionType:
     NOISE = "noise"
 
 
+class NoiseScope:
+    DISPATCH = "dispatch"
+    AI = "ai"
+    ALL = (DISPATCH, AI)
+
+
 class ActionPluginType:
     NOTICE = "notice"
     WEBHOOK = "webhook"
@@ -684,6 +690,7 @@ class NoticeWay:
     MAIL = "mail"
     WEIXIN = "weixin"
     QY_WEIXIN = "qy_weixin"
+    RTX = "rtx"
     VOICE = "voice"
     WX_BOT = "wxwork-bot"
     BK_CHAT = "bkchat"
@@ -693,7 +700,7 @@ class NoticeWay:
     # 非父通知记录原始渠道缺失时的哨兵值：让「字段不存在」只表示尚未回填
     NOTICE_WAY_NONE = "__none__"
     # 同一渠道的不同内部值，统一到面板使用的 id
-    ALIASES = {"rtx": QY_WEIXIN}
+    ALIASES = {RTX: QY_WEIXIN}
 
     NOTICE_WAY_MAPPING = {
         SMS: _lazy("短信"),

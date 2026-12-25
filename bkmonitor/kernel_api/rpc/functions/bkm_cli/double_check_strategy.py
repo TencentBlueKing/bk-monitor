@@ -8,6 +8,7 @@ from django.db import transaction
 
 from bkmonitor.models.config import GlobalConfig
 from bkmonitor.models.strategy import StrategyModel
+from bkmonitor.strategy.double_check import parse_strategy_ids
 from core.drf_resource.exceptions import CustomException
 from kernel_api.rpc import KernelRPCRegistry
 from kernel_api.rpc.bkm_cli_registry import BkmCliOpRegistry
@@ -55,20 +56,10 @@ def _positive_int(value: Any, field_name: str) -> int:
 
 
 def _normalize_strategy_ids(value: Any) -> list[int]:
-    if isinstance(value, str):
-        value = value.replace("\n", ",").split(",")
-    if value is None:
-        return []
-    if not isinstance(value, list | tuple | set):
-        raise CustomException(message=f"{CONFIG_KEY} 必须是策略 ID 列表")
-
-    strategy_ids = []
-    for raw_strategy_id in value:
-        if raw_strategy_id in (None, ""):
-            continue
-        strategy_id = _positive_int(raw_strategy_id, CONFIG_KEY)
-        if strategy_id not in strategy_ids:
-            strategy_ids.append(strategy_id)
+    # 和检测时读的是同一份结果。这里会写回名单，有认不出的内容就停下，不替人删掉
+    strategy_ids, unknown = parse_strategy_ids(value)
+    if unknown:
+        raise CustomException(message=f"{CONFIG_KEY} 里有认不出的策略 ID: {unknown}")
     return strategy_ids
 
 

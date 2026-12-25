@@ -3,8 +3,9 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
+from apps.api.modules.transfer import modify_result_table_before
 from apps.iam import ActionEnum
 from apps.iam.handlers.drf import InstanceActionPermission
 from apps.log_databus.handlers.collector.base import CollectorHandler
@@ -123,7 +124,7 @@ class CleanConfigMcpPermissionTests(SimpleTestCase):
         collector_handler.build_scene_labels.return_value = {"scene": "k8s", "stream": "stdout"}
         mock_get_collector_handler.return_value = collector_handler
 
-        ItsmHandler()._create_task(collect_id=1, sn="ticket-sn")
+        ItsmHandler().apply_approved_config(collect_id=1, sn="ticket-sn")
 
         etl_handler.update_or_create.assert_called_once_with(labels={"scene": "k8s", "stream": "stdout"})
         mock_sync_scene_tags.assert_called_once_with(202, {"scene": "k8s", "stream": "stdout"})
@@ -144,6 +145,13 @@ def clean_params():
 
 
 class CleanConfigSyncResultTableTests(SimpleTestCase):
+    def test_parse_hides_internal_revision_without_mutating_metadata(self):
+        options = {"bklog_etl_revision": "first", "retain_original_text": False}
+        table = {"option": options, "field_list": [{"field_name": "dtEventTimeStamp", "alias_name": "", "option": {}}]}
+        result = BkLogTextEtlStorage.parse_result_table_config(table)
+        self.assertEqual(result["etl_params"], {"retain_original_text": False})
+        self.assertEqual(table["option"]["bklog_etl_revision"], "first")
+
     def test_optional_sync_flag(self):
         for options in ({}, {"sync_result_table": True}, {"sync_result_table": False}):
             with self.subTest(options=options):
@@ -151,6 +159,31 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
                 self.assertTrue(serializer.is_valid(), serializer.errors)
                 actual = {k: v for k, v in serializer.validated_data.items() if k == "sync_result_table"}
                 self.assertEqual(actual, options)
+
+    def test_disabling_tiering_clears_both_fields_in_metadata_storage(self):
+        params = {
+            "default_storage": "elasticsearch",
+            "default_storage_config": {
+                "index_settings": {},
+                "warm_phase_days": 4,
+                "warm_phase_settings": {"old": True},
+            },
+        }
+        BkLogTextEtlStorage._deal_hot_warm_config(0, None, params)
+        with patch("apps.api.modules.transfer.add_esb_info_before_request", side_effect=lambda data: data):
+            storage = modify_result_table_before(params)["external_storage"]["elasticsearch"]
+        self.assertEqual(storage["warm_phase_days"], 0)
+        self.assertEqual(storage["warm_phase_settings"], {})
+
+    def test_unspecified_tiering_does_not_clear_es_settings(self):
+        params = {"default_storage": "elasticsearch", "default_storage_config": {}}
+        BkLogTextEtlStorage._deal_hot_warm_config(None, None, params)
+        self.assertEqual(params["default_storage_config"], {})
+
+    def test_doris_does_not_receive_es_tiering_parameters(self):
+        params = {"default_storage": "doris", "default_storage_config": {"expire_days": 10}}
+        BkLogTextEtlStorage._deal_hot_warm_config(0, None, params)
+        self.assertEqual(params["default_storage_config"], {"expire_days": 10})
 
     def test_result_table_dispatch_without_resave(self):
         for sync in (False, True):
@@ -317,70 +350,7 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
             self.assertEqual(reconcile_kwargs["bk_tenant_id"], "system")
             self.assertEqual(reconcile_kwargs["local_state"]["storage_cluster_id"], 501)
             self.assertEqual(reconcile_kwargs["local_state"]["storage_cluster_type"], "elasticsearch")
-            self.assertTrue(reconcile_kwargs["local_state"]["storage_switched"])
-
-    def test_reconcile_local_state_recovers_and_skips_stale_metadata(self):
-        handler = transfer.TransferEtlHandler()
-        handler.collector_config_id = 101
-        handler.data = SimpleNamespace(
-            bk_biz_id=7,
-            collector_config_id=101,
-            collector_config_name="app_log",
-            index_set_id=101,
-            table_id="7_bklog.app_log",
-            is_clustering=False,
-            clean_template_id=None,
-            collector_scenario_id="row",
-            storage_cluster_type="doris",
-        )
-        local_state = {
-            "etl_config": "bk_log_text",
-            "storage_cluster_id": 501,
-            "storage_cluster_type": "elasticsearch",
-            "view_roles": [],
-            "username": "tester",
-            "sort_fields": [],
-            "target_fields": [],
-            "is_platform_index": None,
-            "platform_index_visibility": None,
-            "platform_index_filter": None,
-            "etl_params": {},
-            "user_fields": [],
-            "clean_template_id": None,
-            "clean_template_id_provided": False,
-            "storage_switched": True,
-        }
-
-        # 1. metadata 与待恢复状态一致时，幂等补写索引集、存储类型与清洗缓存
-        with (
-            patch.object(transfer.TransferApi, "get_result_table", return_value={"default_storage": "elasticsearch"}),
-            patch.object(
-                transfer.TransferApi,
-                "get_result_table_storage",
-                return_value={"7_bklog.app_log": {"cluster_config": {"cluster_id": 501}}},
-            ),
-            patch.object(handler, "_update_or_create_index_set", return_value={"index_set_id": 101}) as update_index,
-            patch.object(transfer.LogIndexSet.objects, "filter") as index_filter,
-            patch.object(transfer.CollectorConfig.objects, "filter") as collector_filter,
-            patch.object(transfer, "CollectorHandler") as collector_handler_cls,
-            patch.object(transfer.transaction, "on_commit"),
-        ):
-            collector_filter.return_value.values_list.return_value.first.return_value = None
-            res = handler.reconcile_local_state(**local_state)
-            self.assertEqual(res, {"index_set_id": 101})
-            update_index.assert_called_once()
-            index_filter.return_value.update.assert_called_once_with(fields_snapshot={})
-            collector_filter.return_value.update.assert_called_once_with(storage_cluster_type="elasticsearch")
-            collector_handler_cls.return_value.create_clean_stash.assert_called_once()
-
-        # 2. metadata 已切到新集群时，跳过陈旧对账避免覆盖新状态
-        with (
-            patch.object(transfer.TransferApi, "get_result_table", return_value={"default_storage": "doris"}),
-            patch.object(handler, "_persist_local_state") as persist_local,
-        ):
-            res = handler.reconcile_local_state(**local_state)
-            self.assertIsNone(res)
-            persist_local.assert_not_called()
+            self.assertNotIn("storage_switched", reconcile_kwargs["local_state"])
 
     def test_reconcile_task_retries_on_transient_failure(self):
         with (
@@ -462,41 +432,6 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
             )
             self.assertEqual(cfg["storage_cluster_id"], 501)
             self.assertEqual(cfg["storage_cluster_type"], "elasticsearch")
-
-    def test_itsm_callback_marks_success_only_after_apply_and_allows_replay(self):
-        itsm_handler = ItsmHandler()
-        status_box = {"status": "applying"}
-
-        collector_process = MagicMock()
-        collector_process.collector_config_id = 101
-        collector_process.itsm_has_success.side_effect = lambda: status_box["status"] == "success_apply"
-        collector_process.set_itsm_success.side_effect = lambda: status_box.update(status="success_apply")
-
-        ticket_info = {"sn": "SN001", "current_status": "FINISHED"}
-        ticket_detail = {"fields": [{"key": "approval_result", "value": "true"}]}
-
-        with (
-            patch("apps.log_databus.handlers.itsm.CollectorConfig.objects.get", return_value=collector_process),
-            patch.object(itsm_handler, "ticket_info", return_value=ticket_detail),
-            patch.object(
-                itsm_handler, "_create_task", side_effect=[RuntimeError("metadata error"), None]
-            ) as create_task,
-        ):
-            # 第一次回调应用配置失败：不得提前标记 SUCCESS_APPLY
-            with self.assertRaisesRegex(RuntimeError, "metadata error"):
-                itsm_handler.update_collect_itsm_status(ticket_info)
-            collector_process.set_itsm_success.assert_not_called()
-            self.assertEqual(status_box["status"], "applying")
-
-            # 第二次重放回调：状态仍为 applying，能够重新执行 _create_task 并在成功后标 SUCCESS_APPLY
-            itsm_handler.update_collect_itsm_status(ticket_info)
-            self.assertEqual(create_task.call_count, 2)
-            collector_process.set_itsm_success.assert_called_once()
-            self.assertEqual(status_box["status"], "success_apply")
-
-            # 第三次回调：已成功，直接幂等跳过
-            itsm_handler.update_collect_itsm_status(ticket_info)
-            self.assertEqual(create_task.call_count, 2)
 
     def test_itsm_status_setters_save_only_itsm_fields(self):
         collector = CollectorConfig()
@@ -652,3 +587,48 @@ class CleanConfigSyncResultTableTests(SimpleTestCase):
                 fields=[],
                 sync_result_table=True,
             )
+
+
+class ItsmApprovalTests(TestCase):
+    def test_itsm_callback_marks_success_only_after_apply_and_allows_replay(self):
+        handler = ItsmHandler()
+        collector = CollectorConfig.objects.create(
+            collector_config_name="sample", collector_scenario_id="row", bk_biz_id=1, category_id="application"
+        )
+        ticket = {"sn": "sample-ticket", "current_status": "FINISHED"}
+        collector.set_itsm_applying(ticket["sn"])
+        detail = {"fields": [{"key": "approval_result", "value": "true"}]}
+        with (
+            patch.object(handler, "ticket_info", return_value=detail),
+            patch.object(handler, "apply_approved_config", side_effect=[RuntimeError("metadata error"), None]) as apply,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "metadata error"):
+                handler.update_collect_itsm_status(ticket)
+            collector.refresh_from_db()
+            self.assertTrue(collector.itsm_has_appling())
+            handler.update_collect_itsm_status(ticket)
+            collector.refresh_from_db()
+            self.assertTrue(collector.itsm_has_success())
+            handler.update_collect_itsm_status(ticket)
+            self.assertEqual(apply.call_count, 2)
+
+    def test_approval_cannot_replace_new_ticket_during_lookup(self):
+        handler = ItsmHandler()
+        collector = CollectorConfig.objects.create(
+            collector_config_name="sample", collector_scenario_id="row", bk_biz_id=1, category_id="application"
+        )
+        collector.set_itsm_applying("old-ticket")
+
+        def replace_ticket(sn):
+            collector.set_itsm_applying("new-ticket")
+            return {"fields": [{"key": "approval_result", "value": "true"}]}
+
+        with (
+            patch.object(handler, "ticket_info", side_effect=replace_ticket),
+            patch.object(handler, "apply_approved_config") as apply,
+        ):
+            handler.update_collect_itsm_status({"sn": "old-ticket", "current_status": "FINISHED"})
+            apply.assert_not_called()
+        collector.refresh_from_db()
+        self.assertTrue(collector.itsm_has_appling())
+        self.assertEqual(collector.itsm_ticket_sn, "new-ticket")

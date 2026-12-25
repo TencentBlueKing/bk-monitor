@@ -34,6 +34,7 @@ from apps.utils.local import get_request, get_request_tenant_id
 
 START_FUNC_NAME = "bklog.collector.host_inspection.start"
 DETAIL_FUNC_NAME = "bklog.collector.host_inspection.detail"
+HOST_EVIDENCE_GROUPS = ("collector", "gse_agent")
 
 TARGET_SCHEMA = object_schema(
     "collector_config_id",
@@ -189,11 +190,14 @@ def start_host_inspection(params: dict[str, Any]) -> dict[str, Any]:
         "include_source_sample": bool(params.get("include_source_sample", False)),
     }
     runtime_log_options = _runtime_log_options(params.get("runtime_log_options"))
+    evidence_groups = _normalize_host_evidence_groups(params.get("evidence_groups"))
     request_options = {
         "source": source,
         "include_source_sample": target["include_source_sample"],
         "runtime_log_options": runtime_log_options,
     }
+    if evidence_groups != ["collector"]:
+        request_options["evidence_groups"] = evidence_groups
 
     try:
         record, reused = ResourceInspectionTaskRecord.create_or_reuse(
@@ -344,6 +348,15 @@ def _runtime_log_options(value: dict[str, Any] | None) -> dict[str, Any]:
     return normalize_runtime_log_options(value)
 
 
+def _normalize_host_evidence_groups(value: list[str] | None) -> list[str]:
+    if value is None:
+        return ["collector"]
+    unknown = set(value) - set(HOST_EVIDENCE_GROUPS)
+    if unknown:
+        raise ValidationError(f"unsupported evidence groups: {sorted(unknown)}")
+    return sorted(set(value), key=HOST_EVIDENCE_GROUPS.index)
+
+
 def _start_response(record: dict[str, Any], *, reused: bool) -> dict[str, Any]:
     return {
         "task_id": record["task_id"],
@@ -391,6 +404,13 @@ FUNCTIONS = {
             "properties": {
                 "collector_config_id": {"type": "integer", "minimum": 1},
                 "bk_host_id": {"type": "integer", "minimum": 1},
+                "evidence_groups": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": len(HOST_EVIDENCE_GROUPS),
+                    "uniqueItems": True,
+                    "items": {"type": "string", "enum": list(HOST_EVIDENCE_GROUPS)},
+                },
                 "source": {"type": "string", "minLength": 1, "maxLength": 4096},
                 "include_source_sample": {"type": "boolean"},
                 "runtime_log_options": RUNTIME_LOG_OPTIONS_SCHEMA,

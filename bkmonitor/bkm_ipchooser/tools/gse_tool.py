@@ -1,10 +1,26 @@
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
+from django.db import close_old_connections
+
+from bkm_ipchooser import config
 from bkm_ipchooser.constants import ScopeType
 from bkmonitor.utils.nodeman import host_queries
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 
 logger = logging.getLogger("bkm_ipchooser")
+
+
+def _build_agent_query_request(host_ids: list[int], bk_biz_id: int, bk_tenant_id: str) -> dict:
+    """构造主机 Agent 状态查询请求；meta / scope_list 与租户解析由调用方复用"""
+    meta = {"scope_type": ScopeType.BIZ.value, "scope_id": str(bk_biz_id), "bk_biz_id": bk_biz_id}
+    return {
+        "bk_tenant_id": bk_tenant_id,
+        "no_request": True,
+        "host_list": [{"host_id": host_id, "meta": meta} for host_id in host_ids],
+        "scope_list": [{"scope_type": ScopeType.BIZ.value, "scope_id": str(bk_biz_id)}],
+        "agent_realtime_state": True,
+    }
 
 
 def fill_agent_status(cc_hosts: list[dict], bk_biz_id: int) -> list[dict]:
@@ -39,3 +55,71 @@ def fill_agent_status(cc_hosts: list[dict], bk_biz_id: int) -> list[dict]:
             # status["alive"]为 1 时表示 ALIVE，为 0 时表示 NO_ALIVE
             cc_hosts[host_map[host_id]]["status"] = status["alive"]
     return cc_hosts
+
+
+def query_agent_states(
+    host_ids: list[int],
+    bk_biz_id: int,
+    bk_tenant_id: str | None = None,
+) -> dict[int, int]:
+    """批量查询主机 Agent 状态。
+
+    返回 {bk_host_id: alive}。**不重试**：查询失败时本批主机不出现在返回值中（避免持续
+    超时时把一批放大成十几次请求）——注意调用方 count_agent_status 对缺失 status 的主机按
+    NO_ALIVE 计入 not_alive_count，聚合层无法区分「查询失败」与「全部离线」。
+    空列表直接返回空字典；bk_tenant_id 可由调用方预先解析并在同一请求内复用。
+    """
+    if not host_ids:
+        return {}
+
+    tenant_id = bk_tenant_id or bk_biz_id_to_bk_tenant_id(bk_biz_id)
+    request_params = _build_agent_query_request(host_ids, bk_biz_id, tenant_id)
+    try:
+        host_info = host_queries.details(request_params) or []
+    except Exception as e:
+        logger.error("获取主机agent状态失败，本批标记未知: %s, host_count=%s", e, len(host_ids))
+        return {}
+
+    states: dict[int, int] = {}
+    for status in host_info:
+        host_id = status.get("host_id")
+        if host_id is not None and "alive" in status:
+            # status["alive"]为 1 时表示 ALIVE，为 0 时表示 NO_ALIVE
+            states[host_id] = status["alive"]
+    return states
+
+
+def fill_agent_status_batched(
+    template_host_map: dict[int, list[int]], bk_biz_id: int, batch_size: int | None = None
+) -> dict[int, int]:
+    """按批查询去重后的主机 Agent 状态。
+
+    输入 {template_id: [bk_host_id, ...]}，返回 {bk_host_id: alive}；同一主机只查询一次
+    （去重），再由调用方广播回填到它所属的全部模板。未返回的主机视为状态未知。
+    租户 ID 整个请求只解析一次；线程池内每个 worker 结束后主动回收连接。
+    """
+    batch_size = batch_size or config.IP_CHOOSER_TOPOLOGY_AGENT_BATCH_SIZE
+    host_ids = sorted({host_id for hosts in template_host_map.values() for host_id in hosts})
+    if not host_ids:
+        return {}
+
+    bk_tenant_id = bk_biz_id_to_bk_tenant_id(bk_biz_id)
+    batches = [host_ids[i : i + batch_size] for i in range(0, len(host_ids), batch_size)]
+    concurrency = max(1, config.IP_CHOOSER_TOPOLOGY_AGENT_CONCURRENCY)
+
+    states: dict[int, int] = {}
+    if concurrency == 1 or len(batches) == 1:
+        for batch in batches:
+            states.update(query_agent_states(batch, bk_biz_id, bk_tenant_id=bk_tenant_id))
+        return states
+
+    def _query(batch: list[int]) -> dict[int, int]:
+        try:
+            return query_agent_states(batch, bk_biz_id, bk_tenant_id=bk_tenant_id)
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=min(concurrency, len(batches))) as pool:
+        for batch_states in pool.map(_query, batches):
+            states.update(batch_states)
+    return states

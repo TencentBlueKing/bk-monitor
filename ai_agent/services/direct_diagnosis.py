@@ -1,4 +1,4 @@
-"""只对完整匹配的诊断请求直接执行已挂载的只读工具，其他请求保留模型推理。"""
+"""完整匹配的告警诊断请求直接路由。仅明确的手动分析指令可以提交任务。"""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -7,28 +7,40 @@ import logging
 import re
 import time
 from types import SimpleNamespace
+from urllib.parse import quote
 from uuid import uuid4
 
 from asgiref.sync import async_to_sync
+from django.conf import settings
 
 from ai_agent.services.agui import public_tool_call
+from ai_agent.services.agui_history import MANUAL_READONLY_REPLY, history_list
 from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
-from ai_agent.services.alert_questions import alert_question_key, suggestion_question
+from ai_agent.services.alert_questions import alert_question_key, progress_alert_id, start_alert_id, suggestion_question
 from ai_agent.services.alert_timeline import alert_status, alert_timeline, timeline_alert_id
 from ai_agent.services.direct_trace import direct_tool_span
+from ai_agent.services.manual_alert import ManualAlertSubmission, manual_progress_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GENERATIVE_UI_PUBLICATION_MARKER
 
 logger = logging.getLogger("ai_whale")
 _REPORT = re.compile(r"(?:帮我)?分析(?:一下)?告警([0-9]{1,32})(?:的告警事件)?")
 _PANEL = re.compile(r"查看告警([0-9]{1,32})的(trace|日志|异常维度|事件)分析")
 _PANELS = {"trace": "trace", "日志": "log", "异常维度": "dimension", "事件": "event"}
-PANEL_REPLY = "以下是这条告警已有的分析明细。"
+PANEL_REPLY = "以下是相关分析明细。"
+_MOCK_REPLY = "下方是测试数据，不能作为真实告警的诊断依据。"
 _TIMELINE_INTRO = "以下是监控记录的时间线。\n\n"
 _LEGACY_MISSING_NOTE = "这条告警还没有独立分析任务。"
 _SUPPLEMENT_SECONDS = 2.0
 _FIRST_ANSWER_SECONDS = 4.0
+_SUPPLEMENT_KIND = {
+    "verified": "metric",
+    "logs": "logs",
+    "log_trace": "log_trace",
+    "metric_logs": "metric_logs",
+    "metric_log_trace": "metric_log_trace",
+}
 _TIMELINE_NOTES = {
     "analysis_task_missing": "暂未查到这条告警的独立分析任务。",
     "no_precomputed_analysis": "暂时没有可展示的独立分析结论。",
@@ -36,9 +48,14 @@ _TIMELINE_NOTES = {
     "alert_analysis_failed": "这条告警的独立分析执行失败，暂时无法确认原因。",
     "alert_analysis_timeout": "读取独立分析超时，暂时无法确认原因。",
     "alert_analysis_upstream_error": "独立分析服务暂时不可用，暂时无法确认原因。",
+    "incident_permission_denied": "当前账号无权查看关联故障诊断。",
+    "incident_authorization_unavailable": "暂时无法核实关联故障查看权限。",
 }
-REPORT_REPLY = "已读取这条告警的独立分析，详情见下方卡片。"
+REPORT_REPLY = "以下是这条告警的分析结果。"
+_LEGACY_REPORT_PREFIXES = (REPORT_REPLY, "已读取这条告警的独立分析，详情见下方卡片。", "独立报告中展示了")
 _REPORT_QUERIES = {
+    "progress": "查看告警 {} 的分析进度",
+    "start": "重新分析告警 {}",
     "timeline": "查看告警 {} 的时间线",
     "trend": "查看告警 {} 的指标趋势",
     "instances": "告警 {} 影响了哪些实例？",
@@ -52,6 +69,8 @@ _REPORT_QUERIES = {
 
 def diagnosis_arguments(question):
     key = alert_question_key(question)
+    if alert_id := progress_alert_id(question) or start_alert_id(question):
+        return {"alert_id": alert_id, "components": ["report"]}
     if match := _REPORT.fullmatch(key):
         return {"alert_id": match[1], "components": ["report"]}
     if match := _PANEL.fullmatch(key):
@@ -59,32 +78,75 @@ def diagnosis_arguments(question):
     return None
 
 
+def manual_readonly_events(question, span):
+    yield from _finish(question, MANUAL_READONLY_REPLY, span)
+
+
+def manual_diagnosis_request(history, alert_id):
+    """只有显式提交指令可写。提交结果未知时，下一次同告警重试沿用原幂等键。"""
+    if target := start_alert_id(history.user_input):
+        if target != alert_id or not history.session_code:
+            return ("start", "")
+        history.manual_submission = ManualAlertSubmission(history.session_code, history.user_message_id)
+        return history.manual_submission
+    if progress_alert_id(history.user_input) == alert_id:
+        task_id = getattr(history, "manual_progress_id", None)
+        if task_id is None:
+            task_id = manual_progress_id(history.previous_exchange, alert_id)
+        return ("progress", task_id)
+    return None
+
+
 def report_suggestions(exchange, last_record, recent_questions=()):
+    options = report_options(exchange, last_record, recent_questions)
+    return None if options is None else list(options.values())[:3]
+
+
+def report_options(exchange, last_record, recent_questions=()):
     extra = (last_record.get("property") or {}).get("extra") or {}
-    return direct_questions(
+    kinds = None
+    if "alert_queries" in extra:
+        kinds = history_list(extra["alert_queries"])
+        # 只有缺少字段的旧记录才走原识别规则，显式空列表或异常值均不可回退。
+        if not kinds or not all(isinstance(kind, str) for kind in kinds):
+            return {}
+        if not diagnosis_arguments(exchange["question"]):
+            # 自然语言追问的目标由会话绑定校验，不能从模型答复恢复。
+            return {kind: template for kind, template in _REPORT_QUERIES.items() if kind in kinds}
+    return _direct_options(
         exchange["question"],
         exchange["answer"],
-        extra.get(GENERATIVE_UI_EXTRA_KEY) or [],
+        history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) or [],
         recent_questions,
-        alert_queries=extra.get("alert_queries"),
+        alert_queries=kinds,
     )
 
 
 def direct_questions(question, answer, refs, recent_questions=(), *, alert_queries=None):
-    """实时与历史回复使用相同的告警 ID。不要向用户重复推荐刚看的内容。"""
+    """兼容直接消费流事件的客户端，主回答流不等待推荐模型。"""
+    options = _direct_options(question, answer, refs, recent_questions, alert_queries=alert_queries)
+    return None if options is None else list(options.values())[:3]
+
+
+def _direct_options(question, answer, refs, recent_questions, *, alert_queries):
+    """共享可查范围。保留所有可选方向供模型排序，旧版流事件仍使用带编号的问法。"""
     cards = {ref.get("card_type") for ref in refs if isinstance(ref, dict)}
     question = suggestion_question(question, answer)
     recent = {alert_question_key(item) for item in recent_questions}
     if args := diagnosis_arguments(question):
         view = args["components"][0]
-        expected = REPORT_REPLY if view == "report" else PANEL_REPLY
         alert_id = args["alert_id"]
         if alert_queries is not None:
             # 仅复用服务端判定的查询类型，目标始终来自用户问题。旧记录继续按原协议识别。
             if not isinstance(alert_queries, list) or view != "report":
-                return []
-            choices = [template.format(alert_id) for kind, template in _REPORT_QUERIES.items() if kind in alert_queries]
-            return [item for item in choices if alert_question_key(item) not in recent][:3]
+                return {}
+            if "progress" in alert_queries:
+                return {"progress": _REPORT_QUERIES["progress"].format(alert_id)}
+            return {
+                kind: template.format(alert_id)
+                for kind, template in _REPORT_QUERIES.items()
+                if kind in alert_queries and alert_question_key(template.format(alert_id)) not in recent
+            }
         if (
             view == "report"
             and not cards
@@ -94,7 +156,11 @@ def direct_questions(question, answer, refs, recent_questions=(), *, alert_queri
             )
         ):
             view = "timeline"
-        elif not cards or not answer.startswith(expected):
+        elif view == "report":
+            if not cards or not answer.startswith(_LEGACY_REPORT_PREFIXES):
+                return None
+        elif f"alert_{view}" not in cards or answer.startswith(_MOCK_REPLY):
+            # 聚合与独立分析的范围说明不同，以实际发布的同类型面板确认单项查询成功。
             return None
     elif alert_id := instance_alert_id(question):
         if not answer.startswith(f"告警 {alert_id} 的服务 "):
@@ -123,60 +189,120 @@ def direct_questions(question, answer, refs, recent_questions=(), *, alert_queri
     else:
         return None
 
-    target = f"告警 {alert_id}"
-    timeline = f"查看{target} 的时间线"
-    trend = f"查看{target} 的指标趋势"
-    logs = f"{target} 期间有哪些异常日志？"
-    affected = f"{target} 影响了哪些实例？"
-    changes = f"{target} 发生前后有哪些变更？"
     if view == "instances":
-        candidates = [timeline, trend, logs, changes]
+        candidates = ["timeline", "trend", "logs", "changes"]
     elif view in ("logs", "trace_match"):
-        candidates = [timeline, trend, affected, changes]
+        candidates = ["timeline", "trend", "instances", "changes"]
         if view == "logs" and "log_records" in cards and "个不同的 Trace ID" in answer:
-            candidates.insert(0, f"{target} 的错误日志能和 Trace 对上吗？")
+            candidates.insert(0, "trace_match")
     elif view == "trend":
-        candidates = [timeline, logs, affected, changes]
+        candidates = ["timeline", "logs", "instances", "changes"]
     elif view == "threshold":
-        candidates = [trend, timeline, logs, affected, changes]
+        candidates = ["trend", "timeline", "logs", "instances", "changes"]
     elif view == "timeline":
-        candidates = [trend, logs, affected, changes]
+        candidates = ["trend", "logs", "instances", "changes"]
     else:
-        candidates = [timeline, _evidence_question(cards, target), trend, logs, affected]
-    return [item for item in candidates if alert_question_key(item) not in recent][:3]
+        candidates = ["timeline", _evidence_kind(cards), "trend", "logs", "instances"]
+    templates = {
+        **_REPORT_QUERIES,
+        "changes": "告警 {} 发生前后有哪些变更？",
+        "log_samples": "哪些错误日志只在告警 {} 期间出现？",
+        "dimensions": "告警 {} 集中在哪些实例？其他实例同期表现如何？",
+        "verify": "如何验证告警 {} 的原因？",
+    }
+    options = {kind: templates[kind].format(alert_id) for kind in candidates}
+    return {kind: text for kind, text in options.items() if alert_question_key(text) not in recent}
 
 
-def _evidence_question(cards, target):
+def _evidence_kind(cards):
     if {"alert_trace", "alert_log"} <= cards:
-        return f"{target} 的错误日志能和 Trace 对上吗？"
+        return "trace_match"
     if "alert_trace" in cards:
-        return f"{target} 的错误 Span 有哪些共同点？"
+        return "trace_samples"
     if "alert_log" in cards:
-        return f"哪些错误日志只在{target} 期间出现？"
+        return "log_samples"
     if "alert_dimension" in cards:
-        return f"{target} 集中在哪些实例？其他实例同期表现如何？"
-    return f"如何验证{target} 的原因？"
+        return "dimensions"
+    return "verify"
+
+
+def _scope_reply(receipt):
+    """链接仅使用宿主配置和已验证的数字 ID，避免直接渲染算法返回的 URL。"""
+    summary = receipt.get("evidence_summary") or {}
+    biz = receipt.get("bk_biz_id")
+    if receipt.get("source_type") == "incident_analysis":
+        incident = summary["incident_id"]
+        version = summary["workspace_version_id"]
+        host = getattr(settings, "BK_INCIDENT_SAAS_HOST", "").rstrip("/")
+        label = f"关联故障 #{incident}"
+        if host and type(biz) is int and biz:
+            from bkm_space.scope import bk_biz_id_to_scope_id
+
+            try:
+                scope = bk_biz_id_to_scope_id(biz)
+            except ValueError:
+                scope = ""
+            if scope:
+                label = (
+                    f"[{label}]({host}/{quote(scope, safe='')}/record/fault/{incident}?workspace_version_id={version})"
+                )
+        return f"已复用{label}的分析结果。以下结论适用于整个故障。"
+    if count := summary.get("alert_group_count"):
+        members = summary.get("related_alert_ids") or []
+        host = getattr(settings, "BK_MONITOR_HOST", "").rstrip("/")
+        links = [
+            f"[{item}]({host}/?bizId={biz}#/trace/alarm-center/detail/{item})"
+            if host and type(biz) is int and biz not in (0, -1, -2)
+            else item
+            for item in members[:5]
+        ]
+        scope = (
+            f"本次为聚合分析，已核验 {count} 条告警"
+            if summary.get("group_incomplete")
+            else f"本次共分析 {count} 条告警"
+        )
+        text = f"{scope}，当前告警 {receipt['alert_id']}。以下内容适用于整组告警。"
+        if links:
+            text += "\n\n关联告警 " + "、".join(links) + "。"
+        if recovering := summary.get("recovering_alert_ids"):
+            text += "恢复中的告警有 " + "、".join(recovering) + "。"
+        return text
+    return ""
 
 
 def _reply(receipt, component):
     if receipt.get(GENERATIVE_UI_PUBLICATION_MARKER) and receipt.get("card_count"):
         if receipt.get("is_mock") or receipt.get("source_type") == "mock":
-            return "下方是测试数据，不能作为真实告警的诊断依据。"
-        result = REPORT_REPLY if component == "report" else PANEL_REPLY
-        if component == "report":
-            summary = receipt.get("evidence_summary") or {}
-            items = []
-            for key, label in (("trace_count", "组 Trace"), ("log_count", "组日志"), ("dimension_count", "组异常维度")):
-                count = summary.get(key)
-                if type(count) is int and count > 0:
-                    items.append(f"{count} {label}")
-            if items:
-                result = "独立报告中展示了" + "、".join(items) + "，详情见下方卡片。"
-        return result + (receipt.get("report_note") or "")
+            return _MOCK_REPLY
+        if scope := _scope_reply(receipt):
+            base = scope + (receipt.get("report_note") or "")
+        elif receipt.get("source_type") == "incident_context":
+            base = "暂无这条告警的独立分析。下方卡片展示关联故障的排查线索，单条告警的根因仍需核实。"
+        else:
+            result = REPORT_REPLY if component == "report" else PANEL_REPLY
+            base = result + (receipt.get("report_note") or "")
+        if receipt.get("panel_notices") or receipt.get("panel_errors"):
+            from ai_agent.services.alert_diagnosis_cards import format_panel_permission_reply
+
+            if notice := format_panel_permission_reply(receipt.get("panel_notices"), receipt.get("panel_errors")):
+                return f"{base}\n\n{notice}"
+        return base
+    if (receipt.get("panel_notices") or receipt.get("panel_errors")) and receipt.get("error") in {
+        "permission_denied",
+        "authorization_unavailable",
+        "unsupported_log_index_set",
+    }:
+        from ai_agent.services.alert_diagnosis_cards import format_panel_permission_reply
+
+        return format_panel_permission_reply(receipt.get("panel_notices"), receipt.get("panel_errors"))
     return {
         "permission_denied": "当前用户无权查看该告警，请核对所属空间和告警查看权限。",
+        "incident_permission_denied": _TIMELINE_NOTES["incident_permission_denied"],
+        "incident_authorization_unavailable": _TIMELINE_NOTES["incident_authorization_unavailable"],
         "authorization_unavailable": "权限服务暂时不可用，请稍后重试。",
         "running": "这条告警仍在分析中，请稍后再查看。",
+        "manual_unavailable": "无法确认手动分析任务，请回到发起分析的会话查看进度。",
+        "manual_submission_unavailable": "暂时无法保存分析请求，本次未提交，请稍后重试。",
         "not_found": "未找到这条告警，请核对告警 ID。",
         "analysis_task_missing": "暂未查到这条告警的独立分析任务，可先查询告警详情。",
         "no_precomputed_analysis": "暂无对应的分析结果，可继续查询这条告警的原始观测数据。",
@@ -208,13 +334,13 @@ def _record_messages(span, question, answer):
 
 @dataclass
 class _EvidenceTiming:
-    """从首答开始计时，在报告或原图返回时取时间，排除结束事件的消费耗时。"""
+    """从首答开始计时，取首份有效报告、指标或日志的返回时间，排除结束事件的消费耗时。"""
 
     started: float
     ready_at: float
 
 
-def diagnosis_events(tool, arguments, question, span, *, observations=None, collector=None):
+def diagnosis_events(tool, arguments, question, span, *, observations=None, collector=None, manual=None):
     started = time.monotonic()
     call = SimpleNamespace(id=uuid4().hex, name=tool.name, arguments=arguments)
     yield {"event": "think", "tool_call": public_tool_call(call, "start")}
@@ -223,7 +349,8 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
         raw = async_to_sync(tool.handler)(**arguments)
         timing = _EvidenceTiming(started, time.monotonic())
         call.elapsed_ms = round((timing.ready_at - tool_started) * 1000)
-        call.result = receipt = json.loads(raw)
+        receipt = json.loads(raw)
+        call.result = {k: v for k, v in receipt.items() if k != "analysis_id"}
     # A failed multi-card write may have staged only part of the report. Never commit that turn.
     if receipt.get("error") in {"storage_error", "validation_error"}:
         raise RuntimeError("告警分析卡片登记失败")
@@ -235,21 +362,70 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
     if fallback:
         # The user sees the timeline in the reply. Keep the tool summary free of duplicate data and model instructions.
         call.result = {"status": receipt["error"], "message": note}
-        if receipt["error"] in {"alert_analysis_timeout", "alert_analysis_upstream_error", "alert_analysis_failed"}:
+        if receipt["error"] in {
+            "alert_analysis_timeout",
+            "alert_analysis_upstream_error",
+            "alert_analysis_failed",
+            "incident_permission_denied",
+            "incident_authorization_unavailable",
+        }:
             # 时间线来自监控，不能把分析服务失败记录成发卡成功。
             call.result["isError"] = True
             if code := receipt.get("upstream_http_status"):
                 call.result["upstream_http_status"] = code
     yield {"event": "think", "tool_call": public_tool_call(call, "end")}
     queries = None
+    alert_id = arguments["alert_id"]
+    pending = None
+    progress_read_failed = receipt.get("error") in {
+        "authorization_unavailable",
+        "alert_lookup_failed",
+        "permission_denied",
+    }
+    retryable = receipt.get("error") == "alert_analysis_timeout" or (
+        receipt.get("error") == "alert_analysis_upstream_error"
+        and receipt.get("upstream_http_status") in (None, 408, 429, 500, 502, 503, 504)
+    )
+    if receipt.get("status") == "running" and receipt.get("analysis_id"):
+        answer = f"告警 {alert_id} 的手动分析正在进行中。可点击下方问题查看分析进度。"
+        pending = {"analysis_id": receipt["analysis_id"]}
+    elif isinstance(manual, ManualAlertSubmission):
+        if receipt.get("panel_errors") and manual.confirmed_analysis_id:
+            answer = _reply(receipt, component)
+            pending = {"analysis_id": manual.confirmed_analysis_id}
+        elif retryable and manual.request_key:
+            answer = f"暂时无法确认告警 {alert_id} 的分析任务是否提交成功。"
+            if manual.retry_from_original:
+                answer += "本会话还有另一笔待确认的请求。请刷新会话后，在原消息上点击“重新生成”重试本次分析。"
+            else:
+                answer += f"请在本会话再次发送“重新分析告警 {alert_id}”，将沿用本次请求。"
+            yield from _finish(question, answer, span, False, alert_queries=[])
+            return
+    elif manual and manual[0] == "progress" and manual[1] and (retryable or progress_read_failed):
+        if receipt.get("panel_errors") or receipt.get("error") == "permission_denied":
+            answer = _reply(receipt, component)
+        else:
+            answer = f"暂时无法查询告警 {alert_id} 的分析进度，请稍后重试。"
+        pending = {"analysis_id": manual[1]}
+    if pending:
+        for event in _finish(question, answer, span, False, alert_queries=["progress"]):
+            if event["event"] == "done":
+                event["manual_alert_task"] = {"alert_id": alert_id, **pending}
+            yield event
+        return
     if fallback:
         facts, queries, outcome = "", [], "not_attempted"
         if observations and receipt["error"] in {"analysis_task_missing", "no_precomputed_analysis", "running"}:
-            # 不拖慢已有报告，也不在分析服务故障时扩大查询。补查详情和原图合计最多等待两秒。
+            # 详情、原图、日志和 Trace 共用截止时间，首个事件的消费耗时也计入首答预算。
             deadline = min(timing.started + _FIRST_ANSWER_SECONDS, time.monotonic() + _SUPPLEMENT_SECONDS)
             if time.monotonic() < deadline:
                 facts, queries, outcome = yield from _supplement(
-                    summary, collector, observations(deadline=deadline), timing
+                    summary,
+                    collector,
+                    observations(deadline=deadline),
+                    timing,
+                    deadline=deadline,
+                    include_logs=receipt["error"] in {"analysis_task_missing", "no_precomputed_analysis"},
                 )
             else:
                 outcome = "timeout"
@@ -264,10 +440,10 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
         else:
             answer = f"{note}{_TIMELINE_INTRO}{timeline}"
         failed = False
-        kind = "metric" if outcome == "verified" else "timeline_only"
+        kind = _SUPPLEMENT_KIND.get(outcome, "timeline_only")
         if span is not None:
             span.set_attribute("bk.alert_analysis.supplement", outcome)
-            route = "direct_alert_report_metric" if kind == "metric" else "direct_alert_report_timeline"
+            route = "direct_alert_report_timeline" if kind == "timeline_only" else f"direct_alert_report_{kind}"
             span.set_attribute("bk.turn.route", route)
     else:
         answer = _reply(receipt, component)
@@ -275,7 +451,11 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
         kind = "unavailable"
         if receipt.get(GENERATIVE_UI_PUBLICATION_MARKER) and receipt.get("card_count"):
             kind = "mock" if receipt.get("is_mock") or receipt.get("source_type") == "mock" else "report"
-        if component == "report" and kind == "report":
+        if kind == "report" and receipt.get("source_type") == "incident_context":
+            kind = "incident_context"
+            if span is not None:
+                span.set_attribute("bk.turn.route", "direct_alert_report_incident")
+        if component == "report" and kind in {"report", "incident_context"}:
             panels = set(receipt.get("shown_panels") or [])
             queries = ["timeline"] if observations else []
             if observations and {"alert_trace", "alert_log"} <= panels:
@@ -286,9 +466,14 @@ def diagnosis_events(tool, arguments, question, span, *, observations=None, coll
                 queries.append("log_samples")
             if "alert_dimension" in panels:
                 queries.append("dimensions")
+    if component == "report" and (
+        kind == "report"
+        or receipt.get("error") in {"analysis_task_missing", "no_precomputed_analysis", "alert_analysis_failed"}
+    ):
+        queries = ["start", *(queries or [])]
     if span is not None and component == "report":
         span.set_attribute("bk.alert_analysis.answer_kind", kind)
-        if kind in {"metric", "report"}:
+        if kind in {"report", "incident_context"} or kind in _SUPPLEMENT_KIND.values():
             span.set_attribute("bk.alert_analysis.first_evidence_seconds", timing.ready_at - timing.started)
     yield from _finish(question, answer, span, failed, alert_queries=queries)
 
@@ -324,10 +509,8 @@ def _read(execute, query, *, timing=None):
     return result
 
 
-def _supplement(summary, collector, tools, timing):
-    """无报告时最多补查一次原图。用同一份已授权详情判断各个追问的适用性。"""
-    from ai_agent.services.alert_metric_query import alert_metric_query
-
+def _supplement(summary, collector, tools, timing, *, deadline, include_logs):
+    """同一份授权详情决定可查询的指标、日志及追问。任何补查都不能覆盖已验证的事实。"""
     execute = next((tool for tool in tools if tool.name == "execute_tool"), None)
     if not execute:
         return "", [], "disabled"
@@ -353,6 +536,43 @@ def _supplement(summary, collector, tools, timing):
         queries.append("instances")
     if scope:
         queries.append("logs")
+    if time.monotonic() >= deadline:
+        return "", queries, "timeout"
+    metric = yield from _supplement_metric(collector, execute, alert_id, alert, instance, queries, timing)
+    facts, queries, outcome = metric
+    if not include_logs or not scope or outcome not in {"verified", "unsupported", "empty", "ambiguous"}:
+        return metric
+    plan = {"execute": execute, "store": collector.evidence_store, "scope": scope, "deadline": deadline}
+    try:
+        # 只有原图未给出有效指标时，日志才可能是首份证据。Trace 核对不改写取证时间。
+        _, logs = yield from _read_log_samples(plan, trace_only=True, timing=None if outcome == "verified" else timing)
+    except LogScopeError:
+        return metric
+    if not logs.size:
+        return metric
+    note = f"告警时段内核实了 {logs.size} 条该服务的错误日志样本。"
+    evidence = "logs"
+    if not logs.query_complete:
+        note += "日志查询尚未确认完成。"
+    if logs.trace_counts:
+        try:
+            note = yield from _match_log_traces(plan, logs, compact=True)
+        except LogScopeError:
+            note += "暂未核实与 Trace 的关联。"
+        else:
+            evidence = "log_trace"
+            queries = [*queries, "trace_match"]
+    else:
+        note += "样本缺少有效 Trace ID，暂时无法核对链路。"
+    kind = f"metric_{evidence}" if outcome == "verified" else evidence
+    return "\n\n".join(filter(None, (facts, note))), queries, kind
+
+
+def _supplement_metric(collector, execute, alert_id, alert, instance, queries, timing):
+    from ai_agent.services.alert_metric_query import alert_metric_query
+
+    biz = collector.bk_biz_id
+    args = {"id": alert_id}
     if not instance and not alert_metric_query(alert, alert_id=alert_id, bk_biz_id=biz):
         return "", queries, "unsupported"
     result = yield from _read(execute, {"tool_name": "alert_graph_query", "tool_args": args}, timing=timing)
@@ -516,8 +736,20 @@ def prepare_logs(alert_id, tools, collector):
     return {**plan, "scope": scope} if scope else None
 
 
-def _log_read(plan, query):
-    result = yield from _read(plan["execute"], query)
+def _log_read(plan, query, *, timing=None):
+    if "deadline" in plan:
+        from ai_agent.services.observability_tools import get_tool_registry, is_readonly_observability_tool
+
+        if time.monotonic() >= plan["deadline"]:
+            raise LogScopeError("补查时间已用完。")
+        # 自动补查不向用户展示当前目录不存在或不可只读调用的工具。
+        try:
+            tool = get_tool_registry().get(query["tool_name"])
+        except KeyError:
+            raise LogScopeError("当前目录未启用关联查询。") from None
+        if not is_readonly_observability_tool(tool):
+            raise LogScopeError("关联查询只允许使用只读工具。")
+    result = yield from _read(plan["execute"], query, timing=timing)
     if result.get("isError"):
         if query["tool_name"] == "get_alert_traces":
             if result.get("error") == "permission_denied":
@@ -531,7 +763,14 @@ def _log_read(plan, query):
             }.get(result.get("error"), "暂时无法查询告警关联日志，请稍后重试。")
         )
     entry = plan["store"].get(result.get("result_ref"))
-    data = entry["data"] if entry and entry["tool_name"] == query["tool_name"] else None
+    if (
+        not entry
+        or entry["tool_name"] != query["tool_name"]
+        or entry["bk_biz_id"] != plan["scope"].biz_id
+        or entry["arguments"] != query["tool_args"]
+    ):
+        raise LogScopeError("无法核实关联查询的业务与条件。")
+    data = entry["data"]
     if (
         result.get("status") != "success"
         or result.get("host_truncation")
@@ -543,6 +782,25 @@ def _log_read(plan, query):
     return entry
 
 
+def _read_log_samples(plan, *, trace_only, timing=None):
+    scope = plan["scope"]
+    relations = yield from _log_read(
+        plan, {"tool_name": "get_alert_log_relations", "tool_args": {"alert_id": scope.alert_id}}
+    )
+    index_id = scope.index_id(relations["data"])
+    fields = yield from _log_read(plan, {"tool_name": "get_index_set_fields", "tool_args": {"index_set_id": index_id}})
+    entry = yield from _log_read(plan, scope.query(index_id, fields["data"], trace_only=trace_only), timing=timing)
+    return entry, scope.summarize(entry["data"], trace_only=trace_only)
+
+
+def _match_log_traces(plan, logs, *, compact=False):
+    scope = plan["scope"]
+    traces = yield from _log_read(
+        plan, {"tool_name": "get_alert_traces", "tool_args": {"alert_id": scope.alert_id, "limit": "20"}}
+    )
+    return scope.match_traces(logs, traces["data"], compact=compact)
+
+
 def log_events(plan, question, span, *, match_traces):
     if span is not None:
         span.set_attribute("bk.turn.route", "direct_alert_log_traces" if match_traces else "direct_alert_logs")
@@ -551,21 +809,10 @@ def log_events(plan, question, span, *, match_traces):
         return
     scope = plan["scope"]
     try:
-        relations = yield from _log_read(
-            plan, {"tool_name": "get_alert_log_relations", "tool_args": {"alert_id": scope.alert_id}}
-        )
-        index_id = scope.index_id(relations["data"])
-        fields = yield from _log_read(
-            plan, {"tool_name": "get_index_set_fields", "tool_args": {"index_set_id": index_id}}
-        )
-        entry = yield from _log_read(plan, scope.query(index_id, fields["data"], trace_only=match_traces))
-        summary = scope.summarize(entry["data"], trace_only=match_traces)
+        entry, summary = yield from _read_log_samples(plan, trace_only=match_traces)
         if match_traces:
             if summary.trace_counts:
-                traces = yield from _log_read(
-                    plan, {"tool_name": "get_alert_traces", "tool_args": {"alert_id": scope.alert_id, "limit": "20"}}
-                )
-                answer = scope.match_traces(summary, traces["data"])
+                answer = yield from _match_log_traces(plan, summary)
             else:
                 answer = f"告警 {scope.alert_id} 的日志与 Trace 暂时无法核对，本次没有带有效 Trace ID 的错误日志样本。"
                 if not summary.query_complete:

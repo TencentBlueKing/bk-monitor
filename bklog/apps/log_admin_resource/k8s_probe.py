@@ -16,6 +16,12 @@ from apps.log_admin_resource.collector_probe import (
     fixed_probe_script,
     parse_and_validate_probe_output,
 )
+from apps.log_admin_resource.gse_agent_probe import (
+    gse_agent_probe_command,
+    gse_agent_probe_metadata as common_gse_agent_probe_metadata,
+    gse_agent_probe_script,
+    parse_and_validate_gse_agent_probe_output,
+)
 from apps.log_admin_resource.k8s_inspection import COLLECTOR_CONTAINER_NAME, CollectorCandidate
 from apps.log_admin_resource.k8s_inspection_client import K8sInspectionClient
 
@@ -63,6 +69,28 @@ def run_fixed_collector_probe(
         bk_data_id=bk_data_id,
         include_source_sample=include_source_sample,
         child_config_hints=hints,
+    )
+    return parsed
+
+
+def run_fixed_gse_agent_probe(
+    client: K8sInspectionClient,
+    candidate: CollectorCandidate,
+    *,
+    host_root: str = "/var/host",
+) -> dict[str, Any]:
+    """Execute the repository-owned fixed read-only host gse_agent probe inside one validated collector."""
+
+    script = gse_agent_probe_script().decode("utf-8")
+    stdout, stderr, return_code = run_collector_script(client, candidate, gse_agent_probe_command(host_root), script)
+    parsed = parse_and_validate_gse_agent_probe_output(stdout)
+    parsed["stderr"] = stderr
+    parsed["return_code"] = return_code
+    parsed["metadata"] = common_gse_agent_probe_metadata(
+        host_root=host_root,
+        executor="K8S_POD_EXEC",
+        collector_image_id=candidate.collector_image_id,
+        container=COLLECTOR_CONTAINER_NAME,
     )
     return parsed
 

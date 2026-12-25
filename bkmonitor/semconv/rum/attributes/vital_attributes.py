@@ -33,11 +33,11 @@ VITAL_VALUE = FieldSpec(
 VITAL_INP_INTERACTION_TYPE = FieldSpec(
     field_name="vital.inp.interaction_type", field_alias=_("交互类型"), option_values=VitalInpInteractionType
 )
-VITAL_INP_TARGET_SELECTOR = FieldSpec(field_name="vital.inp.target_selector", field_alias=_("INP 交互目标选择器"))
+VITAL_INP_TARGET_SELECTOR = FieldSpec(field_name="vital.inp.target_selector", field_alias=_("INP 元素选择器"))
 
 # LCP 相关字段
 VITAL_LCP_TARGET = FieldSpec(field_name="vital.lcp.target", field_alias=_("LCP 元素选择器"))
 VITAL_LCP_URL = FieldSpec(field_name="vital.lcp.url", field_alias=_("LCP 资源 URL"))
 
 # CLS 相关字段
-VITAL_CLS_TARGET_SELECTOR = FieldSpec(field_name="vital.cls.target_selector", field_alias=_("CLS 主要位移元素选择器"))
+VITAL_CLS_TARGET_SELECTOR = FieldSpec(field_name="vital.cls.target_selector", field_alias=_("CLS 元素选择器"))

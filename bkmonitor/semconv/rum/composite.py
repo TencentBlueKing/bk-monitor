@@ -50,6 +50,7 @@ _HTTP_REQUEST = {**_RESOURCE, "attributes.resource.type": ["xhr", "fetch"]}
 _HTTP_RESPONSE = {**_RESOURCE, "attributes.resource.type": ["xhr", "fetch", "iframe"]}
 _ACTION = {"attributes.span_type": ["action"]}
 _ERROR = {"attributes.span_type": ["error"]}
+_WEBSOCKET = {"attributes.span_type": ["websocket"]}
 
 
 SPAN_NAME: CompositeFieldConfig = {
@@ -81,12 +82,28 @@ SPAN_NAME: CompositeFieldConfig = {
                     "show_if": _VIEW,
                 },
                 {"field_name": "attributes.url.full", "type": "link", "show_if": _RESOURCE},
+                {"field_name": "attributes.url.full", "show_if": _WEBSOCKET},
+            ],
+        },
+    ],
+}
+WEBSOCKET_PHASE: CompositeFieldConfig = {
+    "sections": [
+        {"items": [{"field_name": "attributes.websocket.phase"}]},
+        {
+            "items": [
+                {
+                    "field_name": "attributes.websocket.error.phase",
+                    "show_if": {"attributes.websocket.phase": ["error"]},
+                },
+                {"field_name": "attributes.websocket.close.code", "show_if": {"attributes.websocket.phase": ["close"]}},
             ],
         },
     ],
 }
 ERROR_LOCATION: CompositeFieldConfig = {
     "sections": [
+        {"items": [{"field_name": "attributes.error.source"}]},
         {
             "items": [
                 {"field_name": "attributes.code.filepath"},
@@ -95,7 +112,6 @@ ERROR_LOCATION: CompositeFieldConfig = {
             ],
             "separator": ":",
         },
-        {"items": [{"field_name": "attributes.error.source"}]},
     ],
 }
 RESOURCE_SIZE: CompositeFieldConfig = {

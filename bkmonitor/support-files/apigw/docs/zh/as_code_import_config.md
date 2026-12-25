@@ -87,6 +87,8 @@
 
 所有配置类型的 YAML / JSON 语法错误及不支持的文件扩展名，统一通过 `errors` 按完整文件路径返回。遇到首个文件解析错误时立即结束本次导入，后续保存、下发和全量清理均不执行。
 
+策略与 BCS 内置策略重名（不区分大小写）时，本次导入不写入任何策略，后续步骤和全量清理均不执行；同一次导入中的轮值规则、告警组和处理套餐此前已保存，不会撤销。`errors` 的键是 `rule/` 下的相对路径，不含 `rule/` 前缀，值中给出需要修改的策略名称。`overwrite=true` 不能覆盖 BCS 内置策略。
+
 ### RecordingRule 配置
 
 `recording_rule/` 目录支持 RecordingRule V4 的 YAML / JSON 文件，一个文件可以包含多个 group。示例文件 `recording_rule/cpu.yaml`：

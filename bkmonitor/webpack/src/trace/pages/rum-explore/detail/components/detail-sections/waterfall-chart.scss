@@ -69,6 +69,7 @@
       align-items: center;
       height: 18px;
       padding: 0 4px;
+      font-family: Arial, sans-serif;
       font-size: 10px;
       font-weight: 700;
       line-height: 1;
@@ -244,7 +245,9 @@
 
       .group-title-text {
         flex-shrink: 0;
+        font-family: 'Microsoft YaHei', sans-serif;
         font-size: 12px;
+        font-weight: 400;
         line-height: 20px;
         color: #7b8ba8;
       }
@@ -268,6 +271,7 @@
         width: 176px;
         overflow: hidden;
         text-overflow: ellipsis;
+        font-family: 'PingFang SC', sans-serif;
         font-size: 12px;
         font-weight: 500;
         line-height: 20px;
@@ -376,8 +380,15 @@
 
         /** 里程碑名称下方白色点状下划线，对应设计稿该文本段的 DOTTED UNDERLINE，数值段不带 */
         .milestone-tag-label {
+          font-family: 'PingFang SC', sans-serif;
+          font-weight: 500;
           text-decoration: underline dotted 1px;
           text-underline-offset: 2px;
+        }
+
+        .milestone-tag-value {
+          font-family: Arial, sans-serif;
+          font-weight: 700;
         }
       }
     }
@@ -392,8 +403,81 @@
     padding: 0;
     background-color: transparent;
 
+    /**
+     * 右侧留出与左侧 12px 前缀内边距等宽的空白：轨道、时间点标签与竖线右缘同步内缩，
+     * 避免色块与竖线紧贴外层边框绘制。complex 风格卡片自身有 24px 内边距，不受影响。
+     */
     .waterfall-head {
+      padding-right: 12px;
       background-color: #f7f9fc;
+    }
+
+    .rum-waterfall-wrap {
+      .waterfall-row,
+      .waterfall-merged-tip {
+        padding-right: 12px;
+      }
+    }
+
+    .waterfall-tags .tags-track {
+      margin-right: 12px;
+    }
+
+    .waterfall-lines {
+      inset: 0 12px 0 292px;
+    }
+  }
+}
+
+/**
+ * 悬停刻度层：teleport 到 body 并用视口坐标 fixed 定位（left 即光标 x、top/height 由脚本按图表整块坐标写入），
+ * 这样气泡可越过图表顶边而不被 .section-body.is-bordered 的 overflow: hidden 裁掉；
+ * 层级与 hover-info 浮层（tippy，9999）一致，保证显示在详情抽屉之上。
+ */
+.waterfall-hover {
+  position: fixed;
+  z-index: 9999;
+  width: 0;
+  pointer-events: none;
+
+  /** 纵向虚线：贯穿图表整高，下端比容器底边再向下 1px 收在卡片边线内，2px 实 + 2px 空的虚线用渐变实现（CSS dashed 无法控制 dash 长度） */
+  .hover-line {
+    position: absolute;
+    top: 0;
+    bottom: -1px;
+    left: 0;
+    width: 1px;
+    background-image: repeating-linear-gradient(to bottom, #7b8ba8 0, #7b8ba8 2px, transparent 2px, transparent 4px);
+    transform: translateX(-50%);
+  }
+
+  /**
+   * 光标处累计时间气泡：黑底 0.8、圆角 4、白字 12px。
+   * 气泡底边停在图表顶边上方一个三角高度（5px），使三角下沿正好贴住 header 顶部边线。
+   */
+  .hover-tooltip {
+    position: absolute;
+    bottom: calc(100% + 5px);
+    left: 0;
+    padding: 6px 8px;
+    font-family: 'PingFang SC', sans-serif;
+    font-size: 12px;
+    line-height: 20px;
+    color: #fff;
+    white-space: nowrap;
+    background-color: rgb(0 0 0 / 80%);
+    border-radius: 4px;
+    transform: translateX(-50%);
+
+    /** 指向虚线的下三角（8px 宽 / 4px 高），紧贴气泡下沿 */
+    &::after {
+      position: absolute;
+      top: 100%;
+      left: 50%;
+      content: '';
+      border: 4px solid transparent;
+      border-top: 4px solid rgb(0 0 0 / 80%);
+      transform: translateX(-50%);
     }
   }
 }

@@ -152,11 +152,14 @@ class ApmDataSourceConfigBase(models.Model):
             }
         )
 
-    def create_data_id(self, global_mode: bool = False, data_name: str | None = None) -> int:
+    def create_data_id(
+        self, global_mode: bool = False, data_name: str | None = None, table_id: str | None = None
+    ) -> int:
         """创建 DataID。
 
         :param global_mode: 全局模式，使用特权业务 ID 和 DEFAULT_TENANT_ID，在全局公共空间注册共享数据源。
         :param data_name: 可指定 data_name，若不指定则使用 self.data_name。
+        :param table_id: 共享模式下预留的结果表 ID，用于判断 Trace 链路。
         """
         if global_mode:
             bk_biz_id = settings.BKAPP_ADMIN_BIZ_ID
@@ -182,6 +185,10 @@ class ApmDataSourceConfigBase(models.Model):
                 if self.DATASOURCE_TYPE == self.TRACE_DATASOURCE:
                     if data_link.trace_transfer_cluster_id:
                         data_link_param["transfer_cluster"] = data_link.trace_transfer_cluster_id
+            if isinstance(self, TraceDataSource) and self._should_enable_bkdata_datalink(
+                table_id=table_id or self.result_table_id or self.table_id, bk_tenant_id=bk_tenant_id
+            ):
+                data_link_param["created_from"] = "bkdata"
             data_id_info = resource.metadata.create_data_id(
                 {
                     "bk_tenant_id": bk_tenant_id,
@@ -346,7 +353,7 @@ class ApmDataSourceConfigBase(models.Model):
         reserved = shared_cls.reserve()
 
         try:
-            self.create_data_id(global_mode=True, data_name=reserved.data_name)
+            self.create_data_id(global_mode=True, data_name=reserved.data_name, table_id=reserved.table_id)
             self.create_or_update_result_table(global_mode=True, table_id=reserved.table_id, **options)
         except Exception:
             reserved.delete()

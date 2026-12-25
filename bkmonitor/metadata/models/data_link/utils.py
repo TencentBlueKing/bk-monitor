@@ -219,6 +219,7 @@ def find_registered_bkdata_data_id_name(data_source: "DataSource", namespace: st
             bk_tenant_id=data_source.bk_tenant_id,
             namespace=namespace,
             bk_data_id=data_source.bk_data_id,
+            event_type_override__isnull=True,
         )
         .exclude(name="")
         .only("name")
@@ -343,6 +344,7 @@ def get_bkbase_raw_data_id_name(data_source, table_id, namespace=settings.DEFAUL
             bk_tenant_id=data_source.bk_tenant_id,
             namespace=namespace,
             bk_data_id=source_data_id,
+            event_type_override__isnull=True,
         )
         .exclude(name="")
         .values_list("name", flat=True)
@@ -397,16 +399,16 @@ def get_data_source_related_info(bk_data_id):
     logger.info("get_data_source_related_info: try to get data_source related info for bk_data_id->[%s]", bk_data_id)
     try:
         ds = models.DataSource.objects.get(bk_data_id=bk_data_id)
-        dsrt = models.DataSourceResultTable.objects.get(bk_data_id=bk_data_id)
-        table_id = dsrt.table_id
-
-        vm_record = models.AccessVMRecord.objects.filter(result_table_id=table_id)
-
-        if vm_record.exists():
-            vm_record = vm_record.first()
-            vm_result_table_id = vm_record.vm_result_table_id
-        else:
-            vm_result_table_id = None
+        table_id = (
+            models.DataSourceResultTable.get_primary_relations(bk_tenant_id=ds.bk_tenant_id, bk_data_id=bk_data_id)
+            .get()
+            .table_id
+        )
+        vm_result_table_id = (
+            models.AccessVMRecord.objects.filter(bk_tenant_id=ds.bk_tenant_id, result_table_id=table_id)
+            .values_list("vm_result_table_id", flat=True)
+            .first()
+        )
 
         return {
             "bk_data_id": bk_data_id,

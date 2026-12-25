@@ -212,6 +212,12 @@ ADVANCED_OPTIONS = OrderedDict(
             "MCP_LOG_IAM_PROFILE",
             slz.DictField(label="MCP原生日志IAM配置（mode=v3-current及gateway_url）", default={}),
         ),
+        (
+            "MCP_LOG_INDEX_CATALOG_TTL",
+            slz.IntegerField(
+                label="MCP只读索引集归属缓存秒数（0 关闭跨请求复用）", default=30, min_value=0, max_value=30
+            ),
+        ),
         ("MCP_MAX_TIME_SPAN_SECONDS", slz.IntegerField(label="MCP查询跨度限制", default=86400)),
         (
             "MCP_MAX_RESPONSE_BYTES",
@@ -486,6 +492,10 @@ ADVANCED_OPTIONS = OrderedDict(
                 label="BCS 数据合流配置", default={"is_enabled": False, "k8s_metric_rt": "", "custom_metric_rt": ""}
             ),
         ),
+        (
+            "BCS_RULE_PATH_MIGRATIONS",
+            slz.DictField(label="BCS 全量导入规则改名（旧相对路径到新相对路径）", default={}),
+        ),
         ("SINGLE_VM_SPACE_ID_LIST", slz.ListField(label="使用独立VM集群的空间ID列表", default=[])),
         (
             "ALWAYS_RUNNING_FAKE_BCS_CLUSTER_ID_LIST",
@@ -524,6 +534,14 @@ ADVANCED_OPTIONS = OrderedDict(
         (
             "ACCESS_DATA_BATCH_PROCESS_THRESHOLD",
             slz.IntegerField(label="access数据批量处理触发阈值(0为不触发)", default=0),
+        ),
+        (
+            "ACD_SINGLE_TIMESTAMP_STRATEGY_IDS",
+            slz.ListField(
+                label="按单时间点送检的离群检测策略（仅独立采集组）",
+                default=[],
+                max_length=8,
+            ),
         ),
         ("ACCESS_DATA_BATCH_PROCESS_SIZE", slz.IntegerField(label="access数据批量处理单次处理量", default=50000)),
         ("BASE64_ENCODE_TRIGGER_CHARS", slz.ListField(label="需要base64编码的特殊字符", default=[])),
@@ -581,8 +599,10 @@ ADVANCED_OPTIONS = OrderedDict(
         ("HOME_PAGE_ALARM_GRAPH_LIMIT", slz.IntegerField(label="首页告警图图表数量限制", default=10)),
         ("INITIALIZED_TENANT_LIST", slz.ListField(label="已经初始化的租户列表", default=["system"])),
         # RUM 配置
-        ("RUM_ENABLED", slz.BooleanField(label="RUM总开关", default=False)),
-        ("RUM_ACCESS_URL", slz.CharField(label="RUM接收端URL", default="", allow_blank=True)),
+        (
+            "RUM_REPORT_ENDPOINTS",
+            slz.JSONField(label=_("RUM 浏览器上报地址列表（endpoint 为根地址，alias 为别名，首项优先）"), default=[]),
+        ),
         ("RUM_KAFKA_CLUSTER_ID", slz.IntegerField(label="RUM默认Kafka集群ID", default=None, allow_null=True)),
         ("RUM_ELASTICSEARCH_CLUSTER_ID", slz.IntegerField(label="RUM默认ES集群ID", default=None, allow_null=True)),
         ("RUM_APP_DEFAULT_ES_STORAGE_CLUSTER", slz.IntegerField(label="RUM应用默认集群ID", default=-1)),
@@ -780,7 +800,10 @@ STANDARD_CONFIGS = OrderedDict(
         ("APM_PROFILING_ENABLED", slz.BooleanField(label=_("APM Profiling 开启功能"), default=False)),
         ("APM_EBPF_ENABLED", slz.BooleanField(label=_("APM 前端是否开启EBPF功能"), default=False)),
         ("APM_TRPC_ENABLED", slz.BooleanField(label=_("APM 是否针对TRPC有特殊配置"), default=False)),
-        ("APM_TRPC_APPS", slz.DictField(label=_("APM TRPC 应用标记"), default={})),
+        (
+            "APM_TRPC_APPS",
+            slz.DictField(label=_("APM TRPC 应用标记（应用列表包含 * 时表示整业务）"), default={}),
+        ),
         ("APM_APP_STORAGE_ROUTES", slz.ListField(label=_("APM 应用存储路由"), default=[])),
         (
             "APM_RESOURCE_FILTER_METRICS_ENABLED_APPS",
@@ -949,8 +972,10 @@ STANDARD_CONFIGS = OrderedDict(
             ),
         ),
         # RUM
-        ("RUM_ACCESS_URL", slz.CharField(label=_("RUM接入链接"), default="", allow_blank=True)),
-        ("RUM_FUNC_INTRODUCTION_URL", slz.CharField(label=_("RUM产品白皮书"), default="", allow_blank=True)),
+        (
+            "RUM_GUIDE_URLS",
+            slz.DictField(label=_("RUM 文档链接"), default={"access_url": "", "func_introduction": ""}),
+        ),
         # RUM新版灰度配置
         ("RUM_BIZ_LIST", slz.ListField(label=_("RUM 新版灰度配置"), default=[])),
         # Profiling 主动采集下发的 bkmonitorbeat 插件版本

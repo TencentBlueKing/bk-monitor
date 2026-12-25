@@ -13,7 +13,8 @@ import logging
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from itertools import groupby
 from typing import Any
 
 from django.conf import settings
@@ -524,7 +525,8 @@ def _manage_es_storage(es_storage: models.ESStorage):
             )
             return
 
-        if not es_storage.index_exist():
+        index_exists, cleanup_candidates = es_storage.get_rotation_state()
+        if not index_exists:
             #   如果该table_id的index在es中不存在，说明要走初始化流程
             logger.info(
                 "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
@@ -533,7 +535,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
         else:
             # 否则走更新流程
             logger.info("manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id)
-            es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap)
+            es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap, cleanup_candidates=cleanup_candidates)
 
         # 创建快照
         logger.info("manage_es_storage:table_id->[%s] try to create snapshot", es_storage.table_id)
@@ -541,7 +543,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
-        es_storage.clean_index_v2()
+        es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates)
 
         # 清理历史ES集群中的过期Index
         logger.info("manage_es_storage:table_id->[%s] try to clean index in old es cluster", es_storage.table_id)
@@ -576,6 +578,19 @@ def _manage_es_storage(es_storage: models.ESStorage):
         task_name="_manage_es_storage", process_target=es_storage.table_id
     ).observe(cost_time)
     metrics.report_all()  # 上报全部指标,包括索引轮转原因、轮转状态
+
+
+@app.task(
+    ignore_result=True,
+    queue="celery_metadata_task_worker",
+    autoretry_for=(Exception,),
+    retry_backoff=5,
+    retry_jitter=False,
+    max_retries=7,
+)
+def retry_clustering_routes(bk_tenant_id: str, table_ids: list[str]):
+    """锁竞争与发布失败都需要重试。退避窗口覆盖 BMW 单次刷新最长 300 秒的等待。"""
+    SpaceTableIDRedis().push_clustering_routes(bk_tenant_id, table_ids)
 
 
 # TODO: 多租户改造
@@ -1042,7 +1057,7 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
     # 获取已存在的DataLink名称
     data_link_key_to_namespaces: dict[tuple[str, str], str] = {
         (bk_tenant_id, data_link_name): namespace
-        for bk_tenant_id, data_link_name, namespace in DataLink.objects.values_list(
+        for bk_tenant_id, data_link_name, namespace in DataLink.get_primary_links().values_list(
             "bk_tenant_id", "data_link_name", "namespace"
         )
     }
@@ -1074,7 +1089,7 @@ def check_bkcc_space_builtin_datalink(biz_list: list[tuple[str, int]]):
     ]
     # bk_data_id -> table_id
     bk_data_id_to_table_id: dict[int, str] = dict(
-        models.DataSourceResultTable.objects.filter(bk_data_id__in=standard_bk_data_ids).values_list(
+        models.DataSourceResultTable.get_primary_relations(bk_data_id__in=standard_bk_data_ids).values_list(
             "bk_data_id", "table_id"
         )
     )
@@ -2626,6 +2641,93 @@ def create_single_tenant_system_proc_datalink(data_bk_biz_id: int | None = None,
     )
 
 
+def create_single_tenant_heartbeat_datalink():
+    """创建单租户采集器心跳数据链路
+
+    Note: 单租户全新部署的情况下没有 InfluxDB，心跳需要通过标准采集插件链路写入 VM，
+          否则查询不到采集器心跳，拨测节点会被判定为采集器异常。
+          已接入 VM 的环境保持原链路，避免重复执行时变更其存储集群。
+    """
+
+    # 如果开启了多租户模式，则跳过
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        logger.info("create_single_tenant_heartbeat_datalink: multi tenant mode is enabled, return!")
+        return
+
+    datasource = DataSource.objects.get(bk_data_id=settings.BEAT_HEARTBEAT_DATAID)
+    table_id = "beat_monitor.heartbeat_total"
+    if AccessVMRecord.objects.filter(bk_tenant_id=datasource.bk_tenant_id, result_table_id=table_id).exists():
+        logger.info("create_single_tenant_heartbeat_datalink: table_id->[%s] already access vm, return!", table_id)
+        return
+
+    # 获取默认的VM集群
+    vm_cluster = ClusterInfo.objects.get(
+        bk_tenant_id=datasource.bk_tenant_id, is_default_cluster=True, cluster_type=ClusterInfo.TYPE_VM
+    )
+
+    # 注册到BKDATA并创建数据链路，下发成功前不切换数据源来源，中途失败时旧transfer不受影响，重新执行即可
+    bk_biz_id = settings.DEFAULT_BKDATA_BIZ_ID
+    datasource.register_to_bkbase(bk_biz_id=bk_biz_id, update_created_from=False)
+    create_bkbase_data_link(
+        bk_biz_id=bk_biz_id,
+        data_source=datasource,
+        monitor_table_id=table_id,
+        storage_cluster_name=vm_cluster.cluster_name,
+    )
+
+    # 链路下发成功后再切换数据源来源，并删除consul配置停止transfer任务
+    datasource.created_from = DataIdCreatedFromSystem.BKDATA.value
+    datasource.save()
+    try:
+        datasource.delete_consul_config()
+    except Exception as e:  # pylint: disable=broad-except
+        # 清理失败不阻断路由刷新，残留配置由周期任务 check_and_delete_ds_consul_config 清理
+        logger.exception(
+            "create_single_tenant_heartbeat_datalink: delete consul config failed, data_id->[%s], error->[%s]",
+            datasource.bk_data_id,
+            e,
+        )
+
+    # 刷新结果表详情路由数据
+    SpaceTableIDRedis().push_table_id_detail(
+        bk_tenant_id=datasource.bk_tenant_id, table_id_list=[table_id], is_publish=True
+    )
+
+
+@app.task(ignore_result=True, queue="celery_metadata_task_worker")
+def reconcile_log_router_cleanup():
+    """软删后一直保留 data_label，直到 Redis 删除和广播全部成功。跳过仍在正常清理窗口内的记录。"""
+    from bkmonitor.utils.tenant import get_local_tenant_id, set_local_tenant_id
+    from metadata.resources.log_datalink import LOG_VIRTUAL_TABLE_PREFIX, CleanLogRouter
+
+    pending = (
+        models.ResultTable.objects.using(DATABASE_CONNECTION_NAME)
+        .filter(
+            table_id__startswith=LOG_VIRTUAL_TABLE_PREFIX,
+            is_deleted=True,
+            is_enable=False,
+            last_modify_time__lt=timezone.now() - timedelta(minutes=5),
+        )
+        .exclude(data_label__isnull=True)
+        .exclude(data_label="")
+        .order_by("bk_tenant_id", "data_label", "table_id")
+        .values_list("bk_tenant_id", "data_label", "table_id")
+    )
+    for (tenant, label), rows in groupby(pending.iterator(), key=lambda row: row[:2]):
+        table_ids = [row[2] for row in rows]
+        if not tenant:
+            continue
+        previous_tenant = get_local_tenant_id()
+        try:
+            set_local_tenant_id(tenant)
+            # 只重试本轮扫描命中的表，入口和删除前各自校验当前状态，不重放原始删除请求。
+            CleanLogRouter().request(bk_tenant_id=tenant, data_label=label, table_ids=table_ids, compensate_only=True)
+        except Exception:
+            logger.exception("reconcile_log_router_cleanup: tenant=%s, data_label=%s", tenant, label)
+        finally:
+            set_local_tenant_id(previous_tenant)
+
+
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
 def reconcile_doris_jobs():
     """pending 进入依赖检查，verifying 只回读上次 DDL 的结果。
@@ -2640,3 +2742,7 @@ def reconcile_doris_jobs():
             reconcile_job(job_id)
         except Exception:
             logger.exception("reconcile_doris_jobs: job_id=%s", job_id)
+
+    from metadata.service.metric_doris_reconcile import reconcile_pending_pipelines
+
+    reconcile_pending_pipelines()

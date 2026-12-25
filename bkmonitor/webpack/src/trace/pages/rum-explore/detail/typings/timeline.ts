@@ -23,16 +23,23 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import type { IRumTraceInfo } from '../../typings';
+import type { IRumTraceInfo, RumSortOrder } from '../../typings';
 import type { IRumDetailOverview, IRumDetailSection, IRumHoverInfo } from './detail';
 import type { RumTimelineTagToneType } from './enum';
 import type { IRumWaterfallVM } from './view-model';
+
+/** 事件列表可排序列的字段：时间 / 资源大小 / 耗时，空串表示不排序（保持接口顺序） */
+export type RumTimelineSortFieldType = '' | 'duration' | 'size' | 'time';
 
 /** 时间线的一张卡片：一个 View 及其 Span 列表 */
 export interface IRumTimelineCardVM {
   items: IRumTimelineSpanVM[];
   /** 卡片标识，取 View 的 span_id */
   key: string;
+  /** 事件列表当前排序的列：由数据层持有，卡片各处渲染与命中定位共用同一排序态 */
+  sortField: RumTimelineSortFieldType;
+  /** 事件列表当前排序方向，sortField 为空时无意义 */
+  sortOrder: RumSortOrder;
   view: IRumTimelineViewVM;
 }
 
@@ -116,10 +123,24 @@ export interface IRumTimelineSpanVM {
   icon: string;
   /** 当前详情的 Span */
   isCurrent: boolean;
+  /** 搜索命中该行（浅橙底高亮） */
+  isMatch: boolean;
   /** 资源大小文本，非 Resource 或缺失时为 -- */
   sizeText: string;
   spanId: string;
   spanType: string;
+  /**
+   * 「耗时」列排序键：elapsed_time（微秒），缺失时为 null，仅用于排序、不参与展示。
+   */
+  sortDuration: null | number;
+  /**
+   * 「资源大小」列排序键：resource.size（字节），非 Resource 或缺失时为 null，仅用于排序、不参与展示。
+   */
+  sortSize: null | number;
+  /**
+   * 「时间」列排序键：start_time（微秒），缺失时为 null，仅用于排序、不参与展示。
+   */
+  sortStartTime: null | number;
   /** 补充信息 K-V 段：单段省略 Key，多段完整展示 Key Value；带 panel 的段悬浮展开面板 */
   supplement: IRumTimelineSupplementSegment[];
   /** 开始时间，HH:mm:ss.SSS */
@@ -159,6 +180,11 @@ export interface IRumTimelineViewVM {
   errorCount: number;
   /** 子树中的全部 Span 数，展示为事件数 Tag */
   eventCount: number;
+  /**
+   * 页面是否活跃：来自 key_info.duration.is_active，true 活跃 / false 关闭；
+   * 字段缺失或为 null 时表示生命周期未知，不展示状态标签。
+   */
+  isActive?: boolean;
   /** 当前详情的 Span 就是这个 View */
   isCurrent: boolean;
   /** 加载时长文本（view.loading_time），缺失时为空串 */
@@ -170,8 +196,6 @@ export interface IRumTimelineViewVM {
   /** 子树中 xhr / fetch 请求数 */
   requestCount: number;
   spanId: string;
-  /** 会话或 View 状态，来自 timeline 接口 */
-  status: RumTimelineStatusType;
   /** View 开始时间，HH:mm:ss.SSS */
   timeText: string;
   title: string;

@@ -96,11 +96,14 @@ SOURCE_FILES = {
     "recording_rule": ("recording_rule_mcp.yaml",),
     "uptime_check": ("uptime_check_mcp.yaml",),
     "metric_collection": ("metric_collector_mcp.yaml",),
+    "rum": ("rum_mcp.yaml",),
     "metadata": ("metadata_mcp.yaml",),
 }
 # 私有／专用 MCP 保留原入口，不进入 Tool Search 和 Unified 执行。
 # operation MCP 只服务内部运营场景，继续使用独立入口与 using_operation_mcp。
-IGNORED_SOURCE_FILES = frozenset({"openclaw_recovering_mcp.yaml", "operation_mcp.yaml", "ops_mcp.yaml"})
+IGNORED_SOURCE_FILES = frozenset(
+    {"ai_whale_mcp.yaml", "openclaw_recovering_mcp.yaml", "operation_mcp.yaml", "ops_mcp.yaml"}
+)
 CATEGORIES = tuple(SOURCE_FILES)
 
 # Unified 门面诊断操作共用同一认证入口；它们不执行业务工具，不属于业务 ToolRegistry。
@@ -413,16 +416,37 @@ for _name in (
 ):
     NATIVE_PERMISSIONS[_name] = _native_permission("manage_collection_v2")
 
+# RUM 应用目录只要求业务访问；单应用检索、时间线与聚合统计按 RUM 应用实例授权。
+NATIVE_ONLY_PERMISSIONS = {"list_rum_applications": _native_permission("view_business_v2")}
+for _name in (
+    "list_rum_fields",
+    "search_rum_records",
+    "get_rum_record_detail",
+    "get_rum_timeline",
+    "get_rum_time_series",
+    "get_rum_statistics",
+    "get_rum_fields_topk",
+):
+    NATIVE_ONLY_PERMISSIONS[_name] = _native_permission(
+        "view_rum_application_v2",
+        resource_type="rum_application",
+        resource_arg="app_name",
+    )
+
+
+# 这些工具始终复用原 API 鉴权，动态白名单只控制有独立 MCP 权限的工具。
+NATIVE_PERMISSIONS.update(NATIVE_ONLY_PERMISSIONS)
+
 
 def native_tool_names() -> tuple[str, ...]:
-    """读取并校验动态启用的原生权限工具白名单。"""
+    """返回始终使用原生权限的工具和动态启用原生权限的工具。"""
     names = getattr(settings, "MCP_NATIVE_PERMISSION_TOOLS", [])
     if not isinstance(names, list | tuple) or any(not isinstance(name, str) for name in names):
         raise ImproperlyConfigured("MCP_NATIVE_PERMISSION_TOOLS must be a list of tool names")
     unknown = set(names) - NATIVE_PERMISSIONS.keys()
     if unknown:
         raise ImproperlyConfigured(f"Unsupported native MCP tools: {sorted(unknown)}")
-    return tuple(sorted(set(names)))
+    return tuple(sorted(set(names) | NATIVE_ONLY_PERMISSIONS.keys()))
 
 
 # 公共 Schema 归一化规则变化时递增，确保客户端不会沿用旧目录版本缓存。
@@ -523,7 +547,7 @@ CAPABILITIES = {
     "get_uptime_check_task_metrics": ("query",),
     "get_uptime_check_task_status": ("detail",),
     "list_uptime_check_groups": ("discovery",),
-    "run_uptime_check_test": ("analysis",),
+    "run_uptime_check_test": ("analysis", "mutation"),
     "add_uptime_check_task": ("mutation",),
     "update_uptime_check_task": ("mutation",),
     "apply_uptime_check_task": ("mutation",),
@@ -543,6 +567,15 @@ CAPABILITIES = {
     "retry_metric_collector": ("mutation",),
     "clone_metric_collector": ("mutation",),
     "delete_metric_collector": ("mutation",),
+    # RUM 用户体验监控
+    "list_rum_applications": ("discovery",),
+    "list_rum_fields": ("discovery",),
+    "search_rum_records": ("query",),
+    "get_rum_record_detail": ("detail",),
+    "get_rum_timeline": ("detail",),
+    "get_rum_time_series": ("query", "analysis"),
+    "get_rum_statistics": ("analysis",),
+    "get_rum_fields_topk": ("analysis",),
 }
 
 CAPABILITIES.update(
@@ -803,6 +836,15 @@ TITLES.update(
         "retry_metric_collector": "重试指标采集失败实例",
         "clone_metric_collector": "克隆指标采集配置",
         "delete_metric_collector": "删除指标采集配置",
+        # RUM 用户体验监控
+        "list_rum_applications": "列出 RUM 应用",
+        "list_rum_fields": "列出 RUM 字段",
+        "search_rum_records": "查询 RUM 记录",
+        "get_rum_record_detail": "获取 RUM 记录详情",
+        "get_rum_timeline": "获取 RUM 会话/视图时间线",
+        "get_rum_time_series": "查询 RUM 趋势时序",
+        "get_rum_statistics": "分析 RUM 聚合指标",
+        "get_rum_fields_topk": "查询 RUM 字段 TopK",
     }
 )
 
@@ -928,6 +970,14 @@ PREREQUISITES.update(
         "retry_metric_collector": ("get_metric_collector_status",),
         "clone_metric_collector": ("get_metric_collector",),
         "delete_metric_collector": ("get_metric_collector",),
+        # RUM 用户体验监控
+        "list_rum_fields": ("list_rum_applications",),
+        "search_rum_records": ("list_rum_applications", "list_rum_fields"),
+        "get_rum_record_detail": ("search_rum_records",),
+        "get_rum_timeline": ("search_rum_records",),
+        "get_rum_time_series": ("list_rum_applications", "list_rum_fields"),
+        "get_rum_statistics": ("list_rum_applications", "list_rum_fields"),
+        "get_rum_fields_topk": ("list_rum_applications", "list_rum_fields"),
     }
 )
 
@@ -954,7 +1004,7 @@ class ToolDefinition:
     input_schema: dict[str, Any]  # 提供给模型的归一化 JSON Schema。
     backend_method: str  # 原 APIGW 后端 HTTP 方法，仅用于路由和审计。
     backend_path: str  # 原 APIGW 后端路径，用于匹配 standalone 请求。
-    iam_action: str  # 工具所属 Server 的原 using_xxx_mcp 权限点。
+    iam_action: str  # 工具实际使用的 IAM 动作。
     prerequisites: tuple[str, ...] = ()  # 参数应从哪些前置工具取得。
     risk: str = "query"  # query、mutation 或 data_export。
     permission_exempt: bool = False  # 是否沿用平台可见目录等免业务权限语义。
@@ -965,6 +1015,10 @@ class ToolDefinition:
     backend_derived_fields: tuple[str, ...] = ()  # 由服务端派生、模型无需传入的字段。
     native_permission: dict[str, Any] | None = None  # 可选的原生权限及资源映射。
     output_schema: dict[str, Any] | None = None  # OpenAPI 成功响应中 data 的 Schema。
+
+    source_description: str = ""  # 原始接口说明，不含 MCP 权限回退提示。
+    personal_enabled: bool = False
+    config_only: bool = False  # 仅用户态配置路由设为 True，不使用宽泛的 MCP 查询权限。
 
     def standalone_query_args(self, query):
         """按 Schema 保留 query 数组，标量继续使用 QueryDict 的单值语义。"""
@@ -987,7 +1041,8 @@ class ToolDefinition:
         args = dict(tool_args)
         for name, schema in self.input_schema.get("properties", {}).items():
             value = args.get(name)
-            if not isinstance(value, str):
+            # 显式确认必须来自 JSON 布尔值，不能将字符串 "true" 转成授权。
+            if name == "confirm" or not isinstance(value, str):
                 continue
             if schema.get("type") == "integer" and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
                 args[name] = serializers.IntegerField().run_validation(value)
@@ -996,9 +1051,17 @@ class ToolDefinition:
         return args
 
     @property
+    def dashboard_import(self) -> bool:
+        return self.config_only and self.name in {"create_dashboard", "update_dashboard"}
+
+    @property
+    def native_only(self) -> bool:
+        return self.config_only or self.name in NATIVE_ONLY_PERMISSIONS
+
+    @property
     def legacy_action_ids(self) -> tuple[str, ...]:
         """返回执行时必须同时满足的旧 MCP 与原路由附加权限。"""
-        if self.permission_exempt or not self.iam_action:
+        if self.native_only or self.permission_exempt or not self.iam_action:
             return ()
         return (self.iam_action, *self.additional_iam_actions)
 
@@ -1063,6 +1126,16 @@ class ToolDefinition:
         """生成模型可读的权限契约，不执行真实权限查询。"""
         if self.permission_exempt:
             return {"mode": "exempt", "reason": "platform-visible metadata discovery"}
+        if self.native_only:
+            mode = "management" if self.config_only else "native_only"
+            payload = {**self._public_native_permission(self.native_permission), "mode": mode}
+            if self.dashboard_import:
+                # action_id 保留为 CLI 的稳定配置标识，实际授权取决于目标业务的权限模型。
+                payload["authorization_options"] = [
+                    {"minimum_grafana_role": "Editor"},
+                    {"business_action": "new_dashboard", "all_dashboards_action": "edit_single_dashboard"},
+                ]
+            return payload
         if self.native_permission:
             return {
                 "system_id": settings.BK_IAM_SYSTEM_ID,
@@ -1097,6 +1170,12 @@ class ToolDefinition:
             "description": self.description,
             "risk": self.risk,
             "execution_status": "executable",
+            **(
+                {"authorization_options": self.permission_payload()["authorization_options"]}
+                if self.dashboard_import
+                else {}
+            ),
+            **({"config_action": self.iam_action} if self.config_only else {}),
             "requires_confirmation": self.requires_confirmation,
             "required_context": required_context,
             "prerequisites": list(self.prerequisites),
@@ -1295,10 +1374,12 @@ def _extract_limits(schema: dict[str, Any]) -> dict[str, Any]:
     description = " ".join(
         str(value.get("description", "")) for value in properties.values() if isinstance(value, dict)
     )
+    default_max_span = getattr(settings, "MCP_MAX_TIME_SPAN_SECONDS", 86400)
     if "86400" in description:
-        limits["max_time_span_seconds"] = 86400
+        limits["max_time_span_seconds"] = default_max_span
     if "1800" in description:
-        limits["max_time_span_seconds"] = 1800
+        profiling_max_span = getattr(settings, "APM_PROFILING_MCP_MAX_TIME_SPAN_SECONDS", 1800)
+        limits["max_time_span_seconds"] = min(default_max_span, profiling_max_span)
     return limits
 
 
@@ -1320,6 +1401,19 @@ def _build_prerequisites(tool: ToolDefinition) -> list[dict[str, Any]]:
                 "kind": "conditional",
                 "condition": "查找带 ES 存储的 BkBase 结果表时传 scenario_id=bkdata",
             }
+        ]
+    if tool.name == "get_rum_time_series":
+        return [
+            {
+                "tool": "list_rum_applications",
+                "kind": "conditional",
+                "condition": "缺少 list_rum_applications 提供的参数时",
+            },
+            {
+                "tool": "list_rum_fields",
+                "kind": "conditional",
+                "condition": "仅在需要传 filters 过滤且尚未取得对应 mode 的字段信息时",
+            },
         ]
     return [
         {"tool": tool_name, "kind": "conditional", "condition": f"缺少 {tool_name} 提供的参数时"}
@@ -1423,7 +1517,12 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                     )
                     # Step 4: 归一化 Schema；写入、任务和导出工具统一要求显式确认。
                     source_schema = _extract_input_schema(operation)
-                    forwards_confirmation = "confirm" in source_schema.get("properties", {})
+                    # These resources require confirmation at the API boundary only.
+                    forwards_confirmation = "confirm" in source_schema.get("properties", {}) and tool_name not in {
+                        "create_dashboard",
+                        "update_dashboard",
+                        "fast_update_log_collector",
+                    }
                     requires_confirmation = risk != "query"
                     schema = _normalize_public_schema(tool_name, source_schema)
                     if requires_confirmation:
@@ -1435,7 +1534,12 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                         schema["required"] = list(dict.fromkeys([*schema.get("required", []), "confirm"]))
                     # Step 5: 只有动态配置显式启用的工具才注入 MCP 优先／SaaS 兜底权限契约。
                     description = operation.get("description", "")
-                    if tool_name in enabled:
+                    native_spec = NATIVE_ONLY_PERMISSIONS.get(tool_name)
+                    iam_action = TOOL_ACTIONS.get(tool_name, CATEGORY_ACTIONS.get(category, ""))
+                    if native_spec:
+                        iam_action = native_spec["action_id"]
+                    elif tool_name in enabled:
+                        native_spec = NATIVE_PERMISSIONS[tool_name]
                         description += (
                             " The original MCP permission is checked first; only its explicit denial falls back "
                             "to the SaaS permission. Errors and invalid resource scopes never trigger fallback. "
@@ -1467,10 +1571,11 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                         category=category,
                         capabilities=capabilities,
                         description=description,
+                        source_description=operation.get("description", ""),
                         input_schema=schema,
                         backend_method=str(backend.get("method") or method).upper(),
                         backend_path=str(backend.get("path") or api_path),
-                        iam_action=TOOL_ACTIONS.get(tool_name, CATEGORY_ACTIONS.get(category, "")),
+                        iam_action=iam_action,
                         prerequisites=PREREQUISITES.get(tool_name, ()),
                         risk=risk,
                         permission_exempt=tool_name in PERMISSION_EXEMPT_TOOL_NAMES,
@@ -1478,8 +1583,12 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                         requires_confirmation=requires_confirmation,
                         forwards_confirmation=forwards_confirmation,
                         backend_derived_fields=BACKEND_DERIVED_FIELDS.get(tool_name, ()),
-                        native_permission=deepcopy(NATIVE_PERMISSIONS[tool_name]) if tool_name in enabled else None,
+                        native_permission=deepcopy(native_spec),
                         output_schema=_extract_output_schema(operation),
+                        personal_enabled=(operation.get("x-bk-apigateway-resource") or {})
+                        .get("authConfig", {})
+                        .get("oauth2PersonalClientEnabled")
+                        is True,
                     )
 
     # Step 7: 校验工具、Metadata 和权限契约一一对应，避免静默漏注册或无权限开放。
@@ -1509,6 +1618,7 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                 "ignored_source_files": sorted(IGNORED_SOURCE_FILES),
                 "permission_exempt_tools": sorted(PERMISSION_EXEMPT_TOOL_NAMES),
                 "native_permissions": NATIVE_PERMISSIONS,
+                "native_only_tools": sorted(NATIVE_ONLY_PERMISSIONS),
                 "native_tools": enabled,
                 "monitor_system_id": settings.BK_IAM_SYSTEM_ID,
                 "source_files": SOURCE_FILES,
@@ -1551,9 +1661,13 @@ def _cached_route_registry(base_dir: str, monitor_system_id: str) -> ToolRegistr
     return load_tool_registry(native_tools=())
 
 
+def get_route_tool(method: str, path: str) -> ToolDefinition | None:
+    return _cached_route_registry(str(settings.BASE_DIR), settings.BK_IAM_SYSTEM_ID).get_by_backend(method, path)
+
+
 def resolve_readonly_tool(method: str, path: str) -> ToolDefinition | None:
-    """从目录识别只读路由和需要同样校验网关用户身份的 pprof 导出。"""
-    tool = _cached_route_registry(str(settings.BASE_DIR), settings.BK_IAM_SYSTEM_ID).get_by_backend(method, path)
-    if tool is None or (tool.risk != "query" and tool.name != "export_profile_pprof"):
+    """识别只读路由，以及同样需要校验网关用户身份的 pprof 导出和单次拨测。"""
+    tool = get_route_tool(method, path)
+    if tool is None or (tool.risk != "query" and tool.name not in {"export_profile_pprof", "run_uptime_check_test"}):
         return None
     return get_tool_registry().get(tool.name)

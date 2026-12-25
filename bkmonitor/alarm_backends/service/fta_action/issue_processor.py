@@ -24,14 +24,13 @@ from alarm_backends.core.cache.key import (
 )
 from alarm_backends.core.control.item import gen_condition_matcher
 from bkmonitor.documents.alert import AlertDocument
-from bkmonitor.documents.base import BulkActionType
 from bkmonitor.documents.issue import (
     IssueActivityDocument,
     IssueDocument,
 )
 from bkmonitor.utils.common_utils import count_md5
 from bkmonitor.utils.issue_title import build_issue_default_name
-from constants.issue import IssueActivityType, IssuePriority, IssueStatus
+from constants.issue import IssueActivityType, IssuePriority, IssueSource, IssueStatus
 from core.prometheus import metrics
 
 logger = logging.getLogger("fta_action.issue")
@@ -351,6 +350,8 @@ class IssueAggregationProcessor:
         )
         legacy_hits = legacy_search.execute().hits
         if legacy_hits:
+            if getattr(legacy_hits[0], "source", None) == IssueSource.MANUAL:
+                return None
             issue = IssueDocument(**legacy_hits[0].to_dict())
             # 部署窗口期 metric 上报：正常情况应分钟级回零；持续非零说明 migrate 未成功
             metrics.ISSUE_LEGACY_FALLBACK_HIT.labels(bk_biz_id=str(self.strategy.get("bk_biz_id", 0) or 0)).inc()
@@ -422,6 +423,7 @@ class IssueAggregationProcessor:
             },
             fingerprint=fingerprint,
             dimension_values=dimension_values,
+            source=IssueSource.AUTO,
             create_time=now,
             update_time=now,
         )
@@ -569,33 +571,27 @@ class IssueAggregationProcessor:
         )
 
     def _associate_alert(self, issue: IssueDocument):
-        """写入 AlertDocument.issue_id，失败重试 1 次"""
-        self.alert.issue_id = issue.id
+        """写入 AlertDocument.issue_id / issue_ids（追加去重，不覆盖已有人工/自动关联），失败重试 1 次"""
+        from bkmonitor.issue_followup.alert_relation import append_issue_id_to_alert_doc
+
+        biz_id = None
         try:
-            AlertDocument.bulk_create(
-                [AlertDocument(id=self.alert.id, issue_id=issue.id)],
-                action=BulkActionType.UPSERT,
-            )
-        except Exception as e:
-            logger.warning(
-                "[issue] alert issue_id write failed (retry), strategy(%s) alert(%s) error=%s",
+            raw_biz = getattr(issue, "bk_biz_id", None) or self.strategy.get("bk_biz_id")
+            if raw_biz is not None and str(raw_biz).strip():
+                biz_id = int(raw_biz)
+        except (TypeError, ValueError):
+            biz_id = None
+
+        try:
+            append_issue_id_to_alert_doc(self.alert.id, issue.id, alert=self.alert, bk_biz_id=biz_id)
+        except Exception as e2:
+            logger.error(
+                "[issue] alert issue_id write failed permanently, strategy(%s) issue(%s) alert(%s) error=%s",
                 self.strategy_id,
+                issue.id,
                 self.alert.id,
-                e,
+                e2,
             )
-            try:
-                AlertDocument.bulk_create(
-                    [AlertDocument(id=self.alert.id, issue_id=issue.id)],
-                    action=BulkActionType.UPSERT,
-                )
-            except Exception as e2:
-                logger.error(
-                    "[issue] alert issue_id write failed permanently, strategy(%s) issue(%s) alert(%s) error=%s",
-                    self.strategy_id,
-                    issue.id,
-                    self.alert.id,
-                    e2,
-                )
 
     def _acquire_lock(self, fingerprint: str):
         """按 fingerprint 抢锁。不同 fingerprint 互不阻塞，同 fingerprint 并发只允许 1 个进入新建路径。

@@ -79,6 +79,13 @@ class ParamsSerializer(StrictSerializer):
     plugin = ConfigMapPluginSerializer()
 
 
+def validate_configmap_params(params):
+    """按 ConfigMap 参数序列化器校验并返回规范化结果。"""
+    serializer = ParamsSerializer(data=params)
+    serializer.is_valid(raise_exception=True)
+    return serializer.validated_data
+
+
 def is_tencent_cloud_config(config):
     return config.collect_type == CollectConfigMeta.CollectType.K8S and is_qcloud_plugin(
         config.plugin_id, config.bk_biz_id

@@ -51,6 +51,20 @@ def test_stream_preserves_legacy_sse_and_caller_owned_persistence(executor):
     agent.close.assert_called_once()
 
 
+def test_legacy_stream_omits_private_history_reference(executor):
+    call = SimpleNamespace(
+        id="call",
+        name="execute_tool",
+        arguments={"tool_name": "search_logs"},
+        result={"data": "x" * 18000, "result_ref": "ev-1"},
+    )
+    agent = Mock()
+    agent.stream.return_value = iter([event("tool_end", tool_call=call), event("done", result=None)])
+    output = "".join(executor._stream(agent, None, [], "question"))
+    assert "execute_tool" in output and "已截断" in output
+    assert "_result_ref" not in output and "ev-1" not in output
+
+
 @pytest.mark.parametrize(
     "events", [[], [event("text_delta", delta="未完成")], [event("error", error="sk-sensitive-value")]]
 )
@@ -157,7 +171,9 @@ def test_real_sdk_tool_roundtrip(
     executor, tmp_path, monkeypatch, tracing_runtime, streaming, async_tool, tracing, agui
 ):
     """回环 HTTP 固定模型响应，实际 SDK 执行工具并完成第二轮请求。"""
-    if importlib.util.find_spec("hermes_core") is None:
+    if importlib.util.find_spec("hermes_core") is None or (
+        tracing and importlib.util.find_spec("bkai_otel_hermes") is None
+    ):
         pytest.skip("可选 SDK 未安装；私有运行时验收必须执行本项")
     from hermes_core import HermesTool
     from opentelemetry.trace import SpanKind
@@ -475,7 +491,28 @@ def test_direct_provider_reasoning_effort_temperature_and_telemetry(monkeypatch)
     hermes_executor.build_model_config("s1", "ignored", "app", "sec", 0.3)
     assert captured["agent_config_kwargs"]["request_overrides"] == {"reasoning_effort": "low"}
 
-    # 3. Whitespace-only direct key falls back cleanly to bkaidev in both config and telemetry
+    # 3. Explicit Whale model selection routes direct family to direct base_url and non-direct models to LLMGW
+    monkeypatch.setattr(settings, "AIDEV_AGENT_LLM_GW_ENDPOINT", "https://llmgw.example.invalid/v1", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "hy4-flash", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "tokenlink", raising=False)
+
+    hermes_executor.build_model_config("s1", "hy4", "app", "sec", 0.3, explicit_model=True)
+    assert captured["agent_config_kwargs"]["base_url"] == "https://gateway.example.com/v1"
+    assert captured["agent_config_kwargs"]["model"] == "hy4"
+    assert hermes_executor.resolve_hermes_provider_name(channel="direct") == "tokenlink"
+
+    hermes_executor.build_model_config(
+        "s1", "deepseek-v4.1-flash", "app", "sec", 0.3, reasoning_effort="low", explicit_model=True
+    )
+    assert captured["agent_config_kwargs"]["base_url"] == "https://llmgw.example.invalid/v1"
+    assert captured["agent_config_kwargs"]["model"] == "deepseek-v4.1-flash"
+    assert (
+        captured["agent_config_kwargs"]["request_overrides"]["extra_headers"]["X-Model-Name"] == "deepseek-v4.1-flash"
+    )
+    assert captured["agent_config_kwargs"]["request_overrides"]["reasoning_effort"] == "low"
+    assert hermes_executor.resolve_hermes_provider_name(channel="llmgw") == "bkaidev"
+
+    # 4. Whitespace-only direct key falls back cleanly to bkaidev in both config and telemetry
     monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "   ", raising=False)
     monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "", raising=False)
     hermes_executor.build_telemetry(SimpleNamespace(agent_name="Whale"), "agent-a", "alice")

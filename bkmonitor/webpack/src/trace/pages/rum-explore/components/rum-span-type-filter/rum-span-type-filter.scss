@@ -10,9 +10,10 @@
   .filter-label {
     flex-shrink: 0;
     height: 32px;
+    font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif;
     font-size: 12px;
     line-height: 32px;
-    color: #4e5e7a;
+    color: #49576b;
   }
 
   .filter-chips {
@@ -68,10 +69,11 @@
   }
 
   .chip-label {
+    font-family: Roboto, 'PingFang SC', 'Microsoft YaHei', sans-serif;
     font-size: 13px;
     font-weight: 500;
     line-height: 20px;
-    color: #313238;
+    color: #232529;
     white-space: nowrap;
   }
 }

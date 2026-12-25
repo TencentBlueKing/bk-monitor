@@ -33,6 +33,7 @@ from core.errors.api import BKAPIError
 from metadata import config
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR
 from metadata.models.space.constants import (
+    ENABLE_V4_DATALINK_ETL_CONFIGS,
     LOG_EVENT_ETL_CONFIGS,
     SPACE_UID_HYPHEN,
     SYSTEM_BASE_DATA_ETL_CONFIGS,
@@ -283,11 +284,14 @@ class DataSource(models.Model):
 
             result_table_info_list = []
             # 获取存在的结果表
+            tables = ResultTable.objects.filter(
+                bk_tenant_id=self.bk_tenant_id, table_id__in=result_table_id_list, is_deleted=False, is_enable=True
+            )
+            if is_consul_config:
+                # 独立消费者和 FE Job 的目标 RT 不属于原 Transfer 的写入目的地。
+                tables = tables.filter(metricdorispipeline__isnull=True)
             real_table_ids = {
-                rt["table_id"]: rt
-                for rt in ResultTable.objects.filter(
-                    table_id__in=result_table_id_list, is_deleted=False, is_enable=True
-                ).values("table_id", "bk_biz_id", "schema_type", "bk_tenant_id")
+                rt["table_id"]: rt for rt in tables.values("table_id", "bk_biz_id", "schema_type", "bk_tenant_id")
             }
 
             real_table_id_list = list(real_table_ids.keys())
@@ -386,19 +390,7 @@ class DataSource(models.Model):
             "alias": alias or (default_alias if len(default_alias) >= 2 else name),
             "description": description if description is not None else f"来源于监控平台的 DataID {self.bk_data_id}",
         }
-        if not (spec.get("predefined") or {}).get("topic"):
-            # 动态申请或未显式指定 topic 的 DataId，复用源项目实际绑定的通道和 topic。
-            binding = api.bkdata.get_data_link(
-                bk_tenant_id=self.bk_tenant_id,
-                namespace=source_namespace,
-                kind="channelbindings",
-                name=f"{name}_default",
-            )
-            spec["predefined"] = {
-                "dataId": self.bk_data_id,
-                "channel": binding["spec"]["channel"],
-                "topic": binding["metadata"].get("annotations", {}).get("topic") or f"{name}{source['spec']['bizId']}",
-            }
+        spec["predefined"] = self.get_registered_predefined(source_namespace, name, source["spec"])
 
         metadata = {"name": name, "namespace": target_namespace, "labels": source["metadata"].get("labels", {})}
         if settings.ENABLE_MULTI_TENANT_MODE:
@@ -421,6 +413,19 @@ class DataSource(models.Model):
                 name=f"bkm_datasource_{self.bk_data_id}",
             ).exclude(name=name).delete()
         return {"bk_data_id": self.bk_data_id, "name": name, "target_namespace": target_namespace}
+
+    def get_registered_predefined(self, namespace, name, spec):
+        """共享 DataId 或更换事件类型时保留原数据源实际绑定的跨项目通道和 topic。"""
+        if (predefined := spec.get("predefined")) and predefined.get("topic"):
+            return predefined
+        binding = api.bkdata.get_data_link(
+            bk_tenant_id=self.bk_tenant_id, namespace=namespace, kind="channelbindings", name=f"{name}_default"
+        )
+        return {
+            "dataId": self.bk_data_id,
+            "channel": binding["spec"]["channel"],
+            "topic": binding["metadata"].get("annotations", {}).get("topic") or f"{name}{spec['bizId']}",
+        }
 
     def register_to_bkbase(
         self,
@@ -626,7 +631,7 @@ class DataSource(models.Model):
         is_platform_data_id=False,
         authorized_spaces=None,
         space_uid=None,
-        created_from=DataIdCreatedFromSystem.BKGSE.value,
+        created_from: str | None = None,
         bk_biz_id: int | None = None,
         bcs_cluster_id=None,
     ):
@@ -712,16 +717,18 @@ class DataSource(models.Model):
         bkbase_namespace: str | None = None
         bkbase_biz_id: int | None = None
         bkbase_data_name = ""
-        if bk_data_id is None and settings.IS_ASSIGN_DATAID_BY_GSE:
-            # 如果由GSE来分配DataID的话，那么从GSE获取data_id，而不是走数据库的自增id
-            # 现阶段仅支持指标的数据，因为现阶段指标的数据都为单指标单表
-            # 添加过滤条件，只接入单指标单表时序数据到V4链路
-            from metadata.models.space.constants import ENABLE_V4_DATALINK_ETL_CONFIGS
+        allocate_data_id = bk_data_id is None and settings.IS_ASSIGN_DATAID_BY_GSE
+        # 指定已有 DataID 或使用数据库自增时不会自动注册 BKBase。
+        if created_from is None:
+            use_v4 = settings.ENABLE_V2_VM_DATA_LINK and etl_config in ENABLE_V4_DATALINK_ETL_CONFIGS
+            created_from = (
+                DataIdCreatedFromSystem.BKDATA.value
+                if allocate_data_id and use_v4
+                else DataIdCreatedFromSystem.BKGSE.value
+            )
 
-            # 开启V4链路后，特定 etl_config 的 data_id 先由 GSE 分配，再注册到计算平台
-            if (
-                settings.ENABLE_V2_VM_DATA_LINK and etl_config in ENABLE_V4_DATALINK_ETL_CONFIGS
-            ) or created_from == DataIdCreatedFromSystem.BKDATA.value:
+        if allocate_data_id:
+            if created_from == DataIdCreatedFromSystem.BKDATA.value:
                 logger.info(
                     f"apply for data id from gse and register to bkbase,type_label->{type_label},etl_config->{etl_config}"
                 )
@@ -746,9 +753,7 @@ class DataSource(models.Model):
                 # 如果没有指定业务ID，则使用默认业务ID
                 bk_biz_id = get_tenant_datalink_biz_id(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id).label_biz_id
                 bkbase_biz_id = bk_biz_id
-                bk_data_id = cls.apply_for_data_id_from_gse(bk_tenant_id, operator)
-            else:
-                bk_data_id = cls.apply_for_data_id_from_gse(bk_tenant_id, operator)
+            bk_data_id = cls.apply_for_data_id_from_gse(bk_tenant_id, operator)
 
         # TODO: 通过空间及类型获取默认管道
         space_type_id = space_type_id if space_type_id else SpaceTypes.ALL.value
@@ -834,6 +839,7 @@ class DataSource(models.Model):
                     bk_biz_id=bkbase_biz_id,
                     namespace=bkbase_namespace,
                     bkbase_data_name=bkbase_data_name,
+                    update_created_from=False,
                 )
 
             if space_uid:
@@ -1264,7 +1270,7 @@ class DataSource(models.Model):
 
         if (
             settings.FTA_CLEAN_ENABLED
-            and self.etl_config == "bk_fta_event"
+            and self.etl_config == EtlConfigs.BK_FTA_EVENT.value
             and (settings.FTA_CLEAN_ALL or self.bk_data_id in settings.FTA_CLEAN_DATA_IDS)
         ):
             return
@@ -1554,6 +1560,17 @@ class DataSourceResultTable(models.Model):
 
     def __str__(self):
         return f"<{self.bk_data_id},{self.table_id}>"
+
+    @classmethod
+    def get_primary_relations(cls, **filters):
+        """原采集链路的 RT 关联。停用或清空 option 后，独立指标 RT 仍由自己的链路管理。"""
+        from metadata.models.data_link import MetricDorisPipeline
+
+        extra = MetricDorisPipeline.objects.filter(
+            result_table__bk_tenant_id=models.OuterRef("bk_tenant_id"),
+            result_table__table_id=models.OuterRef("table_id"),
+        )
+        return cls.objects.filter(~models.Exists(extra), **filters)
 
     @classmethod
     def modify_table_id_datasource(cls, bk_tenant_id: str, table_id=None, bk_data_id=None):

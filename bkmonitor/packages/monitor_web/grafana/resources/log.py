@@ -126,16 +126,45 @@ class LogQueryResource(ApiAuthResource):
                 }
             ]
 
-    @staticmethod
-    def get_time(record: dict, time_field: str) -> int:
-        time_value = record.pop(time_field)
+    FALLBACK_TIME_FIELDS: tuple[str, ...] = ("time", "_time", "dtEventTimeStamp", "@timestamp")
 
+    @staticmethod
+    def _try_parse_time(time_value: Any) -> tuple[bool, int]:
+        if isinstance(time_value, bool) or time_value in (None, ""):
+            return False, 0
         try:
-            return parse_log_timestamp(time_value)
-        except Exception as e:
-            logger.error(f"parse time error: {time_value}")
-            logger.exception(e)
-            return int(arrow.now().timestamp)
+            return True, parse_log_timestamp(time_value)
+        except Exception:
+            return False, 0
+
+    @classmethod
+    def get_time(cls, record: dict, time_field: str, fallback_time: Any = None) -> int:
+        configured_value: Any = None
+        has_configured = time_field in record
+        if has_configured:
+            configured_value = record.pop(time_field)
+            ok, parsed = cls._try_parse_time(configured_value)
+            if ok:
+                return parsed
+
+        if fallback_time not in (None, "", 0):
+            ok, parsed = cls._try_parse_time(fallback_time)
+            if ok:
+                return parsed
+
+        for candidate in cls.FALLBACK_TIME_FIELDS:
+            if candidate == time_field or candidate not in record:
+                continue
+            ok, parsed = cls._try_parse_time(record[candidate])
+            if ok:
+                record.pop(candidate)
+                return parsed
+
+        if has_configured:
+            logger.error("parse time error: %s", configured_value)
+        else:
+            logger.warning("missing time field %s in log record", time_field)
+        return int(arrow.now().timestamp)
 
     def perform_request(self, params):
         if "start_time" not in params or "end_time" not in params:
@@ -234,8 +263,9 @@ class LogQueryResource(ApiAuthResource):
         result = []
         for record in records:
             # UnifyQuery 查询结果携带 _meta 字段，需剔除。
-            record.pop("_meta", None)
-            _record: dict[str, Any] = {"time": self.get_time(record, time_field)}
+            meta = record.pop("_meta", None)
+            fallback_time = meta.get("_time_") if isinstance(meta, dict) else None
+            _record: dict[str, Any] = {"time": self.get_time(record, time_field, fallback_time=fallback_time)}
 
             if params["data_source_label"] in (DataSourceLabel.BK_MONITOR_COLLECTOR, DataSourceLabel.CUSTOM) and params[
                 "data_type_label"

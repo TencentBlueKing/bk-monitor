@@ -1,0 +1,34 @@
+.field-select-config {
+  margin-left: 16px;
+  font-weight: normal;
+
+  .dropdown-trigger-text {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 68px;
+    height: 32px;
+    color: var(--td-text-color-primary);
+    cursor: pointer;
+
+    &:hover {
+      color: var(--td-text-color-link);
+    }
+  }
+
+  .dropdown-trigger-text .bklog-icon {
+    margin-top: 2px;
+    margin-right: 4px;
+    font-size: 12px;
+  }
+}
+
+.bklog-dropdown-popup .field-config-menu {
+  > .field-config-menu-footer {
+    border-top: var(--bklog-border-width) solid var(--bklog-standard-control-border-disabled);
+
+    > a {
+      color: var(--bklog-brand-primary);
+    }
+  }
+}

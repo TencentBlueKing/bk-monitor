@@ -1,0 +1,66 @@
+@use '@/shared/styles/theme/components/contracts' as bklogControls;
+
+.report-table {
+  .bk-table-header-wrapper {
+    .filter-column {
+      .cell {
+        display: flex;
+      }
+    }
+  }
+
+  .overflow-hidden-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    overflow-wrap: normal;
+    white-space: nowrap;
+  }
+
+  .log-table-operate {
+    display: flex;
+    align-items: center;
+
+    .king-button {
+      margin-right: 16px;
+    }
+
+    .disabled-download {
+      color: var(--bk-text-disabled);
+    }
+  }
+
+  .status-container {
+    display: flex;
+    align-items: center;
+
+    .status-dot-wrapper {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      margin-right: 7px;
+    }
+
+    .status-dot {
+      @include bklogControls.execution-status-dot;
+      border-color: var(--bklog-standard-control-border);
+      background-color: var(--bklog-option-surface-hover);
+
+      &.success {
+        border-color: var(--bklog-status-success);
+        background-color: var(--bklog-message-success-surface);
+      }
+
+      &.failed {
+        border-color: var(--bklog-status-error);
+        background-color: var(--bklog-message-error-surface);
+      }
+    }
+
+    .status-spin {
+      margin-right: 7px;
+    }
+  }
+
+}
