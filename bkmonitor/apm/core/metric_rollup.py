@@ -80,6 +80,9 @@ def _table_options(application: ApmApplication, data_id: int) -> list[tuple[str,
 def _set_tables(application: ApmApplication, data_id: int, enabled: bool, calculation: dict | None) -> None:
     tenant = bk_biz_id_to_bk_tenant_id(application.bk_biz_id)
     operator = get_global_user(bk_tenant_id=tenant)
+    # 原指标表可能晚于 DataID 就绪。路由可由后续 request 补齐，不参与表归属校验。
+    query_table_id = application.metric_datasource.result_table_id
+    route = {"query_table_id": query_table_id} if query_table_id else {}
     tables = _table_options(application, data_id)
     # 先停汇总，再判断明细表是否仍被其他汇总使用。
     if not enabled:
@@ -92,7 +95,7 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool, calcul
             if enabled:
                 if key == "metric_aggregate":
                     # None 表示沿用默认口径，空字典表示显式按区间值求和。
-                    option = {**option, **(INCREASE if calculation is None else calculation)}
+                    option = {**option, **route, **(INCREASE if calculation is None else calculation)}
                 resource.metadata.create_result_table(
                     **identity,
                     bk_biz_id=application.bk_biz_id,
@@ -117,10 +120,13 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool, calcul
         ):
             raise ValueError(f"预计算表归属或用途不匹配 {table_id}")
         changes = {}
-        if key == "metric_aggregate" and calculation is not None:
-            # Metadata 全量替换 option，只改计算方式，保留已有调度参数。
-            updated = {k: v for k, v in stored.items() if k not in ("time_function", "rules")}
-            updated.update(calculation)
+        if enabled and key == "metric_aggregate":
+            # Metadata 全量替换 option。补路由时保留调度参数，只有显式指定口径才替换计算规则。
+            updated = {**stored, **route}
+            if calculation is not None:
+                updated.pop("time_function", None)
+                updated.pop("rules", None)
+                updated.update(calculation)
             if updated != stored:
                 changes["option"] = {**table["option"], key: updated}
         if table["is_enable"] == enabled and not changes:

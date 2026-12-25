@@ -70,6 +70,18 @@ def test_request_with_only_data_id(application, metadata):
     metadata.modify_result_table.assert_not_called()
 
 
+def test_create_with_query_table(application, metadata):
+    source = application.metric_datasource
+    source.result_table_id = "original.__default__"
+    source.save(update_fields=["result_table_id"])
+    command("request", application)
+    raw, aggregate = metadata.create_result_table.call_args_list
+    assert "query_table_id" not in raw.kwargs["option"]["metric_ingest"]
+    option = aggregate.kwargs["option"]["metric_aggregate"]
+    assert option["source_table_id"] == raw.kwargs["table_id"]
+    assert option["query_table_id"] == source.result_table_id
+
+
 @pytest.fixture
 def tables(application, metadata):
     command("request", application)
@@ -90,6 +102,30 @@ def tables(application, metadata):
     metadata.query_result_table_source.side_effect = query
     metadata.modify_result_table.side_effect = modify
     return tables
+
+
+@pytest.mark.parametrize("previous", [None, "previous.__default__"])
+def test_request_updates_query_table_once(application, metadata, tables, previous):
+    _, aggregate = tables
+    command("request", application, "--delta", "order")
+    options = tables[aggregate]["option"]
+    options["need_add_time"] = False
+    stored = options["metric_aggregate"]
+    stored["lookback_minutes"] = 20
+    if previous:
+        stored["query_table_id"] = previous
+    source = application.metric_datasource
+    source.result_table_id = "original.__default__"
+    source.save(update_fields=["result_table_id"])
+    expected = {**options, "metric_aggregate": {**stored, "query_table_id": source.result_table_id}}
+
+    metadata.reset_mock()
+    command("request", application)
+    command("request", application)
+    metadata.create_result_table.assert_not_called()
+    metadata.modify_result_table.assert_called_once_with(
+        bk_tenant_id="tenant-a", table_id=aggregate, operator="tester", is_enable=True, option=expected
+    )
 
 
 @pytest.mark.parametrize("success", [False, True])
