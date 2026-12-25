@@ -949,9 +949,7 @@ def test_normalize_duration_ms_and_frontend_history_normalization(monkeypatch):
     monkeypatch.setitem(
         sys.modules,
         "ai_whale.mcp.sessions",
-        SimpleNamespace(
-            authorized_web_turns=lambda _s, _u, _b, _sess, _rec, protected, *, cards_only=None: set(protected)
-        ),
+        SimpleNamespace(authorized_web_turns=lambda _s, _u, _b, _sess, _rec, protected: set(protected)),
     )
     rendered = frontend_history(
         {"result": True, "data": raw_history}, session_code="sess-1", username="alice", bk_biz_id=7
@@ -1979,12 +1977,6 @@ def test_resolve_recent_trace_targets_linked_incident_checks_view_business(monke
     _mock_user_scope(monkeypatch)
     biz_check = Mock(return_value="view_business_v2")
     monkeypatch.setattr(permissions, "ensure_session_monitor_business_permission", biz_check)
-    monkeypatch.setattr(
-        permissions,
-        "session_permission_state",
-        Mock(return_value={"state": "granted", "authorization_source": "native"}),
-    )
-    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": object(), "search_spans": object()})
     tid = "c" * 32
     collector = TurnPublicationCollector(
         session_code="sess-inc-trace", username="alice", bk_biz_id=7, turn_id="turn-inc", tenant_id="default"
@@ -1993,12 +1985,7 @@ def test_resolve_recent_trace_targets_linked_incident_checks_view_business(monke
         "alert_trace",
         {"items": [{"id": "t-1", "appName": "demo-app", "traceId": tid}]},
         source_alert_id="10002",
-        query_context={
-            "trusted_trace_source": "alert_diagnosis",
-            "requires_incident_view": True,
-            "app_name": "demo-app",
-            "member_evidence": {"alert_id": "10002", "incident_id": "9", "workspace_version_id": 1},
-        },
+        query_context={"trusted_trace_source": "alert_diagnosis", "requires_incident_view": True},
     )
     collector.bind(assistant_message_id="msg-inc")
     last_assistant = {
@@ -2013,7 +2000,7 @@ def test_resolve_recent_trace_targets_linked_incident_checks_view_business(monke
     )
     assert resolved["mode"] == "unique"
     assert resolved["target"] == {"app_name": "demo-app", "trace_id": tid}
-    assert biz_check.call_count == 2  # 回放校验和追问授权
+    biz_check.assert_called_once()
     assert biz_check.call_args.args[1:] == (7, ("view_business_v2",))
 
     biz_check.side_effect = PermissionDenied("no view_business_v2")

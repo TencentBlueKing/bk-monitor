@@ -1653,10 +1653,7 @@ def _incident_metadata(raw: dict) -> dict | None:
         or version <= 0
     ):
         return None
-    metadata = {"incident_id": incident_id, "workspace_version_id": version}
-    if source.get("reuse_method") == "workspace":
-        metadata["reuse_method"] = "workspace"
-    return metadata
+    return {"incident_id": incident_id, "workspace_version_id": version}
 
 
 def _workspace_conclusion(analysis, incident_id, alert_id):
@@ -2089,12 +2086,6 @@ def project_alert_analysis_result(
             "hint": "独立告警分析已完成但暂无可展示内容，请调用监控查询工具实时查证。",
         }
 
-    workspace_card = None
-    if summary_notes.get("reuse_method") == "workspace":
-        workspace_card = _workspace_conclusion(analysis, summary_notes["incident_id"], alert_id)
-        if not workspace_card:
-            return _analysis_upstream_error()
-
     # 复用故障时只投影该版本已返回的面板，不按告警分组扩查成员。
     members = [] if is_mock or incident else _alert_members(analysis, alert_id)
     related = member_lookup(members) if members and member_lookup else {}
@@ -2138,7 +2129,15 @@ def project_alert_analysis_result(
             break
         if comp == "conclusion":
             if incident:
-                if card := workspace_card or _incident_conclusion(analysis, summary_notes["incident_id"], alert_id):
+                # 成员摘要只影响结论卡。归属不明确时保留故障级结论及其范围，不阻断独立面板。
+                card = None
+                if source.get("reuse_method") == "workspace":
+                    card = _workspace_conclusion(analysis, summary_notes["incident_id"], alert_id)
+                if card:
+                    summary_notes["reuse_method"] = "workspace"
+                else:
+                    card = _incident_conclusion(analysis, summary_notes["incident_id"], alert_id)
+                if card:
                     cards.append(card)
                 else:
                     missing_panels.append("conclusion")
@@ -2198,9 +2197,6 @@ def project_alert_analysis_result(
 
         elif comp == "dimension":
             panel = tools.get("alerts_analysis") if isinstance(tools.get("alerts_analysis"), dict) else {}
-            if panel.get("is_show") is False:
-                missing_panels.append(comp)
-                continue
             drill_rows = panel.get("dimension_drill") if isinstance(panel.get("dimension_drill"), list) else []
             items = []
             for idx, row in enumerate(drill_rows[:5]):
@@ -2242,9 +2238,6 @@ def project_alert_analysis_result(
 
         elif comp == "trace":
             panel = tools.get("trace_analysis") if isinstance(tools.get("trace_analysis"), dict) else {}
-            if panel.get("is_show") is False:
-                missing_panels.append(comp)
-                continue
             rows = (
                 panel.get("trace_messages_analysis") if isinstance(panel.get("trace_messages_analysis"), list) else []
             )
@@ -2300,9 +2293,6 @@ def project_alert_analysis_result(
 
         elif comp == "log":
             panel = tools.get("logs_analysis") if isinstance(tools.get("logs_analysis"), dict) else {}
-            if panel.get("is_show") is False:
-                missing_panels.append(comp)
-                continue
             rows = panel.get("logs_from_alerts") if isinstance(panel.get("logs_from_alerts"), list) else []
             scope = _panel_scope(panel, rows, "index_set_id")
             if not scope:
@@ -2348,9 +2338,6 @@ def project_alert_analysis_result(
 
         elif comp == "event":
             panel = tools.get("events_analysis") if isinstance(tools.get("events_analysis"), dict) else {}
-            if panel.get("is_show") is False:
-                missing_panels.append(comp)
-                continue
             groups = []
             for grp_idx, (grp_key, grp_val) in enumerate(panel.items()):
                 rows = grp_val.get("items") if isinstance(grp_val, dict) else grp_val

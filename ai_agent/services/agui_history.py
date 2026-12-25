@@ -15,7 +15,6 @@ NO_EVIDENCE_KEY = "whale_no_evidence"
 MANUAL_READONLY_REPLY = "当前入口仅支持查询，未发起分析。请在监控告警详情页发起手动分析。"
 EVIDENCE_SCOPES_KEY = "evidence_scopes"
 UNVERIFIED_EVIDENCE_KEY = "whale_unverified_evidence"
-INTERMEDIATE_TEXT_KEY = "whale_intermediate_text"
 WEB_STOPPED_KEY = "whale_web_stopped"
 _SCOPE_FIELDS = (
     "bk_biz_id",
@@ -481,10 +480,6 @@ class AguiSessionHistory:
                 self._attach_evidence_scopes(extra, message_id)
             elif self.failed:
                 extra[UNVERIFIED_EVIDENCE_KEY] = True
-            else:
-                # A history read can race the final write. Protect the fragment without
-                # marking the entire turn unverified while its attestation is pending.
-                extra[INTERMEDIATE_TEXT_KEY] = True
             return self._write("assistant", text, message_id, status=status, extra=extra or None, tool_calls=[])
         return False
 

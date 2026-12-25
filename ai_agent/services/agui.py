@@ -457,8 +457,6 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             payload = json.loads(raw)
             kind = payload.get("event")
             if kind == "error":
-                if payload.get("reason") == "missing_tool_response":
-                    error_event["message"] = "工具调用记录不完整，本轮回答未完成。请新建会话后重试。"
                 failed = True
                 break
             if kind == "steer":

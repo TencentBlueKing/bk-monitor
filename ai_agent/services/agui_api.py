@@ -16,7 +16,6 @@ from ai_agent.services.agui import ChatRun, normalize_duration_ms
 from ai_agent.services.agui_history import (
     EVIDENCE_SCOPES_KEY,
     HISTORY_SCOPE_KEY,
-    INTERMEDIATE_TEXT_KEY,
     NO_EVIDENCE_KEY,
     UNVERIFIED_EVIDENCE_KEY,
     WEB_STOPPED_KEY,
@@ -40,14 +39,7 @@ from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, hydrate_his
 from ai_agent.services.manual_alert import manual_message
 
 logger = logging.getLogger("ai_whale")
-_PRIVATE_FIELDS = {
-    EVIDENCE_SCOPES_KEY,
-    HISTORY_SCOPE_KEY,
-    INTERMEDIATE_TEXT_KEY,
-    NO_EVIDENCE_KEY,
-    UNVERIFIED_EVIDENCE_KEY,
-    WEB_STOPPED_KEY,
-}
+_PRIVATE_FIELDS = {EVIDENCE_SCOPES_KEY, HISTORY_SCOPE_KEY, NO_EVIDENCE_KEY, UNVERIFIED_EVIDENCE_KEY, WEB_STOPPED_KEY}
 _CONTENT_SESSION_TTL = 14400
 
 
@@ -96,12 +88,6 @@ def remember_content_sessions(username, session_code, records):
                 break
 
 
-def _is_alert_question(record):
-    extra = (record.get("property") or {}).get("extra")
-    context = extra if isinstance(extra, dict) else {}
-    return "alert_id" in context or any(alert_context_ids(context.get("context"), record.get("content")))
-
-
 def _classify_frontend_records(records, *, session_code=None, username=None):
     buckets = []
     protected = set()
@@ -124,7 +110,9 @@ def _classify_frontend_records(records, *, session_code=None, username=None):
         buckets.append(bucket)
         extra = prop.get("extra")
         if role == "user":
-            if _is_alert_question(record):
+            if (isinstance(extra, dict) and "alert_id" in extra) or any(
+                alert_context_ids(extra.get("context") if isinstance(extra, dict) else None, record.get("content"))
+            ):
                 has_evidence = True
                 protected.add(bucket)
             continue
@@ -151,35 +139,6 @@ def _classify_frontend_records(records, *, session_code=None, username=None):
     return buckets, protected, unsealed_followups
 
 
-def _intermediate_text_ids(records):
-    # Older writers did not mark intermediate text covered by the final attestation. Sealing those
-    # fragments as unattested on read would permanently invalidate the whole turn.
-    covered = set()
-    current = None
-    attested = False
-    for row in reversed(records):
-        prop = row.get("property") or {}
-        tid = prop.get("turn_id")
-        if not tid or row.get("role") == "user":
-            current = None
-            continue
-        if current == tid:
-            if attested:
-                covered.add(id(row))
-            continue
-        current = tid
-        extra = prop.get("extra")
-        scopes = history_list(extra.get(EVIDENCE_SCOPES_KEY)) if isinstance(extra, dict) else None
-        attested = (
-            row.get("role") in {"assistant", "ai"}
-            and row.get("status") == "complete"
-            and scopes is not None
-            and all(isinstance(scope, dict) for scope in scopes)
-            and not extra.get(UNVERIFIED_EVIDENCE_KEY)
-        )
-    return covered
-
-
 def seal_unattested_followups(interface, session_code, username, records, *, strict=False, verified_records=False):
     """Persist an unverified marker on legacy follow-ups after an evidence turn so deleting
     the earlier evidence turn cannot re-expose unattested summaries on reload."""
@@ -188,12 +147,8 @@ def seal_unattested_followups(interface, session_code, username, records, *, str
     _, _, unsealed = _classify_frontend_records(records, session_code=session_code, username=username)
     if not unsealed:
         return True
-    # Before deletion the final attestation itself may be removed. Keep strict sealing.
-    covered = set() if strict else _intermediate_text_ids(records)
     pending = []
     for record in unsealed:
-        if id(record) in covered:
-            continue
         prop = dict(record.get("property") or {})
         extra = dict(prop.get("extra") or {}) if isinstance(prop.get("extra"), dict) else {}
         extra[UNVERIFIED_EVIDENCE_KEY] = True
@@ -209,8 +164,6 @@ def seal_unattested_followups(interface, session_code, username, records, *, str
             params["status"] = record["status"]
         pending.append((record, prop, params))
 
-    if not pending:
-        return True
     all_sealed = True
     if callable(getattr(type(interface), "update_verified_session_contents", None)):
         try:
@@ -365,52 +318,6 @@ def prepare_delete_session_contents(interface, content_ids, username, *, session
         seal_unattested_followups(interface, code, username, records, strict=True, verified_records=True)
 
 
-def _hidden_legacy_answers(records, buckets, protected, cards_only):
-    # Both legacy card answers and sealed text follow-ups can lack server proof.
-    # Explain a hidden final answer once, without copying any private content.
-    questions, visible, last = set(), set(), {}
-    # A follow-up can refer to a previous alert without repeating its ID. Do not
-    # change the presentation of unrelated tool calls or earlier questions.
-    alert_turns = set()
-    has_alert = False
-    for row, bucket in zip(records, buckets):
-        if row.get("role") == "user":
-            has_alert = has_alert or _is_alert_question(row)
-            questions.add(bucket)
-            if has_alert:
-                alert_turns.add(bucket)
-        elif bucket not in protected:
-            continue
-        elif id(row) in cards_only:
-            visible.add(bucket)
-        else:
-            last[bucket] = row
-    notices = set()
-    for bucket in questions.difference(visible).intersection(last, protected):
-        row = last[bucket]
-        extra = (row.get("property") or {}).get("extra")
-        if (
-            row.get("role") != "assistant"
-            or row.get("status") != "complete"
-            or not isinstance(extra, dict)
-            or EVIDENCE_SCOPES_KEY in extra
-            or extra.get(WEB_STOPPED_KEY)
-            or extra.get(INTERMEDIATE_TEXT_KEY)
-            or record_has_tool_calls(row)
-        ):
-            continue
-        text = row.get("content")
-        sealed_text = (
-            bucket in alert_turns
-            and extra.get(UNVERIFIED_EVIDENCE_KEY) is True
-            and isinstance(text, str)
-            and text.strip()
-        )
-        if history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) or sealed_text:
-            notices.add(id(row))
-    return notices
-
-
 def frontend_history(response, *, session_code=None, username=None, bk_biz_id=None, session=None):
     if not enabled():
         return response
@@ -421,13 +328,10 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
     # turn (tools, cards, scopes, or alert context), check that turn and any subsequent
     # turn before stripping private metadata or hydrating any of its bound publications.
     buckets, protected, _ = _classify_frontend_records(records, session_code=session_code, username=username)
-    cards_only = {}
     if protected:
         from ai_whale.mcp.sessions import authorized_web_turns
 
-        protected -= authorized_web_turns(
-            session_code, username, bk_biz_id, session, records, protected, cards_only=cards_only
-        )
+        protected -= authorized_web_turns(session_code, username, bk_biz_id, session, records, protected)
     roles = {
         "activity",
         "assistant",
@@ -454,16 +358,12 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
         "user",
     }
     result = []
-    notices = _hidden_legacy_answers(records, buckets, protected, cards_only) if protected else set()
     private = _PRIVATE_FIELDS | {"manual_alert_task"}
     for record, bucket in zip(records, buckets):
         if record.get("role") not in roles:
             continue
         prop = record.get("property") or {}
         if record["role"] != "user" and bucket in protected:
-            if id(record) in cards_only:
-                result.append({**cards_only[id(record)], "session_code": session_code})
-                continue
             if record.get("id") is not None:
                 tid = str(prop.get("turn_id") or "")
                 placeholder = {
@@ -475,10 +375,6 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
                 }
                 if record.get("session_code") is not None:
                     placeholder["session_code"] = record["session_code"]
-                if id(record) in notices:
-                    placeholder.update(
-                        role="assistant", content="这条历史回答的证据无法核验，原文和卡片已隐藏。请重新查询已有报告。"
-                    )
                 result.append(placeholder)
             continue
         item = deepcopy(record)

@@ -1,6 +1,5 @@
 """嵌入式 Hermes 执行适配：平台继续负责资源、会话和请求级工具授权。"""
 
-from collections.abc import Mapping
 from contextlib import contextmanager
 import contextvars
 from functools import partial
@@ -63,25 +62,8 @@ def _sse(event, **data):
     return f"data: {json.dumps({'event': event, **data}, ensure_ascii=False, default=str)}\n\n"
 
 
-class _ToolResponseError(RuntimeError):
-    """Hermes could not pair an assistant call with a tool response."""
-
-
-def _check_result(result):
-    # Hermes also emits done for failed requests, with provider diagnostics in final_response.
-    raw = getattr(result, "raw", None)
-    if not isinstance(raw, Mapping) or raw.get("failed") is not True:
-        return
-    detail = raw.get("error")
-    if isinstance(detail, str) and "must be followed by tool messages responding to each" in detail:
-        raise _ToolResponseError()
-    raise RuntimeError("SDK 返回执行失败")
-
-
-def _error(*, tool_response_missing=False):
+def _error():
     # 提供方异常可能含认证头、请求地址或工具凭据，不能原样返回浏览器。
-    if tool_response_missing:
-        return _sse("error", code=500, reason="missing_tool_response", message="工具调用记录不完整，请新建会话后重试。")
     return _sse("error", code=500, message="智能体执行失败，请稍后重试或联系管理员查看小鲸执行链路")
 
 
@@ -469,7 +451,6 @@ class HermesChatExecutor:
             if self._has_attachments:
                 run_kwargs["redact_telemetry_content"] = True
             result = agent.run(message, **run_kwargs)
-            _check_result(result)
             # 会话内容仍由现有调用方创建和更新，执行接口不能重复写入 AI 消息。
             return {
                 "choices": [{"delta": {"role": "assistant", "content": result.text}}],
@@ -604,7 +585,6 @@ class HermesChatExecutor:
                 elif event.type == "error":
                     raise RuntimeError("SDK 返回执行失败")
                 elif event.type == "done":
-                    _check_result(event.result)
                     final_text = (
                         event.result.text
                         if event.result is not None and isinstance(getattr(event.result, "text", None), str)
@@ -653,7 +633,7 @@ class HermesChatExecutor:
             logger.error("Hermes completion failed (%s)", type(error).__name__)
             if self.on_error is not None:
                 self.on_error(RuntimeError("智能体执行失败"))
-            yield _error(tool_response_missing=isinstance(error, _ToolResponseError))
+            yield _error()
         finally:
             if mailbox is not None and self.steer_scope_key and self.steer_run_id:
                 mailbox.close_run(self.steer_scope_key, self.steer_run_id)

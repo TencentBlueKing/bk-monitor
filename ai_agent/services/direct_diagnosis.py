@@ -18,7 +18,6 @@ from ai_agent.services.agui_history import MANUAL_READONLY_REPLY, history_list
 from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
-from ai_agent.services.alert_links import alert_detail_path
 from ai_agent.services.alert_questions import alert_question_key, progress_alert_id, start_alert_id, suggestion_question
 from ai_agent.services.alert_timeline import alert_status, alert_timeline, timeline_alert_id
 from ai_agent.services.direct_trace import direct_tool_span
@@ -251,11 +250,17 @@ def _scope_reply(receipt):
             return f"已复用{label}的分析结果。"
         return f"已复用{label}的分析结果。以下结论适用于整个故障。"
     if count := summary.get("alert_group_count"):
+        from ai_agent.services.card_interactions import build_alert_detail_hash_link
+
         members = summary.get("related_alert_ids") or []
-        links = [
-            f"[{item}]({alert_detail_path(biz, item)})" if type(biz) is int and biz not in (0, -1, -2) else item
-            for item in members[:5]
-        ]
+        links = []
+        for item in members[:5]:
+            target = (
+                build_alert_detail_hash_link(alert_id=item, bk_biz_id=biz)
+                if type(biz) is int and biz not in (0, -1, -2)
+                else ""
+            )
+            links.append(f"[{item}]({target})" if target else item)
         scope = (
             f"本次为聚合分析，已核验 {count} 条告警"
             if summary.get("group_incomplete")

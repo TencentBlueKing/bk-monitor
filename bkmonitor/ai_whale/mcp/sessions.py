@@ -463,7 +463,7 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
     return _check
 
 
-def _authorized_records(actor, session_code, biz, records, *, web_check=None):
+def _authorized_records(actor, session_code, biz, records):
     """Use the same per-turn checks for short follow-ups and the complete Hermes context."""
     accepted = []
     with log_catalog_read_scope(actor.tenant_id, actor.username, biz):
@@ -476,7 +476,6 @@ def _authorized_records(actor, session_code, biz, records, *, web_check=None):
             limit=len(records),
             turn_access_checker=_turn_access_checker(actor, biz),
             authorized_records=accepted,
-            web_check=web_check,
         )
     return accepted
 
@@ -576,7 +575,7 @@ def _restore_fork_message_ids(records):
     return restored
 
 
-def authorized_web_turns(session_code, username, bk_biz_id, session, records, protected, *, cards_only=None):
+def authorized_web_turns(session_code, username, bk_biz_id, session, records, protected):
     """Use the MCP evidence policy on Web reads, without requiring a new user message."""
     if not session_code or not username:
         return set()
@@ -591,27 +590,14 @@ def authorized_web_turns(session_code, username, bk_biz_id, session, records, pr
             session = {"data": {}}
         _verify_session_scope(session, actor, session_code, biz, web_fork=web_fork)
         authorize_business_id(actor, biz)
-        original = records
         if web_fork:
             records = _restore_fork_message_ids(records)
         bound = [row for row in records if str((row.get("property") or {}).get("turn_id") or "") in protected]
-        from ai_agent.services.incident_card_replay import WebPanelCheck
-
-        check = WebPanelCheck(username, actor.tenant_id, biz)
-        accepted = {
+        return {
             str(row["property"]["turn_id"])
-            for row in _authorized_records(actor, session_code, biz, bound, web_check=check)
+            for row in _authorized_records(actor, session_code, biz, bound)
             if row.get("role") in {"assistant", "ai"} and (row.get("property") or {}).get("turn_id")
         }
-        if cards_only is not None:
-            cards_only.update(
-                {
-                    id(src): check.cards_only[id(dst)]
-                    for src, dst in zip(original, records)
-                    if id(dst) in check.cards_only
-                }
-            )
-        return accepted
     except Exception:
         return set()
 

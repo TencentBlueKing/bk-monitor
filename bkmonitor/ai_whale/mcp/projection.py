@@ -197,7 +197,6 @@ def project_session_turns(
     turn_id_filter: str = "",
     limit: int = 10,
     authorized_records: list[dict[str, Any]] | None = None,
-    web_check=None,
     alert_access_checker: Callable[[str], bool] | None = None,
     artifact_access_checker: Callable[[dict[str, Any]], bool] | None = None,
     turn_access_checker: Callable[[list[tuple[str, dict[str, Any] | None]], list[dict[str, Any]]], bool] | None = None,
@@ -345,7 +344,6 @@ def project_session_turns(
         tools = [_summarize_tool_pair(calls_by_id[cid], tool_results.get(cid)) for cid in call_order]
         authorized_artifacts = GenerativeUIPublicationStore.list_authorized_for_mcp(
             pub_refs,
-            web_check=web_check,
             tenant_id=tenant_id,
             session_code=session_code,
             username=username,
@@ -431,7 +429,6 @@ def project_session_turns(
                     if binding not in publications:
                         fetched = GenerativeUIPublicationStore.get_authorized_for_mcp(
                             binding[2],
-                            web_check=web_check,
                             tenant_id=tenant_id,
                             username=username,
                             session_code=session_code,
@@ -465,16 +462,6 @@ def project_session_turns(
                 )
             except Exception:
                 allowed = False
-            if (
-                allowed
-                and web_check is not None
-                and any(a.get("_stale_panel") for a in (*authorized_artifacts, *inherited))
-            ):
-                # Preserve all provenance and IAM checks. Only the Web can render independent
-                # bound cards. Never admit this turn into model context or MCP output.
-                allowed = False
-                if _record_message_id(rows[-1]) == last_assistant_msg_id:
-                    web_check.retain_cards(rows, authorized_artifacts, last_assistant_msg_id)
             if not allowed:
                 answer_text = _HIDDEN_EVIDENCE
                 tools = []

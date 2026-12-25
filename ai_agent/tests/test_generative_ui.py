@@ -2436,7 +2436,6 @@ def test_workspace_projection_preserves_shared_evidence_and_member_advice():
             "evidence_scope": "incident",
             "logs_from_alerts": [{"index_set_id": 7, "pattern": "timeout"}],
         },
-        "events_analysis": {"is_show": False, "events": [{"message": "hidden"}]},
     }
     analysis = {
         "alert_cause_reason": "原因 A",
@@ -2472,23 +2471,45 @@ def test_workspace_projection_preserves_shared_evidence_and_member_advice():
     assert "共享" in str(cards["alert_trace"]) and "共享" in str(cards["alert_log"])
     del analysis["handling_suggestions"]
     assert project()["cards"][0]["data"]["fields"][-1]["label"] == "故障处理建议："
-    groups["b"]["alert_ids"].append("42")
-    assert project()["status"] == "alert_analysis_upstream_error"
-    groups["b"]["alert_ids"].pop()
-    analysis["alert_summary"]["alert_impact_severity"] = "影响 B"
-    assert project()["status"] == "alert_analysis_upstream_error"
+    for broken in ("ambiguous", "mismatch", "missing"):
+        if broken == "ambiguous":
+            groups["b"]["alert_ids"].append("42")
+        elif broken == "mismatch":
+            groups["b"]["alert_ids"].pop()
+            analysis["alert_summary"]["alert_impact_severity"] = "影响 B"
+        else:
+            del analysis["alert_summary"]
+        fallback = project()
+        assert fallback["status"] == "ready"
+        assert "reuse_method" not in fallback["summary"]
+        assert [c["card_type"] for c in fallback["cards"]] == ["alert_conclusion", "alert_trace", "alert_log"]
+        fields = fallback["cards"][0]["data"]["fields"]
+        assert fields[0]["label"] == "故障结论：" and "整个故障" in str(fields)
+        assert "原因 A" not in str(fields) and "影响 B" not in str(fields)
+    for component, kind in (("trace", "alert_trace"), ("log", "alert_log")):
+        single = project_alert_analysis_result(
+            raw, components=[component], alert_id="42", resource_permission=lambda tool, scope: "granted"
+        )
+        assert single["status"] == "ready" and single["cards"][0]["data"] == cards[kind]
+    del analysis["incident_summary"]
+    del analysis["incident_handling_suggestions"]
+    panels = project()
+    assert [c["card_type"] for c in panels["cards"]] == ["alert_trace", "alert_log"]
 
 
-def test_verified_members_keep_order_and_site_prefix(settings):
+@pytest.mark.parametrize("size", [21, 101])
+def test_verified_members_keep_order_and_site_prefix(settings, size):
+    from ai_agent.services.card_interactions import decorate_trusted_card_data
     from ai_agent.services.alert_diagnosis_cards import _verified_members
-    from ai_agent.services.alert_links import restore_group_links
     from ai_agent.services.direct_diagnosis import _scope_reply
 
     settings.SITE_URL = "/monitor/"
     settings.BK_MONITOR_HOST = "https://monitor.example.test"
-    ids = [str(12000000000 + i) for i in range(21)]
+    ids = [str(12000000000 + i) for i in range(size)]
+    batches = []
 
     def mget(ids, fields):
+        batches.append(len(ids))
         return [
             SimpleNamespace(
                 id=i,
@@ -2504,10 +2525,15 @@ def test_verified_members_keep_order_and_site_prefix(settings):
 
     members = _verified_members(ids, SimpleNamespace(mget=mget), 7, "tenant")
     assert list(members) == ids
+    assert batches == ([21] if size == 21 else [100, 1])
+    data = decorate_trusted_card_data("alert_list", {"result": {"alerts": list(members.values())}}, bk_biz_id=7)
+    last = data["result"]["alerts"][-1]
+    assert last["fields"][0]["interaction"]["target"] == f"/monitor/?bizId=7#/trace/alarm-center/detail/{ids[-1]}"
     reply = _scope_reply(
-        {"alert_id": "42", "bk_biz_id": 7, "evidence_summary": {"alert_group_count": 22, "related_alert_ids": ids}}
+        {
+            "alert_id": "42",
+            "bk_biz_id": 7,
+            "evidence_summary": {"alert_group_count": size + 1, "related_alert_ids": ids},
+        }
     )
     assert f"](/monitor/?bizId=7#/trace/alarm-center/detail/{ids[0]})" in reply
-    old = reply.replace("/monitor/?", settings.BK_MONITOR_HOST + "/?")
-    assert restore_group_links(old, 7) == reply
-    assert restore_group_links(old, 8) == old
