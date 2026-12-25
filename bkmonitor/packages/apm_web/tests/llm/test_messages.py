@@ -10,6 +10,7 @@ import pytest
 from django.db.models import Q
 from rest_framework import serializers
 
+from apm_web.llm.adapter import message_fields
 from apm_web.llm.adapter.utils import text_message
 from apm_web.llm.adapter.message_fields import adapt_messages
 from apm_web.llm.builders import messages
@@ -19,13 +20,17 @@ from constants.apm import LLMProduct
 from apm_web.strategy.dispatch.entity import EntitySet
 
 DEFAULT = cast(EntitySet, SimpleNamespace(service_names=[]))
+DEFAULT_AIDEV = cast(
+    EntitySet,
+    SimpleNamespace(service_names=["demo"], get_system=lambda _: {"is_support_llm": True, "product": "aidev"}),
+)
 INPUT = "gen_ai.input.messages"
 OUTPUT = "gen_ai.output.messages"
 CALL = {"type": "tool_call", "id": "shared", "name": "lookup", "arguments": {"n": 1}}
 
 
 def build_process(rows, entity_set):
-    return messages.build_process(rows, adapt_messages(rows, entity_set))
+    return messages.ProcessBuilder(rows, adapt_messages(rows, entity_set)).build()
 
 
 def build_session(first, last, entity_set):
@@ -150,22 +155,18 @@ def test_tool_detail_updates_failed_call_in_place():
 
 
 def test_aidev_legacy_agent_uses_the_model_output():
-    topology = cast(
-        EntitySet,
-        SimpleNamespace(service_names=["demo"], get_system=lambda _: {"is_support_llm": True, "product": "aidev"}),
-    )
     agent = span("root", "agent.execution")
     agent["attributes"] = {"agent.session.input": "q"}
     chat = span("model", "chat_model.generate", "root")
     chat["attributes"] = {"llm.output": [{"type": "ai", "content": "a"}]}
 
-    data = build_session([agent], [chat], topology)
+    data = build_session([agent], [chat], DEFAULT_AIDEV)
     assert [m["content"] for m in data["messages"]] == ["q", "a"]
-    assert build_process([agent, chat], topology)["messages"] == []
+    assert build_process([agent, chat], DEFAULT_AIDEV)["messages"] == []
 
     agent["attributes"]["agent.session.output"] = "summary"
-    assert build_session([agent], [chat], topology)["messages"][-1]["content"] == "summary"
-    assert build_process([agent, chat], topology)["messages"][0]["content"] == "a"
+    assert build_session([agent], [chat], DEFAULT_AIDEV)["messages"][-1]["content"] == "summary"
+    assert build_process([agent, chat], DEFAULT_AIDEV)["messages"][0]["content"] == "a"
 
 
 def test_unknown_execution_status_keeps_reported_tool_output():
@@ -331,6 +332,7 @@ def test_legacy_empty_output_fetches_only_latest_model_output(query):
     query.query_trace_preview.side_effect = [[agent], [latest]]
     data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
     assert [m["content"] for m in data["messages"]] == ["q", "answer"]
+    query.query_by_group_ids.assert_not_called()
     assert "attributes.gen_ai.input.messages" not in query.query_trace_preview.call_args.kwargs["fields"]
 
     agent["attributes"]["agent.session.output"] = "summary"
@@ -338,6 +340,111 @@ def test_legacy_empty_output_fetches_only_latest_model_output(query):
     query.query_trace_preview.side_effect = [[agent], [latest]]
     data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
     assert [m["content"] for m in data["messages"]] == ["q", "summary"]
+
+
+@pytest.mark.parametrize("last_id", ["s", "other", None])
+def test_model_only_session_needs_a_confirmed_last_output(query, last_id):
+    first = model("first", "", {"type": "text", "content": "step"})
+    first["attributes"][INPUT] = [text_message("user", "q")]
+    last = model("last", "", {"type": "text", "content": "answer"})
+    last["attributes"]["gen_ai.conversation.id"] = last_id
+    query.query_group_trace_list.return_value = [{"trace_id": "trace"}]
+    query.query_trace_preview.side_effect = [[], [first], [last] if last_id else []]
+    data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
+    assert [m["content"] for m in data["messages"]] == (["q", "answer"] if last_id == "s" else ["q"])
+    assert data["links"][0]["status"] == ("complete" if last_id == "s" else "stop")
+    query.query_by_group_ids.assert_not_called()
+
+
+@pytest.mark.parametrize("query", LLMProduct.values, indirect=True)
+def test_single_model_can_be_both_previews_after_projection(query, request):
+    product = request.node.callspec.params["query"]
+    chat = model("m", "", {"type": "text", "content": "answer"})
+    chat["attributes"][INPUT] = [text_message("user", "q")]
+    if product == "aidev":
+        chat["span_name"] = "chat_model.generate"
+        chat["attributes"] = {"llm.input": "q", "llm.output": "answer"}
+    elif product == "agentlens":
+        chat["attributes"] = {
+            "gen_ai.span.kind": "LLM",
+            "gen_ai.prompts.0.content": "q",
+            "gen_ai.completion.0.content": "answer",
+        }
+    elif product == "langfuse":
+        chat["attributes"] = {
+            "langfuse.observation.type": "generation",
+            "langfuse.observation.input": "q",
+            "langfuse.observation.output": "answer",
+        }
+    elif product == "galileo":
+        chat["attributes"] = {"gen_ai.operation.name": "chat"}
+        chat["events"] = [
+            {"name": "gen_ai.user.message", "attributes": {"message.detail": "q"}},
+            {"name": "gen_ai.choice", "attributes": {"message.detail": "answer"}},
+        ]
+
+    def preview(ids, *, extra_filter, sort, fields):
+        if query.query_trace_preview.call_count == 1:
+            return []
+        if sort[0] == "end_time desc":
+            assert "attributes.gen_ai.input.messages" not in fields
+        else:
+            assert "attributes.gen_ai.output.messages" not in fields
+        return _project([chat], fields)
+
+    query.query_group_trace_list.return_value = [{"trace_id": "trace"}]
+    query.query_trace_preview.side_effect = preview
+    data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
+    assert [m["content"] for m in data["messages"]] == ["q", "answer"]
+    query.query_by_group_ids.assert_not_called()
+
+
+@pytest.mark.parametrize("parent", ["wrapper", "invoke_agent"])
+def test_legacy_answer_checks_the_model_owner_across_wrappers(query, parent):
+    root = span("root", "agent.execution")
+    root["attributes"] = {"agent.session.input": "q"}
+    early = model("early", "root", {"type": "text", "content": "step"})
+    early["end_time"] = 2000
+    last = model("last", "task", {"type": "text", "content": "answer"})
+    rows = [root, early, span("middle", parent, "root"), span("task", "wrapper", "middle"), last]
+    query.query_group_trace_list.return_value = [{"trace_id": "trace"}]
+    query.query_trace_preview.side_effect = [[root], [last]]
+    query.query_by_group_ids.side_effect = lambda key, ids, *, fields: _project(rows, fields)
+    session = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
+    process = build_process(rows, DEFAULT_AIDEV)
+    if parent == "wrapper":
+        assert [m["content"] for m in session["messages"]] == ["q", "answer"]
+        assert [m["content"] for m in process["messages"]] == ["step"]
+    else:
+        assert [m["content"] for m in session["messages"]] == ["q"]
+        assert [m["content"] for m in process["messages"]] == ["step", "answer"]
+    query.query_by_group_ids.assert_called_once()
+    fields = query.query_by_group_ids.call_args.kwargs["fields"]
+    assert not any("input" in f or "output" in f or f == "events" for f in fields)
+
+
+def test_process_skips_child_agent_output_but_keeps_its_model(query):
+    root = span("root", "invoke_agent", **{OUTPUT: [text_message("assistant", "done")]})
+    child = span("child", "agent.execution", "root")
+    child["attributes"] = {"traceloop.span.kind": "agent"}
+    nested = model("m", "child", {"type": "text", "content": "step"})
+    query.query_by_group_ids.return_value = [root, child, nested]
+    data = ListSessionMessagesResource().request({**REQUEST, "mode": "process", "trace_id": "trace"})
+    query.query_by_group_ids.assert_called_once()
+    assert data["messages"][0]["content"] == "step"
+    assert data["links"][0]["agent_span_id"] == "child"
+
+
+def test_message_projection_and_filters_only_include_active_products():
+    for mode in ("session", "input", "output", "tool", "process", "structure"):
+        fields = message_fields.query_fields({"default"}, mode)
+        assert not any("traceloop" in f or "langfuse" in f or f.endswith(".value") or f == "events" for f in fields)
+    mixed = set(LLMProduct.values)
+    fields = message_fields.query_fields(mixed, "session")
+    assert {"attributes.gen_ai.input.messages", "attributes.input.value", "events"}.issubset(fields)
+    for model_only in (False, True):
+        conditions = q_to_conditions(message_fields.preview_filter(mixed, model=model_only))
+        assert sum(c["key"] == "attributes.gen_ai.operation.name" for c in conditions) == 1
 
 
 def test_parallel_models_deduplicate_by_end_time():

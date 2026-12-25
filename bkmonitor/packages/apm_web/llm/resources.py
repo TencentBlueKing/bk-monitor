@@ -450,36 +450,56 @@ class ListSessionMessagesResource(Resource):
         records = query.query_group_trace_list(
             group_field="attributes.gen_ai.conversation.id",
             group_ids=[session_id],
-            possible_group_fields=message_fields.SESSION_KEYS,
+            possible_group_fields=message_fields.session_keys(products),
         )
         if len(records) >= query.QUERY_MAX_LIMIT:
             raise serializers.ValidationError("会话达到单次查询上限，无法还原完整问答")
         trace_ids = list(dict.fromkeys(row["trace_id"] for row in records if row.get("trace_id")))
-        if not trace_ids:
-            return {"mode": "session", "messages": [], "links": []}
 
-        def preview(ids: list[str], *, model: bool = False, output: bool = False) -> list[dict[str, Any]]:
+        def preview(ids: list[str], mode: str) -> list[dict[str, Any]]:
+            if not ids:
+                return []
             rows = query.query_trace_preview(
                 ids,
-                extra_filter=message_fields.preview_filter(products, model=model),
-                sort=["end_time desc", "span_id desc"] if output else message_fields.preview_order(products),
-                fields=message_fields.query_fields(products, "output" if output else "session"),
+                extra_filter=message_fields.preview_filter(products, model=mode != "session"),
+                sort=["end_time desc", "span_id desc"] if mode == "output" else message_fields.preview_order(products),
+                fields=message_fields.query_fields(products, mode),
             )
-            return message_fields.adapt_messages(rows, entity_set)
-
-        # 先折叠到每轮主调用，只有纯模型或缺少终答的旧版调用需要补取首尾模型。
-        first = [span for span in preview(trace_ids) if span.get("span_type") == SpanType.AGENT]
-        present = {span["trace_id"] for span in first}
-        missing = [tid for tid in trace_ids if tid not in present]
-        output_ids = missing + [s["trace_id"] for s in first if messages.needs_model_answer(s)]
-        if missing:
-            first.extend(preview(missing, model=True))
-        last = preview(output_ids, model=True, output=True) if output_ids else []
+            kind = SpanType.AGENT if mode == "session" else SpanType.LLM
+            return [s for s in message_fields.adapt_messages(rows, entity_set) if s.get("span_type") == kind]
 
         def in_session(span: dict[str, Any]) -> bool:
             return span["attributes"].get("gen_ai.conversation.id") in (None, "", session_id)
 
-        return messages.build_session([s for s in first if in_session(s)], [s for s in last if in_session(s)])
+        agents = preview(trace_ids, "session")
+        present = {s["trace_id"] for s in agents}
+        first = [s for s in agents if in_session(s)]
+        fallback = {s["trace_id"]: s["span_id"] for s in first if messages.needs_model_answer(s)}
+        missing = [tid for tid in trace_ids if tid not in present]
+        models = [s for s in preview(missing, "input") if in_session(s)]
+        first.extend(models)
+        output_ids = [s["trace_id"] for s in models] + list(fallback)
+        last = [s for s in preview(output_ids, "output") if in_session(s)]
+
+        # 主调用借用末次模型的回复时，隔着包装层的候选须沿父链确认归属。
+        indirect = {
+            s["trace_id"]: s["span_id"]
+            for s in last
+            if s["trace_id"] in fallback and s["parent_span_id"] != fallback[s["trace_id"]]
+        }
+        if indirect:
+            rows = query.query_by_group_ids(
+                OtlpKey.TRACE_ID, list(indirect), fields=message_fields.query_fields(products, "structure")
+            )
+            grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for row in rows:
+                grouped[row["trace_id"]].append(row)
+            for tid, raw in grouped.items():
+                _, owners = messages.agent_scopes(raw, message_fields.adapt_messages(raw, entity_set))
+                if tid in indirect and owners.get(indirect[tid]) == fallback[tid]:
+                    del indirect[tid]
+            last = [s for s in last if s["trace_id"] not in indirect]
+        return messages.build_session(first, last)
 
     @staticmethod
     def _tool(
@@ -496,15 +516,18 @@ class ListSessionMessagesResource(Resource):
         return messages.build_tool(message_fields.adapt_messages(tools, entity_set))
 
     @staticmethod
-    def _process(query: LLMQuery, entity_set: EntitySet, trace_id: str) -> dict[str, Any]:
-        rows = query.query_by_group_ids(OtlpKey.TRACE_ID, [trace_id], fields=message_fields.PROCESS_FIELDS)
+    def _process(query: LLMQuery, entity_set: EntitySet, products: set[str], trace_id: str) -> dict[str, Any]:
+        rows = query.query_by_group_ids(
+            OtlpKey.TRACE_ID, [trace_id], fields=message_fields.query_fields(products, "process")
+        )
         if len(rows) >= query.QUERY_MAX_LIMIT:
             raise serializers.ValidationError("Trace 达到单次查询上限，无法还原完整执行过程")
         # 保留普通 Span 的父链，按执行实例去除历史路由的重复记录。
         unique = {s["span_id"]: s for s in rows if s.get("span_id") and s["trace_id"] == trace_id}
         raw = list(unique.values())
-        spans = message_fields.adapt_messages(raw, entity_set)
-        if missing := message_fields.missing_outputs(spans, unique, entity_set):
+        process = messages.ProcessBuilder(raw, message_fields.adapt_messages(raw, entity_set))
+        outputs = process.output_sources()
+        if missing := message_fields.missing_outputs(outputs, unique, entity_set):
             # 按 Trace 限定一次批量查询，不能把共用字段投影到工具或普通 Span 上。
             extra = query.query_by_group_ids(
                 OtlpKey.TRACE_ID,
@@ -512,16 +535,8 @@ class ListSessionMessagesResource(Resource):
                 extra_filter=Q(span_id__eq=list(missing)),
                 fields=("trace_id", "span_id", *sorted(set(missing.values()))),
             )
-            for row in extra:
-                sid = row["span_id"]
-                if row["trace_id"] == trace_id and sid in missing:
-                    unique[sid]["attributes"].update(row.get("attributes", {}))
-                    if row.get("events"):
-                        unique[sid]["events"] = row["events"]
-            enriched = message_fields.adapt_messages([unique[sid] for sid in missing], entity_set)
-            by_id = {s["span_id"]: s for s in enriched}
-            spans = [by_id.get(s["span_id"], s) for s in spans]
-        return messages.build_process(raw, spans)
+            message_fields.apply_outputs(outputs, unique, extra, entity_set)
+        return process.build()
 
     def perform_request(self, validated_request_data):
         params = validated_request_data
@@ -539,7 +554,7 @@ class ListSessionMessagesResource(Resource):
             return self._session(query, entity_set, products, params["session_id"])
         if mode == "tool":
             return self._tool(query, entity_set, products, params["trace_id"], params["span_id"])
-        return self._process(query, entity_set, params["trace_id"])
+        return self._process(query, entity_set, products, params["trace_id"])
 
 
 class ListToolCallsResource(Resource):

@@ -16,7 +16,7 @@ from typing import Any
 from apm_web.llm.constants import STANDARD_FIELDS
 from constants.apm import LLMProduct
 
-from .fields import resolve_operation_name
+from .fields import MessageFields, resolve_operation_name
 
 from .utils import (
     first,
@@ -43,6 +43,16 @@ ALIASES = {
     ),
     "gen_ai.request.model": ("gen_ai.model_name",),
 }
+
+MESSAGE_FIELDS = MessageFields(
+    shared_output="attributes.output.value",
+    uses_shared_output=lambda attrs: str(attrs.get("gen_ai.span.kind")).upper() == "AGENT",
+    structure=("gen_ai.span.kind",),
+    inputs=("gen_ai.prompts.*", "input.value"),
+    outputs=("gen_ai.completion.*",),
+    summary=ALIASES["gen_ai.tool.name"],
+    tool=("tool.input", "tool.output", "input.value", "traceloop.entity.input", "traceloop.entity.output"),
+)
 
 
 def parse_text_value(value: Any) -> Any:
