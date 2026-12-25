@@ -31,7 +31,7 @@ import { useI18n } from 'vue-i18n';
 
 import { checkIsRoot } from '../../utils';
 import { isDirectedEdge } from '../edge-relation';
-import { NODE_TYPE_ICON } from '../node-type-svg';
+import { getNodeTypeIconClass } from '../node-type-svg';
 import { canJumpByType, getApmServiceType, handleToLink } from '../utils';
 import MetricView from './metric-view';
 
@@ -94,7 +94,7 @@ export default defineComponent({
                     'item-source mr0',
                     'icon-monitor',
                     'edge-item-source',
-                    NODE_TYPE_ICON[getApmServiceType(node?.entity)],
+                    getNodeTypeIconClass(getApmServiceType(node?.entity)),
                     node?.entity?.is_anomaly && 'item-anomaly',
                   ]}
                 />

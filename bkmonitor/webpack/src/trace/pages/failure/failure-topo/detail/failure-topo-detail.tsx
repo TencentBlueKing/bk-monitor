@@ -31,6 +31,7 @@ import ExceptionComp from '../../../../components/exception';
 import EdgeInfo from './edge-info';
 import NodeInfo from './node-info';
 
+import type { RootCauseNodeLike } from '../snapshot-analysis';
 import type { ActiveTab, IEdge, ITopoNode } from '../types/topo';
 
 import './failure-topo-detail.scss';
@@ -71,6 +72,14 @@ export default defineComponent({
     showServiceOverview: {
       type: Boolean,
       default: false,
+    },
+    graphAnalysis: {
+      type: null,
+      default: null,
+    },
+    frameNodes: {
+      type: Array as PropType<RootCauseNodeLike[]>,
+      default: () => [],
     },
   },
   emits: [
@@ -225,6 +234,8 @@ export default defineComponent({
             ) : (
               <NodeInfo
                 v-model:nodeActiveTab={this.nodeActiveTab}
+                frameNodes={this.frameNodes}
+                graphAnalysis={this.graphAnalysis}
                 linkedEdges={this.linkedEdges}
                 model={this.model}
                 refreshTime={this.refreshTime}

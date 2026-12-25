@@ -41,7 +41,7 @@ export default {
     const shape = group.find(e => e.get('name') === 'service-combo-tag-border');
     const imageShape = group.find(e => e.get('name') === 'service-combo-tag-img');
     shape?.attr?.({
-      fill: entity.is_on_alert ? '#F55555' : '#6C6F78',
+      fill: entity.is_on_alert ? '#F55858' : '#6C6F78',
     });
     let diffX = 0;
     if (!entity?.is_on_alert && !alert_all_recorved) {
@@ -61,12 +61,18 @@ export default {
         imageShape.attr({ opacity: 1 });
       }
     }
-    diffX !== 0 &&
+    if (diffX !== 0) {
       group.find(e => {
-        ['service-node-text', 'service-node-rect', 'sub-combo-feedback-text', 'sub-combo-feedback-img'].includes(
-          e.get('name')
-        ) && e.attr({ x: e.attrs.x + diffX });
+        if (
+          ['service-node-text', 'service-node-rect', 'sub-combo-feedback-text', 'sub-combo-feedback-img'].includes(
+            e.get('name')
+          )
+        ) {
+          e.attr({ x: e.attrs.x + diffX });
+        }
+        return false;
       });
+    }
   },
   drawLabel(cfg, group) {
     const rectCombo = Shape.Combo.getShape('rect');
@@ -84,7 +90,7 @@ export default {
         opacity: entity?.is_on_alert || alert_all_recorved ? 1 : 0,
         lineWidth: 1, // 描边宽度
         r: 8, // 圆半径
-        fill: entity.is_on_alert ? '#F55555' : '#6C6F78',
+        fill: entity.is_on_alert ? '#F55858' : '#6C6F78',
       },
       name: 'service-combo-tag-border',
     });
@@ -123,7 +129,7 @@ export default {
           height: 14,
           radius: 7,
           stroke: '#3A3B3D',
-          fill: entity.is_root ? '#F55555' : '#FF9C01',
+          fill: entity.is_root ? '#F55858' : '#FF9C01',
         },
         name: 'service-node-rect',
       });

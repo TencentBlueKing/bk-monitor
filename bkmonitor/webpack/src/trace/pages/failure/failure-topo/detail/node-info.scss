@@ -23,25 +23,25 @@
         background-color: #f55555;
 
         .icon-monitor {
-          color: #fff;
           font-size: 18px;
+          color: #fff;
         }
       }
 
       .header-name {
         height: 20px;
-        line-height: 20px;
         margin-right: 4px;
         overflow: hidden;
-        font-size: 14px;
-        color: #eaebf0;
         text-overflow: ellipsis;
+        font-size: 14px;
+        line-height: 20px;
+        color: #eaebf0;
         white-space: nowrap;
       }
 
       .header-pod-name {
-        cursor: pointer;
         color: #699df4;
+        cursor: pointer;
       }
 
       .copy-btn {
@@ -77,6 +77,20 @@
       }
     }
 
+    .root-type-tag {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      height: 18px;
+      padding: 0 8px;
+      font-size: 12px;
+      line-height: 18px;
+      color: #fff;
+      white-space: nowrap;
+      background: #e54040;
+      border-radius: 4px;
+    }
+
     &-content {
       display: flex;
       flex-direction: column;
@@ -91,13 +105,13 @@
 
         &-label {
           display: flex;
-          flex: 0 0 60px;
+          flex: none;
           align-items: center;
           justify-content: flex-end;
-          min-width: 60px;
+          width: 64px;
+          min-width: 64px;
           height: 28px;
           color: #c4c6cc;
-          text-align: right;
           white-space: nowrap;
         }
 
@@ -109,6 +123,16 @@
           height: 28px;
           margin-left: 8px;
           color: #eaebf0;
+
+          .root-type-text {
+            display: block;
+            padding: 0;
+            margin-top: 5px;
+            font-size: 12px;
+            line-height: 16px;
+            overflow-wrap: break-word;
+            white-space: pre-wrap;
+          }
 
           .flex-label {
             overflow: hidden;
@@ -128,6 +152,33 @@
             }
           }
         }
+
+        &--reason {
+          align-items: flex-start;
+          height: auto;
+          min-height: 28px;
+
+          .content-form-label {
+            align-items: center;
+            height: 28px;
+            min-height: 28px;
+          }
+
+          .content-form-value {
+            align-items: flex-start;
+            height: auto;
+            min-height: 28px;
+            margin-top: -2px;
+            line-height: 16px;
+          }
+        }
+
+        // 全角冒号字形比文字盒窄，右移后冒号才和根因类型 tag 的右边缘对齐
+        &:not(:has(.root-type-tag)) {
+          > .content-form-label {
+            transform: translateX(8px);
+          }
+        }
       }
 
       .except-info {
@@ -139,8 +190,8 @@
         .except-text {
           padding-right: 6px;
           overflow: hidden;
-          color: #ff6161;
           text-overflow: ellipsis;
+          color: #ff6161;
           white-space: nowrap;
         }
 
@@ -159,14 +210,15 @@
     justify-content: center;
     min-width: 24px;
     height: 24px;
-    border-radius: 100%;
     margin-right: 8px;
+    border-radius: 100%;
 
     .icon-fuwumokuai {
       font-size: 12px;
     }
   }
 
+  /* stylelint-disable-next-line no-descending-specificity */
   .icon-btn {
     display: flex;
     align-items: center;
@@ -186,6 +238,7 @@
       font-size: 12px;
     }
 
+    /* stylelint-disable-next-line no-descending-specificity */
     .btn-text {
       margin-left: 5px;
       font-size: 12px;
@@ -196,15 +249,15 @@
 }
 
 .node-info-tab {
-  margin: 0 12px;
   height: 100%;
+  margin: 0 12px;
 
   &__head {
     width: 100%;
     height: 40px;
-    color: #ffffff;
-    background: #34383c;
     font-size: 13px;
+    color: #fff;
+    background: #34383c;
 
     .head-tab-item {
       display: inline-flex;
@@ -215,8 +268,8 @@
       cursor: pointer;
 
       &.active {
-        border-top: 3px solid #3a84ff;
         background: #1d2024;
+        border-top: 3px solid #3a84ff;
       }
     }
 
@@ -249,6 +302,7 @@
   }
 }
 
+/* stylelint-disable-next-line selector-class-pattern */
 .except-text_popover span {
   white-space: pre-wrap;
 }
