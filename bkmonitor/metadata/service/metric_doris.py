@@ -278,6 +278,9 @@ def compose_metric_configs(link, *, data_source, table_id, consumer_group=None):
     labels = ingest.labels if raw else pipeline.layout["labels"]
     fields = metric_fields(labels, aggregate=not raw)
     keys = [] if raw else ["thedate", "dtEventTimeStamp", "metric_name", *labels]
+    flush_timeout = (storage.doris_storage_config or {}).get("flush_timeout")
+    if raw and flush_timeout is None:
+        flush_timeout = 10
     binding_config = binding.compose_config(
         storage_cluster_name=binding.doris_cluster_name,
         rt_name=output.name,
@@ -285,7 +288,7 @@ def compose_metric_configs(link, *, data_source, table_id, consumer_group=None):
         table=target["table"],
         storage_keys=keys,
         table_type="duplicate_table" if raw else "primary_table",
-        flush_timeout=(storage.doris_storage_config or {}).get("flush_timeout"),
+        flush_timeout=flush_timeout,
         expires=f"{storage.expire_days}d",
         json_fields=[],
         field_config_group={},

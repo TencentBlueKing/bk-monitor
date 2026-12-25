@@ -167,6 +167,19 @@ def original_table(setup_links):
     return "original.__default__"
 
 
+def test_metric_ingest_custom_flush_timeout(setup_links):
+    ds, _ = setup_links
+    create(RAW)
+    modify(
+        RAW,
+        option={"metric_ingest": INGEST},
+        external_storage={"doris": {"doris_storage_config": {"flush_timeout": 5}}},
+    )
+    raw = pipeline(RAW)
+    _, _, binding, _ = compose_metric_configs(raw.data_link, data_source=ds, table_id=RAW)
+    assert binding["spec"]["storage_config"]["flush_timeout"] == 5
+
+
 def test_independent_ingest_and_multiple_aggregates(setup_links, original_table, mocker):
     ds, remote = setup_links
     conn = mocker.patch("metadata.service.doris_job.connect_cluster")
@@ -190,6 +203,7 @@ def test_independent_ingest_and_multiple_aggregates(setup_links, original_table,
     }
     assert rt["metadata"]["name"].startswith("bkm_mdr_123456_")
     assert binding["spec"]["storage_config"]["table_type"] == "duplicate_table"
+    assert binding["spec"]["storage_config"]["flush_timeout"] == 10
     assert (bus["spec"]["subTaskNum"], bus["spec"]["autoOffsetReset"]) == (4, "latest")
     assert bus["spec"]["sources"][0]["name"] == alias["metadata"]["name"]
     clean = bus["spec"]["transforms"][0]
@@ -213,6 +227,8 @@ def test_independent_ingest_and_multiple_aggregates(setup_links, original_table,
         modify(name, option={"metric_aggregate": {**AGGREGATE, "without": without}})
         agg = pipeline(name)
         assert agg.source_id == raw.pk and agg.output.name.startswith("bkm_mda_")
+        _, agg_binding = compose_metric_configs(agg.data_link, data_source=ds, table_id=name)
+        assert agg_binding["spec"]["storage_config"]["flush_timeout"] is None
         assert not DataBusConfig.objects.filter(data_link_name=agg.data_link_id).exists()
     create("wrong.__default__", cluster=43)
     with pytest.raises(ValueError, match="同一个 Doris 集群"):

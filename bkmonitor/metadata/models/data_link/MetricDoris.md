@@ -10,16 +10,18 @@
 
 ## 明细 RT
 
+Metadata 为指标明细表下发的 Doris 批量提交间隔默认为 10 秒。创建时可通过 `default_storage_config.doris_storage_config.flush_timeout` 指定秒数，修改时通过 `external_storage.doris.doris_storage_config` 提交完整存储配置。汇总表不使用该默认值。
+
 ```python
 from django.db import transaction
 from core.drf_resource import resource
 from metadata.config import DATABASE_CONNECTION_NAME
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
-def configure_raw(tenant, data_id, biz_id, cluster_id, operator, data_label, *, table_id=None, create=False, tasks=4, days=7):
+def configure_raw(tenant, data_id, biz_id, cluster_id, operator, data_label, *, table_id=None, create=False, tasks=4, days=7, flush_timeout=10):
     table_id = table_id or f"timeseries_raw_apm_rpc_{data_id}.__default__"
     identity = dict(bk_tenant_id=tenant, table_id=table_id, operator=operator)
-    storage = dict(storage_cluster_id=cluster_id, expire_days=days, doris_storage_config={"flush_timeout": 30})
+    storage = dict(storage_cluster_id=cluster_id, expire_days=days, doris_storage_config={"flush_timeout": flush_timeout})
     if create:
         resource.metadata.create_result_table(
             **identity, bk_data_id=data_id, bk_biz_id=biz_id, table_name_zh="APM RPC 明细",
@@ -54,7 +56,7 @@ def configure_raw(tenant, data_id, biz_id, cluster_id, operator, data_label, *, 
 
 # 首次配置，替换为实际值。重复修改时省略 create=True。
 # raw = configure_raw(tenant, data_id, biz_id, cluster_id, operator, raw_label, create=True)
-# configure_raw(tenant, data_id, biz_id, cluster_id, operator, raw_label, tasks=8)
+# configure_raw(tenant, data_id, biz_id, cluster_id, operator, raw_label, tasks=8, flush_timeout=5)
 # resource.metadata.modify_result_table(bk_tenant_id=tenant, table_id=raw, operator=operator, is_enable=False)
 # resource.metadata.modify_result_table(bk_tenant_id=tenant, table_id=raw, operator=operator, is_enable=True)
 ```
