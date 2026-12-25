@@ -94,6 +94,13 @@ class _BkDataAccessApi:
             if settings.ENABLE_MULTI_TENANT_MODE
             else ["namespace", "kind", "name"],
         )
+        self.apply_datalink = DataAPI(
+            method="POST",
+            url=self._build_url("v4/apply/"),
+            module=self.MODULE,
+            description=_("更新数据平台链路配置"),
+            before_request=add_esb_info_before_request_for_bkdata_user,
+        )
         self.list_raw_data = DataAPI(
             method="GET",
             url=self._build_url("v3/access/rawdata/", "rawdata/"),

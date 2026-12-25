@@ -1,0 +1,74 @@
+@use '@/shared/styles/theme/components/contracts' as bklogControls;
+
+.task-item-wrapper {
+  width: 240px;
+  padding: 0 16px;
+  background-color: var(--bklog-surface);
+  border-radius: var(--bklog-standard-control-radius);
+
+  .task-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+
+    .task-id {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--bk-text-body);
+    }
+
+    .task-status-area {
+      display: flex;
+      align-items: center;
+      font-size: 12px;
+
+      .status-content {
+        display: flex;
+        align-items: center;
+
+        .status-dot {
+          @include bklogControls.execution-status-dot;
+          display: inline-block;
+          flex: none;
+          margin-right: 6px;
+        }
+
+        &.failed {
+          .status-dot.failed-dot {
+            background-color: var(--bklog-message-error-surface);
+            border-color: var(--bklog-status-error);
+          }
+
+          .detail-link {
+            margin-left: 8px;
+            color: var(--bklog-brand-primary);
+            font-size: var(--bklog-font-body);
+            cursor: pointer;
+
+            &:hover { color: var(--bklog-brand-hover); }
+            &:active { color: var(--bklog-brand-active); }
+          }
+        }
+
+        &.not-started {
+          .status-dot.pending-dot {
+            background-color: var(--bklog-option-surface-hover);
+            border-color: var(--bklog-standard-control-border);
+          }
+        }
+
+        &.downloading {
+          .progress-text {
+            color: var(--bklog-brand-primary);
+            font-weight: 500;
+          }
+        }
+      }
+    }
+  }
+
+  .task-progress-area {
+    width: 100%;
+  }
+}

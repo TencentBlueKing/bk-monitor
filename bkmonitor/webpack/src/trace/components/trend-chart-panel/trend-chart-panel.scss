@@ -12,6 +12,26 @@
       align-items: center;
       justify-content: flex-end;
       height: 100%;
+
+      .interval-select {
+        .interval-label,
+        .popover-trigger .trigger-value {
+          font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+          font-size: 12px;
+          font-style: normal;
+          font-weight: 500;
+          line-height: 20px;
+        }
+
+        .popover-trigger .trigger-value {
+          width: 40px;
+        }
+
+        .interval-label,
+        .popover-trigger:not(.is-active) .trigger-value {
+          color: var(--Text-strong, #232529);
+        }
+      }
     }
   }
 
@@ -25,12 +45,12 @@
   }
 
   .trend-summary {
-    margin-left: 4px;
-    color: #63656e;
-
-    .count {
-      color: #e71818;
-    }
+    font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-size: 12px;
+    font-style: normal;
+    font-weight: 400;
+    line-height: 20px;
+    color: var(--Text-body, #49576b);
   }
 
   .trend-summary-skeleton {

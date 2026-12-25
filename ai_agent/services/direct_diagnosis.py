@@ -275,19 +275,26 @@ def _reply(receipt, component):
         if receipt.get("is_mock") or receipt.get("source_type") == "mock":
             return _MOCK_REPLY
         if scope := _scope_reply(receipt):
-            return scope + (receipt.get("report_note") or "")
-        if receipt.get("source_type") == "incident_context":
-            return "暂无这条告警的独立分析。下方卡片展示关联故障的排查线索，单条告警的根因仍需核实。"
-        result = REPORT_REPLY if component == "report" else PANEL_REPLY
-        return result + (receipt.get("report_note") or "")
-    if receipt.get("panel_errors") and receipt.get("error") in {
+            base = scope + (receipt.get("report_note") or "")
+        elif receipt.get("source_type") == "incident_context":
+            base = "暂无这条告警的独立分析。下方卡片展示关联故障的排查线索，单条告警的根因仍需核实。"
+        else:
+            result = REPORT_REPLY if component == "report" else PANEL_REPLY
+            base = result + (receipt.get("report_note") or "")
+        if receipt.get("panel_notices") or receipt.get("panel_errors"):
+            from ai_agent.services.alert_diagnosis_cards import format_panel_permission_reply
+
+            if notice := format_panel_permission_reply(receipt.get("panel_notices"), receipt.get("panel_errors")):
+                return f"{base}\n\n{notice}"
+        return base
+    if (receipt.get("panel_notices") or receipt.get("panel_errors")) and receipt.get("error") in {
         "permission_denied",
         "authorization_unavailable",
         "unsupported_log_index_set",
     }:
-        from ai_agent.services.alert_diagnosis_cards import panel_permission_hint
+        from ai_agent.services.alert_diagnosis_cards import format_panel_permission_reply
 
-        return panel_permission_hint(receipt["panel_errors"])
+        return format_panel_permission_reply(receipt.get("panel_notices"), receipt.get("panel_errors"))
     return {
         "permission_denied": "当前用户无权查看该告警，请核对所属空间和告警查看权限。",
         "incident_permission_denied": _TIMELINE_NOTES["incident_permission_denied"],

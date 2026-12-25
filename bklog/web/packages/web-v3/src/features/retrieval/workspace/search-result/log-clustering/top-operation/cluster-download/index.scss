@@ -1,0 +1,41 @@
+.download-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+
+  .download {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    font-size: 14px;
+    color: var(--bk-text-body);
+    cursor: pointer;
+    background: var(--bk-bg-strong);
+    border-radius: var(--bklog-standard-control-radius);
+
+    &:hover {
+      background: var(--bk-border-weak);
+    }
+
+    &:active {
+      background-color: var(--bk-color-brand-06);
+    }
+
+    &.is-disabled {
+      cursor: not-allowed;
+      color: var(--bk-text-disabled);
+      background-color: var(--bk-bg-strong);
+
+      &:hover {
+        color: var(--bk-text-disabled);
+        background-color: var(--bk-bg-strong);
+      }
+
+      .bk-icon {
+        color: var(--bk-text-disabled);
+      }
+    }
+  }
+}

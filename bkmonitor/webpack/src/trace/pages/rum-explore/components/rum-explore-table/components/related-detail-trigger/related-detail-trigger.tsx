@@ -55,7 +55,7 @@ export default defineComponent({
     const handleMouseEnter = (event: MouseEvent) => {
       props.hoverPopoverTools.showPopover(event, props.tooltip, {
         theme: 'dark',
-        placement: 'top',
+        placement: 'bottom',
         interactive: false,
       });
     };

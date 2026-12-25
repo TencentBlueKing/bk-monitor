@@ -16,7 +16,12 @@ import pytest
 from bkmonitor.data_source.utils.apm import LevelTarget, TraceDatasourceTarget
 from core.drf_resource.exceptions import CustomException
 from rum_web.handlers.level.factory import RumLevelHandlerFactory
-from rum_web.query.resources import RumTimeSeriesResource, RumTotalResource
+from rum_web.query.resources import (
+    RumGenerateQueryStringResource,
+    RumRecordsResource,
+    RumTimeSeriesResource,
+    RumTotalResource,
+)
 
 
 REQUEST = {"bk_biz_id": 2, "app_name": "test", "start_time": 1785999600, "end_time": 1786000200}
@@ -85,7 +90,7 @@ def test_overview_uses_list_scope_and_storage_count(mocker, mode, precomputed, c
         ("session", False, "view-1785999600000-abc", ()),
         ("span", False, " 0123456789abcdef ", ("span_id",)),
         ("view", False, "0123456789abcdef", ()),
-        ("span", False, "checkout", ()),
+        ("span", False, '"checkout"', ()),
         ("view", True, 'attributes.view.id:"x" OR span_name:"checkout"', ()),
     ],
 )
@@ -135,6 +140,78 @@ def application(mocker):
             bk_biz_id=2, app_name="test", span_result_table_id="bk_rum.test.span", retention_days=3
         ),
     )
+
+
+@pytest.mark.parametrize("mode", ["span", "view", "session"])
+def test_full_text_preserves_field_filters_and_query_grouping(mocker, application, mode):
+    execute = mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[])
+    field = {"key": "attributes.user.id", "operator": "equal", "value": ["u1"]}
+    request = {**REQUEST, "mode": mode, "filters": [field]}
+    assert RumRecordsResource().request(request) == {"list": []}
+    original = execute.call_args.kwargs["query_body"]["query_configs"][0]
+
+    request["filters"] = [
+        {"key": "*", "operator": "like", "value": ["alpha", "beta"]},
+        field,
+        {"key": "*", "operator": "include", "value": ["gamma"]},
+        {"key": "*", "operator": "like", "value": []},
+    ]
+    request["query_string"] = "x:1 OR y:2"
+    assert RumRecordsResource().request(request) == {"list": []}
+    config = execute.call_args.kwargs["query_body"]["query_configs"][0]
+    assert config["filter_dict"] == original["filter_dict"]
+    assert config["query_string"] == "(x:1 OR y:2) AND (*alpha* OR *beta*) AND *gamma*"
+    assert RumGenerateQueryStringResource().request(request) == (
+        '(*alpha* OR *beta*) AND attributes.user.id: "u1" AND *gamma*'
+    )
+
+
+@pytest.mark.parametrize(
+    "operator,values,expected",
+    [
+        ("include", ['a[id="b"]:nth-child(1) > c\\'], r"*a\[id\=\"b\"\]\:nth\-child\(1\)\ \>\ c\\*"),
+        ("not_like", ["a OR b", "*?"], r"(*a\ OR\ b* OR *\*\?*)"),
+        ("equal", [True, 123], "(*true* OR *123*)"),
+        ("contains match phrase", ["0123456789abcdef"], "*0123456789abcdef*"),
+        ("like", ["div > " * 16 + "span"], "*" + r"div\ \>\ " * 16 + "span*"),
+        ("like", ["/items?q=a&n=1"], r"*\/items\?q\=a&n\=1*"),
+        ("like", [""], '""'),
+    ],
+)
+def test_full_text_search_and_copy_use_same_patterns(mocker, application, operator, values, expected):
+    execute = mocker.patch(
+        "bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[{"_result_": 0}]
+    )
+    filters = [{"key": "*", "operator": operator, "value": values}]
+    request = {**REQUEST, "filters": filters, "query_string": "*"}
+    assert RumTotalResource().request(request) == {"total": 0}
+    assert execute.call_args.kwargs["query_body"]["query_configs"][0]["query_string"] == expected
+    assert RumGenerateQueryStringResource().request(request) == expected
+
+    assert RumTotalResource().request({**REQUEST, "query_string": expected}) == {"total": 0}
+    assert execute.call_args.kwargs["query_body"]["query_configs"][0]["query_string"] == expected
+
+
+@pytest.mark.parametrize(
+    "query_string,expected",
+    [
+        ("checkout", "*checkout*"),
+        ("ERROR", "*ERROR*"),
+        ("页面 加载", r"*页面\ 加载*"),
+        ("404", "404"),
+        ("a" * 32, "a" * 32),
+        ('span_id:"0123456789abcdef"', 'span_id:"0123456789abcdef"'),
+        ('"foo&amp;bar"', '"foo&amp;bar"'),
+        ("checkout OR login", "checkout OR login"),
+        ("span_name:checkout", "span_name:checkout"),
+        ("checkout*", "checkout*"),
+        ('"checkout"', '"checkout"'),
+    ],
+)
+def test_query_string_only_expands_plain_keywords(mocker, application, query_string, expected):
+    execute = mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[])
+    RumRecordsResource().request({**REQUEST, "query_string": query_string})
+    assert execute.call_args.kwargs["query_body"]["query_configs"][0]["query_string"] == expected
 
 
 @pytest.mark.parametrize("mode,group_by", [("span", ["attributes.span_type"]), ("view", []), ("session", [])])

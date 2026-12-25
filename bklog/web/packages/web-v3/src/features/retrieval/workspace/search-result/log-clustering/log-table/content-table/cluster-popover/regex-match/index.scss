@@ -1,0 +1,156 @@
+@use '@/shared/styles/mixins/flex.scss' as *;
+.regex-match-dialog-main {
+  .sample-box {
+    .title {
+      margin-bottom: 8px;
+      font-weight: 500;
+      font-size: 14px;
+      color: var(--bk-text-strong);
+    }
+
+    .wrapper {
+      background: var(--bk-color-brand-06);
+    }
+
+    .hit {
+      color: #18ae8a;
+      background: #e9fff5;
+    }
+
+    .conflict {
+      border-bottom: 2px solid var(--bk-color-danger-02);
+    }
+
+    .sample-content {
+      width: 912px;
+      height: 154px;
+      max-height: 200px;
+      padding: 10px 16px;
+      overflow-y: auto;
+      word-break: break-all;
+      white-space: pre-line;
+      background: var(--bklog-surface);
+      border: 1px solid var(--bk-border-form);
+      border-radius: var(--bklog-standard-control-radius);
+      margin-top: 8px;
+    }
+
+    .regex-table-wraper {
+      width: 100%;
+      max-height: 250px;
+      // overflow-y: auto;
+    }
+  }
+
+  .rule-box {
+    font-size: 12px;
+
+    .title {
+      /* stylelint-disable-next-line declaration-no-important */
+      margin: 24px 0 6px 0 !important;
+
+      :last-child {
+        flex: 1;
+      }
+    }
+
+    .rule-item {
+      margin-bottom: 18px;
+      text-align: start;
+      @include flex-justify(space-between);
+
+      .left {
+        position: relative;
+        width: 60%;
+        margin-right: 16px;
+
+        .input-content {
+          align-items: center;
+          @include flex-justify(space-between);
+
+          .bk-form-checkbox {
+            padding-right: 8px;
+          }
+
+          .t-input__inner {
+            display: inline-block;
+
+            /* stylelint-disable-next-line declaration-no-important */
+            padding-right: 54px !important;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+
+        .btn-content {
+          position: absolute;
+          top: 6px;
+          right: 14px;
+          z-index: var(--bklog-z-dropdown);
+          width: 36px;
+          @include flex-justify(space-between);
+
+          .xiaojing-AI {
+            width: 20px;
+            height: 20px;
+            cursor: pointer;
+          }
+
+          .icon-right-turn-line {
+            margin: 1px 4px 0 0;
+            font-size: 18px;
+            cursor: pointer;
+
+            &:hover {
+              color: var(--bklog-brand-primary);
+            }
+          }
+        }
+      }
+
+      .right {
+        flex: 1;
+        align-items: center;
+        @include flex-justify(space-between);
+
+        .icon {
+          margin-left: 16px;
+          font-size: 18px;
+          color: var(--bk-text-disabled);
+          cursor: pointer;
+        }
+      }
+    }
+  }
+
+  .bk-dialog-footer {
+    padding: 0;
+  }
+
+  .bottom-operations {
+    width: 100%;
+    height: 48px;
+    background: var(--bklog-surface-disabled);
+    box-shadow: 0 -1px 0 0 var(--bk-border-strong);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    justify-content: flex-end;
+    padding-right: 24px;
+
+    .tips-main {
+      font-size: 12px;
+      .tip-icon {
+        font-size: 14px;
+        margin-right: 5px;
+      }
+      color: var(--bk-color-warning-02);
+    }
+  }
+}
+
+// 仅放开正则匹配浮层的外框，避免裁剪 Tippy 箭头。
+[data-tippy-root] .tippy-box:has(> .tippy-content > :is(.regex-occupy-popover, .regex-preview-main)) {
+  overflow: visible;
+}

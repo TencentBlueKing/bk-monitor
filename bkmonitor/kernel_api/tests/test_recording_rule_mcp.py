@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 import yaml
 from django.urls import include, path, resolve
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -16,6 +17,7 @@ from bkmonitor.iam import ActionEnum
 from bkmonitor.iam.action import canonicalize_action_id
 from bkmonitor.iam.definitions import Roles, actions
 from constants.mcp import get_mcp_permission_action_by_server_name
+from core.errors.api import BKAPIError
 from core.drf_resource.routers import ResourceRouter
 from kernel_api.resource import recording_rule, recording_rule_mcp, unified_mcp
 from kernel_api.unified_mcp import dispatcher
@@ -89,6 +91,149 @@ def test_all_tools_use_guarded_resources_and_real_routes(authenticated, mocker, 
     response = match.func(APIRequestFactory().post(backend_path, params, format="json"), **match.kwargs)
     assert response.status_code == 200
     assert perform.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "observed,status",
+    [
+        ("ok", "ok"),
+        ("abnormal", "abnormal"),
+        ("missing", "not_found"),
+        (404, "not_found"),
+        (503, None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_mcp_rule_observation_does_not_persist_state(authenticated, mocker, observed, status):
+    rule = mocker.Mock()
+    flow = rule.get_applied_flow.return_value
+    mocker.patch.object(recording_rule.GetConfigResource, "get_rule", return_value=rule)
+    mocker.patch.object(recording_rule, "serialize_rule", return_value={})
+    mocker.patch.object(recording_rule, "dump_rule", return_value={})
+    downstream = mocker.patch("metadata.models.record_rule.v4.runner.api", mocker.Mock()).bkdata.get_data_link
+    if observed is None:
+        downstream.side_effect = TimeoutError("downstream unavailable")
+    elif observed == "missing":
+        downstream.side_effect = RuntimeError("Flow not found")
+    elif isinstance(observed, int):
+        response = requests.Response()
+        response.status_code = observed
+        error = BKAPIError(system_name="sample", result="" if observed == 404 else "not found")
+        error.__cause__ = requests.HTTPError(response=response)
+        downstream.side_effect = error
+    else:
+        downstream.return_value = {"status": {"phase": observed}}
+    params = params_for(recording_rule_mcp.GetConfigResource)
+    assert dispatcher.dispatch_tool("get_recording_rule", params)["observation"] is None
+    downstream.assert_not_called()
+    result = dispatcher.dispatch_tool("get_recording_rule", {**params, "with_status": True})
+    observation = result["observation"]
+    assert observation["flow_status"] == status
+    assert observation["succeeded"] is (status == "ok")
+    if status is None:
+        assert observation["error"] == "Flow 状态暂时无法获取"
+    downstream.assert_called_once()
+    assert rule.method_calls == [mocker.call.get_applied_flow()]
+    assert not flow.method_calls
+
+
+@pytest.mark.parametrize("operation", ["create_recording_rule", "update_recording_rule"])
+@pytest.mark.parametrize("config", [{"name": "sample"}, {"rules": []}, "name: sample"])
+def test_mcp_invalid_rule_is_a_client_error(authenticated, operation, config):
+    from kernel_api.unified_mcp.errors import build_mcp_error
+
+    args = {"bk_biz_id": "2", "config": config, "confirm": True}
+    if operation == "update_recording_rule":
+        args["id"] = 42
+    with pytest.raises(ValidationError) as error:
+        dispatcher.dispatch_tool(operation, args)
+    status, _, message, _ = build_mcp_error(error.value)
+    assert status == 400 and "config" in message
+
+
+@pytest.fixture
+def preview_request(authenticated, mocker):
+    from kernel_api.middlewares.authentication import AuthenticationMiddleware
+
+    request, *_ = authenticated
+    request.method = "POST"
+    request.GET = {}
+    request.content_type = "application/json"
+    request.path = "/api/v4/recording_rule_mcp/preview_config/"
+    mocker.patch.object(unified_mcp, "get_permission_client")
+    mocker.patch.object(recording_rule.PreviewConfigResource, "get_space")
+    rules = mocker.patch.object(recording_rule.recording_rule, "active_rules")
+    rules.return_value.get.side_effect = recording_rule.RecordRuleV4.DoesNotExist
+    middleware = AuthenticationMiddleware(lambda request: None)
+    mocker.patch.object(middleware, "_report_mcp_metric")
+    tool = get_tool_registry().get("preview_recording_rule")
+
+    def preview(config, **params):
+        return middleware._handle_native_mcp(request, tool, {"bk_biz_id": "2", "config": config, **params})
+
+    return preview
+
+
+@pytest.mark.parametrize("config,code,field", [({}, "INVALID_CONFIG", "config"), (CONFIG, "RULE_NOT_FOUND", "id")])
+def test_standalone_preview_keeps_business_errors(preview_request, config, code, field):
+    response = preview_request(config, id=42)
+    body = json.loads(response.content)
+    assert response.status_code == 200, body
+    assert body["result"] is False and str(body["code"]) == "3300004"
+    entry = body["data"]["errors"][0]
+    assert entry["code"] == code and entry["path"] == field and entry["message"]
+
+
+@pytest.mark.parametrize("kind,status", [("timeout", 504), ("wrapped", 504), ("upstream", 502), ("invalid", 200)])
+def test_preview_masks_upstream_errors_and_preserves_timeouts(mocker, preview_request, kind, status):
+    private = "untrusted-detail" * 150
+    error = BKAPIError(system_name="sample", url="https://api.invalid/private", result={"message": private})
+    if kind == "timeout":
+        error = requests.ReadTimeout(private)
+    elif kind == "wrapped":
+        error.__cause__ = requests.ReadTimeout(private)
+    elif kind == "invalid":
+        error = ValueError("unify-query check got multiple metricql, " + private)
+    space = mocker.patch.object(recording_rule.PreviewConfigResource, "get_space")
+    space.return_value = SimpleNamespace(bk_tenant_id="tenant-a", space_type_id="bkcc", space_id="2")
+    resolve = mocker.patch.object(recording_rule.RecordRuleV4Resolver, "resolve_record", side_effect=error)
+    response = preview_request(CONFIG)
+    resolve.assert_called_once()
+    assert response.status_code == status
+    body = json.loads(response.content)
+    assert b"untrusted-detail" not in response.content and b"api.invalid" not in response.content
+    if kind == "invalid":
+        assert str(body["code"]) == "3300004"
+        entry = body["data"]["errors"][0]
+        assert entry["code"] == "RESOLVE_FAILED" and entry["path"] == "config.rules[0]"
+        assert 0 < len(entry["message"]) < 128
+    else:
+        assert "errors" not in body["data"]
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_unified_preview_preserves_timeout_code(authenticated, mocker, wrapped):
+    from kernel_api.views.v4.unified_mcp import UnifiedMCPViewSet
+
+    mocker.patch.object(unified_mcp, "get_permission_client")
+    space = mocker.patch.object(recording_rule.PreviewConfigResource, "get_space")
+    space.return_value = SimpleNamespace(bk_tenant_id="tenant-a", space_type_id="bkcc", space_id="2")
+    timeout = requests.ReadTimeout("untrusted-detail")
+    error = BKAPIError(system_name="sample", result="untrusted-detail") if wrapped else timeout
+    if wrapped:
+        error.__cause__ = timeout
+    resolve_record = mocker.patch.object(recording_rule.RecordRuleV4Resolver, "resolve_record", side_effect=error)
+    router = ResourceRouter()
+    router.register("unified_mcp", UnifiedMCPViewSet)
+    url = "/api/v4/unified_mcp/execute_tool/"
+    match = resolve(url, urlconf=(path("api/v4/", include(router.urls)),))
+    body = {"tool_name": "preview_recording_rule", "tool_args": {"bk_biz_id": "2", "config": CONFIG}}
+    response = match.func(APIRequestFactory().post(url, body, format="json"), **match.kwargs)
+    resolve_record.assert_called_once()
+    assert response.data["result"] is False
+    assert response.data["code"] == 504
+    assert "untrusted-detail" not in str(response.data)
 
 
 @pytest.mark.parametrize("missing", ["user", "authenticated", "jwt", "verified", "username", "tenant"])
@@ -176,8 +321,10 @@ def test_mcp_contract_requires_users_and_matches_registry():
     for tool_name, _, endpoint in TOOLS:
         operation = document["paths"][f"/mcp/{tool_name}/"]["post"]
         auth = operation["x-bk-apigateway-resource"]["authConfig"]
-        assert auth == {"appVerifiedRequired": False, "userVerifiedRequired": True, "resourcePermissionRequired": True}
         tool = registry.get(tool_name)
+        expected_auth = {"appVerifiedRequired": False, "userVerifiedRequired": True, "resourcePermissionRequired": True}
+        expected_auth["oauth2PersonalClientEnabled"] = True
+        assert auth == expected_auth
         assert tool.iam_action == (MANAGE if tool.risk == "mutation" else VIEW)
         assert tool.backend_method == "POST"
         assert tool.backend_path == f"/api/v4/recording_rule_mcp/{endpoint}/"

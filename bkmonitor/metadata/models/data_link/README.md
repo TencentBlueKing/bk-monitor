@@ -193,6 +193,13 @@ conditionalSink2 --> vmBinding3[VmStorageBinding]
 Databus 继续使用同一 DataID 和预置清洗，仅写入一个 Binding。切换前的 ES 数据通过原结果表按时间分段查询。
 重复下发 Doris 链路时需继续传入 `storage_type="doris"`；原初始化调用仍按 ES 下发。
 
+单租户采集器心跳（Data ID `1100001`）通过
+`metadata.task.tasks.create_single_tenant_heartbeat_datalink()` 创建，`init_tenant()` 会自动调用。
+该入口将现有数据源注册到 `bkmonitor`，使用 `BK_STANDARD_TIME_SERIES` 链路把 `beat_monitor.heartbeat_total`
+写入默认 VM 集群，供拨测节点判断采集器是否存活。
+结果表已有 VM 接入记录时直接跳过，不变更现有链路和存储集群；需要重新下发时使用 `upgrade_v4` 的 `builtin-metric` 场景。
+`init_tenant()` 只在首次部署时自动执行，后续升级会跳过；已部署且心跳未接入 VM 的环境，需要在 `manage.py shell` 中手动调用一次该函数。
+
 日志链路的 `log_v4_data_link.doris_storage_config` 和自定义格式链路的
 `custom_format_v4_data_link.doris_storage_config` 均支持自定义分词规则，例如：
 

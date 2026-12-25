@@ -296,7 +296,7 @@ def check_custom_event_group_sleep():
             event_group.save(update_fields=["status"])
             continue
 
-        indices, index_version = es.get_index_stats()
+        indices, _ = es.get_index_stats()
         if not indices:
             logger.info(
                 f"bk_biz_id({event_group.bk_biz_id}) EventGroup {event_group.event_group_name} "
@@ -308,12 +308,7 @@ def check_custom_event_group_sleep():
 
         last_check_report_time = None
         for index, stats in indices.items():
-            if index_version == "v2":
-                index_re = es.index_re_v2
-            else:
-                index_re = es.index_re_v1
-
-            re_result = index_re.match(index)
+            re_result = es.index_re_v2.match(index)
             current_datetime_str = re_result.group("datetime")
             current_datetime_object = datetime_str_to_datetime(current_datetime_str, es.date_format, es.time_zone)
             if stats["primaries"]["docs"]["count"] > 0 and current_datetime_object >= timezone.now() - timedelta(
@@ -343,7 +338,9 @@ def check_custom_event_group_sleep():
     # 删除需要清理的ESStorage的索引
     for es in need_clean_es_storages:
         client = es.get_client()
-        for index, detail in client.indices.get(f"{es.index_name}*").items():
+        for index, detail in client.indices.get(es.search_format_v2()).items():
+            if not es.index_re_v2.fullmatch(index):
+                continue
             aliases = list(detail.get("aliases", {}).keys())
             params = {"actions": [{"remove": {"index": index, "alias": alias}} for alias in aliases]}
             client.indices.update_aliases(body=params)

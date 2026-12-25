@@ -676,6 +676,23 @@ class SpaceTableIDRedis:
             detail["bk_data_id"] = table_id_data_id.get(table_id, 0)
             result[table_id] = detail
 
+        # 汇总查询规则属于原指标表，保留声明顺序供查询侧选择目标。
+        option_name = models.ResultTableOption.OPTION_METRIC_ROLLUP_QUERY
+        rollups = models.ResultTableOption.objects.filter(
+            bk_tenant_id=bk_tenant_id,
+            table_id__in=table_ids,
+            name=option_name,
+            value_type=models.ResultTableOption.TYPE_LIST,
+        ).values_list("table_id", "value")
+        for table_id, value in rollups:
+            try:
+                rules = json.loads(value)
+            except (TypeError, ValueError):
+                logger.warning("Invalid metric rollup option for tenant %s, table %s", bk_tenant_id, table_id)
+                continue
+            if isinstance(rules, list) and rules:
+                result[table_id]["options"] = {option_name: rules}
+
         # 指标定向或全量刷新时附带当前租户的预计算路由。
         if table_id_detail or not table_id_list:
             result.update(self._compose_record_rule_table_id_detail(bk_tenant_id=bk_tenant_id))

@@ -1,0 +1,64 @@
+.pattern-line {
+  cursor: pointer;
+  font-family: var(--table-fount-family);
+  font-size: var(--table-fount-size);
+  line-height: var(--bklog-line-height-body);
+
+  mark {
+    color: var(--bk-text-strong);
+    background: var(--bklog-surface-component);
+  }
+}
+
+.pattern-event-tippy {
+  .event-icons {
+    width: 240px;
+    padding-block: var(--bklog-space-4);
+    color: var(--bk-text-body);
+    font-size: 12px;
+  }
+
+  .event-box {
+    width: 100%;
+    height: 32px;
+    padding: 0 12px;
+    cursor: pointer;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+
+    &.top-line {
+      border-top: 1px solid var(--bklog-surface-component-hover);
+    }
+
+    &:hover {
+      background: var(--bklog-surface-hover);
+    }
+  }
+
+  .event-btn {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: left;
+  }
+
+  .icon {
+    display: inline-block;
+    font-size: 14px;
+    cursor: pointer;
+    font-size: 14px;
+    margin-right: 4px;
+  }
+
+  .copy-icon {
+    font-size: 24px;
+    margin-left: -4px;
+    margin-right: -2px;
+  }
+
+  .icon-plus-circle,
+  .icon-icon-help-document-fill {
+    margin-right: 4px;
+  }
+}

@@ -111,6 +111,37 @@ class TestIncidentNoticeTemplates(SimpleTestCase):
         "noise_config_url": "https://analysis.example/bkcc_555/space/setting/noise",
     }
 
+    def test_host_mapping_is_visible_once_in_each_template(self):
+        from constants.action import NoticeWay
+        from constants.incident import (
+            ASSIGNEE_SOURCE_KEY,
+            BKFARA_NOTICE_SOURCE,
+            CMDB_HOST_ASSIGNEE_SOURCE,
+            NOTICE_SOURCE_KEY,
+        )
+
+        annotation = "主机负责人：192.0.2.1（alice）；192.0.2.2（bob）"
+        incident = SimpleNamespace(
+            incident_id=1,
+            assignees=["alice", "bob"],
+            extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE, ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE},
+        )
+        context = {**self.context, "incident_reason": f"diagnosis\n{annotation}", "assignees": "alice, bob"}
+        with (
+            mock.patch.object(IncidentNoticeHelper, "get_incident_context", return_value=context.copy()),
+            mock.patch("bkmonitor.aiops.incident.notice.IncidentSender") as sender,
+        ):
+            sender.return_value.send.return_value = {"other": {"result": True}}
+            IncidentNoticeHelper._send_personal_notice(incident, ["other"], NoticeWay.SMS)
+        sms = get_template("notice/incident/sms_content.jinja")
+        rendered = sms.render(sender.call_args.kwargs["context"])
+        self.assertEqual(rendered.count(annotation), 1)
+        self.assertNotIn("diagnosis", rendered)
+        self.assertIn("负责人:alice, bob", sms.render(context))
+        for channel in ("markdown", "mail"):
+            content = get_template(f"notice/incident/{channel}_content.jinja").render(context)
+            self.assertEqual(content.count(annotation), 1)
+
     def test_all_incident_templates_render_all_links(self):
         for template_name in (
             "notice/incident/markdown_content.jinja",
@@ -149,3 +180,22 @@ class TestIncidentNoticeTemplates(SimpleTestCase):
                     content = get_template(template_name).render(context)
                     self.assertNotIn("降噪配置", content)
                     self.assertIn("分析过程", content)
+
+
+class TestIncidentImContentLimit(SimpleTestCase):
+    @override_settings(NOTICE_MESSAGE_MAX_LENGTH={"rtx": 4000})
+    def test_rtx_preserves_incident_diagnosis_link(self):
+        from bkmonitor.utils.send import IncidentSender, Sender
+        from constants.action import NoticeWay
+
+        content = "长" * 1500 + "[详情](https://example.invalid/detail)"
+        self.assertEqual(IncidentSender.get_notice_content(NoticeWay.RTX, content), content)
+        self.assertEqual(Sender.get_content_limit(NoticeWay.RTX), 4000)
+
+    @override_settings(NOTICE_MESSAGE_MAX_LENGTH={"rtx": 4000, "qy_weixin": 512, "mail": 256})
+    def test_explicit_personal_and_other_channel_limits_are_preserved(self):
+        from bkmonitor.utils.send import IncidentSender
+        from constants.action import NoticeWay
+
+        self.assertEqual(IncidentSender.get_content_limit(NoticeWay.RTX), 512)
+        self.assertEqual(IncidentSender.get_content_limit(NoticeWay.MAIL), 256)

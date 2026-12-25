@@ -20,6 +20,7 @@ the project delivered to anyone in the future.
 """
 
 from collections import defaultdict
+from datetime import timedelta
 from typing import Union
 
 from django.conf import settings
@@ -29,7 +30,7 @@ from apps.log_databus.exceptions import ArchiveNotFound, CollectorPluginNotImple
 from apps.models import MultiStrSplitByCommaFieldText
 from apps.utils.cache import cache_one_hour
 from apps.utils.function import map_if
-from apps.utils.local import get_request_username
+from apps.utils.local import get_request_tenant_id, get_request_username
 from apps.utils.log import logger
 from apps.utils.thread import MultiExecuteFunc
 from bkm_space.utils import bk_biz_id_to_space_uid
@@ -496,6 +497,55 @@ class BcsStorageClusterConfig(SoftDeleteModel):
 class ItsmEtlConfig(SoftDeleteModel):
     ticket_sn = models.CharField(_("itsm单据号"), max_length=255)
     request_param = models.JSONField(_("请求参数"))
+
+
+class CollectorStartRecovery(models.Model):
+    """审批、启用或自定义上报更新回滚后的待恢复操作。无关联表补停后保留归属和版本，清空重试时间。"""
+
+    TABLE = "table"
+    SUBSCRIPTION = "subscription"
+    STOPPED_TABLE = "stopped_table"
+    RETRY_INTERVAL = timedelta(minutes=5)
+
+    collector_config_id = models.IntegerField(db_index=True)
+    bk_tenant_id = models.CharField(max_length=255, default="")
+    action = models.CharField(max_length=32)
+    payload = models.JSONField()
+    retry_at = models.DateTimeField(db_index=True, null=True)
+
+    @classmethod
+    def unbound_tables(cls, collector, table_id):
+        return cls.objects.filter(
+            collector_config_id=collector.pk,
+            bk_tenant_id=get_request_tenant_id() or "",
+            action=cls.STOPPED_TABLE,
+            payload__table_id=table_id,
+            payload__bk_data_id=collector.bk_data_id,
+        )
+
+    @classmethod
+    def pending(cls, collector_config_id, action, payload):
+        return cls.objects.create(
+            collector_config_id=collector_config_id,
+            bk_tenant_id=get_request_tenant_id() or "",
+            action=action,
+            payload=payload,
+            retry_at=timezone.now() + cls.RETRY_INTERVAL,
+        )
+
+    def defer_unconfirmed_write(self):
+        """首次仍是写前状态，等一个调度周期再确认。重复投递不提前结束或延长等待。"""
+        attempt = self.payload["write_attempt"]
+        now = timezone.now()
+        if "recheck_after" not in attempt:
+            retry_at = now + self.RETRY_INTERVAL
+            attempt["recheck_after"] = retry_at.timestamp()
+            CollectorStartRecovery.objects.filter(
+                pk=self.pk, payload__write_attempt__recheck_after__isnull=True
+            ).update(payload=self.payload, retry_at=retry_at)
+        elif now.timestamp() >= attempt["recheck_after"]:
+            # 延迟复核仍明确为原版本或尚未建表。查询失败不会进入此分支。
+            self.delete()
 
 
 class DataLinkConfig(SoftDeleteModel):

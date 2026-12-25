@@ -561,6 +561,18 @@ class Alarm(BaseContextObject):
         return f"{detail_url}&autoShowAlertAction=shield" if detail_url else None
 
     @cached_property
+    def quick_followup_url(self):
+        """企微告警通知操作区「跟进处理」链接。
+
+        - 沿用 operate_allowed（外部渠道和关注人不展示）；
+        - 不受 collect_count > 1 限制（汇总通知先选具体告警再进入跟进）。
+        """
+        if not self.operate_allowed:
+            return None
+        detail_url = self.detail_url
+        return f"{detail_url}&autoShowAlertAction=followup" if detail_url else None
+
+    @cached_property
     def notice_from(self):
         return _("蓝鲸监控")
 

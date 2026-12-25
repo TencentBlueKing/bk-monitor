@@ -8,6 +8,7 @@ paths:
       parameters:
       - in: query
         name: bk_biz_id
+        required: true
         schema:
           type: string
         description: Business ID in BlueKing Monitor. 业务ID。
@@ -387,11 +388,7 @@ paths:
                   type: string
                   default: cpu/nanoseconds
                   description: 'Profile sample type, e.g. cpu/nanoseconds, alloc_space/bytes. Default cpu/nanoseconds. Recommended to use a data_types[].key returned by get_profile_type. 采样类型, 默认 cpu/nanoseconds, 建议使用 get_profile_type 返回的 data_types[].key。'
-                global_query:
-                  type: boolean
-                  default: false
-                  description: Whether to query platform-level global storage (uploaded profiles). Default false. 是否查询平台全局存储 (上传的 profile 文件), 默认 false。
-        required: false
+        required: true
         description: ''
       x-bk-apigateway-resource:
         isPublic: false
@@ -1982,6 +1979,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/update_active_profiling_plan/:
     post:
       operationId: update_active_profiling_plan
@@ -2151,6 +2149,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/switch_active_profiling_plan/:
     post:
       operationId: switch_active_profiling_plan
@@ -2199,6 +2198,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/delete_active_profiling_plan/:
     post:
       operationId: delete_active_profiling_plan
@@ -2243,6 +2243,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
   /mcp/cancel_active_profiling/:
     post:
       operationId: cancel_active_profiling

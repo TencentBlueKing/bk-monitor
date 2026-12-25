@@ -97,7 +97,8 @@ def update_chat_owner(key, owner, ttl=0, *, replacement=None):
 
 def _pending_prefix(record):
     prop = record.get("property") or {}
-    identity = prop.get("turn_id") or (prop.get("builtin_property") or {}).get("message_id") or record.get("id")
+    builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
+    identity = prop.get("turn_id") or builtin.get("message_id") or record.get("message_id") or record.get("id")
     if not identity:
         return ""
     return "web-pending:" + hashlib.sha256(str(identity).encode()).hexdigest() + ":"
@@ -458,6 +459,29 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             if kind == "error":
                 failed = True
                 break
+            if kind == "steer":
+                from hermes_core.whale import build_agui_user_steer_events
+
+                for frame in flush_filtered_text() or ():
+                    yield frame
+                if text_started:
+                    yield emit({"type": "TEXT_MESSAGE_END", "messageId": message_id})
+                    message_id, text_started = uuid4().hex, False
+                    if use_fence_filter:
+                        fence_filter = GenerativeFenceStreamFilter()
+                has_visible_tail_text = False
+                steer_input_id = str(payload.get("input_id") or uuid4().hex)
+                steer_content = str(payload.get("content") or "")
+                steer_prop = payload.get("property") if isinstance(payload.get("property"), dict) else None
+                persisted_id = history.write_steered_user_message(steer_input_id, steer_content, steer_prop)
+                for user_event in build_agui_user_steer_events(
+                    run_id=run.run_id,
+                    input_id=steer_input_id,
+                    persisted_message_id=persisted_id,
+                    content=steer_content,
+                ):
+                    yield encode_event(user_event)
+                continue
             if kind == "done":
                 for frame in flush_filtered_text() or ():
                     yield frame
@@ -600,6 +624,18 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                 interrupted, history.failed = True, True
                 logger.error("AG-UI history cleanup failed, error_type=%s", type(error).__name__)
             finally:
+                if generative_ui_collector is not None:
+                    generative_ui_collector.discard_components()
+                try:
+                    if getattr(history, "username", None) and session_code:
+                        from ai_agent.services.whale_capabilities import get_steer_mailbox, steer_scope_key
+
+                        get_steer_mailbox().close_run(
+                            steer_scope_key(username=history.username, session_code=session_code),
+                            run.run_id,
+                        )
+                except Exception:
+                    pass
                 run.close()
     blocks = []
     if not interrupted and not history.failed:

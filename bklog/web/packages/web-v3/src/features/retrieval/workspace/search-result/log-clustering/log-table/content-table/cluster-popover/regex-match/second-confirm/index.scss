@@ -1,0 +1,102 @@
+.second-confirm-main {
+  width: 360px;
+  padding: 16px;
+  color: var(--bk-text-body);
+
+  .title-main {
+    font-size: 16px;
+    margin-bottom: 16px;
+    color: var(--bk-text-strong);
+  }
+
+  .tip-main {
+    font-size: 12px;
+    height: 16px;
+    line-height: 16px;
+  }
+
+  .type-item {
+    width: 100%;
+    height: 56px;
+    background: var(--bklog-surface);
+    border: 1px solid var(--bk-border-form);
+    border-radius: var(--bklog-standard-control-radius);
+    display: flex;
+    margin-top: 8px;
+    position: relative;
+    cursor: pointer;
+
+    &.is-active {
+      border-color: var(--bklog-brand-primary);
+
+      &::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: 0;
+        height: 0;
+        border-style: solid;
+        border-width: 0 28px 28px 0;
+        border-color: transparent var(--bklog-brand-primary) transparent transparent;
+      }
+
+      .icon-main {
+        border-color: var(--bklog-brand-primary);
+        background: var(--bk-color-brand-07);
+        color: var(--bklog-brand-primary);
+      }
+    }
+
+    .check-icon {
+      position: absolute;
+      right: 0;
+      top: -5px;
+      color: var(--bk-text-reverse);
+      z-index: var(--bklog-z-dropdown);
+      font-size: 16px;
+    }
+
+    .icon-main {
+      width: 52px;
+      height: 100%;
+      background: var(--bklog-surface-hover);
+      border-right: 1px solid var(--bk-border-form);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-size: 24px;
+    }
+
+    .content-main {
+      flex: 1;
+      padding: 6px 8px;
+
+      .content-title {
+        font-size: 14px;
+        height: 20px;
+        margin-bottom: 2px;
+      }
+
+      .describe {
+        font-size: 12px;
+        color: var(--bk-text-caption);
+        height: 20px;
+      }
+    }
+  }
+
+  .operate-btns {
+    margin-top: 16px;
+    width: 100%;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+}
+
+.tippy-box[data-theme~='second-confirm-popover'] {
+  .tippy-content {
+    padding: 0 !important;
+  }
+}

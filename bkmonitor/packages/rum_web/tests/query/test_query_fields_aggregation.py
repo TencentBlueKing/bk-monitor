@@ -104,6 +104,37 @@ class TestQueryFieldsAggregatedGroup:
         assert metric_queries[0].query.metrics[0]["method"] == method
         assert result == [{"service": "a", "_result_": 10}]
 
+    @pytest.mark.parametrize(
+        "start_offset,end_offset",
+        [(0, 7200), (300, 7500), (300, 900)],
+        ids=["aligned", "partial-edges", "within-one-bucket"],
+    )
+    @pytest.mark.parametrize("dimensions", [[], ["service"]])
+    def test_time_buckets_use_exact_storage_window(self, query, start_offset, end_offset, dimensions):
+        hour = 1737504000
+        start, end = hour + start_offset, hour + end_offset
+        with (
+            patch.object(query, "_get_time_range", side_effect=lambda left, right: (left * 1000, right * 1000)),
+            patch("bkmonitor.data_source.unify_query.query.api.unify_query.query_data", return_value={}) as data,
+            patch(
+                "bkmonitor.data_source.unify_query.query.api.unify_query.query_reference", return_value={}
+            ) as reference,
+        ):
+            query._query_statistic_group(
+                query.get_queries(), start, end, "attributes.span_type", "count", ["time", *dimensions], 3600
+            )
+
+        data.assert_not_called()
+        reference.assert_called_once()
+        params = reference.call_args.kwargs
+        assert params["start_time"] == str(start)
+        assert params["end_time"] == str(end)
+        assert params["step"] == "3600s"
+        assert not params.get("instant")
+        config = params["query_list"][0]
+        assert config["time_aggregation"] == {}
+        assert config["function"] == [{"method": "count", "dimensions": dimensions, "window": "3600s"}]
+
     @pytest.mark.parametrize("group_by", [["time"], ["service", "time"]])
     @pytest.mark.parametrize("interval,expected_interval", [(3600, 3600), (None, 2880)])
     def test_time_buckets_keep_all_points(self, query, group_by, interval, expected_interval):

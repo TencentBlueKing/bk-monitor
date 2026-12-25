@@ -12,7 +12,7 @@
 2. `summary` 确认 3 张图。
 3. 对每个 panel `validate-query`；`extract-promql` 后 `execute_range_query`。
 4. `build-save --bk-biz-id '<bk_biz_id>' --folder 主机监控`
-5. 确认后 `create_dashboard`。
+5. 用户确认后用原命令加 `--confirm` 重新生成，传入 `create_dashboard`。
 6. 把返回的 uid 和 panel id 列表告诉用户。
 
 ## 改类型 + 加图（edit）
@@ -74,7 +74,7 @@ python scripts/dashboard_tools.py validate-query --file dashboard.json --panel-i
 python scripts/dashboard_tools.py extract-promql --file dashboard.json --panel-id 11
 ```
 
-确认后 `build-save` → `update_dashboard`。
+用户确认后 `build-save --confirm` → `update_dashboard`。
 
 ## 改 PromQL（code 盘）
 

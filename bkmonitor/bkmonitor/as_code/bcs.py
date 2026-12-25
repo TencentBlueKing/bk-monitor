@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 from django.conf import settings
 from django.db import router, transaction
 from django.db.models import Max, Q
+from django.utils.translation import gettext as _
 from rest_framework.exceptions import ValidationError
 
 from bkmonitor.models import StrategyHistoryModel, StrategyModel
@@ -158,6 +159,20 @@ def _import_snapshots(bk_biz_id: int, candidates: list[StrategyModel]) -> dict[i
         pk: content
         for pk, written_at, content in history
         if any(start <= written_at <= end for start, end in windows[app_by_id[pk]])
+    }
+
+
+def get_name_conflicts(bk_biz_id: int, records: list[dict]) -> dict[str, str]:
+    """返回普通分组中与内置策略重名的文件及原因。普通导入逐条提交，等到保存时才拒绝，前面的策略已经写入。"""
+    names = {record["path"]: record["obj"].name for record in records if record["obj"]}
+    managed = StrategyModel.objects.filter(bk_biz_id=bk_biz_id, bcs_rule_key__isnull=False)
+    # 名称由数据库比较，与保存时的重名检测口径一致。通常没有重名，命中后才逐个定位文件。
+    if not managed.filter(name__in=set(names.values())).exists():
+        return {}
+    return {
+        path: _("策略名称({})与 BCS 内置策略重名，请修改后重新导入").format(name)
+        for path, name in names.items()
+        if managed.filter(name=name).exists()
     }
 
 

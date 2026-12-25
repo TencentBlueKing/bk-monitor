@@ -21,9 +21,10 @@ from metadata.models.influxdb_cluster import InfluxDBClusterInfo
 
 
 class MockHashConsul:
-    result_list = []
+    def __init__(self):
+        self.result_list = []
 
-    def put(self, key, value):
+    def put(self, key, value, *, bk_data_id=None):
         self.result_list.append({"key": key, "value": value})
 
 
@@ -80,6 +81,10 @@ class TestConsulCluster:
         assert consul.put.call_count == 2
         source.etl_config = "bk_fta_event"
         settings.FTA_CLEAN_ENABLED = False
+        source.refresh_consul_config()
+        assert consul.put.call_count == 3
+
+        source.created_from = "bkdata"
         source.refresh_consul_config()
         assert consul.put.call_count == 3
 

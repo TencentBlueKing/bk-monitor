@@ -29,6 +29,7 @@ import {
   EVENTS_FIELD_PREFIX,
   RUM_DETAIL_SPAN_TYPES,
   RumModeEnum,
+  SESSION_ACTIVE_FIELD,
   SESSION_ID_FIELD,
   SPAN_TYPE_FIELD,
   VIEW_ID_FIELD,
@@ -36,6 +37,7 @@ import {
 } from '../../constants';
 import { getRumSpanTypeLabel } from '../../utils/span-type-formatter';
 import ActionTargetCell from './components/action-target-cell/action-target-cell';
+import RumSessionStatus from './components/composite-cell/components/session-status/session-status';
 import CountValue from './components/count-value/count-value';
 import EventsCell from './components/events-cell/events-cell';
 import RelatedDetailTrigger from './components/related-detail-trigger/related-detail-trigger';
@@ -242,7 +244,10 @@ const renderSpanName = (slot: FieldRuleValueSlot) => {
           spanName={text}
         />
       ) as unknown as VNode;
-      ctx.hoverPopoverTools.showPopover(event, content, { theme: 'max-width-40vw text-wrap padding-0' });
+      ctx.hoverPopoverTools.showPopover(event, content, {
+        placement: 'bottom',
+        theme: 'max-width-40vw text-wrap padding-0',
+      });
     },
     onMouseleave: ctx.hoverPopoverTools.clearPopoverTimer,
   });
@@ -259,6 +264,8 @@ const fieldRules: Readonly<Record<string, FieldRule>> = {
       getRootAttrs: context => ({ 'data-trace-id': linkedTraceId(context) || undefined }),
       /** 仅 View 类型的 Span 使用默认外链入口。 */
       renderPrefix: ({ row }) => (row[SPAN_TYPE_FIELD] === 'view' ? undefined : null),
+      /** Error 类型的异常信息统一去掉名称下方第二行，与设计稿一致。 */
+      shouldRenderMember: ({ field }) => field.name !== 'status.message',
       renderSuffix: context => renderRelated(context, true),
     },
   },
@@ -269,6 +276,16 @@ const fieldRules: Readonly<Record<string, FieldRule>> = {
     byMode: {
       [RumModeEnum.SESSION]: {
         renderValue: slot => renderDetail(slot, !!slot.context.rowId),
+      },
+    },
+    composite: {
+      /** 第二行（入口页面）前展示会话存活状态，未知状态不渲染。 */
+      renderPrefix: ({ row, section }) => {
+        if (section.index !== 1) return undefined;
+        const active = row[SESSION_ACTIVE_FIELD];
+        /** 与 timeline-transform 口径一致：仅布尔值才渲染状态，空串等非布尔值视为未知不展示 */
+        if (typeof active !== 'boolean') return undefined;
+        return (<RumSessionStatus active={active} />) as unknown as VNode;
       },
     },
   },
@@ -296,15 +313,20 @@ const fieldRules: Readonly<Record<string, FieldRule>> = {
   },
   kind: { badge: { resolve: kindContent }, resolveContent: kindContent },
   'attributes.outcome.type': {
-    badge: { resolve: resolveOutcomeContent },
+    badge: { className: 'rum-badge-label', resolve: resolveOutcomeContent },
     resolveContent: resolveOutcomeContent,
   },
   'attributes.resource.cache.hit': {
     badge: { resolve: resolveCacheHitContent },
     resolveContent: resolveCacheHitContent,
   },
+  /** Resource 资源大小的第二行资源获取方式按设计稿使用括号包裹。 */
+  'attributes.resource.delivery_type': {
+    formatText: ({ value }) =>
+      value === null || value === undefined || value === '' ? undefined : `(${String(value)})`,
+  },
   'status.code': {
-    badge: { resolve: statusBadge },
+    badge: { className: 'rum-badge-label', resolve: statusBadge },
     columnTag: { resolveStyle: statusColumnStyle },
     resolveContent: statusContent,
   },
@@ -313,7 +335,7 @@ const fieldRules: Readonly<Record<string, FieldRule>> = {
     columnTag: { resolveStyle: httpStatusColumnStyle },
   },
   'attributes.http.request.method': { columnTag: {} },
-  'attributes.action.frustration.type': { badge: { className: 'rum-badge-long-task' } },
+  'attributes.action.frustration.type': { badge: { className: 'rum-badge-long-task rum-badge-label' } },
   [ACTION_TARGET_SELECTOR_FIELD]: {
     byMode: {
       [RumModeEnum.SPAN]: {
@@ -341,18 +363,25 @@ const fieldRules: Readonly<Record<string, FieldRule>> = {
     },
   },
   'attributes.action.type': { badge: { className: 'rum-badge-action' } },
-  'attributes.long_task.entry_type': { badge: { className: 'rum-badge-long-task' } },
+  'attributes.long_task.entry_type': { badge: { className: 'rum-badge-long-task rum-badge-label' } },
   'attributes.resource.type': { badge: { className: 'rum-badge-resource' } },
   'attributes.view.loading_type': {
-    badge: { className: 'rum-badge-view', resolve: resolveViewLoadingBadge },
+    badge: { className: 'rum-badge-view rum-badge-label', resolve: resolveViewLoadingBadge },
   },
   'events.attributes.exception.type': { badge: { className: 'rum-badge-error' } },
   /** 视口尺寸在复合标签中使用固定图标。 */
   'virtual.viewport': {
-    badge: { resolve: () => ({ icon: { icon: 'icon-chuangkou', className: 'rum-field-badge-icon is-viewport' } }) },
+    badge: {
+      className: 'rum-badge-label',
+      resolve: () => ({ icon: { icon: 'icon-chuangkou', className: 'rum-field-badge-icon is-viewport' } }),
+    },
   },
   'attributes.view.url': { itemTextClass: 'rum-field-full-url' },
   'attributes.url.full': { itemTextClass: 'rum-field-full-url' },
+  /** Error 错误位置分段使用等宽字体。 */
+  'attributes.code.filepath': { itemTextClass: 'rum-field-mono' },
+  'attributes.code.lineno': { itemTextClass: 'rum-field-mono' },
+  'attributes.code.column': { itemTextClass: 'rum-field-mono' },
   action_count: {
     byMode: {
       [RumModeEnum.SESSION]: countRule({ idField: SESSION_ID_FIELD, targetMode: RumModeEnum.SPAN, spanType: 'action' }),

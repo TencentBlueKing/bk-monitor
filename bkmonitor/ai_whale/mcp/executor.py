@@ -512,9 +512,11 @@ def user_write_confirmed(interface, run, digest):
         return False
     last = tail[0]
     prop = last.get("property") or {}
+    builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
+    msg_id = builtin.get("message_id") or last.get("message_id")
     return (
         prop.get("turn_id") == run.turn_id
-        and (prop.get("builtin_property") or {}).get("message_id") == run.user_message_id
+        and msg_id == run.user_message_id
         and compute_input_digest({"message": last.get("content")}) == digest
     )
 

@@ -562,6 +562,8 @@ class IndexSetHandler(APIModel):
         is_platform_index=None,
         platform_index_visibility=None,
         platform_index_filter=None,
+        *,
+        preserve_active=False,
     ):
         index_set_handler = self.get_index_set_handler(self.scenario_id)
         view_roles = []
@@ -586,7 +588,7 @@ class IndexSetHandler(APIModel):
             is_platform_index=is_platform_index,
             platform_index_visibility=platform_index_visibility,
             platform_index_filter=platform_index_filter,
-        ).update_index_set(self.data)
+        ).update_index_set(self.data, preserve_active=preserve_active)
 
         # add user_operation_record
         operation_record = {
@@ -1897,7 +1899,7 @@ class BaseIndexSetHandler:
         logger.info(f"[create_index_set]post_create index_set_name=>{self.index_set_name}")
         return index_set
 
-    def update_index_set(self, index_set_obj):
+    def update_index_set(self, index_set_obj, *, preserve_active=False):
         """
         更新索引集
         :param index_set_obj: 索引集对象
@@ -1907,7 +1909,7 @@ class BaseIndexSetHandler:
         self.pre_update()
         logger.info(f"[update_index_set]pre_update index_set_name=>{self.index_set_name}")
 
-        index_set = self.update()
+        index_set = self.update(preserve_active=preserve_active)
         logger.info(f"[update_index_set]update index_set_name=>{self.index_set_name}")
 
         self.post_update(index_set)
@@ -1933,6 +1935,18 @@ class BaseIndexSetHandler:
         """
         if self.is_trace_log:
             self.is_trace_log_pre_check()
+
+    @staticmethod
+    def _schedule_index_sync(task, index_set_id):
+        """仅在本地写入提交后刷新索引集，单个队列投递失败不影响其他回调。"""
+
+        def enqueue():
+            try:
+                task.delay(index_set_id)
+            except Exception:
+                logger.exception("Failed to enqueue %s for index_set_id=%s", task.name, index_set_id)
+
+        transaction.on_commit(enqueue)
 
     def create(self):
         tag_ids = []
@@ -1996,7 +2010,7 @@ class BaseIndexSetHandler:
             )
 
         # 更新字段快照
-        sync_single_index_set_mapping_snapshot.delay(self.index_set_obj.index_set_id)
+        self._schedule_index_sync(sync_single_index_set_mapping_snapshot, self.index_set_obj.index_set_id)
         return self.index_set_obj
 
     @staticmethod
@@ -2334,8 +2348,12 @@ class BaseIndexSetHandler:
             multi_execute_func.max_workers = 1
 
         # MultiExecuteFunc 默认会把 worker 异常直接吞掉，必须显式取回才能判断路由是否真的落库
+        bkdata_ids = set()
         for data_label, result in multi_execute_func.run(return_exception=True).items():
             if not isinstance(result, Exception):
+                item = routed_index_sets.get(data_label)
+                if item and item.scenario_id == Scenario.BKDATA and data_label == cls.get_data_label(item.index_set_id):
+                    bkdata_ids.add(item.index_set_id)
                 continue
             logger.error("create or update log router(%s) failed：%s", data_label, result)
             failed_index_set = routed_index_sets.get(data_label)
@@ -2349,11 +2367,21 @@ class BaseIndexSetHandler:
                 )
             )
 
+        # 仅对准备过接管且源路由已成功同步的入口联动修复，空索引集仍由清理分支处理。
+        if bkdata_ids:
+            from apps.log_clustering.handlers.dataflow.dataflow_handler import DataFlowHandler
+            from apps.log_clustering.models import ClusteringConfig
+
+            for index_set_id in ClusteringConfig.objects.filter(
+                index_set_id__in=bkdata_ids, options__bkdata_legacy_route__isnull=False
+            ).values_list("index_set_id", flat=True):
+                DataFlowHandler.sync_clustered_route(index_set_id, raise_exception=raise_exception)
+
     def pre_update(self):
         if self.is_trace_log:
             self.is_trace_log_pre_check()
 
-    def update(self):
+    def update(self, *, preserve_active=False):
         if self.category_id:
             self.index_set_obj.category_id = self.category_id
 
@@ -2367,9 +2395,10 @@ class BaseIndexSetHandler:
         self.index_set_obj.storage_cluster_id = self.storage_cluster_id
         self.index_set_obj.is_trace_log = self.is_trace_log
 
-        # 更新 is_active字段
-        need_sync_parent_router = False if self.index_set_obj.is_active else True
-        self.index_set_obj.is_active = True
+        # 对账只修复配置，不启用用户已经停用的索引集。
+        need_sync_parent_router = not preserve_active and not self.index_set_obj.is_active
+        if not preserve_active:
+            self.index_set_obj.is_active = True
 
         # 时间字段更新
         self.index_set_obj.time_field = self.time_field
@@ -2481,10 +2510,10 @@ class BaseIndexSetHandler:
             self.sync_router(list(parent_index_sets))
 
         # 更新字段快照
-        sync_single_index_set_mapping_snapshot.delay(self.index_set_obj.index_set_id)
+        self._schedule_index_sync(sync_single_index_set_mapping_snapshot, self.index_set_obj.index_set_id)
 
         # 更新索引集归档配置
-        sync_index_set_archive.delay(self.index_set_obj.index_set_id)
+        self._schedule_index_sync(sync_index_set_archive, self.index_set_obj.index_set_id)
 
         return self.index_set_obj
 
@@ -2522,13 +2551,21 @@ class BaseIndexSetHandler:
     @classmethod
     def get_clean_data_labels(cls, index_set_id: int) -> list[str]:
         """返回索引集/索引组需要联动清理的全部日志路由 data_label（默认、分析、聚类、Pattern）。"""
+        from apps.log_clustering.handlers.quix.adapter import bkdata_pattern_label
+        from apps.log_clustering.models import ClusteringConfig
+
         base_data_label = cls.get_data_label(index_set_id)
-        return [
+        labels = [
             base_data_label,
             f"{base_data_label}_analysis",
             f"{base_data_label}_clustered",
             f"{base_data_label}_pattern",
         ]
+        if ClusteringConfig.objects.filter(
+            index_set_id=index_set_id, options__bkdata_legacy_route__isnull=False
+        ).exists():
+            labels.append(bkdata_pattern_label(index_set_id))
+        return labels
 
     @staticmethod
     def _extract_router_space(index_set: LogIndexSet) -> tuple[str, str]:

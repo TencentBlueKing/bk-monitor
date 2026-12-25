@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 from datetime import timedelta
 from typing import Any, cast
 
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -42,31 +43,41 @@ class GetApiTokenResource(Resource):
         """
         获取或创建用户令牌，半年有效
         """
+        if not username:
+            raise serializers.ValidationError("个人令牌必须有归属人")
 
-        # 先查询是否存在用户令牌
-        auth_token = ApiAuthToken.objects.filter(
-            create_user=username,
-            type=AuthType.User,
-            bk_tenant_id=bk_tenant_id,
-        ).last()
+        default_name = name = f"{bk_tenant_id}_{username}_user_token"
+        name_length = ApiAuthToken._meta.get_field("name").max_length
+        index = 1
 
-        # 如果存在，检查是否过期
-        if auth_token:
-            if auth_token.expire_time and auth_token.expire_time < timezone.now():
-                auth_token.delete()
-                auth_token = None
-            else:
+        while True:
+            now = timezone.now()
+            auth_token = (
+                ApiAuthToken.objects.filter(create_user=username, type=AuthType.User, bk_tenant_id=bk_tenant_id)
+                .exclude(expire_time__lt=now)
+                .last()
+            )
+            if auth_token:
                 return auth_token.token
 
-        # 如果不存在，则创建用户令牌
-        return ApiAuthToken.objects.create(
-            name=f"{bk_tenant_id}_{username}_user_token",
-            create_user=username,
-            type=AuthType.User,
-            bk_tenant_id=bk_tenant_id,
-            namespaces=["biz#all"],
-            expire_time=timezone.now() + timedelta(days=180),
-        ).token
+            try:
+                with transaction.atomic(using=ApiAuthToken.objects.db):
+                    return ApiAuthToken.objects.create(
+                        name=name,
+                        create_user=username,
+                        type=AuthType.User,
+                        bk_tenant_id=bk_tenant_id,
+                        namespaces=["biz#all"],
+                        expire_time=now + timedelta(days=180),
+                    ).token
+            except IntegrityError:
+                # 名称全局唯一。冲突后先重查，并发请求刚建好的令牌直接返回；
+                # 仍没有就是名称被占着：本人到期或已撤回的记录要留着备查，也可能是别人还在用的，都不能动，往后加序号。
+                if not ApiAuthToken.origin_objects.filter(name=name).exists():
+                    raise
+                index += 1
+                suffix = f"_{index}"
+                name = f"{default_name[: name_length - len(suffix)]}{suffix}"
 
     @staticmethod
     def _assert_business_token_allowed(token_type, bk_biz_id):

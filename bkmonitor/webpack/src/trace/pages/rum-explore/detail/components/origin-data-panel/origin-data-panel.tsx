@@ -41,8 +41,8 @@ import type { IRumOriginBlockVM, IRumOriginRowVM } from '../../typings';
 import './origin-data-panel.scss';
 import 'vue-json-pretty/lib/styles.css';
 
-/** Key 列默认宽度，与分隔线拖拽的上限 560px 配套（拖拽结果不持久化） */
-const DEFAULT_KEY_WIDTH = 240;
+/** Key 列默认宽度占所在行宽的比例，未拖拽时生效（拖拽结果不持久化） */
+const DEFAULT_KEY_WIDTH_RATIO = 0.4;
 /** Key 列拖拽下限，避免拖到 0 后 Key 完全不可见 */
 const MIN_KEY_WIDTH = 200;
 /** 设计稿约定的 Key 列最大宽度 */
@@ -124,8 +124,19 @@ export default defineComponent({
     let dragStartX = 0;
     let dragStartWidth = 0;
 
-    /** Key 列宽度：按所在折叠块取内存记录，未拖拽过时回退默认值 */
-    const blockWidthOf = (blockKey: string) => blockWidths.value[blockKey] ?? DEFAULT_KEY_WIDTH;
+    /** Key 列宽度：按所在折叠块取内存记录，未拖拽过时返回 null 交由样式回退默认比例 */
+    const blockWidthOf = (blockKey: string) => blockWidths.value[blockKey] ?? null;
+
+    /** Key 列样式：拖拽过则用像素宽度，否则默认占所在行 40% 并收敛到拖拽区间，避免宽屏下默认宽超过上限后首次拖拽跳变 */
+    const blockKeyStyleOf = (blockKey: string) => {
+      const width = blockWidthOf(blockKey);
+      return {
+        width:
+          width == null
+            ? `clamp(${MIN_KEY_WIDTH}px, ${DEFAULT_KEY_WIDTH_RATIO * 100}%, ${MAX_KEY_WIDTH}px)`
+            : `${width}px`,
+      };
+    };
 
     /** 拖拽分隔线调整所在折叠块 Key 列宽：限制在 [MIN_KEY_WIDTH, MAX_KEY_WIDTH] 区间内 */
     function handleDividerDrag(event: MouseEvent) {
@@ -148,8 +159,11 @@ export default defineComponent({
     /** 按下分隔线进入拖拽：拖拽期间禁用文本选中，松开或组件卸载时统一解绑 */
     function startDividerDrag(event: MouseEvent, blockKey: string) {
       event.preventDefault();
+      // 未拖拽过时记录值为 null，此时取 Key 列实际渲染宽度作为拖拽起点，保证从当前比例平滑过渡
+      const recordedWidth = blockWidthOf(blockKey);
+      const keyEl = (event.currentTarget as HTMLElement).previousElementSibling as HTMLElement | null;
       dragStartX = event.clientX;
-      dragStartWidth = blockWidthOf(blockKey);
+      dragStartWidth = recordedWidth ?? keyEl?.getBoundingClientRect().width ?? 0;
       dragBlockKey.value = blockKey;
       document.body.style.userSelect = 'none';
       document.addEventListener('mousemove', handleDividerDrag);
@@ -238,7 +252,7 @@ export default defineComponent({
         >
           <div
             class='row-key'
-            style={{ width: `${blockWidthOf(blockKey)}px` }}
+            style={blockKeyStyleOf(blockKey)}
           >
             {row.valueType === 'boolean' ? (
               /* 布尔类型按设计稿改紫色配色：局部覆盖，不改动共享 FieldTypeIcon */
@@ -265,7 +279,6 @@ export default defineComponent({
               <span
                 class='key-text'
                 v-overflow-tips={{ placement: 'bottom' }}
-                title={row.key}
               >
                 {keyContent}
               </span>
@@ -305,7 +318,7 @@ export default defineComponent({
               />
             </div>
             <div class='value-text'>
-              {isJson && showJson ? <VueJsonPretty data={JSON.parse(row.value)} /> : row.displayValue}
+              {isJson && showJson ? <VueJsonPretty data={JSON.parse(row.value)} /> : row.displayValue || '--'}
             </div>
           </div>
         </div>

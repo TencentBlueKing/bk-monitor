@@ -79,6 +79,12 @@ class UpgradeRuleMatch:
         return [], last_group_index
 
 
+def rule_additional_tags(rule):
+    """分派规则可参与属性裁决的标签，不包含系统维护的降噪标记。"""
+    reserved = {NOISE_TAG, DISPATCH_SUPPRESSED_TAG, AI_SUPPRESSED_TAG}
+    return [tag for tag in rule.get("additional_tags", []) if tag["key"] not in reserved]
+
+
 class AssignRuleMatch:
     """分派规则适配"""
 
@@ -240,8 +246,7 @@ class AssignRuleMatch:
 
     @property
     def additional_tags(self):
-        reserved = {NOISE_TAG, DISPATCH_SUPPRESSED_TAG, AI_SUPPRESSED_TAG}
-        return [tag for tag in self.assign_rule.get("additional_tags", []) if tag["key"] not in reserved]
+        return rule_additional_tags(self.assign_rule)
 
     @property
     def alert_severity(self):
@@ -506,6 +511,8 @@ class AlertAssignMatchManager(AlertMatchContext):
         blocked = set()
         attributes_resolved = not dispatch
         noise = AssignActionType.NOISE
+        # 同一组可能有多条命中规则。时间只属于本次建档，不能写回批次共享的规则缓存。
+        group_matched_at = {}
         for priority, rules in self.iter_priority_rules():
             decided = blocked | {ACTION_SCOPES[kind] for kind in resolved}
             remaining = {kind for kind in eligible - resolved if ACTION_SCOPES[kind] not in blocked}
@@ -530,6 +537,10 @@ class AlertAssignMatchManager(AlertMatchContext):
                 try:
                     match.assign_rule = self.resolve_conditions(rule)
                     if match.is_matched(self.dimensions):
+                        if record_history:
+                            group_id = match.assign_rule["assign_group_id"]
+                            if group_id not in group_matched_at:
+                                group_matched_at[group_id] = int(time.time())
                         hits.append(match)
                 except Exception:
                     if needed or not record_history:
@@ -555,9 +566,13 @@ class AlertAssignMatchManager(AlertMatchContext):
                     matched_rules.append(hit)
                 elif record_history:
                     self.matched_rule_info["rule_snaps"][str(hit.rule_id)] = hit.snapshot(history_only=True)
-                self.matched_rule_info["matched_rules"].append(
-                    self._explain_match(hit, priority, eligible, scopes, blocked, decided)
-                )
+                decision = self._explain_match(hit, priority, eligible, scopes, blocked, decided)
+                if record_history:
+                    decision["matched_at"] = group_matched_at[decision["group_id"]]
+                    # 等级和标签按独立的层级选择，不能从通知动作是否胜出推断。
+                    if hit.alert_severity or hit.additional_tags:
+                        decision["attributes_selected"] = hit.apply_attributes
+                self.matched_rule_info["matched_rules"].append(decision)
 
             resolved.update(winners)
             blocked.update(suppressed_scopes)

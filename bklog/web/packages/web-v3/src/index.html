@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="shortcut icon" type="image/svg+xml" href="/shared/assets/images/new-logo.svg" />
+    <title>日志平台</title>
+    <script>
+      (function () {
+        function normalizeRunWebVersion(value) {
+          var normalized = String(value == null ? '' : value).trim().toUpperCase();
+          return normalized === 'V2' || normalized === 'V3' ? normalized : '';
+        }
+
+        function getRunWebVersionFromQuery() {
+          var sources = [location.search || ''];
+          var hash = location.hash || '';
+          var hashQueryIndex = hash.indexOf('?');
+          if (hashQueryIndex >= 0) {
+            sources.push(hash.slice(hashQueryIndex));
+          }
+          for (var i = 0; i < sources.length; i += 1) {
+            if (!sources[i]) continue;
+            var params = new URLSearchParams(sources[i]);
+            var matched = '';
+            params.forEach(function (val, key) {
+              if (!matched && String(key).toUpperCase() === 'RUN_WEB_VERSION') {
+                matched = normalizeRunWebVersion(val);
+              }
+            });
+            if (matched) return matched;
+          }
+          return '';
+        }
+
+        try {
+          var fromQuery = getRunWebVersionFromQuery();
+          window.RUN_WEB_VERSION = fromQuery || normalizeRunWebVersion(window.RUN_WEB_VERSION) || 'V3';
+        } catch (e) {
+          window.RUN_WEB_VERSION = normalizeRunWebVersion(window.RUN_WEB_VERSION) || 'V3';
+        }
+      })();
+    </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #f5f7fa;
+      }
+
+      .bklog-bootstrap-loading {
+        position: fixed;
+        inset: 0;
+        z-index: 4000;
+        display: flex;
+        flex-direction: column;
+        background: transparent;
+        pointer-events: none;
+      }
+
+      .bklog-bootstrap-loading__nav {
+        display: flex;
+        align-items: center;
+        flex: none;
+        box-sizing: border-box;
+        gap: 24px;
+        padding: 0 20px;
+        height: 52px;
+        background: #182132;
+        pointer-events: auto;
+      }
+      .bklog-bootstrap-loading__nav span {
+        width: 72px;
+        height: 18px;
+        border-radius: 2px;
+        background: linear-gradient(90deg, #2c3548 25%, #414c61 50%, #2c3548 75%);
+        background-size: 400% 100%;
+        animation: bklog-bootstrap-shimmer 1.4s ease infinite;
+      }
+      .bklog-bootstrap-loading__nav span:first-child { width: 180px; }
+      .bklog-bootstrap-loading__nav span:nth-child(2) { width: 130px; }
+      .bklog-bootstrap-loading__nav span:last-child { margin-left: auto; }
+
+      .bklog-bootstrap-loading__body {
+        background: #f5f7fa;
+        pointer-events: auto;
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 12px;
+        box-sizing: border-box;
+        padding: 16px 16px 24px;
+      }
+
+      .bklog-bootstrap-loading__toolbar,
+      .bklog-bootstrap-loading__search,
+      .bklog-bootstrap-loading__side,
+      .bklog-bootstrap-loading__row {
+        border-radius: 2px;
+        background: linear-gradient(90deg, #eef1f6 25%, #e4e8ef 37%, #eef1f6 63%);
+        background-size: 400% 100%;
+        animation: bklog-bootstrap-shimmer 1.4s ease infinite;
+      }
+
+      .bklog-bootstrap-loading__toolbar {
+        width: 280px;
+        height: 32px;
+      }
+
+      .bklog-bootstrap-loading__search {
+        height: 48px;
+      }
+
+      .bklog-bootstrap-loading__main-row {
+        display: flex;
+        flex: 1;
+        gap: 12px;
+        min-height: 360px;
+      }
+
+      .bklog-bootstrap-loading__side {
+        width: 240px;
+        flex: none;
+      }
+
+      .bklog-bootstrap-loading__main {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .bklog-bootstrap-loading__row {
+        height: 28px;
+      }
+
+      @keyframes bklog-bootstrap-shimmer {
+        0% {
+          background-position: 100% 50%;
+        }
+
+        100% {
+          background-position: 0 50%;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bklog-bootstrap-loading * { animation: none !important; transition: none !important; }
+      }
+    </style>
+    <!-- Also inlined by assemble-web-index.mjs. Keep the same geometry through Vue's two loading stages. -->
+    <style id="bklog-manage-skeleton-style">
+      #bklog-manage-shell {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        pointer-events: none;
+      }
+      #bklog-manage-shell .bklog-bootstrap-loading__nav {
+        flex: none;
+        height: var(--bklog-navigation-header-height, 52px);
+        background: var(--bklog-navigation-surface, #242b3b);
+        pointer-events: none;
+      }
+      #bklog-manage-shell .bklog-bootstrap-loading__body { flex: 1; pointer-events: none; }
+      .bklog-manage-skeleton {
+        box-sizing: border-box;
+        height: 100%;
+        min-height: 0;
+        padding: var(--bklog-space-16, 16px);
+        background: var(--bk-bg-page, #f2f6fc);
+        overflow: hidden;
+      }
+      .bklog-manage-skeleton--layout {
+        border-left: 60px solid var(--bklog-navigation-surface, #242b3b);
+        padding-top: calc(var(--bklog-navigation-header-height, 52px) + var(--bklog-space-16, 16px));
+        background: linear-gradient(var(--bklog-surface, white), var(--bklog-surface, white))
+          top / 100% var(--bklog-navigation-header-height, 52px) no-repeat var(--bk-bg-page, #f2f6fc);
+      }
+      .bklog-manage-skeleton__panel {
+        box-sizing: border-box;
+        height: 100%;
+        padding: var(--bklog-space-20, 20px);
+        border-radius: var(--bklog-panel-radius, 6px);
+        background: var(--bklog-surface, white);
+      }
+      .bklog-manage-skeleton__panel::before,
+      .bklog-manage-skeleton__panel::after {
+        content: '';
+        display: block;
+        border-radius: var(--bklog-standard-control-radius, 4px);
+        background: linear-gradient(90deg, var(--bk-bg-strong, #edf1f7) 25%, var(--bk-border-weak, #e6ebf5) 50%, var(--bk-bg-strong, #edf1f7) 75%);
+        background-size: 400% 100%;
+        animation: bklog-manage-shimmer 2.5s infinite linear;
+      }
+      .bklog-manage-skeleton__panel::before {
+        width: min(360px, 60%);
+        height: 32px;
+        margin-bottom: var(--bklog-space-16, 16px);
+      }
+      .bklog-manage-skeleton__panel::after {
+        height: calc(100% - 48px);
+        mask-image: repeating-linear-gradient(to bottom, black 0 14px, transparent 14px 42px);
+      }
+      @keyframes bklog-manage-shimmer {
+        from { background-position: 200% 0; }
+        to { background-position: -200% 0; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bklog-manage-skeleton__panel::before, .bklog-manage-skeleton__panel::after { animation: none; }
+      }
+      .is-headless .bklog-manage-skeleton--layout { border: 0; padding-top: var(--bklog-space-16, 16px); background: var(--bk-bg-page); }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script id="bklog-manage-bootstrap">
+      (function () {
+        function isManageEntry() {
+          if (!/^#\/manage(?:\/|\?|$)/.test(location.hash)) return false;
+          var query = new URLSearchParams(location.hash.split('?')[1] || location.search);
+          return query.get('hl') !== '1' && !(query.get('from') === 'monitor' && window.self !== window.top);
+        }
+        if (window.RUN_WEB_VERSION !== 'V3' || !isManageEntry() || document.getElementById('bklog-manage-shell')) return;
+        var shell = document.createElement('div');
+        shell.id = 'bklog-manage-shell';
+        shell.className = 'bklog-bootstrap-loading';
+        shell.setAttribute('aria-busy', 'true');
+        shell.innerHTML =
+          '<div class="bklog-bootstrap-loading__nav"></div>' +
+          '<div class="bklog-bootstrap-loading__body bklog-manage-skeleton bklog-manage-skeleton--layout">' +
+          '<div class="bklog-manage-skeleton__panel"></div></div>';
+        document.body.appendChild(shell);
+        // Before Vue takes over, a failed entry module or a hash change must not strand the boot screen.
+        function close() {
+          window.removeEventListener('error', onError, true);
+          window.removeEventListener('unhandledrejection', close);
+          window.removeEventListener('hashchange', onHashChange);
+          shell.remove();
+        }
+        function onError(event) {
+          if (event.error || event.target.tagName === 'SCRIPT') close();
+        }
+        function onHashChange() {
+          if (!isManageEntry()) close();
+        }
+        shell.addEventListener('bklog:release', close, { once: true });
+        window.addEventListener('error', onError, true);
+        window.addEventListener('unhandledrejection', close);
+        window.addEventListener('hashchange', onHashChange);
+        try { window.performance?.mark?.('bklog:manage-shell'); } catch {}
+      })();
+    </script>
+    <script>
+      (function () {
+        var path = (location.hash || '').replace(/^#/, '').split('?')[0];
+        if (path.indexOf('/retrieve') !== 0) return;
+        var shell = document.createElement('div');
+        shell.className = 'bklog-bootstrap-loading';
+        shell.setAttribute('aria-busy', 'true');
+        shell.innerHTML =
+          (new URLSearchParams(location.hash.split('?')[1] || '').get('hl') === '1' ? '' :
+          '<div class="bklog-bootstrap-loading__nav"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>') +
+          '<div class="bklog-bootstrap-loading__body">' +
+          '<div class="bklog-bootstrap-loading__toolbar"></div>' +
+          '<div class="bklog-bootstrap-loading__search"></div>' +
+          '<div class="bklog-bootstrap-loading__main-row">' +
+          '<div class="bklog-bootstrap-loading__side"></div>' +
+          '<div class="bklog-bootstrap-loading__main">' +
+          '<div class="bklog-bootstrap-loading__row"></div>'.repeat(8) +
+          '</div></div></div>';
+        document.body.appendChild(shell);
+      })();
+    </script>
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>

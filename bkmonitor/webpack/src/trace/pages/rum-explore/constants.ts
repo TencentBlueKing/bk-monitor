@@ -347,6 +347,9 @@ export const VIEW_URL_FIELD = 'attributes.view.url_template';
 /** Session 视角的行唯一键，同时是跨视角检索该会话的条件字段 */
 export const SESSION_ID_FIELD = 'attributes.session.id';
 
+/** Session 存活状态字段：true 活跃、false 关闭、null 未知，列表会话单元格第二行据此展示状态标识 */
+export const SESSION_ACTIVE_FIELD = 'is_active';
+
 /** 各视角详情记录的唯一键字段：列表取 record_id 与详情标题的 ID 标签共用 */
 export const RUM_RECORD_ID_FIELD_MAP: Record<RumModeType, string> = {
   [RumModeEnum.SESSION]: SESSION_ID_FIELD,

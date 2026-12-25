@@ -687,7 +687,7 @@ class ResourceStorageQuery:
                 key = ("elasticsearch", storage.storage_cluster_id)
                 if key not in row_requests[index]:
                     row_requests[index].append(key)
-                es_patterns[storage.storage_cluster_id].update((storage.search_format_v1(), storage.search_format_v2()))
+                es_patterns[storage.storage_cluster_id].add(storage.search_format_v2())
         # 同一集群的全部索引模式合并请求，不逐结果表查询 ES。
         for cluster_id, patterns in es_patterns.items():
             client = es_clients.get(cluster_id)
@@ -749,7 +749,7 @@ class ResourceStorageQuery:
                                     "indices": sorted(
                                         item["index"]
                                         for item in result["indices"]
-                                        if storage.index_re_common.fullmatch(item["index"])
+                                        if storage.index_re_v2.fullmatch(item["index"])
                                     ),
                                 },
                             )

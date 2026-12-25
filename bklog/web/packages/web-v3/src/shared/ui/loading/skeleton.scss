@@ -1,0 +1,219 @@
+@use './shimmer' as *;
+@use './presence';
+
+.bklog-loading-skeleton {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 6em;
+  max-width: 100%;
+  overflow: hidden;
+  vertical-align: middle;
+  flex-shrink: 1;
+
+  &__bar {
+    @include loading-shimmer;
+    display: block;
+    height: 4px;
+    flex-shrink: 0;
+  }
+}
+
+.t-loading--full > .bklog-loading-skeleton {
+  width: min(70%, 480px);
+  height: min(52px, 80%);
+  gap: 10%;
+  > span { height: 20%; }
+}
+
+// Loading buttons use V2 dots only for the built-in TDesign indicator.
+.t-button.t-is-loading:has(> .t-loading > .t-loading__gradient) {
+  > .t-loading {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+
+    > .t-loading__gradient { display: none; }
+  }
+
+  // Preserve the label's width and accessible name while loading.
+  > :is(.t-button__text, .t-button__suffix) {
+    opacity: 0;
+  }
+
+  > .t-loading + .t-button__text:not(:empty) {
+    margin-left: 0;
+  }
+
+  // Use four independent opacity animations, matching V2's 6px dots and 10px pitch.
+  &::before,
+  &::after,
+  > .t-loading::before,
+  > .t-loading::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    translate: -50% -50%;
+    width: min(6px, 15%);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: currentColor;
+    pointer-events: none;
+    animation: bklog-button-pulse 1s ease-in-out infinite both;
+
+    @media (prefers-reduced-motion: reduce) {
+      animation-play-state: paused;
+    }
+  }
+
+  &::before {
+    left: calc(50% - min(15px, 37.5%));
+    animation-delay: -0.72s;
+  }
+
+  > .t-loading::before {
+    left: calc(50% - min(5px, 12.5%));
+    animation-delay: -0.48s;
+  }
+
+  > .t-loading::after {
+    left: calc(50% + min(5px, 12.5%));
+    animation-delay: -0.24s;
+  }
+
+  &::after {
+    left: calc(50% + min(15px, 37.5%));
+  }
+}
+
+@keyframes bklog-button-pulse {
+  0% { opacity: 0; }
+  50% { opacity: 0.5; }
+  100% { opacity: 1; }
+}
+
+// Small controls must retain their original icon footprint.
+.t-button .t-loading,
+.t-input .t-loading,
+.t-select .t-loading {
+  .bklog-loading-skeleton { width: 1em; gap: 2px; }
+  .bklog-loading-skeleton__bar { height: 2px; }
+}
+
+.bklog-loading-mark {
+  @include loading-shimmer;
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  color: transparent !important;
+  vertical-align: middle;
+  &::before { content: '' !important; }
+}
+
+.t-loading__fullscreen .bklog-loading-skeleton {
+  width: min(70vw, 480px);
+  height: 52px;
+  gap: 8px;
+  > span { height: 12px; }
+}
+
+// Select's portal uses text instead of a Loading component. Retain its row size.
+.t-select__loading-tips {
+  position: relative;
+  color: transparent;
+  &::after {
+    @include loading-shimmer;
+    content: '';
+    position: absolute;
+    width: 60%;
+    height: 12px;
+    left: 20%;
+    top: calc(50% - 6px);
+  }
+}
+
+.bk-search-list-loading,
+.list-loading,
+.task-list-loading,
+.template-list-loading,
+.bklog-loading-footer {
+  > .bklog-loading-mark { width: min(60%, 180px); height: 12px; }
+}
+
+.bklog-dropdown-skeleton {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  &__item {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    height: var(--bklog-control-size-medium);
+    padding-inline: var(--bklog-space-8);
+
+    &:only-child {
+      height: var(--bklog-space-24);
+    }
+  }
+  &__bar {
+    @include loading-shimmer;
+    display: block;
+    height: 12px;
+  }
+}
+:root .t-skeleton {
+  --td-radius-default: var(--bklog-standard-control-radius);
+
+  .t-skeleton__row:not(:last-child) {
+    margin-block-end: var(--bklog-space-16);
+  }
+
+  .t-skeleton--type-text {
+    height: var(--bklog-space-16);
+    border-radius: var(--bklog-space-8);
+  }
+
+  .t-skeleton--type-circle {
+    width: calc(2 * var(--bklog-space-24));
+    height: calc(2 * var(--bklog-space-24));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .t-skeleton--animation-gradient::after,
+    .t-skeleton--animation-flashed {
+      animation: none;
+    }
+
+    .t-skeleton--animation-gradient::after {
+      display: none;
+    }
+  }
+}
+
+:root:not([theme-mode='dark']) .t-skeleton {
+  --td-bg-color-secondarycontainer: var(--bklog-standard-control-surface-disabled);
+  --skeleton-animation-gradient: var(--bklog-brand-tint-subtle);
+}
+
+// An action uses the final rectangular row of the native rowCol configuration.
+:root .t-skeleton.bklog-skeleton-with-action > .t-skeleton__row:last-child > .t-skeleton--type-rect:only-child {
+  width: calc(5 * var(--bklog-space-16));
+  height: var(--bklog-control-size-medium);
+  background-color: var(--bklog-brand-tint-subtle, var(--td-bg-color-component-hover));
+}
+
+// The first native row contains the avatar followed by the first text bar.
+:root .t-skeleton.bklog-skeleton-with-avatar:has(> .t-skeleton__row:first-child > .t-skeleton--type-circle:first-child) {
+  --bklog-skeleton-avatar-offset: calc(2 * var(--bklog-space-24) + var(--bklog-space-16));
+  position: relative;
+  min-block-size: calc(2 * var(--bklog-space-24));
+  padding-inline-start: var(--bklog-skeleton-avatar-offset);
+
+  > .t-skeleton__row:first-child > .t-skeleton--type-circle:first-child {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    margin: 0;
+  }
+}

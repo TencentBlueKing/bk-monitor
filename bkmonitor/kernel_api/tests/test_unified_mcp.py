@@ -727,6 +727,25 @@ def test_execute_tool_requires_confirmation_and_strips_unified_only_field(monkey
     dispatch.assert_called_once_with("create_dashboard", args)
 
 
+def test_unified_probe_requires_and_forwards_explicit_confirmation(monkeypatch, execute_request):
+    name = "run_uptime_check_test"
+    permission = FakePermission(allowed_biz={(789, "using_uptime_check_edit_mcp")})
+    monkeypatch.setattr(unified_mcp, "get_permission_client", lambda: permission)
+    dispatch = Mock(return_value={"ok": True})
+    monkeypatch.setattr(unified_mcp, "dispatch_tool", dispatch)
+    args = {"bk_biz_id": "789", "protocol": "ICMP", "config": {}, "node_id_list": [11]}
+
+    for extra in ({}, {"confirm": False}, {"confirm": "true"}, {"confirm": 1}):
+        with pytest.raises(ValidationError):
+            unified_mcp.ExecuteToolResource().request(tool_name=name, tool_args={**args, **extra})
+    dispatch.assert_not_called()
+
+    confirmed = {**args, "confirm": True}
+    unified_mcp.ExecuteToolResource().request(tool_name=name, tool_args=confirmed)
+    assert permission.checked == [(789, "using_uptime_check_edit_mcp", True)]
+    dispatch.assert_called_once_with(name, confirmed)
+
+
 def test_execute_tool_preserves_permission_exempt_space_discovery(monkeypatch):
     monkeypatch.setattr(
         unified_mcp,

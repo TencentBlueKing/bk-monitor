@@ -18,7 +18,7 @@ from opentelemetry.context import attach, detach, get_current
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
 from opentelemetry.trace import Span, Status, StatusCode
 
-from bkmonitor.trace.utils import MAX_PARAMS_SIZE, jsonify
+from bkmonitor.trace.utils import MAX_PARAMS_SIZE, encodable, jsonify, set_response_code
 from core.errors import Error
 
 
@@ -62,14 +62,15 @@ def response_hook(span, request, response):
         return
 
     res_result = result.get("result", True)
-    span.set_attribute("http.response.code", result.get("code", 0))
-    span.set_attribute("http.response.message", result.get("message", ""))
+    set_response_code(span, result.get("code", 0))
+    message = encodable(result.get("message", ""))
+    span.set_attribute("http.response.message", message)
     span.set_attribute("http.response.result", str(res_result))
     if res_result:
         span.set_status(Status(StatusCode.OK))
     else:
         span.set_status(Status(StatusCode.ERROR))
-        span.record_exception(exception=Error(result.get("message")))
+        span.record_exception(exception=Error(message))
 
 
 def get_span_name(_, request):

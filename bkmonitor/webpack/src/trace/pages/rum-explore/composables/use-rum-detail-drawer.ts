@@ -28,12 +28,14 @@ import { type MaybeRef, computed, shallowRef } from 'vue';
 import { get } from '@vueuse/core';
 
 import { handleTransformToTimestamp } from '../../../components/time-range/utils';
+import { hasFieldValue } from '../components/rum-explore-table/utils/cell-value';
 import {
   RUM_DETAIL_SPAN_TYPES,
   RUM_RECORD_ID_FIELD_MAP,
   RumModeEnum,
   SESSION_ID_FIELD,
   SPAN_TYPE_FIELD,
+  VIEW_ID_FIELD,
 } from '../constants';
 
 import type { TimeRangeType } from '../../../components/time-range/utils';
@@ -198,15 +200,23 @@ export function useRumDetailDrawer(options: RumDetailDrawerOptions) {
     if (!current?.showRecordNavigation || !rows.length) return;
 
     const tableMode = get(options.mode);
-    const currentIndex = Math.max(
-      0,
-      rows.findIndex(row => getDetailRecordId(row, tableMode) === current.context.record_id)
-    );
-    const canOpenEveryRow = tableMode === RumModeEnum.VIEW || tableMode === RumModeEnum.SESSION;
+    // 优先按打开详情时保存的来源行 key 定位，避免 session span 的 record_id 重复导致命中错误行。
+    const currentRowKey = detailRowKey.value;
+    let currentIndex = -1;
+    if (currentRowKey) {
+      currentIndex = rows.findIndex(row => getTableRowKey(row, tableMode) === currentRowKey);
+      // 行 key 已保存但当前 rows 中找不到时不再回退，避免按重复的 record_id 命中同会话的另一行。
+      if (currentIndex < 0) return;
+    } else {
+      // 旧链接或行 key 缺失时回退按详情记录 ID 匹配；仍找不到就不猜测起点，避免上一条/下一条方向错乱。
+      currentIndex = rows.findIndex(row => getDetailRecordId(row, tableMode) === current.context.record_id);
+      if (currentIndex < 0) return;
+    }
+
     for (let offset = 1; offset < rows.length; offset++) {
       const index = (currentIndex + step * offset + rows.length) % rows.length;
       const row = rows[index];
-      if (canOpenEveryRow || RUM_DETAIL_SPAN_TYPES.has(row[SPAN_TYPE_FIELD] ?? '')) {
+      if (canOpenRowDetail(row, tableMode)) {
         handleOpenDetail(row);
         return;
       }
@@ -268,6 +278,23 @@ export function useRumDetailDrawer(options: RumDetailDrawerOptions) {
     handleShowChange,
     restoreDetail,
   };
+}
+
+/**
+ * @description 判断表格行是否具备打开详情的条件，与表格名称列的入口判定保持一致。
+ * @param {IRumSpanRecord} row 表格记录
+ * @param {RumModeType} mode 当前检索视角
+ * @returns {boolean} 行可打开详情时返回 true
+ */
+function canOpenRowDetail(row: IRumSpanRecord, mode: RumModeType) {
+  if (!getTableRowKey(row, mode)) return false;
+  if (mode === RumModeEnum.SESSION) return true;
+  if (mode === RumModeEnum.VIEW) return hasFieldValue(row[VIEW_ID_FIELD]);
+  const spanType = String(row[SPAN_TYPE_FIELD] ?? '');
+  return (
+    RUM_DETAIL_SPAN_TYPES.has(spanType) &&
+    (spanType !== RumModeEnum.SESSION || hasFieldValue(row[SESSION_ID_FIELD]))
+  );
 }
 
 /**

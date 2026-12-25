@@ -1,0 +1,29 @@
+.retrieve-type-switch {
+  display: flex;
+  align-items: center;
+  padding: 2px 4px;
+  color: var(--bklog-standard-control-text);
+  background-color: var(--bklog-surface-subtle);
+  border-radius: var(--bklog-standard-control-radius);
+  height: 32px;
+
+
+
+  .switch-item {
+    padding: 1px 8px;
+    height: 24px;
+    line-height: 24px;
+    font-size: var(--bklog-font-special);
+    font-weight: 500;
+    cursor: pointer;
+    color: var(--bk-text-strong);
+    border-radius: var(--bklog-standard-control-radius);
+    transition: all 0.2s;
+
+    &.is-active {
+      background-color: var(--bklog-surface);
+      color: var(--bklog-brand-primary);
+      box-shadow: var(--bklog-card-shadow);
+    }
+  }
+}

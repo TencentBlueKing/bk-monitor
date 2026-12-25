@@ -1,0 +1,29 @@
+.operation-step1-classify {
+  margin: 16px;
+  height: calc(100% - 32px);
+  background: var(--td-bg-color-container, #ffffff);
+  box-shadow: var(--bklog-card-shadow);
+  border-radius: var(--bklog-panel-radius, 6px);
+  padding: 16px 24px;
+  .classify-btns {
+    margin-top: 8px;
+    padding-top: 10px;
+  }
+  .classify-main {
+    width: 100%;
+    .classify-item {
+      margin-bottom: 32px;
+      .classify-title {
+        font-weight: 700;
+        font-size: 14px;
+        color: var(--bk-text-strong);
+        margin-bottom: 12px;
+      }
+      .classify-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+    }
+  }
+}

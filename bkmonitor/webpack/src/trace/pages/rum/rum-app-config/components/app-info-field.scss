@@ -1,0 +1,155 @@
+.rum-app-info-field {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+
+  .field-label {
+    flex-shrink: 0;
+    color: #7b8ba8;
+  }
+
+  .field-trigger {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+
+    &:hover,
+    &[aria-expanded='true'] {
+      color: #3974ff;
+    }
+
+    .edit-icon {
+      flex-shrink: 0;
+      font-size: 12px;
+      color: #3974ff;
+    }
+  }
+
+  .field-text {
+    max-width: 320px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .user-display-name-tags {
+    min-width: 0;
+    height: auto;
+
+    .bk-tag,
+    .top-bar-tag {
+      max-width: min(160px, 100%);
+      height: 22px;
+      padding: 0 8px;
+      line-height: 22px;
+      color: #49576b;
+      cursor: inherit;
+      background: #edf1f7;
+      border-radius: 4px !important;
+    }
+  }
+
+  // 少量人员时编辑入口紧跟标签，长名单为标签组件留出稳定的测量宽度。
+  &.collapse-owners {
+    flex: 1 1 240px;
+    max-width: min(400px, 100%);
+
+    .field-trigger {
+      flex: 1;
+    }
+
+    .item-tags {
+      max-height: 22px;
+    }
+
+    .top-bar-tag {
+      flex-shrink: 0;
+      margin: 0;
+    }
+  }
+}
+
+.bk-popover.bk-pop2-content.rum-app-info-editor[data-theme='light'] {
+  max-width: calc(100vw - 32px);
+  padding: 0;
+  border: 0;
+  box-shadow: 0 2px 12px #2325291f;
+
+  .bk-pop2-arrow[data-arrow] {
+    border: 0;
+  }
+
+  .field-editor-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 16px 16px;
+
+    h4 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 500;
+      line-height: 22px;
+      color: #232529;
+    }
+
+    .field-error {
+      margin-top: -8px;
+      color: #ea3636;
+    }
+  }
+
+  .owner-selector {
+    position: relative;
+
+    .tags-container {
+      padding-right: 28px;
+      border-radius: 4px;
+
+      &:not(.focused) {
+        border-color: #c1cde5;
+      }
+    }
+
+    .selector-arrow {
+      position: absolute;
+      top: 8px;
+      right: 6px;
+      font-size: 16px;
+      color: #7b8ba8;
+      pointer-events: none;
+    }
+  }
+
+  .field-editor-footer {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    padding: 8px 16px;
+    background: #f7f9fc;
+    border-top: 1px solid #e6ebf5;
+    border-radius: 0 0 4px 4px;
+
+    .bk-button {
+      height: 26px;
+      padding: 0 12px;
+      border-radius: 4px;
+    }
+
+    .bk-button-primary:not(:hover, .is-disabled) {
+      background: #3974ff;
+      border-color: #3974ff;
+      box-shadow: 0 2px 4px #3974ff14;
+    }
+  }
+}

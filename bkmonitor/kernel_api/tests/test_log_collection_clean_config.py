@@ -174,6 +174,7 @@ def test_update_clean_config_forwards_complete_payload_and_returns_readback(monk
     update_clean_config.assert_called_once_with(
         collector_config_id=101,
         enforce_permission=True,
+        require_unbound_template=True,
         sync_result_table=True,
         bk_username="alice",
         table_id="app_log",
@@ -205,6 +206,16 @@ def test_update_clean_config_forwards_complete_payload_and_returns_readback(monk
         "arguments": {"bk_biz_id": 7, "collector_config_id": 101},
         "retry_after_seconds": 5,
     }
+
+
+def test_full_replacement_rejects_bound_template_but_storage_update_keeps_it(storage_backend):
+    collector, _, _, write = storage_backend
+    collector["clean_template_id"] = 9
+    with pytest.raises(ValidationError, match="解除关联"):
+        UpdateLogCollectorCleanConfigResource().perform_request(build_request_data())
+    write.assert_not_called()
+    update_storage(retention=6)
+    assert write.call_args.kwargs["storage_only"] is True
 
 
 def test_update_clean_config_rejects_cross_business_before_write(monkeypatch):
@@ -442,6 +453,15 @@ def test_storage_only_text_sends_explicit_zeroes_without_clean_snapshot(storage_
     assert payload["retention"] == 5
 
 
+def test_downstream_clean_config_preserves_template_guard():
+    payload = build_request_data(require_unbound_template=True)
+    payload.pop("bk_biz_id")
+    payload.pop("confirm")
+    serializer = api.log_search.update_log_collector_clean_config.RequestSerializer(data=payload)
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.validated_data["require_unbound_template"] is True
+
+
 def test_downstream_log_search_clean_config_serializer_supports_storage_only():
     serializer_cls = api.log_search.update_log_collector_clean_config.RequestSerializer
     storage_only = serializer_cls(
@@ -457,6 +477,7 @@ def test_downstream_log_search_clean_config_serializer_supports_storage_only():
         }
     )
     assert storage_only.is_valid(), storage_only.errors
+    assert "require_unbound_template" not in storage_only.validated_data
 
     missing_clean = serializer_cls(
         data={

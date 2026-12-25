@@ -13,15 +13,10 @@ TENANT_ADMIN = "tenant-admin"
 
 
 def make_record(token_type, create_user=""):
-    return SimpleNamespace(
-        type=token_type,
-        bk_tenant_id=TENANT_ID,
-        create_user=create_user,
-        namespaces=["biz#2"],
-        is_expired=Mock(return_value=False),
-        is_allowed_view=Mock(return_value=True),
-        is_allowed_namespace=Mock(return_value=True),
-    )
+    # 用真实模型构造，避免中间件用到新字段时手写的假记录缺字段。
+    record = ApiAuthToken(type=token_type, bk_tenant_id=TENANT_ID, create_user=create_user, namespaces=["biz#2"])
+    record.is_allowed_view = Mock(return_value=True)
+    return record
 
 
 @pytest.mark.parametrize("token_type", ["as_code", "grafana"])
@@ -36,6 +31,7 @@ def test_privileged_token_uses_tenant_admin(mocker, token_type):
 
     assert ApiTokenAuthenticationMiddleware(lambda _: None).api_token_auth(request, Mock()) is None
     assert request.skip_check is True
+    assert request.can_manage_bcs_rules is False
     get_admin.assert_called_once_with(bk_tenant_id=TENANT_ID)
     authenticate.assert_called_once_with(username=TENANT_ADMIN, tenant_id=TENANT_ID)
     login.assert_called_once_with(request, user)

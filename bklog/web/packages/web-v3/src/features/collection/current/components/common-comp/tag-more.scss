@@ -1,0 +1,354 @@
+.tag-more-container {
+  display: flex;
+  align-items: center;
+  width: 100%;
+
+  .tag-item {
+    display: inline-block;
+    height: var(--bklog-tag-size-large);
+    padding: 0 8px;
+    overflow: hidden;
+    font-size: 12px;
+    line-height: var(--bklog-tag-size-large);
+    color: var(--bk-text-body);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    background-color: var(--bklog-surface-subtle, #f0f1f5);
+    border-radius: var(--bklog-standard-control-radius, 4px);
+    transition: background-color 0.2s ease;
+  }
+
+  .tag-item-label {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+
+    .tag-item-name {
+      max-width: 100px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .tag-item-close {
+      position: absolute;
+      top: 50%;
+      right: 2px;
+      z-index: var(--bklog-z-base);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      font-size: 18px;
+      color: inherit;
+      cursor: pointer;
+      background-color: inherit;
+      transform: translateY(-50%);
+    }
+
+    &:hover .tag-item-close {
+      display: inline-flex;
+    }
+  }
+
+  .tag-more-indicator {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
+    padding: 0 8px;
+    margin-left: 4px;
+    font-size: 12px;
+    color: var(--bk-text-body);
+    cursor: pointer;
+    background-color: var(--bklog-surface-subtle, #f0f1f5);
+    border-radius: var(--bklog-standard-control-radius, 4px);
+    transition: background-color 0.2s ease;
+  }
+
+  .measure-box {
+    position: absolute;
+    height: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    visibility: hidden;
+  }
+}
+
+.tag-more-multi-line {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  align-content: center;
+  overflow: hidden;
+
+  .tag-item,
+  .tag-more-indicator {
+    flex-shrink: 0;
+  }
+
+  .tag-more-add-btn {
+    width: 22px;
+    height: 22px;
+  }
+}
+
+.tag-more-cell-select {
+  width: 100%;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+
+  &.is-focus {
+    border: none;
+    box-shadow: none;
+  }
+}
+
+.tag-more-label-mode {
+  .bk-select {
+    flex-shrink: 0;
+    margin-left: 4px;
+    border: none;
+    box-shadow: none;
+
+    &.is-disabled {
+      background-color: transparent;
+    }
+  }
+
+  &:hover,
+  .is-focus {
+    .tag-more-add-btn {
+      visibility: visible;
+
+      &::after {
+        background: #e1ecff;
+      }
+    }
+  }
+}
+
+.tag-more-label-empty {
+  min-height: 22px;
+
+  .tag-more-add-wrap {
+    display: none;
+
+    &.is-visible {
+      display: inline-flex;
+
+      .tag-more-add-btn {
+        visibility: visible;
+      }
+    }
+  }
+}
+
+.tag-more-empty {
+  height: 24px;
+  font-size: 12px;
+}
+
+.tag-more-add-btn {
+  position: relative;
+  z-index: var(--bklog-z-dropdown);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  font-size: 14px;
+  cursor: pointer;
+  visibility: hidden;
+
+  &::after {
+    position: absolute;
+    z-index: -1;
+    width: 100%;
+    height: 100%;
+    content: ' ';
+    background: transparent;
+    border-radius: 50%;
+  }
+
+  &.disabled {
+    cursor: not-allowed;
+  }
+
+  .icon-plus-line {
+    color: var(--bklog-brand-primary);
+  }
+}
+
+.new-label-container {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  font-size: 12px;
+
+  .new-label-input {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 0;
+
+    .t-form__item {
+      margin-bottom: 0;
+    }
+  }
+
+  .add-new-label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    color: var(--bk-text-body);
+    cursor: pointer;
+
+    .icon-plus-circle {
+      margin-right: 4px;
+    }
+  }
+
+  .operate-button {
+    margin-left: 6px;
+    font-size: 16px;
+    color: var(--bk-text-caption);
+
+    span {
+      cursor: pointer;
+    }
+
+    > :first-child {
+      margin-right: 12px;
+      color: #33d05c;
+    }
+
+    > :last-child {
+      color: var(--bk-text-caption);
+    }
+  }
+}
+
+.more-tips-panel {
+  display: none;
+  min-width: 100px;
+  padding: 2px;
+  font-size: 12px;
+  color: var(--bk-text-reverse);
+  overflow-wrap: anywhere;
+  white-space: normal;
+
+  .title {
+    margin-bottom: 4px;
+  }
+
+  li {
+    margin-left: 12px;
+    line-height: 20px;
+    list-style: disc;
+  }
+}
+
+.tippy-content .more-tips-panel {
+  display: block;
+}
+
+
+// Use TSelect's label TNode for the complete V2 cell trigger, without input chrome.
+.t-select__wrap:has(.tag-more-native-trigger) {
+  .tag-more-native-trigger {
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+  }
+
+  .t-input__prefix {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .t-input__prefix .t-input__label {
+    width: 100%;
+    max-width: none;
+    padding: 0;
+    margin: 0;
+  }
+
+  .t-input__inner,
+  .t-input__suffix {
+    display: none;
+  }
+}
+
+.collection-label-picker,
+.collection-index-set-picker {
+  &.t-popup .t-popup__content {
+    max-height: none;
+    margin: 0;
+    overflow: hidden;
+    border: 1px solid var(--bklog-standard-control-border-disabled, #dcdee5);
+    border-radius: var(--bklog-standard-control-radius, 4px);
+  }
+
+  .t-select__dropdown-inner {
+    max-height: 260px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+}
+
+.collection-label-picker {
+  .label-option.is-keyboard-active {
+    background: var(--bklog-brand-tint-subtle, #eaf3ff);
+  }
+}
+
+
+.collection-label-trigger {
+  width: 100%;
+  outline: 0;
+}
+
+// Collection table index-set picker uses the V2 TagMore cell, not native tag-input chrome.
+.index-set-inline-select:has(.tag-more-native-trigger),
+.tag-more-cell-select:has(.tag-more-native-trigger) {
+  .t-input {
+    height: auto;
+    min-height: 58px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  // TDesign adds 8px suffix padding only when tags exist. Match V2's full
+  // content width so two-row wrapping and the measured hover frame stay equal.
+  .t-tag-input.t-tag-input--break-line .t-input {
+    padding: 0;
+    // Override borderless SelectInput's whole-input hover background. V2 only
+    // highlights the measured TagMore content frame, including in the open state.
+    background-color: transparent;
+    box-shadow: none;
+  }
+  .t-input__prefix, .t-input__label { width: 100%; min-width: 0; flex: 1; margin: 0; }
+  .t-input__inner, .t-input__suffix { display: none; }
+  // Borderless multi-select restores its input when opened. Keep it out of
+  // the custom trigger's layout so it cannot add an empty line to the cell.
+  .t-select-input.t-select-input--popup-visible .t-input__inner {
+    display: none;
+  }
+  .tag-more-select-trigger { flex: 1; min-width: 0; }
+}

@@ -600,10 +600,6 @@ APM_BEST_PRACTICE_URL = ""
 APM_METRIC_DESCRIPTION_URL = ""
 APM_FUNC_INTRODUCTION_URL = ""
 
-# RUM config
-RUM_ACCESS_URL = ""
-RUM_FUNC_INTRODUCTION_URL = ""
-
 APM_APDEX_T_VALUE = 800
 APM_SAMPLING_PERCENTAGE = 100
 APM_APP_QPS = 500
@@ -722,10 +718,9 @@ BK_DATA_TOKEN_SALT = "bk"
 BK_DATA_AES_IV = b"bkbkbkbkbkbkbkbk"
 
 # RUM config
-RUM_ENABLED = False
-RUM_ACCESS_URL = ""
-RUM_BEST_PRACTICE_URL = ""
-RUM_METRIC_DESCRIPTION_URL = ""
+# 按优先级配置浏览器可访问的上报根地址（不含 /v1/rum）和别名。
+RUM_REPORT_ENDPOINTS = []
+RUM_GUIDE_URLS = {}
 
 RUM_KAFKA_CLUSTER_ID = None
 RUM_ELASTICSEARCH_CLUSTER_ID = None
@@ -1278,6 +1273,9 @@ TOMCAT_METRIC_DATAID = 1006
 PROCESS_PERF_DATAID = 1007
 PROCESS_PORT_DATAID = 1013
 
+# bkmonitorbeat 全局心跳 dataid
+BEAT_HEARTBEAT_DATAID = 1100001
+
 # 拨测预设dataid
 UPTIMECHECK_HEARTBEAT_DATAID = 1008
 UPTIMECHECK_TCP_DATAID = 1009
@@ -1768,6 +1766,7 @@ AI_AGENT_HERMES_ACCESS_TOKEN = os.getenv("AI_AGENT_HERMES_ACCESS_TOKEN", "")
 AI_AGENT_HERMES_LLM_API_KEY = os.getenv("AI_AGENT_HERMES_LLM_API_KEY", "")
 AI_AGENT_HERMES_LLM_BASE_URL = os.getenv("AI_AGENT_HERMES_LLM_BASE_URL", "")
 AI_AGENT_HERMES_LLM_MODEL = os.getenv("AI_AGENT_HERMES_LLM_MODEL", "")
+AI_AGENT_HERMES_LLM_DIRECT_MODELS = os.getenv("AI_AGENT_HERMES_LLM_DIRECT_MODELS", "")
 AI_AGENT_HERMES_LLM_PROVIDER = os.getenv("AI_AGENT_HERMES_LLM_PROVIDER", "")
 AI_AGENT_HERMES_LLM_REASONING_EFFORT = os.getenv("AI_AGENT_HERMES_LLM_REASONING_EFFORT", "")
 AI_AGENT_HERMES_LLM_TEMPERATURE = os.getenv("AI_AGENT_HERMES_LLM_TEMPERATURE", "")
@@ -1809,6 +1808,8 @@ MCP_NATIVE_PERMISSION_TOOLS: list[str] = []
 # Native log MVP requires an explicitly confirmed V3 current-action model.
 # {"mode": "v3-current", "gateway_url": "https://.../api/bk-iam/prod/"}
 MCP_LOG_IAM_PROFILE: dict = {}
+# 原生 MCP 只读工具的本业务索引集归属元数据缓存，设为 0 仅在单次执行内复用。
+MCP_LOG_INDEX_CATALOG_TTL = 30
 MCP_MAX_TIME_SPAN_SECONDS = 86400  # MCP 查询跨度限制
 # MCP Resource 专用 JSON 响应大小上限，单位为字节。
 MCP_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -1957,8 +1958,6 @@ FTA_CLEAN_DATA_IDS = _fta_clean_data_ids(FTA_CLEAN_ENABLED, FTA_CLEAN_ALL)
 
 # 是否启用新版的数据链路，默认开启
 ENABLE_V2_VM_DATA_LINK = os.getenv("ENABLE_V2_VM_DATA_LINK", "true").lower() == "true"
-# 插件数据是否启用接入V4链路，默认开启
-ENABLE_PLUGIN_ACCESS_V4_DATA_LINK = os.getenv("ENABLE_PLUGIN_ACCESS_V4_DATA_LINK", "true").lower() == "true"
 # 是否让拨测默认接入独立 BKData 链路，默认开启
 ENABLE_UPTIMECHECK_BKDATA = os.getenv("ENABLE_UPTIMECHECK_BKDATA", "true").lower() == "true"
 # APM Tracing 是否启用 BKBase 数据链路（仅对新创建的 APM 应用生效，存量应用不自动切换），默认开启

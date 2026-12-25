@@ -1,0 +1,115 @@
+.bklog-json-view-node {
+  .bklog-json-view-more-rows {
+    display: inline-block;
+    padding: 0 2px;
+    line-height: 20px;
+    color: var(--bklog-json-action-color);
+    cursor: pointer;
+  }
+
+  .bklog-json-view-child {
+    margin-inline-start: var(--bklog-space-12);
+
+    &[aria-busy='true']::after {
+      color: var(--bk-text-caption);
+      user-select: none;
+      content: attr(data-loading-label);
+    }
+
+    &.is-collapse {
+      display: none;
+    }
+
+    .bklog-json-view-row {
+      display: flex;
+      line-height: 20px;
+
+      .bklog-json-view-field {
+        min-width: max-content;
+      }
+
+      .bklog-json-view-field,
+      .bklog-json-view-symbol {
+        color: var(--bklog-json-key-color);
+
+        .bklog-json-view-text {
+          width: max-content;
+          padding: 0 2px;
+          background: transparent;
+          border-radius: 2px;
+
+          mark.page-highlight {
+            padding: 0;
+            border-radius: 2px;
+          }
+        }
+      }
+
+      .bklog-json-view-node {
+        .bklog-json-view-object {
+          color: var(--bklog-json-key-color);
+
+          .bklog-json-view-icon-expand {
+            color: var(--bklog-json-key-color);
+          }
+        }
+
+        &.bklog-json-field-value {
+          .segment-content {
+            span {
+              color: var(--bklog-json-value-color);
+              white-space: pre-wrap;
+            }
+
+            .valid-text,
+            .valid-text * {
+              color: var(--bklog-json-value-color);
+            }
+
+            .valid-text {
+              cursor: pointer;
+
+              &.focus-text,
+              &:hover,
+              &.focus-text *,
+              &:hover * {
+                color: var(--bklog-retrieve-hover-text, #3a84ff);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  .bklog-json-view-object {
+    .bklog-json-view-icon-text,
+    .bklog-json-view-icon-expand,
+    .bklog-json-view-copy {
+      padding: 2px;
+      cursor: pointer;
+      font-size: 0.75em;
+      line-height: 1.1em;
+    }
+
+    .bklog-json-view-copy {
+      font-size: 14px;
+      padding: 2px;
+      margin-bottom: -4px;
+    }
+
+    .bklog-json-view-icon-expand {
+      display: inline-block;
+      font-size: 0.75em;
+      line-height: 1.1em;
+
+      &.is-expand {
+        @media (prefers-reduced-motion: no-preference) {
+          transition: transform 150ms;
+        }
+        transform: rotateZ(90deg);
+        transform-origin: 45% 50%;
+      }
+    }
+  }
+}

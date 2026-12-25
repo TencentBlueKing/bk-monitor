@@ -581,7 +581,7 @@ NEW_SERIES_THRESHOLD_BASELINE_DONE_KEY = register_key_with_config(
 
 NOTICE_VOICE_COLLECT_KEY = register_key_with_config(
     {
-        "label": "[notice]电话单维度通知汇总",
+        "label": "[notice]按接收人列表跨策略收敛电话通知",
         "key_type": "string",
         "key_tpl": "action.notice.phone_collect.{receiver}",
         "ttl": 2 * CONST_MINUTES,

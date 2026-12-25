@@ -16,5 +16,31 @@ from ai_whale import views
 router = ResourceRouter()
 router.register_module(views)
 urlpatterns = [
+    re_path(r"^chat/chat_steer/?$", views.ChatSteerView.as_view(), name="chat_steer"),
+    re_path(
+        r"^chat/session/(?P<session_code>[^/]+)/pv_files/upload/?$",
+        views.SessionPvFileUploadView.as_view(),
+        name="session_pv_files_upload",
+    ),
+    re_path(
+        r"^chat/session/(?P<session_code>[^/]+)/pv_files/download_url/?$",
+        views.SessionPvFileDownloadUrlView.as_view(),
+        name="session_pv_files_download_url",
+    ),
+    re_path(
+        r"^chat/session/(?P<session_code>[^/]+)/pv_files/content/?$",
+        views.SessionPvFileContentView.as_view(),
+        name="session_pv_files_content",
+    ),
+    re_path(
+        r"^chat/session/(?P<session_code>[^/]+)/pv_files/?$",
+        views.SessionPvFilesView.as_view(),
+        name="session_pv_files",
+    ),
+    re_path(
+        r"^chat/session/(?P<session_code>[^/]+)/upload/(?P<file_name>.+?)/?$",
+        views.SessionLegacyUploadView.as_view(),
+        name="session_legacy_upload",
+    ),
     re_path(r"^chat/", include(router.urls)),
 ]

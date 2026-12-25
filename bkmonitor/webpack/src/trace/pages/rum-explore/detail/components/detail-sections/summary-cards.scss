@@ -173,6 +173,12 @@
         align-items: baseline;
       }
 
+      /* 关联数据加载中：主值区以骨架条占位，高度对齐 .card-value 的行高，切换真实值不跳动 */
+      .card-value-skeleton {
+        width: 40%;
+        height: 20px;
+      }
+
       .card-prefix-tag {
         padding: 0 4px;
         font-size: 16px;
@@ -211,12 +217,27 @@
     .card-sparkline {
       display: flex;
       gap: 1px;
-      align-items: flex-end;
+      align-items: stretch;
       height: 32px;
 
-      .sparkline-bar {
+      /* 每根柱子外层列占满整列高度作为 hover 热区，柱子贴底对齐 */
+      .sparkline-col {
+        display: flex;
         flex: 1;
+        align-items: flex-end;
+        justify-content: center;
         min-width: 2px;
+        cursor: pointer;
+        border-radius: 1px;
+
+        &:hover {
+          background-color: #f0f1f5;
+        }
+
+        .sparkline-bar {
+          width: 100%;
+          min-width: 2px;
+        }
       }
     }
 
@@ -270,11 +291,7 @@
         /* 6 + 20 + 2 + 30 + 6 = 64，与设计稿卡片高度一致 */
         line-height: 30px;
 
-        /* 主值带下划线，点击定位关联 Span（可点击态由 clickable-card 统一给出下划线 + 手型） */
-        text-decoration-line: underline;
-        text-decoration-style: solid;
-        text-underline-position: from-font;
-        cursor: pointer;
+        /* 计数为 0 时不下划线、不可点击；可点击态由 clickable-card 统一给出下划线 + 手型 */
 
         /* 数值配色按设计稿：资源数蓝、异常数与长任务数量橙 */
         &.tone-link {

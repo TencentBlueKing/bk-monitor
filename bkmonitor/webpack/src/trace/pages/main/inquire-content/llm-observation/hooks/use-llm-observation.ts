@@ -29,6 +29,7 @@ import { type MaybeRef, computed, nextTick, onScopeDispose, shallowRef, watch } 
 import { get } from '@vueuse/core';
 import { CancelToken } from 'monitor-api/cancel';
 import { listFlows } from 'monitor-api/modules/llm_web';
+import { isAidevEmbed } from 'monitor-common/utils/global-feature-map';
 import { useI18n } from 'vue-i18n';
 
 import { mergeTokenMatrixNodes } from '../../../llm-observation/utils/token-matrix';
@@ -50,8 +51,8 @@ import {
 import type { LlmTrendTimeRange } from '../utils/trend-buckets';
 import type {
   LlmExecutionFilter,
-  LlmFlowsResponse,
   LlmFlowSpan,
+  LlmFlowsResponse,
   LlmFlowTrace,
   LlmIoPreview,
   LlmOverviewStats,
@@ -83,6 +84,27 @@ const LLM_CONVERSATION_GROUP_FIELD = 'attributes.gen_ai.conversation.id';
 const LLM_TRACE_GROUP_FIELD = 'trace_id';
 /** 会话概览 Trace 不超过该数量时，按文档异步预加载各条 flow */
 const SESSION_FLOW_PRELOAD_LIMIT = 5;
+/** 「查看同会话的完整时间线」勾选偏好缓存键（全站共用） */
+const SESSION_TIMELINE_STORAGE_KEY = 'TRACE_DETAIL_LLM_SESSION_TIMELINE';
+
+/** 读取同会话勾选偏好：AIDev 打开时默认勾选（覆盖历史偏好），否则沿用缓存，缺省不勾选 */
+const readShowSessionPreference = (): boolean => {
+  if (isAidevEmbed()) return true;
+  try {
+    return window.localStorage.getItem(SESSION_TIMELINE_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+};
+
+/** 记住用户手动切换的同会话勾选偏好 */
+const writeShowSessionPreference = (value: boolean) => {
+  try {
+    window.localStorage.setItem(SESSION_TIMELINE_STORAGE_KEY, String(value));
+  } catch {
+    // 浏览器禁用存储时仍允许切换同会话时间线。
+  }
+};
 
 /** 行对象复用时的元信息比较字段；io / ioLoading 单独处理 */
 const SPAN_ROW_META_KEYS: (keyof LlmSpanRowView)[] = [
@@ -123,7 +145,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   const hasTraces = computed(() => traces.value.length > 0);
   const overviewStats = shallowRef<LlmOverviewStats | null>(null);
   const conversationId = shallowRef('');
-  const showSession = shallowRef(false);
+  const showSession = shallowRef(readShowSessionPreference());
   const filter = shallowRef<LlmExecutionFilter>('all');
   const keyword = shallowRef('');
   /** 趋势图框选后同步到 Span 列表的时间范围（微秒），null 表示未框选 */
@@ -132,6 +154,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   const expandedSpanIds = shallowRef<Set<string>>(new Set());
   const ioPreviews = shallowRef<Map<string, LlmIoPreview>>(new Map());
   const traceIoPreviews = shallowRef<Map<string, { input: string; output: string }>>(new Map());
+  const spanIoLoadedTraceIds = new Set<string>();
   const ioLoadingTraceIds = shallowRef<Set<string>>(new Set());
   const flowLoadedTraceIds = shallowRef<Set<string>>(new Set());
   const loadingTraceIds = shallowRef<Set<string>>(new Set());
@@ -157,7 +180,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   const resolveTraceView = (item: LlmFlowTrace): LlmTraceView => {
     const flowLoaded = flowLoadedTraceIds.value.has(item.trace_id);
     const cached = traceViewCache.get(item);
-    if (cached && cached.flowLoaded === flowLoaded && cached.view.traceId === item.trace_id) {
+    if (cached?.flowLoaded === flowLoaded && cached.view.traceId === item.trace_id) {
       return cached.view;
     }
     const view = buildTraceView(item, get(options.traceId), flowLoaded);
@@ -221,7 +244,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
           const key = `${block.traceId}:${row.spanId}`;
           const io = ioPreviews.value.get(key) || row.io;
           const cached = spanRowCache.get(key);
-          if (cached && cached.io === io && cached.ioLoading === ioLoading && isSameSpanRowMeta(cached, row)) {
+          if (cached?.io === io && cached.ioLoading === ioLoading && isSameSpanRowMeta(cached, row)) {
             return cached;
           }
           const next = { ...row, io, ioLoading };
@@ -315,7 +338,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     syncExpandedState(merged, traceId);
 
     if (useSession) {
-      loadMissingSessionFlows(merged, traceId, loaded);
+      loadMissingSessionFlows(merged, traceId);
     }
   };
 
@@ -339,6 +362,8 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     ioPreviews.value = nextIo;
     const nextTraceIo = new Map(traceIoPreviews.value);
     for (const trace of data?.traces || []) {
+      // 会话预览只含 Trace 摘要，不能据此跳过 Span 预览。
+      if (trace.flow?.length) spanIoLoadedTraceIds.add(trace.trace_id);
       nextTraceIo.set(trace.trace_id, {
         input: (trace.input || '').slice(0, 1024),
         output: (trace.output || '').slice(0, 1024),
@@ -396,21 +421,18 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     const appName = get(options.appName);
     const bizId = get(options.bizId);
     if (!appName || !bizId || !traceId) return;
+    const requestId = overviewRequestId;
+    const params = { bk_biz_id: bizId, app_name: appName, group_field: LLM_TRACE_GROUP_FIELD, group_id: traceId };
+    // 探测会话或切换模式时可能只缓存了 Span 树，预览需独立补齐。
+    if (!spanIoLoadedTraceIds.has(traceId) && !ioLoadingTraceIds.value.has(traceId)) {
+      void loadIoPreviews(params, requestId, traceId);
+    }
     if (flowLoadedTraceIds.value.has(traceId) || loadingTraceIds.value.has(traceId)) return;
 
-    const requestId = overviewRequestId;
     markTraceLoading(traceId, true);
-    const params = { bk_biz_id: bizId, app_name: appName, group_field: LLM_TRACE_GROUP_FIELD, group_id: traceId };
-    void loadIoPreviews(params, requestId, traceId);
     try {
       const data: LlmFlowsResponse = await listFlows(
-        {
-          bk_biz_id: bizId,
-          app_name: appName,
-          group_field: LLM_TRACE_GROUP_FIELD,
-          group_id: traceId,
-          include_input_output: false,
-        },
+        { ...params, include_input_output: false },
         {
           cancelToken: new CancelToken((cancel: () => void) => {
             cancelDetailFetches.set(traceId, cancel);
@@ -445,10 +467,9 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   };
 
   /** 当前 Trace 必拉 flow；会话 Trace 数 ≤ 阈值时后台预拉其余条，减少展开等待 */
-  const loadMissingSessionFlows = (nextTraces: LlmFlowTrace[], currentTraceId: string, loadedIds: Set<string>) => {
+  const loadMissingSessionFlows = (nextTraces: LlmFlowTrace[], currentTraceId: string) => {
     const shouldPreload = nextTraces.length <= SESSION_FLOW_PRELOAD_LIMIT;
     for (const item of nextTraces) {
-      if (loadedIds.has(item.trace_id)) continue;
       if (item.trace_id === currentTraceId || shouldPreload) {
         loadTraceFlow(item.trace_id);
       }
@@ -477,14 +498,19 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     loading.value = true;
     matrixTraceIds.value = new Set();
     const useSession = showSession.value && Boolean(conversationId.value);
+    // 首屏开启同会话但会话 ID 未回填：本次仅作探测以取回会话 ID，结果随即被会话维度请求替换，
+    // 跳过 I/O 预览请求与其加载态，避免无谓请求与中间态闪烁。
+    const discoverConversation = showSession.value && !conversationId.value;
     const params = {
       bk_biz_id: bizId,
       app_name: appName,
       group_field: useSession ? LLM_CONVERSATION_GROUP_FIELD : LLM_TRACE_GROUP_FIELD,
       group_id: useSession ? conversationId.value : traceId,
     };
-    ioLoadingTraceIds.value = new Set(useSession ? [] : [traceId]);
-    void loadIoPreviews(params, requestId);
+    if (!discoverConversation) {
+      ioLoadingTraceIds.value = new Set(useSession ? [] : [traceId]);
+      loadIoPreviews(params, requestId);
+    }
     try {
       const data: LlmFlowsResponse = await listFlows(
         {
@@ -503,6 +529,11 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
       if (requestId !== overviewRequestId) return;
 
       if (appliedOverviewRequestId !== requestId) applyOverviewResponse(data, traceId, useSession, requestId);
+      // 探测后仍无会话 ID：回退为 trace 维度，补齐跳过的 I/O 预览
+      if (discoverConversation && !conversationId.value) {
+        ioLoadingTraceIds.value = new Set([traceId]);
+        loadIoPreviews(params, requestId);
+      }
     } catch {
       if (requestId !== overviewRequestId || appliedOverviewRequestId === requestId) return;
       traces.value = [];
@@ -534,6 +565,8 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
 
   const handleSessionChange = (checked: boolean) => {
     showSession.value = checked;
+    // AIDev 打开恒为默认勾选，不写偏好，避免污染普通入口的默认值
+    if (!isAidevEmbed()) writeShowSessionPreference(checked);
   };
 
   const handleFilterChange = (next: LlmExecutionFilter) => {
@@ -595,9 +628,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     trendRange.value = null;
     expandedTraceIds.value = new Set([traceId]);
     includeMatrixTrace(traceId);
-    if (!flowLoadedTraceIds.value.has(traceId)) {
-      loadTraceFlow(traceId);
-    }
+    loadTraceFlow(traceId);
   };
 
   /** 趋势图框选 / 复位：同步趋势图自身与 Span 列表的时间范围 */
@@ -708,9 +739,9 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
       traces.value = [];
       ioPreviews.value = new Map();
       traceIoPreviews.value = new Map();
+      spanIoLoadedTraceIds.clear();
       ioLoadingTraceIds.value = new Set();
       conversationId.value = '';
-      showSession.value = false;
       filter.value = 'all';
       keyword.value = '';
       trendRange.value = null;
@@ -731,6 +762,14 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     fetchFlows,
     { immediate: true }
   );
+
+  /**
+   * 首屏按 trace 维度拉取，会话 ID 需等 overview 回填；此时若已开启同会话（AIDev 默认或历史偏好），
+   * 在 ID 回填后再按会话维度重拉一次，避免「勾了却没进入会话模式」。
+   */
+  watch(conversationId, (next, prev) => {
+    if (next && !prev && showSession.value) fetchFlows();
+  });
 
   onScopeDispose(() => {
     ++overviewRequestId;

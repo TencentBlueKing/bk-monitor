@@ -178,9 +178,10 @@ def format_unify_query_promql_series(
 class PromqlSeries(list):
     """只有完整响应才能用于复用排序值或确认请求的资源无数据。"""
 
-    def __init__(self, series, *, complete: bool):
+    def __init__(self, series, *, complete: bool, table_ids: set[str] | None = None):
         super().__init__(series)
         self.complete = complete
+        self.table_ids = table_ids
 
 
 def query_k8s_promql_series(
@@ -194,8 +195,19 @@ def query_k8s_promql_series(
     """使用 range 保留分钟采样，UQ 在返回前会过滤 NaN 和 Inf，避免比率类指标序列化失败。"""
     step_seconds = max(int(step), 1)
     start_ts, end_ts = get_k8s_query_bounds(int(start_time), int(end_time), step_seconds)
+    params = _range_params(bk_biz_id, promql, start_ts, end_ts, step_seconds)
+    if int(end_time) - int(start_time) < step_seconds:
+        # 不足一个周期时只在原始结束时刻求值，不能将起点对齐到窗外。
+        params["not_time_align"] = True
+
+    response = api.unify_query.query_data_by_promql(**params)
+    series = format_unify_query_promql_series((response or {}).get("series"), last_timestamp_ms=end_ts * 1000)
+    return PromqlSeries(series, complete=_complete_response(response), table_ids=_confirmed_table_ids(response))
+
+
+def _range_params(bk_biz_id, promql, start_ts, end_ts, step_seconds):
     cookies_filter = PrometheusTimeSeriesDataSource.filter_dict_to_promql_match(get_cookies_filter())
-    params: dict[str, Any] = {
+    return {
         "bk_biz_ids": [str(bk_biz_id)],
         "promql": promql,
         "match": cookies_filter,
@@ -205,18 +217,51 @@ def query_k8s_promql_series(
         "timezone": timezone.get_current_timezone_name(),
         "is_verify_dimensions": False,
     }
-    if int(end_time) - int(start_time) < step_seconds:
-        # 不足一个周期时只在原始结束时刻求值，不能将起点对齐到窗外。
-        params["not_time_align"] = True
 
-    response = api.unify_query.query_data_by_promql(**params)
-    series = format_unify_query_promql_series((response or {}).get("series"), last_timestamp_ms=end_ts * 1000)
+
+def _complete_response(response):
     status = (response or {}).get("status") or {}
-    complete = (
+    return (
         isinstance((response or {}).get("series"), list)
         and not response.get("is_partial")
         and not status.get("is_partial")
         and not status.get("series_limit_reached")
         and status.get("code") != "QUERY_TS_PARTIAL"
     )
-    return PromqlSeries(series, complete=complete)
+
+
+def _confirmed_table_ids(response) -> set[str] | None:
+    # 不支持来源表或部分结果标记的查询服务仍按原有方式逐段查询。
+    if not response or response.get("is_partial") is not False:
+        return None
+    tables = response.get("result_table_id")
+    if isinstance(tables, list) and tables and all(isinstance(name, str) and name for name in tables):
+        return set(tables)
+    return None
+
+
+def empty_network_history_windows(bk_biz_id, selector, first, upper, table_ids) -> set[int]:
+    """按历史分段的右边界探测原始样本。只有明确返回 1 的分段才能跳过。"""
+    day = K8S_HISTORY_WINDOW_SECONDS
+    ends = range(upper, first, -day)
+    # 每分钟求值的 rate[1m] 和外层 [1m:1m] 都要回看，额外留出一个采集周期。
+    lookback = day + 3 * K8S_BASE_STEP_SECONDS
+    params = _range_params(bk_biz_id, f"absent_over_time({selector}[{lookback}s])", ends[-1], upper, day)
+    # 使用分段自己的时间网格，禁止按自然日重对齐或平移一个 step。
+    params["not_time_align"] = True
+    try:
+        response = api.unify_query.query_data_by_promql(**params)
+        if not _complete_response(response) or _confirmed_table_ids(response) != table_ids:
+            return set()
+        if len(response["series"]) != 1:
+            return set()
+        # 直接核对原始毫秒时间和标记，不能用图表的精度取整把其他值变成 1。
+        row = response["series"][0]
+        if row.get("columns") != ["_time", "_value"]:
+            return set()
+        expected = {ts * 1000: ts for ts in ends}
+        return {expected[ts] for ts, value in row["values"] if ts in expected and value == 1 and value is not True}
+    except Exception:
+        # 旧版查询服务可能不支持缺失探测，仍使用原始分钟查询。
+        logger.warning("K8s network history probe failed, using minute queries", exc_info=True)
+        return set()

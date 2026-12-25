@@ -135,7 +135,6 @@ class CreateDataIDResource(Resource):
             required=False,
             label="数据源创建来源",
             choices=[DataIdCreatedFromSystem.BKGSE.value, DataIdCreatedFromSystem.BKDATA.value],
-            default=DataIdCreatedFromSystem.BKGSE.value,
         )
 
     def perform_request(self, validated_request_data):
@@ -853,6 +852,17 @@ class QueryResultTableSourceResource(Resource):
             table_id=validated_request_data["table_id"], bk_tenant_id=validated_request_data["bk_tenant_id"]
         )
         return result_table.to_json()
+
+
+class QueryMetricRollupResource(Resource):
+    """按逻辑结果表查询指标预计算链路的接入状态。"""
+
+    RequestSerializer = QueryResultTableSourceResource.RequestSerializer
+
+    def perform_request(self, validated_request_data):
+        from metadata.service.metric_rollup import describe_rollup
+
+        return describe_rollup(**validated_request_data)
 
 
 class UpgradeResultTableResource(Resource):

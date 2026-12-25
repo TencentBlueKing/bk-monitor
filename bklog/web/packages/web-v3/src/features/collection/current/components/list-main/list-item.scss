@@ -1,0 +1,200 @@
+@import 'tippy.js/dist/tippy.css';
+.group-item-info {
+  position: relative;
+  flex-shrink: 0;
+
+  &:hover,
+  &.is-hover {
+    .base-item:not(.active) {
+      background: var(--bk-border-strong);
+    }
+
+    .base-item .item-count {
+      display: none;
+    }
+
+    .base-item-more {
+      display: flex;
+    }
+  }
+
+  &.is-hover {
+    .base-item-more {
+      background: var(--bklog-surface);
+    }
+  }
+
+  &.is-editable-disable {
+    .item-count {
+      display: block !important;
+    }
+  }
+
+  .base-item {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: var(--bklog-space-4);
+    width: 100%;
+    height: 34px;
+    padding: 0 var(--bklog-space-8);
+    cursor: pointer;
+    border-radius: var(--bklog-standard-control-radius);
+
+    &.active {
+      background: var(--bklog-brand-tint);
+
+      .item-icon,
+      .item-label,
+      .item-count {
+        color: var(--bklog-brand-primary);
+      }
+    }
+
+    .item-icon {
+      flex-shrink: 0;
+      width: 16px;
+      height: 16px;
+      margin-right: var(--bklog-space-4);
+      font-size: var(--bklog-font-large);
+      line-height: 16px;
+      color: var(--bk-text-icon);
+    }
+
+    .item-label {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      font-family: Arial, Helvetica, 'Helvetica Neue', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+      font-size: var(--bklog-font-special);
+      font-weight: 400;
+      line-height: var(--bklog-line-height-body);
+      color: var(--bk-text-strong);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .item-count {
+      display: inline-block;
+      flex-shrink: 0;
+      height: var(--bklog-line-height-body);
+      font-size: var(--bklog-font-body);
+      font-weight: 700;
+      line-height: var(--bklog-line-height-body);
+      color: var(--bk-text-caption);
+      text-align: right;
+      opacity: 0.8;
+    }
+
+    .item-popover {
+      display: none;
+    }
+  }
+
+  .base-item-more {
+    display: none;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    color: var(--bk-text-caption);
+    cursor: pointer;
+    border-radius: 50%;
+
+    &:hover {
+      background: var(--bklog-surface);
+    }
+  }
+}
+
+.tippy-box[data-theme~='group-item-action-panel'] {
+  min-width: 60px;
+  font-size: 12px;
+  color: var(--bk-text-body);
+  box-shadow: 0 2px 6px 0 #0000001a;
+  border-radius: var(--bklog-standard-control-radius);
+  overflow: hidden;
+  .tippy-content {
+    padding: 0;
+  }
+  .popover-operations-box {
+    background: var(--bklog-surface);
+    padding: 4px 0;
+    .operation-item {
+      display: block;
+      height: 32px;
+      line-height: 32px;
+      font-size: 12px;
+      color: var(--bk-text-body);
+      padding: 0 12px;
+      cursor: pointer;
+      &:hover {
+        background: #f5f7fa;
+      }
+      &.disabled {
+        color: var(--bk-text-disabled);
+        cursor: not-allowed;
+      }
+    }
+  }
+
+  .action-item {
+    display: flex;
+    height: 32px;
+    padding: 0 12px;
+    align-items: center;
+    cursor: pointer;
+    &:hover,
+    &.is-hover {
+      background: #f5f7fa;
+    }
+  }
+  .action-remove {
+    display: flex;
+    height: 40px;
+    padding: 0 12px 8px;
+    align-items: center;
+    color: #ea3636;
+    border-top: 1px solid #eaebf0;
+    cursor: pointer;
+    transition: all 0.15s;
+    &:hover {
+      background: #f5f7fa;
+    }
+  }
+}
+.tippy-box[data-theme~='group-item-edit-panel'] {
+  width: auto;
+  max-width: none;
+  overflow: hidden;
+  border-radius: var(--bklog-panel-radius);
+  .tippy-content {
+    padding: 0;
+  }
+  .mr8 {
+    margin-right: 8px;
+  }
+  .title {
+    font-size: 16px;
+    color: var(--bk-text-strong);
+    margin-bottom: 12px;
+  }
+  .btns-box {
+    padding: 8px 0;
+    text-align: right;
+  }
+}
+.tippy-box[data-theme~='group-item-del-panel'] {
+  width: auto;
+  max-width: none;
+  overflow: hidden;
+  background: var(--bklog-surface);
+  border: var(--bklog-border-width, 1px) solid var(--bk-border-strong);
+  border-radius: var(--bklog-panel-radius);
+  box-shadow: var(--bklog-shadow-small);
+  .tippy-content {
+    padding: 0;
+  }
+}

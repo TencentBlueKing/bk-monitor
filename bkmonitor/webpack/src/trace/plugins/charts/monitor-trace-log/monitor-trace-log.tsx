@@ -61,6 +61,38 @@ import './monitor-trace-log.scss';
 import '@blueking/monitor-trace-log/css/main.css';
 window.AJAX_URL_PREFIX = '/apm_log_forward/bklog/api/v1';
 export const APM_LOG_ROUTER_QUERY_KEYS = ['search_mode', 'addition', 'keyword'];
+
+interface LogTooltipOptions {
+  popperOptions: { positionFixed?: boolean };
+}
+
+interface LogTooltipTrigger extends HTMLElement {
+  tippyInstance?: {
+    props: LogTooltipOptions;
+    set: (options: LogTooltipOptions) => void;
+  };
+}
+
+// 日志包的 Vue2 bk-tooltips 使用 Popper 1。主站把浮层挂到 ShadowRoot，
+// 绝对定位会重复计入导航区偏移，需在首次显示前让排序提示按视口定位。
+function handleSortTooltip(event: Event) {
+  const target = event.target as LogTooltipTrigger;
+  const tooltip = target.tippyInstance;
+  if (typeof tooltip?.set !== 'function' || !target.matches('.log-sort :is(.sort-time, .sort-setting)')) {
+    return;
+  }
+  const root = target.getRootNode();
+  const popperOptions = tooltip.props?.popperOptions;
+  if (root instanceof ShadowRoot && root.host.localName === 'trace-explore' && !popperOptions?.positionFixed) {
+    tooltip.set({ popperOptions: { ...popperOptions, positionFixed: true } });
+  }
+}
+
+const sortTooltipListeners = {
+  onMouseenterCapture: handleSortTooltip,
+  onFocusCapture: handleSortTooltip,
+};
+
 export default defineComponent({
   name: 'MonitorTraceLog',
   setup() {
@@ -128,9 +160,8 @@ export default defineComponent({
     });
     const isTraceDetail = computed(() => traceId.value && !spanId.value);
 
-    const logInstance = null;
     const unPropsWatch = watch([timeRange, refreshImmediate, refreshInterval], () => {
-      logInstance?.$forceUpdate?.();
+      logAppInstance?.$forceUpdate?.();
     });
 
     async function init() {
@@ -298,7 +329,10 @@ export default defineComponent({
   },
   render() {
     return (
-      <div class='monitor-trace-log'>
+      <div
+        class='monitor-trace-log'
+        {...sortTooltipListeners}
+      >
         {this.empty ? (
           <div class='empty-chart-log'>
             {this.loading ? (

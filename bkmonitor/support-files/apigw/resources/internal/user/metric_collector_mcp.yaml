@@ -484,6 +484,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/update_metric_collector/:
     post:
@@ -623,6 +624,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/toggle_metric_collector/:
     post:
@@ -679,6 +681,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/retry_metric_collector/:
     post:
@@ -731,6 +734,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/clone_metric_collector/:
     post:
@@ -780,6 +784,7 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/delete_metric_collector/:
     post:
@@ -829,3 +834,4 @@ paths:
           appVerifiedRequired: false
           userVerifiedRequired: true
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

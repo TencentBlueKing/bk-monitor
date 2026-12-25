@@ -36,7 +36,7 @@ from apps.iam.handlers.drf import (
     ViewBusinessPermission,
     insert_permission_field,
 )
-from apps.log_clustering.models import ClusteringConfig
+from apps.log_clustering.models import ClusteringConfig, LogClusteringRuntime
 from apps.log_databus.constants import DEFAULT_CATEGORY_ID
 from apps.log_databus.serializers import ParentIndexSetFieldsSerializer, PlatformIndexFieldsSerializer
 from apps.log_search.constants import TimeFieldTypeEnum, TimeFieldUnitEnum
@@ -368,12 +368,12 @@ class IndexSetViewSet(ModelViewSet):
         if params.get("space_uid", ""):
             qs = qs.filter(space_uid=params["space_uid"])
 
-        clustering_config_list = list(clustered_qs.values("index_set_id", "clustered_rt"))
+        clustering_config_list = list(clustered_qs.only("index_set_id", "clustered_rt", "options"))
         total = qs.count() + len(clustering_config_list)
         qs = qs[(params["page"] - 1) * params["pagesize"] : params["page"] * params["pagesize"]]
 
         index_set_ids = list(qs.values_list("index_set_id", flat=True))
-        clustering_index_set_ids = [clustering_config["index_set_id"] for clustering_config in clustering_config_list]
+        clustering_index_set_ids = [clustering_config.index_set_id for clustering_config in clustering_config_list]
 
         index_set_list = list(qs.values())
         clustering_index_set_list = list(LogIndexSet.objects.filter(index_set_id__in=clustering_index_set_ids).values())
@@ -455,16 +455,28 @@ class IndexSetViewSet(ModelViewSet):
 
         # 聚类索引路由创建，追加至列表末尾，不支持space过滤
         if qs.count() < params["pagesize"]:
+            # Metadata 全量同步直接写 ESStorage.index_set，必须与单条重新同步选择相同的物理表。
+            adopted = {
+                runtime.index_set_id: runtime
+                for runtime in LogClusteringRuntime.objects.filter(
+                    source_type=Scenario.BKDATA, index_set_id__in=clustering_index_set_ids
+                ).only("index_set_id", "active_config", "sink")
+            }
             for clustering_config in clustering_config_list:
-                clustered_rt = clustering_config["clustered_rt"]
-                index_set_id = clustering_config["index_set_id"]
+                clustered_rt = clustering_config.clustered_rt
+                index_set_id = clustering_config.index_set_id
                 index_set = clustering_index_set_dict.get(index_set_id, None)
                 if not clustered_rt or not index_set:
                     continue
+                runtime = adopted.get(index_set_id)
+                if runtime and runtime.sink["legacy_route"]["index_set"] != clustered_rt:
+                    continue
                 router_list.append(
                     {
-                        "cluster_id": index_set["storage_cluster_id"],
-                        "index_set": clustered_rt,
+                        "cluster_id": runtime.sink["clustered_cluster_id"]
+                        if runtime
+                        else clustering_config.legacy_cluster_id(index_set["storage_cluster_id"]),
+                        "index_set": runtime.active_config["clustered_rt"] if runtime else clustered_rt,
                         "source_type": Scenario.BKDATA,
                         "data_label": BaseIndexSetHandler.get_data_label(index_set_id, clustered_rt=clustered_rt),
                         "table_id": BaseIndexSetHandler.get_rt_id(
