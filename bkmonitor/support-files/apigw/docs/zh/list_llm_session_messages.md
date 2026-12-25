@@ -18,13 +18,11 @@
 | mode | string | 全部 | 是 | `session` 查询问答，`process` 展开执行过程，`tool` 查看工具详情 |
 | session_id | string | `session` | 是 | 会话 ID |
 | trace_id | string | `process`、`tool` | 是 | 本轮的 Trace ID，取自上一步响应的 `links[].trace_id` |
-| span_id | string | `tool` | 是 | 工具执行的 Span ID，取自 `process` 响应的 `links[].tool_span_id` |
+| span_id | string | `tool` | 是 | 取 `process` 响应中所选工具的 `links[].tool_span_id` |
 
 ### 请求参数示例
 
 #### 打开会话（session）
-
-**一次获取会话问答。** 传入会话 ID，查询应用数据保留期内的所有轮次。
 
 ```json
 {
@@ -37,8 +35,6 @@
 
 #### 展开单轮执行过程（process）
 
-**只请求用户选中的一轮。** 从会话响应中取出该轮的 `trace_id`，例如 `t1`。
-
 ```json
 {
   "bk_biz_id": 2,
@@ -49,8 +45,6 @@
 ```
 
 #### 查看工具详情（tool）
-
-**展开工具时只查询这一次执行。** 从 `process` 响应的同一条 `links` 记录取出 `trace_id` 和 `tool_span_id`，将后者作为 `span_id` 传入。
 
 ```json
 {
@@ -66,7 +60,7 @@
 
 #### 响应结构
 
-**用 `messages` 渲染消息，用 `links` 定位轮次和工具。** 三种模式共用小鲸的 `IMessageApi[]` 格式。合并消息后，调用 `@blueking/chat-helper` 提供的 `transferMessageApi2Message` 即可交给小鲸展示。
+`data.messages` 的类型为 `IMessageApi[]`。合并消息后，用 `transferMessageApi2Message` 转换为小鲸组件的输入。
 
 ```ts
 import { transferMessageApi2Message, type IMessageApi } from '@blueking/chat-helper'
@@ -83,8 +77,6 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | data.mode | string | 本次请求的模式 |
 | data.messages | list | 按展示顺序排列的小鲸消息 |
 | data.links | list | 消息与 Trace、Span 的关联记录 |
-
-业务未开启 LLM 观测、应用没有 LLM 服务或查不到消息时，`messages` 和 `links` 均为空列表。
 
 #### 消息字段（messages）
 
@@ -115,7 +107,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 
 #### 关联字段（links）
 
-**按 ID 关联，不能按数组下标配对。** 工具调用和结果共用一条关联记录，分别通过 `message_id` 和 `tool_message_id` 定位。
+工具调用和结果共用一条关联记录，分别通过 `message_id` 和 `tool_message_id` 定位。
 
 | 字段名 | 类型 | 描述 |
 | --- | --- | --- |
@@ -130,7 +122,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | part_index | int | 该输出消息内的片段下标，从 `0` 开始 |
 | tool_span_id | string | 已匹配的工具执行 Span ID |
 | tool_message_id | string | 工具结果消息 ID |
-| tool_status | string | `unknown` 表示未采集到明确的执行状态。此时即使有结果正文，也不能据此判定成功 |
+| tool_status | string | `unknown` 表示执行状态未知，有结果正文也不能判定成功 |
 | content_state | string | 工具详情的加载状态，取值见下表 |
 
 #### 工具详情的加载状态
@@ -141,15 +133,11 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | `loaded` | 已加载工具详情 | 按消息 ID 更新原消息，再次展开时复用结果 |
 | `unmatched` | 缺少唯一匹配的工具执行记录 | 保留模型发起的调用，标为“未匹配”，隐藏详情入口 |
 
-小鲸默认把没有结果的调用显示为“执行中”。回放历史记录时，优先依据 `content_state` 和 `tool_status` 区分未匹配和状态未知的调用。
-
 ### 响应示例
 
 #### 会话问答（session）
 
-**每条 Trace 对应一轮问答，按轮次开始时间从早到晚排列。** 示例中的问题和最终回复都属于 `t1`。缺少问题或回复时，只展示实际返回的消息。
-
-会话查询达到单次查询上限（10,000 条 Trace）时，接口返回错误，避免展示不完整的会话。
+按 `links[].trace_id` 将消息分轮。问答按轮次开始时间升序排列。
 
 ```json
 {
@@ -196,9 +184,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 
 #### 执行过程（process）
 
-**把过程消息插入本轮最终回复之前。** 缺少最终回复时，接在用户问题之后。示例中的工具耗时 12 毫秒，参数和结果正文留到查看详情时加载。
-
-单轮过程一次返回，不分页。单条 Trace 达到 10,000 个 Span 时，接口返回错误，避免展示不完整的过程。
+将过程消息插在本轮最终回复之前。没有最终回复时，接在用户问题之后。
 
 ```json
 {
@@ -254,9 +240,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 
 #### 工具详情（tool）
 
-**按 `message_id` 原位替换工具摘要。** 示例中的调用和结果沿用 `process` 返回的两个消息 ID，更新后可见调用参数和结果 `08:00`。
-
-如果摘要中还没有结果消息，将首次返回的结果插到对应调用之后。保留原过程记录中的模型定位信息。
+按 `message_id` 更新调用和结果，保留 `process` 返回的模型定位信息。若摘要中没有结果消息，将结果插在对应调用之后。
 
 ```json
 {
