@@ -226,3 +226,19 @@ def test_prediction_log_error_preserves_detection(predict_batch, monkeypatch):
     assert predict_batch([("a", 60)], predict) == []
     predict.assert_called_once()
     failing_log.assert_called_once()
+
+
+def test_preheat_failure_keeps_successful_dimensions(predict_batch, monkeypatch):
+    enqueue = mock.Mock(side_effect=RuntimeError("broker down"))
+    monkeypatch.setattr("alarm_backends.service.preparation.aiops.warmup.enqueue_missing_history", enqueue)
+
+    def partial(data, dimensions, **kwargs):
+        if dimensions["mocked"] == "cold":
+            raise RuntimeError("('1583143', 'short history')")
+        return [dict(data[0], is_anomaly=0)]
+
+    (cycle,) = predict_batch([("cold", 60), ("ok", 60)], partial)
+    assert cycle["matched_points"] == "1"
+    assert cycle["batch_failed_requests"] == "1"
+    enqueue.assert_called_once()
+    assert enqueue.call_args.args[1][0][0] == {"mocked": "cold", "strategy_id": 101}
