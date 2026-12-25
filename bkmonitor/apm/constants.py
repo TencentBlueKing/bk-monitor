@@ -690,6 +690,8 @@ ACTIVE_PROFILING_STATUSES = (
     "outdate",
 )
 ACTIVE_PROFILING_SUCCEED_STATUSES = ("succeed", "partial_succeed")
+# 主机行带失败类型和原始执行信息的状态，部分成功时说明哪些进程没采到
+ACTIVE_PROFILING_REASON_STATUSES = ("failed", "partial_succeed")
 # 成功类主机执行结束后 Profiling 数据还要解析入库，这段时间内主机行显示为 parsing；
 # parsing 只是主机行的展示状态，不落库、不参与执行汇总，也不提供筛选
 ACTIVE_PROFILING_PARSING_MS = 30 * 1000
