@@ -377,8 +377,22 @@ def project_session_turns(
 
         # Expired, unbound or denied publications leave the associated answer unverifiable.
         verified_ids = {artifact["publication_id"] for artifact in filtered_artifacts}
+
+        def _resolve_verified_pub_id(raw_pid: Any) -> str:
+            if not isinstance(raw_pid, str) or not raw_pid:
+                return ""
+            if raw_pid in verified_ids:
+                return raw_pid
+            aliased = GenerativeUIPublicationStore.resolve_fork_alias(
+                session_code=session_code,
+                username=username,
+                publication_id=raw_pid,
+            )
+            return aliased if aliased else raw_pid
+
         if any(
-            not isinstance(ref.get("publication_id"), str) or ref["publication_id"] not in verified_ids
+            not (resolved_pid := _resolve_verified_pub_id(ref.get("publication_id")))
+            or resolved_pid not in verified_ids
             for ref in pub_refs
         ):
             evidence_complete = False
@@ -402,12 +416,18 @@ def project_session_turns(
                     if set(scope) == {"tool_name", "tool_args"}:
                         turn_tools.append((scope["tool_name"], scope["tool_args"]))
                         continue
-                    binding = (scope.get("turn_id"), scope.get("assistant_message_id"), scope.get("publication_id"))
+                    raw_scope_pid = scope.get("publication_id")
+                    resolved_scope_pid = (
+                        _resolve_verified_pub_id(raw_scope_pid)
+                        if isinstance(raw_scope_pid, str) and raw_scope_pid
+                        else raw_scope_pid
+                    )
+                    binding = (scope.get("turn_id"), scope.get("assistant_message_id"), resolved_scope_pid)
                     if len(scope) != 3 or not all(isinstance(value, str) and value for value in binding):
                         evidence_complete = False
                         break
                     if binding not in publications:
-                        publications[binding] = GenerativeUIPublicationStore.get_authorized_for_mcp(
+                        fetched = GenerativeUIPublicationStore.get_authorized_for_mcp(
                             binding[2],
                             tenant_id=tenant_id,
                             username=username,
@@ -417,6 +437,9 @@ def project_session_turns(
                             assistant_message_id=binding[1],
                             include_resource_context=True,
                         )
+                        if fetched and fetched.get("publication_id"):
+                            binding = (binding[0], binding[1], fetched["publication_id"])
+                        publications[binding] = fetched
                     if not publications[binding]:
                         evidence_complete = False
                         break
