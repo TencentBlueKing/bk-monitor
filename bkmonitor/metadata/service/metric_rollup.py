@@ -9,30 +9,32 @@ from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
 from metadata.service.metric_doris import AGGREGATE, get_source_option, options_for
 
 
-def build_rule(pipeline, option):
+def build_rules(pipeline, option):
     ingest = get_source_option(pipeline.source)
     dimensions = {
         key: col
         for key, col in ingest.dimensions.items()
         if col in pipeline.layout["labels"] and not (option.normalize_callee_method and col == "callee_method")
     }
-    metrics = {
-        name: {
-            "field": "metric_value",
-            "filters": {"metric_name": option.output_prefix + name},
-            "aggregate_method": "sum",
-            **({"time_function": option.time_function} if option.time_function else {}),
+    retention = pipeline.result_table.get_storage("doris").expire_days
+    for function in option.time_functions:
+        metrics = {
+            name: {
+                "field": "metric_value",
+                "filters": {"metric_name": option.output_prefix + name},
+                "aggregate_method": "sum",
+                **({"time_function": function} if function else {}),
+            }
+            for name in ingest.metrics
         }
-        for name in ingest.metrics
-    }
-    return {
-        "target_table_id": pipeline.result_table.table_id,
-        "metrics": ingest.metrics,
-        "window": f"{option.window_minutes}m",
-        "retention_days": pipeline.result_table.get_storage("doris").expire_days,
-        "exclude_dimensions": [key for key in ingest.dimensions if key not in dimensions],
-        "rewrite": {"metrics": metrics, "dimensions": {"mapping": dimensions}},
-    }
+        yield {
+            "target_table_id": pipeline.result_table.table_id,
+            "metrics": ingest.metrics,
+            "window": f"{option.window_minutes}m",
+            "retention_days": retention,
+            "exclude_dimensions": [key for key in ingest.dimensions if key not in dimensions],
+            "rewrite": {"metrics": metrics, "dimensions": {"mapping": dimensions}},
+        }
 
 
 def source_options(pipeline):
@@ -74,19 +76,17 @@ def register(pipeline) -> str:
         .filter(bk_tenant_id=tenant, table_id=original.table_id, name=name)
         .first()
     )
-    rule = build_rule(pipeline, option)
+    candidates = list(build_rules(pipeline, option))
     if stored:
         rules = stored.get_value()
-        for i, item in enumerate(rules):
-            if item.get("target_table_id") == rule["target_table_id"]:
-                rules[i] = rule
-                break
-        else:
-            rules.append(rule)
+        target = pipeline.result_table.table_id
+        index = next((i for i, item in enumerate(rules) if item.get("target_table_id") == target), len(rules))
+        rules = [item for item in rules if item.get("target_table_id") != target]
+        rules[index:index] = candidates
         stored.value = json.dumps(rules)
         stored.save(update_fields=["value"])
     else:
-        ResultTableOption.create_option(original.table_id, name, [rule], original.creator, tenant)
+        ResultTableOption.create_option(original.table_id, name, candidates, original.creator, tenant)
     return "publish"
 
 

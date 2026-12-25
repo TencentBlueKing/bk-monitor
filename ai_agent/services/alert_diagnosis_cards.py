@@ -1323,8 +1323,8 @@ def project_diagnosis_panels(
                 missing_panels.append("dimension")
                 continue
             data: dict[str, Any] = {"items": items}
-            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
-                data["summary"] = panel["individual_summary"].strip()
+            if dim_summary := _clean_panel_summary_text(panel.get("individual_summary")):
+                data["summary"] = dim_summary
             cards.append({"card_type": "alert_dimension", "title": "异常维度分析", "data": data})
             summary_notes["dimension_count"] = len(items)
 
@@ -1370,8 +1370,8 @@ def project_diagnosis_panels(
                 missing_panels.append("trace")
                 continue
             data = {"items": items}
-            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
-                data["summary"] = panel["individual_summary"].strip()
+            if trace_summary := _clean_panel_summary_text(panel.get("individual_summary")):
+                data["summary"] = trace_summary
             cards.append(
                 {
                     "card_type": "alert_trace",
@@ -1422,8 +1422,8 @@ def project_diagnosis_panels(
                 missing_panels.append("log")
                 continue
             data = {"items": items}
-            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
-                data["summary"] = panel["individual_summary"].strip()
+            if log_summary := _clean_panel_summary_text(panel.get("individual_summary")):
+                data["summary"] = log_summary
             cards.append(
                 {
                     "card_type": "alert_log",
@@ -1463,20 +1463,22 @@ def project_diagnosis_panels(
                             evt["time"] = str(row["time"])
                         grp_items.append(evt)
                     if grp_items:
-                        grp_title = str(
-                            (display.get(grp_key) or {}).get("name")
-                            if isinstance(display.get(grp_key), dict)
-                            else grp_key
-                        )
-                        groups.append(
-                            {"id": str(grp_key), "title": grp_title, "items": grp_items, "total": len(grp_val)}
-                        )
+                        grp_title, grp_source = _resolve_event_group_meta(grp_key, display=display)
+                        grp_entry: dict[str, Any] = {
+                            "id": str(grp_key),
+                            "title": grp_title,
+                            "items": grp_items,
+                            "total": len(grp_val),
+                        }
+                        if grp_source:
+                            grp_entry["source"] = grp_source
+                        groups.append(grp_entry)
             if not groups:
                 missing_panels.append("event")
                 continue
             data = {"groups": groups}
-            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
-                data["summary"] = panel["individual_summary"].strip()
+            if evt_summary := _clean_panel_summary_text(panel.get("individual_summary")):
+                data["summary"] = evt_summary
             cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
             summary_notes["event_groups"] = len(groups)
 
@@ -1619,11 +1621,58 @@ _INCIDENT_INLINE = re.compile(
     r"\$\{[^{}\r\n]+\}|`[^`\r\n]+`"
     r"|(?<![\\*a-zA-Z0-9_])\*\*(?!\s)([^*\r\n]+)(?<![\\\s])\*\*(?!\*)"
 )
+_PANEL_ENTITY_RE = re.compile(
+    r"\$\{(?:APMService|BcsCluster|BcsNamespace|BcsWorkload|BcsService|BcsPod|K8sPod|BkNodeHost|Alert|Strategy):([^{}\r\n]+)\}"
+)
+_EVENT_GROUP_META: dict[str, tuple[str, str]] = {
+    "k8s_warning_events": ("Kubernetes 警告事件", "bcs"),
+    "k8s_events": ("Kubernetes 事件", "bcs"),
+    "bcs_events": ("BCS 容器事件", "bcs"),
+    "pod_terminated_events": ("Pod 异常退出事件", "bcs"),
+    "deployment_events": ("工作负载变更事件", "bcs"),
+    "incident_ticket_events": ("ITSM 变更与工单事件", "itsm"),
+    "itsm_events": ("ITSM 工单事件", "itsm"),
+    "incident_manage_events": ("故障管理事件", ""),
+    "alert_system_events": ("系统主机异常事件", ""),
+    "tencent_cloud_notice_events": ("云平台通知事件", ""),
+    "sops_events": ("标准运维作业事件", ""),
+    "tmp_events": ("关联平台事件", ""),
+}
 _INCIDENT_SECTION = re.compile(
     r"^[ \t]*-[ \t]+(?:(?:影响面分析|因果关系链|告警详情|异常维度分析|日志分析)(?=[\s:：]|$)"
     r"|基于[ \t]*(?:APM[ \t]*Trace|eBPF))",
     re.MULTILINE | re.IGNORECASE,
 )
+
+
+def _clean_panel_summary_text(value: Any) -> str:
+    """Unwrap paired markdown bold and known incident entity tokens for plain-text panel summaries."""
+    if not isinstance(value, str):
+        return ""
+    text = _INCIDENT_INLINE.sub(lambda match: match[1] or match[0], value)
+    return _PANEL_ENTITY_RE.sub(r"\1", text).strip()
+
+
+def _resolve_event_group_meta(grp_key: Any, grp_val: Any = None, *, display: dict | None = None) -> tuple[str, str]:
+    raw_key = str(grp_key or "").strip()
+    mapped_title, mapped_source = _EVENT_GROUP_META.get(raw_key, ("", ""))
+    explicit_title = ""
+    if isinstance(display, dict) and isinstance(display.get(grp_key), dict):
+        disp_name = display[grp_key].get("name")
+        if isinstance(disp_name, str) and disp_name.strip():
+            explicit_title = disp_name.strip()
+    if not explicit_title and isinstance(grp_val, dict):
+        for field in ("title", "name"):
+            candidate = grp_val.get(field)
+            if isinstance(candidate, str) and candidate.strip():
+                explicit_title = candidate.strip()
+                break
+    explicit_source = ""
+    if isinstance(grp_val, dict) and isinstance(grp_val.get("source"), str):
+        src_candidate = grp_val["source"].strip().lower()
+        if src_candidate in {"bcs", "itsm"}:
+            explicit_source = src_candidate
+    return explicit_title or mapped_title or raw_key, explicit_source or mapped_source
 
 
 def _incident_field_text(value: Any, *, summary: bool) -> str:
@@ -1665,7 +1714,7 @@ def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dic
 
 
 def _evidence_summary(value: Any, panel: dict, incident_id: str | None) -> str:
-    summary = value.strip() if isinstance(value, str) else ""
+    summary = _clean_panel_summary_text(value)
     if not incident_id or panel.get("evidence_scope") != "incident":
         return summary
     if re.search(r"关联故障[^。！？\r\n]{0,32}共享|共享(?:分析|证据|结果)[^。！？\r\n]{0,32}关联故障", summary):
@@ -1950,7 +1999,12 @@ def project_alert_analysis_result(
             if not items:
                 missing_panels.append("dimension")
                 continue
-            cards.append({"card_type": "alert_dimension", "title": "异常维度分析", "data": {"items": items}})
+            dim_data: dict[str, Any] = {"items": items}
+            if dim_summary := _clean_panel_summary_text(
+                analysis.get("dimension_summary") or analysis.get("alerts_summary")
+            ):
+                dim_data["summary"] = dim_summary
+            cards.append({"card_type": "alert_dimension", "title": "异常维度分析", "data": dim_data})
             summary_notes["dimension_count"] = len(items)
 
         elif comp == "trace":
@@ -2080,13 +2134,22 @@ def project_alert_analysis_result(
                         if isinstance(grp_val, dict) and isinstance(grp_val.get("total"), int)
                         else len(rows)
                     )
-                    groups.append({"id": str(grp_key), "title": str(grp_key), "items": grp_items, "total": total})
+                    grp_title, grp_source = _resolve_event_group_meta(grp_key, grp_val)
+                    grp_entry: dict[str, Any] = {
+                        "id": str(grp_key),
+                        "title": grp_title,
+                        "items": grp_items,
+                        "total": total,
+                    }
+                    if grp_source:
+                        grp_entry["source"] = grp_source
+                    groups.append(grp_entry)
             if not groups:
                 missing_panels.append("event")
                 continue
             data = {"groups": groups}
-            if isinstance(analysis.get("events_summary"), str) and analysis["events_summary"].strip():
-                data["summary"] = analysis["events_summary"].strip()
+            if evt_summary := _clean_panel_summary_text(analysis.get("events_summary")):
+                data["summary"] = evt_summary
             cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
             summary_notes["event_groups"] = len(groups)
 

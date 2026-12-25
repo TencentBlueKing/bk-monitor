@@ -52,13 +52,14 @@ import OperatorTools from '../../components/result-cell-element/operator-tools.v
 import RetrieveLoader from '@/app/skeleton/retrieve-loader.vue';
 import { useSkeletonPresence } from '@/shared/ui/loading/presence';
 import '@/shared/ui/loading/presence.scss';
-import { retrieveFieldCacheService, retrieveRowCacheService } from '@/platform/persistence/index';
+import { retrieveFieldCacheService, retrieveRowCacheService, storageHealthService } from '@/platform/persistence/index';
 import FullRowViewer from './full-row-viewer.vue';
 import ScrollTop from '../../components/scroll-top/index';
 import useSelectionSearch from '../../hooks/use-selection-search';
 import useTextAction from '../../hooks/use-text-action';
 import LogCell from './log-cell';
 import LogResultException from './log-result-exception';
+import IndexeddbTroubleshooting from './indexeddb-troubleshooting.vue';
 import OriginalLogTimeCell from './original-log-time-cell';
 import {
   COLLECTOR_SOURCE_F,
@@ -575,6 +576,22 @@ export default defineComponent({
           renderList = startIndex ? renderList.concat(nextRows) : nextRows;
           localUpdateCounter.value += 1;
           nextTick(RetrieveHelper.updateMarkElement.bind(RetrieveHelper));
+        }, error => {
+          if (taskToken !== renderTaskToken || queryKey !== (indexSetQueryResult.value?.row_query_key ?? '')) return;
+          if (startIndex && error?.indexedDBFailure) {
+            store.updateIndexSetQueryResult({ indexedDBFailure: { ...error.indexedDBFailure, stage: 'read' } });
+            storageHealthService.notifyCompatibilityIssue();
+            return;
+          }
+          renderList = [];
+          localUpdateCounter.value += 1;
+          store.updateIndexSetQueryResult({
+            row_keys: [],
+            cached_count: 0,
+            is_error: true,
+            exception_msg: error.message,
+            indexedDBFailure: error.indexedDBFailure,
+          });
         }).finally(() => {
           if (taskToken === renderTaskToken) isReadingRows.value = false;
         });
@@ -1466,6 +1483,7 @@ type?: undefined; class?: undefined;
      * 2) 本地已展示完当前已拉取数据 → 发起后端 append 分页（单飞）
      */
     const loadMoreTableData = () => {
+      if (indexSetQueryResult.value.indexedDBFailure) return Promise.resolve(false);
       // IntersectionObserver 与 wheel 预加载可能在同一帧命中，共用本次分页请求。
       if (paginationRequestPromise) {
         return paginationRequestPromise;
@@ -2403,6 +2421,20 @@ type?: undefined; class?: undefined;
         return null;
       }
 
+      const failure = indexSetQueryResult.value.indexedDBFailure;
+      if (rowKeys.value.length && failure && !isLoading.value) {
+        return (
+          <IndexeddbTroubleshooting
+            message=''
+            failure={failure}
+            onRetry={() => {
+              store.updateIndexSetQueryResult({ indexedDBFailure: undefined });
+              if (failure.stage === 'read') setRenderList(pageIndex.value * pageSize.value);
+              else void loadMoreTableData();
+            }}
+          />
+        );
+      }
       return (
         <LogResultException
           message={exceptionMsg.value}

@@ -569,6 +569,17 @@ bkmonitorbeat.exe -T  -c {{ test_config_file_path }} || exit 1
         merged_result["pending"].extend(task_result.get("pending", []))
         merged_result["failed"].extend(task_result.get("failed", []))
 
+    @staticmethod
+    def _host_ip_params(host: dict[str, Any]) -> HostIPParams:
+        """兼容拨测节点的 plat_id，保留直连区 0 和未分配区 -1。"""
+        target = HostIPParams(ip=str(host.get("ip") or ""))
+        cloud_id = host.get("bk_cloud_id")
+        if cloud_id is None:
+            cloud_id = host.get("plat_id")
+        if cloud_id is not None:
+            target["bk_cloud_id"] = int(cloud_id)
+        return target
+
     def _separate_hosts_by_system_and_path(
         self,
         bk_tenant_id: str,
@@ -585,12 +596,7 @@ bkmonitorbeat.exe -T  -c {{ test_config_file_path }} || exit 1
             ip = host.get("ip")
             if not ip:
                 continue
-            query_ips.append(
-                HostIPParams(
-                    ip=str(ip),
-                    bk_cloud_id=int(host.get("bk_cloud_id", host.get("plat_id", -1))),
-                )
-            )
+            query_ips.append(self._host_ip_params(host))
 
         biz_hosts = get_host_by_ip(
             bk_tenant_id=bk_tenant_id,
@@ -606,71 +612,61 @@ bkmonitorbeat.exe -T  -c {{ test_config_file_path }} || exit 1
                 "bk_os_type_name",
             ],
         )
-        ip_os_dict: dict[int | str, str] = {}
-        host_key_dict: dict[str, int] = {}
+        os_by_id: dict[int, str] = {}
+        # 批量结果可能同时包含按 ID、按 IP 和按 IP + 管控区查到的主机，不能让同 IP 的后者覆盖前者。
+        candidates: defaultdict[tuple[str, int | None], set[int]] = defaultdict(set)
+        cloud_by_id: dict[int, int] = {}
         for host in biz_hosts:
-            os_type = self._normalize_os_type(
+            host_id = host.bk_host_id
+            os_by_id[host_id] = self._normalize_os_type(
                 os_type_name=getattr(host, "bk_os_type_name", ""),
                 os_type_code=getattr(host, "bk_os_type", ""),
             )
-            ip_os_dict[int(host.bk_host_id)] = os_type
-            if host.bk_host_innerip:
-                key = f"{host.bk_host_innerip}|{host.bk_cloud_id}"
-                ip_os_dict[key] = os_type
-                host_key_dict[key] = int(host.bk_host_id)
-            if host.bk_host_innerip_v6:
-                key_v6 = f"{host.bk_host_innerip_v6}|{host.bk_cloud_id}"
-                ip_os_dict[key_v6] = os_type
-                host_key_dict[key_v6] = int(host.bk_host_id)
+            cloud_by_id[host_id] = host.bk_cloud_id
+            for address in (host.bk_host_innerip, host.bk_host_innerip_v6):
+                if address:
+                    candidates[address, host.bk_cloud_id].add(host_id)
+                    candidates[address, None].add(host_id)
 
-        bk_host_ids: list[int] = []
-        for host in hosts:
-            if host.get("bk_host_id"):
-                bk_host_ids.append(int(host["bk_host_id"]))
-            else:
-                key = f"{host['ip']}|{host.get('bk_cloud_id', host.get('plat_id', 0))}"
-                resolved_host_id = host_key_dict.get(key)
-                if resolved_host_id is not None:
-                    bk_host_ids.append(int(resolved_host_id))
-
-        host_info = host_queries.beat_plugin_status(
-            bk_tenant_id=bk_tenant_id, bk_biz_ids=[self.bk_biz_id], bk_host_ids=bk_host_ids
-        )
-        host_path_dict: dict[int | str, str] = {}
-        for host in host_info:
-            setup_path = host.get("setup_path")
-            if not setup_path:
-                continue
-            host_path_dict[int(host["bk_host_id"])] = setup_path
-            host_path_dict[f"{host.get('inner_ip', '')}|{host.get('bk_cloud_id', 0)}"] = setup_path
-
-        grouped: defaultdict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        resolved: list[tuple[int, dict[str, Any]]] = []
         error_hosts: list[dict[str, Any]] = []
-        for host in hosts:
-            if host.get("bk_host_id"):
-                host_id: int | str = int(host["bk_host_id"])
-                host_dict = {"bk_host_id": int(host["bk_host_id"])}
+        for target in hosts:
+            if target.get("bk_host_id"):
+                host_id = int(target["bk_host_id"])
+                host_dict: dict[str, Any] = {"bk_host_id": host_id}
                 host_name = f"bk_host_id:{host_id}"
             else:
-                ip = str(host["ip"])
-                bk_cloud_id = int(host.get("bk_cloud_id", host.get("plat_id", 0)))
-                host_id = f"{ip}|{bk_cloud_id}"
-                host_dict = {"ip": ip, "bk_cloud_id": bk_cloud_id}
-                host_name = host_id
+                query = self._host_ip_params(target)
+                ip, cloud_id = query["ip"], query.get("bk_cloud_id")
+                matches = candidates.get((ip, cloud_id))
+                host_name = f"{ip}|{cloud_id}" if cloud_id is not None else ip
+                if not matches or len(matches) != 1:
+                    reason = "匹配到多台主机" if matches else "主机不属于该业务"
+                    error_hosts.append({"errmsg": f"{host_name} {reason}", "bk_host_id": None, **query})
+                    continue
+                host_id = next(iter(matches))
+                host_dict = {"ip": ip, "bk_cloud_id": cloud_by_id[host_id]}
 
-            if host_id not in ip_os_dict:
-                error_hosts.append({"errmsg": f"{host_name} 主机不属于该业务", **host_dict})
+            if not host_id or host_id not in os_by_id:
+                error_hosts.append({"errmsg": f"{host_name} 主机不属于该业务", "bk_host_id": None, **host_dict})
                 continue
-            os_type = str(ip_os_dict.get(host_id, "")).lower()
-            if not os_type:
-                error_hosts.append({"errmsg": f"{host_name} 操作系统类型不能为空", **host_dict})
+            os_type = os_by_id[host_id]
+            if not os_type or os_type not in self.SYSTEM_INFO:
+                reason = f"不支持的操作系统类型：{os_type}" if os_type else "操作系统类型不能为空"
+                error_hosts.append({"errmsg": f"{host_name} {reason}", "bk_host_id": host_id, **host_dict})
                 continue
-            if os_type not in self.SYSTEM_INFO:
-                error_hosts.append({"errmsg": f"{host_name} 不支持的操作系统类型：{os_type}", **host_dict})
-                continue
+            resolved.append((host_id, host_dict))
 
-            setup_path = str(host_path_dict.get(host_id, ""))
-            grouped[(os_type, setup_path)].append(host_dict)
+        if not resolved:
+            return [], error_hosts
+
+        host_info = host_queries.beat_plugin_status(
+            bk_tenant_id=bk_tenant_id, bk_biz_ids=[self.bk_biz_id], bk_host_ids=[host_id for host_id, _ in resolved]
+        )
+        paths = {int(item["bk_host_id"]): item["setup_path"] for item in host_info if item.get("setup_path")}
+        grouped: defaultdict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for host_id, host_dict in resolved:
+            grouped[(os_by_id[host_id], paths.get(host_id, ""))].append(host_dict)
 
         task_groups: list[_TaskGroup] = []
         for (os_type, setup_path), grouped_hosts in grouped.items():

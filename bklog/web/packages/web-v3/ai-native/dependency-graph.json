@@ -751,6 +751,7 @@
     "features/retrieval/workbench/search-result-panel/log-result/full-row-viewer-content.vue",
     "features/retrieval/workbench/search-result-panel/log-result/full-row-viewer.vue",
     "features/retrieval/workbench/search-result-panel/log-result/index.vue",
+    "features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue",
     "features/retrieval/workbench/search-result-panel/log-result/log-cell.tsx",
     "features/retrieval/workbench/search-result-panel/log-result/log-result-exception.scss",
     "features/retrieval/workbench/search-result-panel/log-result/log-result-exception.tsx",
@@ -1071,6 +1072,7 @@
     "platform/persistence/services/store-cache.service.ts",
     "platform/persistence/services/worker-manager.service.ts",
     "platform/persistence/utils/clone-search-value.ts",
+    "platform/persistence/utils/indexeddb-diagnostic.ts",
     "platform/persistence/utils/ndjson-stream.ts",
     "platform/persistence/utils/normalize-search-total.ts",
     "platform/persistence/utils/normalize-storage-value.ts",
@@ -3256,6 +3258,11 @@
     {
       "from": "app/state/retrieval-state.type.ts",
       "to": "features/retrieval/core/interface.ts",
+      "kind": "type"
+    },
+    {
+      "from": "app/state/retrieval-state.type.ts",
+      "to": "platform/persistence/utils/indexeddb-diagnostic.ts",
       "kind": "type"
     },
     {
@@ -19244,6 +19251,21 @@
       "kind": "style-or-asset"
     },
     {
+      "from": "features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue",
+      "to": "platform/persistence/services/storage-health.service.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue",
+      "to": "platform/persistence/utils/indexeddb-diagnostic.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue",
+      "to": "shared/composables/use-locale.ts",
+      "kind": "module"
+    },
+    {
       "from": "features/retrieval/workbench/search-result-panel/log-result/log-result-exception.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
@@ -19271,6 +19293,16 @@
     {
       "from": "features/retrieval/workbench/search-result-panel/log-result/log-result-exception.tsx",
       "to": "shared/ui/loading/list-skeleton.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-result/log-result-exception.tsx",
+      "to": "platform/persistence/utils/indexeddb-diagnostic.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-result/log-result-exception.tsx",
+      "to": "features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue",
       "kind": "module"
     },
     {
@@ -19451,6 +19483,11 @@
     {
       "from": "features/retrieval/workbench/search-result-panel/log-result/log-rows.tsx",
       "to": "features/retrieval/workbench/search-result-panel/log-result/log-result-exception.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-result-panel/log-result/log-rows.tsx",
+      "to": "features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue",
       "kind": "module"
     },
     {
@@ -23650,6 +23687,16 @@
     },
     {
       "from": "features/retrieval/workspace/search-result/original-log/components/origin-log-result/index.tsx",
+      "to": "platform/persistence/utils/indexeddb-diagnostic.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/original-log/components/origin-log-result/index.tsx",
+      "to": "features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/original-log/components/origin-log-result/index.tsx",
       "to": "platform/persistence/services/retrieve-search-worker.service.ts",
       "kind": "type"
     },
@@ -23961,6 +24008,16 @@
     {
       "from": "features/retrieval/workspace/search-result/original-log/standalone-tab/hooks/use-standalone-related-page.tsx",
       "to": "platform/persistence/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/original-log/standalone-tab/hooks/use-standalone-related-page.tsx",
+      "to": "features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/search-result/original-log/standalone-tab/hooks/use-standalone-related-page.tsx",
+      "to": "platform/persistence/utils/indexeddb-diagnostic.ts",
       "kind": "module"
     },
     {
@@ -24956,6 +25013,11 @@
     {
       "from": "platform/persistence/services/retrieve-row-cache.service.ts",
       "to": "platform/persistence/utils/retrieve-render-meta.ts",
+      "kind": "type"
+    },
+    {
+      "from": "platform/persistence/services/retrieve-row-cache.service.ts",
+      "to": "platform/persistence/utils/indexeddb-diagnostic.ts",
       "kind": "module"
     },
     {
@@ -25000,6 +25062,11 @@
     },
     {
       "from": "platform/persistence/services/retrieve-search-worker.service.ts",
+      "to": "platform/persistence/utils/indexeddb-diagnostic.ts",
+      "kind": "module"
+    },
+    {
+      "from": "platform/persistence/services/retrieve-search-worker.service.ts",
       "to": "platform/persistence/utils/retrieve-search-ingest.logger.ts",
       "kind": "module"
     },
@@ -25010,7 +25077,17 @@
     },
     {
       "from": "platform/persistence/services/storage-health.service.ts",
+      "to": "platform/i18n/i18n.ts",
+      "kind": "module"
+    },
+    {
+      "from": "platform/persistence/services/storage-health.service.ts",
       "to": "platform/persistence/core/db.ts",
+      "kind": "module"
+    },
+    {
+      "from": "platform/persistence/services/storage-health.service.ts",
+      "to": "platform/persistence/utils/indexeddb-diagnostic.ts",
       "kind": "module"
     },
     {
@@ -25096,6 +25173,11 @@
     {
       "from": "platform/persistence/workers/retrieve-search.worker.ts",
       "to": "platform/persistence/utils/clone-search-value.ts",
+      "kind": "module"
+    },
+    {
+      "from": "platform/persistence/workers/retrieve-search.worker.ts",
+      "to": "platform/persistence/utils/indexeddb-diagnostic.ts",
       "kind": "module"
     },
     {

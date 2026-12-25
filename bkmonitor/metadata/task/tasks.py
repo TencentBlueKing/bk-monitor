@@ -2641,6 +2641,59 @@ def create_single_tenant_system_proc_datalink(data_bk_biz_id: int | None = None,
     )
 
 
+def create_single_tenant_heartbeat_datalink():
+    """创建单租户采集器心跳数据链路
+
+    Note: 单租户全新部署的情况下没有 InfluxDB，心跳需要通过标准采集插件链路写入 VM，
+          否则查询不到采集器心跳，拨测节点会被判定为采集器异常。
+          已接入 VM 的环境保持原链路，避免重复执行时变更其存储集群。
+    """
+
+    # 如果开启了多租户模式，则跳过
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        logger.info("create_single_tenant_heartbeat_datalink: multi tenant mode is enabled, return!")
+        return
+
+    datasource = DataSource.objects.get(bk_data_id=settings.BEAT_HEARTBEAT_DATAID)
+    table_id = "beat_monitor.heartbeat_total"
+    if AccessVMRecord.objects.filter(bk_tenant_id=datasource.bk_tenant_id, result_table_id=table_id).exists():
+        logger.info("create_single_tenant_heartbeat_datalink: table_id->[%s] already access vm, return!", table_id)
+        return
+
+    # 获取默认的VM集群
+    vm_cluster = ClusterInfo.objects.get(
+        bk_tenant_id=datasource.bk_tenant_id, is_default_cluster=True, cluster_type=ClusterInfo.TYPE_VM
+    )
+
+    # 注册到BKDATA并创建数据链路，下发成功前不切换数据源来源，中途失败时旧transfer不受影响，重新执行即可
+    bk_biz_id = settings.DEFAULT_BKDATA_BIZ_ID
+    datasource.register_to_bkbase(bk_biz_id=bk_biz_id, update_created_from=False)
+    create_bkbase_data_link(
+        bk_biz_id=bk_biz_id,
+        data_source=datasource,
+        monitor_table_id=table_id,
+        storage_cluster_name=vm_cluster.cluster_name,
+    )
+
+    # 链路下发成功后再切换数据源来源，并删除consul配置停止transfer任务
+    datasource.created_from = DataIdCreatedFromSystem.BKDATA.value
+    datasource.save()
+    try:
+        datasource.delete_consul_config()
+    except Exception as e:  # pylint: disable=broad-except
+        # 清理失败不阻断路由刷新，残留配置由周期任务 check_and_delete_ds_consul_config 清理
+        logger.exception(
+            "create_single_tenant_heartbeat_datalink: delete consul config failed, data_id->[%s], error->[%s]",
+            datasource.bk_data_id,
+            e,
+        )
+
+    # 刷新结果表详情路由数据
+    SpaceTableIDRedis().push_table_id_detail(
+        bk_tenant_id=datasource.bk_tenant_id, table_id_list=[table_id], is_publish=True
+    )
+
+
 @app.task(ignore_result=True, queue="celery_metadata_task_worker")
 def reconcile_log_router_cleanup():
     """软删后一直保留 data_label，直到 Redis 删除和广播全部成功。跳过仍在正常清理窗口内的记录。"""

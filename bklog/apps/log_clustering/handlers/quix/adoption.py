@@ -45,6 +45,7 @@ from apps.log_clustering.models import ClusteringConfig, LogClusteringOperation,
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
 from apps.log_search.models import LogIndexSet, Scenario
 from apps.utils.function import get_field_value
+from bkm_space.utils import space_uid_to_bk_biz_id
 
 
 # 路由先写入 Metadata，再传播至 UQ。只重试只读核验，不重复发布。
@@ -76,6 +77,13 @@ def _business_state(config):
 
 def _target(route):
     return {"index_set": route["index_set"], "cluster_id": route["cluster_id"]}
+
+
+def route_biz_id(space_uid: str) -> int:
+    # Metadata 路由与 UnifyQuery 按源索引集空间解析业务 ID（非 BKCC 空间为负数，跨业务引用空间为空间业务 ID）。
+    biz_id = space_uid_to_bk_biz_id(space_uid)
+    require(biz_id != 0, _("无法解析索引集所属空间业务"))
+    return biz_id
 
 
 def adoption_routes(index, config, runtime):
@@ -158,6 +166,9 @@ class BKDataAdoption:
             configs = configs.select_for_update()
         index = indexes.get(index_set_id=self.index_set_id)
         config = configs.get(index_set_id=self.index_set_id)
+        tables = [self.source_rt, self.clustered_rt, self.pattern_rt, config.clustered_rt]
+        if config.signature_pattern_rt:
+            tables.append(config.signature_pattern_rt)
         require(
             config.access_finished
             and config.signature_enable
@@ -165,7 +176,6 @@ class BKDataAdoption:
             and config.max_dist_list == "0.5"
             and not config.collector_config_id
             and config.clustered_rt
-            and config.signature_pattern_rt
             and self.tenant
             and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}", self.task_id)
             and all(
@@ -174,10 +184,7 @@ class BKDataAdoption:
             )
             and self.clustered_cluster_id > 0
             and self.pattern_cluster_id > 0
-            and len(
-                {self.source_rt, self.clustered_rt, self.pattern_rt, config.clustered_rt, config.signature_pattern_rt}
-            )
-            == 5,
+            and len(set(tables)) == len(tables),
             _("需提供独立且可回退的聚类表及有效的任务和集群"),
         )
         runtime = LogClusteringRuntime(
@@ -232,11 +239,12 @@ class BKDataAdoption:
             and all(actual.get(k) == v for k, v in DataFlowHandler.get_clustering_training_params(config).items()),
             _("模型配置或控制版本与现有任务不一致"),
         )
+        biz_id = route_biz_id(index.space_uid)
         legacy = {
             **DataFlowHandler._build_clustered_route_base_params(index, config),
             "table_id": BaseIndexSetHandler.get_rt_id(index.index_set_id, config.clustered_rt),
         }
-        original = _read_target(legacy, self.tenant, runtime.bk_biz_id)
+        original = _read_target(legacy, self.tenant, biz_id)
         require(original["index_set"] == config.clustered_rt, _("当前聚类路由未指向原结果表"))
         require(config.options is None or isinstance(config.options, dict), _("原聚类配置无法保存回退信息"))
         runtime.sink["legacy_route"] = original
@@ -270,8 +278,9 @@ class BKDataAdoption:
             and adoption_routes(index, config, current) == plan["routes"],
             _("预检后索引集配置或绑定发生变化"),
         )
+        biz_id = route_biz_id(index.space_uid)
         require(
-            _read_target(plan["routes"][0], self.tenant, runtime.bk_biz_id) == plan["legacy_route"],
+            _read_target(plan["routes"][0], self.tenant, biz_id) == plan["legacy_route"],
             _("原聚类路由已变化，请重新预检"),
         )
         return index, config
@@ -281,20 +290,20 @@ class BKDataAdoption:
         runtime, plan = self._check()
         require(plan["revision"] == revision, _("接管信息已变化，请重新预检"))
         with transaction.atomic(durable=True):
-            _index, config = self._locked_config(runtime, plan)
+            index, config = self._locked_config(runtime, plan)
             config.options = {**(config.options or {}), "bkdata_legacy_route": plan["legacy_route"]}
             config.save(update_fields=["options"])
-            publish_route(plan["routes"][1], self.tenant, runtime.bk_biz_id)
+            publish_route(plan["routes"][1], self.tenant, route_biz_id(index.space_uid))
 
-    def _wait_for_samples(self, runtime, clustered, patterns):
+    def _wait_for_samples(self, runtime, biz_id, clustered, patterns):
         for delay in SAMPLE_RETRY_DELAYS:
             try:
-                return self._verify_samples(runtime, clustered, patterns)
+                return self._verify_samples(runtime, biz_id, clustered, patterns)
             except QuixClusteringParamsInvalidException:
                 time.sleep(delay)
-        self._verify_samples(runtime, clustered, patterns)
+        self._verify_samples(runtime, biz_id, clustered, patterns)
 
-    def _verify_samples(self, runtime, clustered, patterns):
+    def _verify_samples(self, runtime, biz_id, clustered, patterns):
         start = int(time.time() * 1000) - 7 * 86400000
 
         def sample(label, columns, filters, limit, *, template=False):
@@ -305,7 +314,7 @@ class BKDataAdoption:
             fields = [{"field_name": key, "op": "eq", "value": values} for key, values in filters.items()]
             result = UnifyQueryApi.query_ts_raw(
                 {
-                    "bk_biz_id": runtime.bk_biz_id,
+                    "bk_biz_id": biz_id,
                     "start_time": str(start),
                     "end_time": str(end),
                     "limit": limit,
@@ -387,15 +396,15 @@ class BKDataAdoption:
                 return
         require(False, _("聚类样例与模板的任务、签名或发布版本不匹配"))
 
-    def _switch(self, runtime, target, previous, *, patterns=None):
+    def _switch(self, runtime, biz_id, target, previous, *, patterns=None):
         # Metadata 和本地库没有共同事务。写超时也可能已生效，必须补偿并回读。
         try:
-            publish_route(target, self.tenant, runtime.bk_biz_id)
+            publish_route(target, self.tenant, biz_id)
             if patterns:
-                self._wait_for_samples(runtime, target["data_label"], patterns["data_label"])
+                self._wait_for_samples(runtime, biz_id, target["data_label"], patterns["data_label"])
         except Exception:
             try:
-                publish_route(previous, self.tenant, runtime.bk_biz_id)
+                publish_route(previous, self.tenant, biz_id)
             except Exception as error:
                 raise RuntimeError(_("聚类路由补偿未确认，请按当前运行绑定重新同步路由")) from error
             raise
@@ -406,11 +415,12 @@ class BKDataAdoption:
         result, pattern = plan["routes"]
         with transaction.atomic(durable=True):
             index, config = self._locked_config(runtime, plan)
+            biz_id = route_biz_id(index.space_uid)
             require((config.options or {}).get("bkdata_legacy_route") == plan["legacy_route"], _("请重新准备接管"))
-            require(_read_target(pattern, self.tenant, runtime.bk_biz_id) == _target(pattern), _("模板路由目标已变化"))
+            require(_read_target(pattern, self.tenant, biz_id) == _target(pattern), _("模板路由目标已变化"))
             legacy = DataFlowHandler._build_clustered_es_route_params(index, config)
             runtime.save(force_insert=True)
-            self._switch(runtime, result, legacy, patterns=pattern)
+            self._switch(runtime, biz_id, result, legacy, patterns=pattern)
 
     @transaction.atomic(durable=True)
     def rollback(self):
@@ -429,11 +439,12 @@ class BKDataAdoption:
             and runtime.active_config == current.active_config,
             _("运行绑定或配置已变化，请核对后再回退"),
         )
+        biz_id = route_biz_id(index.space_uid)
         result, _pattern = adoption_routes(index, config, runtime)
         legacy = DataFlowHandler._build_clustered_es_route_params(index, config)
         require(
-            _read_target(result, self.tenant, runtime.bk_biz_id) in (_target(result), _target(legacy)),
+            _read_target(result, self.tenant, biz_id) in (_target(result), _target(legacy)),
             _("聚类路由已被其他配置修改"),
         )
         runtime.delete()
-        self._switch(runtime, legacy, result)
+        self._switch(runtime, biz_id, legacy, result)
