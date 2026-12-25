@@ -989,7 +989,7 @@ def _process_instance_result(instance_result: SubscriptionTaskResult) -> dict[st
         "bk_cloud_id": host_info["bk_cloud_id"],
         "bk_host_id": host_info["bk_host_id"],
         "bk_host_name": host_info["bk_host_name"],
-        "bk_supplier_id": host_info.get("bk_supplier_account", "0"),
+        "bk_supplier_id": host_info.get("bk_supplier_account") or "0",
         "status": instance_result["status"],
         "log": log,
         "action": action,
