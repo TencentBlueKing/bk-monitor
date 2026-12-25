@@ -22,6 +22,7 @@ from apm.constants import (
     ACTIVE_PROFILING_UPGRADE_SUCCESS_STATUS,
     ACTIVE_PROFILING_UPGRADE_TIMEOUT_SEC,
 )
+from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from bkmonitor.utils.request import get_request_username
 from core.drf_resource import api
 
@@ -37,7 +38,15 @@ class ActiveProfilingBeatUpgrader:
 
     def submit(self, bk_host_ids):
         """节点管理不比较版本，传入的主机都会重装并重启，调用方只传版本过低的主机。
-        主机正在升级时沿用那次任务：两次安装写同一个安装包路径，同时进行会互相破坏"""
+        主机正在升级时沿用那次任务：两次安装写同一个安装包路径，同时进行会互相破坏。
+        查询与登记之间隔着一次节点管理调用，加锁避免同时提交的请求各升级一次"""
+        with ApmCacheHandler().distributed_lock(
+            "active_profiling_beat_upgrade", ttl=60, wait_time=10, bk_tenant_id=self.bk_tenant_id
+        ):
+            jobs = self._submit(bk_host_ids)
+        return jobs
+
+    def _submit(self, bk_host_ids):
         running_jobs = caches["default"].get_many([self._job_cache_key(bk_host_id) for bk_host_id in bk_host_ids])
         jobs, new_host_ids = {}, []
         for bk_host_id in bk_host_ids:
@@ -77,6 +86,7 @@ class ActiveProfilingBeatUpgrader:
         过了 deadline 仍未完成的按失败处理。
         逐台判断而不看任务状态：被部署策略管控的主机会被节点管理忽略，全部忽略时任务状态仍是成功"""
         upgraded_host_ids, failures, pending_jobs = [], {}, {}
+        failed_jobs = {}
         timed_out = time.time() > deadline
         for job_id, bk_host_ids in jobs.items():
             hosts, finished = self._query_job(job_id)
@@ -96,11 +106,14 @@ class ActiveProfilingBeatUpgrader:
                     pending_jobs.setdefault(job_id, []).append(bk_host_id)
                     continue
                 failures[bk_host_id] = _("bkmonitorbeat 升级失败（节点管理任务 {}）：{}").format(job_id, reason)
+                failed_jobs[self._job_cache_key(bk_host_id)] = job_id
 
         if failures:
             logger.warning("[ActiveProfiling] beat upgrade failed, failures->[%s]", failures)
-            # 失败后再次提交要重新升级，不能沿用已失败的任务
-            caches["default"].delete_many([self._job_cache_key(bk_host_id) for bk_host_id in failures])
+            # 失败后再次提交要重新升级，不能沿用已失败的任务。同一任务的失败会被查到多次，
+            # 期间主机可能已重新提交升级，只清理仍指向失败任务的登记
+            current_jobs = caches["default"].get_many(list(failed_jobs))
+            caches["default"].delete_many([key for key, job_id in current_jobs.items() if job_id == failed_jobs[key]])
         return upgraded_host_ids, failures, pending_jobs
 
     def _query_job(self, job_id):

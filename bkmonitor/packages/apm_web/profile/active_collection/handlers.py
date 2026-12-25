@@ -83,14 +83,17 @@ class BeatVersionHandler:
         return upgrade_host_ids, manual_hosts
 
     def _search_hosts(self, bk_host_ids, conditions=()):
-        """插件检索默认缓存 1 分钟。用户手动升级后会马上重试，自动升级后也可能接着再提交，都要取最新的版本"""
-        return api.node_man.plugin_search.request.refresh(
+        """只返回本业务的主机：升级以管理员身份执行，不能借提交采集升级其他业务的主机。
+        插件检索默认缓存 1 分钟。用户手动升级后会马上重试，自动升级后也可能接着再提交，都要取最新的版本"""
+        bk_biz_id = validate_bk_biz_id(self.bk_biz_id)
+        hosts = api.node_man.plugin_search.request.refresh(
             bk_tenant_id=self.bk_tenant_id,
             page=1,
             pagesize=len(bk_host_ids),
             conditions=list(conditions),
             bk_host_id=bk_host_ids,
         )["list"]
+        return [host for host in hosts if host["bk_biz_id"] == bk_biz_id]
 
     def _query_policy_names(self, bk_host_ids):
         """返回 {主机 ID: 管控它的部署策略名}。节点管理会忽略对这些主机的一次性升级，判断条件与它一致：
@@ -118,20 +121,26 @@ class BeatVersionHandler:
 
 
 class BeatUpgradeMixin:
-    """提交与编辑采集共用。页面在提交前已校验并弹窗，重新采集、MCP 与外部接口等没有弹窗的入口靠这里兜底"""
+    """提交采集、编辑与启用计划共用。页面在操作前已校验并弹窗，重新采集、MCP 与外部接口等没有弹窗的入口靠这里兜底"""
 
-    def _with_upgrade_hosts(self, validated_request_data):
-        """有主机要手动升级时拒绝提交；可以自动升级的主机随请求交给后台，升级完成后再采集"""
-        collection_method = validated_request_data["collection_method"]
-        bk_host_ids = [node["bk_host_id"] for node in validated_request_data["target_config"]["nodes"]]
+    @staticmethod
+    def _get_plan(bk_biz_id, task_id):
+        """计划当前的启停状态与配置，计划不存在时返回 None，由后台报错。
+        滚动升级时旧版本后台不识别 task_id，返回的可能是别的计划，所以再核对一次 ID"""
+        tasks = api.apm_api.list_active_profiling_tasks(bk_biz_id=bk_biz_id, task_id=task_id, page=1, page_size=1)
+        return next((task for task in tasks["data"] if task["task_id"] == task_id), None)
+
+    def _get_upgrade_params(self, bk_biz_id, config):
+        """config 为提交的配置或计划当前的配置。有主机要手动升级时拒绝本次操作；
+        可以自动升级的主机随请求交给后台，升级完成后再采集"""
+        collection_method = config["collection_method"]
+        bk_host_ids = [node["bk_host_id"] for node in config["target_config"]["nodes"]]
         try:
-            upgrade_host_ids, manual_hosts = BeatVersionHandler(
-                validated_request_data["bk_biz_id"], collection_method
-            ).classify(bk_host_ids)
+            upgrade_host_ids, manual_hosts = BeatVersionHandler(bk_biz_id, collection_method).classify(bk_host_ids)
         except Exception:  # pylint: disable=broad-except
             # 查不到版本时照常下发，立即执行只依赖作业平台，不能因为节点管理异常而无法采集
             logger.exception("[ActiveProfiling] check beat version failed, bk_host_ids->[%s]", bk_host_ids)
-            return validated_request_data
+            return {}
 
         if manual_hosts:
             raise ValueError(
@@ -140,9 +149,7 @@ class BeatUpgradeMixin:
                     "、".join(self._describe_manual_host(host) for host in manual_hosts),
                 )
             )
-        if not upgrade_host_ids:
-            return validated_request_data
-        return {**validated_request_data, "upgrade_host_ids": upgrade_host_ids}
+        return {"upgrade_host_ids": upgrade_host_ids} if upgrade_host_ids else {}
 
     @staticmethod
     def _describe_manual_host(host):

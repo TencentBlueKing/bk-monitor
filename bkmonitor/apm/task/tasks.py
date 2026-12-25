@@ -514,12 +514,13 @@ def dispatch_active_profiling_after_upgrade(execution_id: int, jobs: dict[int, l
 
 @app.task(ignore_result=True, queue="celery_cron")
 def deploy_active_profiling_after_upgrade(
-    task_id: int, update_time: datetime.datetime, jobs: dict[int, list[int]], deadline: int
+    task_id: int, update_time: datetime.datetime, jobs: dict[int, list[int]], deadline: int, enabling: bool
 ):
-    """主动 Profiling 指定时间/周期计划：主机的 bkmonitorbeat 都升级结束后下发计划，还在升级时过一会儿再查"""
-    if ActiveProfilingNodeManHandler.resume_after_upgrade(task_id, update_time, jobs, deadline):
+    """主动 Profiling 指定时间/周期计划：主机的 bkmonitorbeat 都升级结束后下发或启用计划，还在升级时过一会儿再查"""
+    if ActiveProfilingNodeManHandler.resume_after_upgrade(task_id, update_time, jobs, deadline, enabling):
         deploy_active_profiling_after_upgrade.apply_async(
-            args=(task_id, update_time, jobs, deadline), countdown=ACTIVE_PROFILING_UPGRADE_POLL_INTERVAL_SEC
+            args=(task_id, update_time, jobs, deadline, enabling),
+            countdown=ACTIVE_PROFILING_UPGRADE_POLL_INTERVAL_SEC,
         )
 
 

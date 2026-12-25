@@ -156,6 +156,8 @@ class ActiveProfilingExecutionRenameRequestSerializer(ActiveProfilingExecutionKe
 
 class ActiveProfilingTaskListRequestSerializer(serializers.Serializer):
     bk_biz_id = serializers.IntegerField(label="业务 ID")
+    # SaaS 编辑、启用计划前按 ID 取计划当前的状态与配置
+    task_id = serializers.IntegerField(label="任务 ID", required=False)
     page = serializers.IntegerField(label="页码", min_value=1, default=1)
     page_size = serializers.IntegerField(label="每页数量", min_value=1, default=20)
 
@@ -201,3 +203,7 @@ class ActiveProfilingTaskRequestSerializer(serializers.Serializer):
 
 class ActiveProfilingTaskSwitchRequestSerializer(ActiveProfilingTaskRequestSerializer):
     enabled = serializers.BooleanField(label="是否启用")
+    # 启用时 SaaS 校验出的 bkmonitorbeat 版本过低的主机，先升级再启用
+    upgrade_host_ids = serializers.ListField(
+        label="需要先升级的主机 ID", child=serializers.IntegerField(), required=False
+    )

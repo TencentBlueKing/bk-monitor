@@ -33,6 +33,7 @@ from apm_web.profile.active_collection.constants import (
     PROCESS_PREVIEW_COLUMNS,
     PROCESS_PREVIEW_MAX_HOSTS,
     TASK_LIST_COLUMNS,
+    TASK_STATUS_BY_ENABLED,
 )
 from apm_web.profile.active_collection.handlers import (
     ActiveProfilingResultMixin,
@@ -230,7 +231,8 @@ class SubmitTaskResource(BeatUpgradeMixin, Resource):
 
     def perform_request(self, validated_request_data):
         # 返回 {"task_id": ...}，页面不使用；外部接口靠它精确定位立即执行
-        return api.apm_api.submit_active_profiling_task(**self._with_upgrade_hosts(validated_request_data))
+        upgrade_params = self._get_upgrade_params(validated_request_data["bk_biz_id"], validated_request_data)
+        return api.apm_api.submit_active_profiling_task(**validated_request_data, **upgrade_params)
 
 
 class EditTaskResource(BeatUpgradeMixin, Resource):
@@ -239,7 +241,13 @@ class EditTaskResource(BeatUpgradeMixin, Resource):
     RequestSerializer = TaskEditRequestSerializer
 
     def perform_request(self, validated_request_data):
-        api.apm_api.edit_active_profiling_task(**self._with_upgrade_hosts(validated_request_data))
+        bk_biz_id = validated_request_data["bk_biz_id"]
+        plan = self._get_plan(bk_biz_id, validated_request_data["task_id"])
+        upgrade_params = {}
+        # 停用中的计划不会采集，编辑时不校验也不升级，等启用时再处理
+        if plan and plan["task_status"] == TASK_STATUS_BY_ENABLED[True]:
+            upgrade_params = self._get_upgrade_params(bk_biz_id, validated_request_data)
+        api.apm_api.edit_active_profiling_task(**validated_request_data, **upgrade_params)
 
 
 class DeleteTaskResource(Resource):
@@ -251,13 +259,19 @@ class DeleteTaskResource(Resource):
         api.apm_api.delete_active_profiling_task(**validated_request_data)
 
 
-class SwitchTaskResource(Resource):
-    """启停计划"""
+class SwitchTaskResource(BeatUpgradeMixin, Resource):
+    """启停计划，启用时按计划当前的配置校验并升级 bkmonitorbeat"""
 
     RequestSerializer = TaskSwitchRequestSerializer
 
     def perform_request(self, validated_request_data):
-        api.apm_api.switch_active_profiling_task(**validated_request_data)
+        upgrade_params = {}
+        if validated_request_data["enabled"]:
+            bk_biz_id = validated_request_data["bk_biz_id"]
+            plan = self._get_plan(bk_biz_id, validated_request_data["task_id"])
+            if plan:
+                upgrade_params = self._get_upgrade_params(bk_biz_id, plan)
+        api.apm_api.switch_active_profiling_task(**validated_request_data, **upgrade_params)
 
 
 def _paged_rows(result):

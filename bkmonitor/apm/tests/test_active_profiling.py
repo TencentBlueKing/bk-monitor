@@ -14,6 +14,7 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
+import fakeredis
 import pytest
 from django.core.cache import caches
 from django.db.models import Q
@@ -1512,9 +1513,12 @@ def upgrade_apis(deploy_apis, mocker):
     clock.return_value = DISPATCH_NOW_MS / 1000
     job_ids = itertools.count(UPGRADE_JOB_ID)
     caches["default"].clear()
+    redis_client = fakeredis.FakeRedis()
+    mocker.patch(f"{UPGRADE_MODULE}.ApmCacheHandler.get_redis_client", return_value=redis_client)
     yield {
         **deploy_apis,
         "clock": clock,
+        "redis": redis_client,
         "operate": mocker.patch(
             "core.drf_resource.api.node_man.plugin_operate", side_effect=lambda **__: {"job_id": next(job_ids)}
         ),
@@ -1719,6 +1723,69 @@ def test_host_being_upgraded_reuses_the_running_job(upgrade_apis):
     assert upgrade_apis["operate"].call_args.kwargs["bk_host_id"] == [456]
 
 
+@pytest.mark.django_db(databases="__all__")
+def test_stale_failure_keeps_the_newer_upgrade_of_same_host(upgrade_apis):
+    # 计划等 456、457 两台，456 失败、457 仍在升级，每轮都会再次查到 456 的失败
+    create_planned_task(target_config=TWO_HOSTS_TARGET_CONFIG, upgrade_host_ids=[456, 457])
+    set_job(upgrade_apis, "RUNNING", h456=("FAILED", "安装插件包 失败"), h457=("RUNNING", "正在 安装插件包"))
+    assert run_later(upgrade_apis, "deploy_later") is True
+
+    submit_upgrading_immediate()
+    assert run_later(upgrade_apis, "deploy_later") is True
+
+    # 456 已重新提交升级，旧任务的失败不能清掉新任务的登记，再次提交沿用新任务
+    submit_upgrading_immediate()
+    assert [call.kwargs["bk_host_id"] for call in upgrade_apis["operate"].call_args_list] == [[456, 457], [456]]
+    assert upgrade_apis["dispatch_later"].call_args.kwargs["args"][1] == {UPGRADE_JOB_ID + 1: [456]}
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_upgrade_is_submitted_under_lock(upgrade_apis):
+    locked = []
+    upgrade_apis["operate"].side_effect = lambda **__: locked.append(upgrade_apis["redis"].keys()) or {"job_id": 1}
+
+    submit_upgrading_immediate()
+
+    assert locked == [[b"apm.tasks.active_profiling_beat_upgrade.bk_tenant_id_system"]]
+    assert upgrade_apis["redis"].keys() == []
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_host_cancelled_while_others_are_dispatched_is_skipped(upgrade_apis):
+    execution = submit_upgrading_immediate({**IMMEDIATE_REQUEST, "upgrade_host_ids": [456, 457]})
+    set_job(upgrade_apis, "SUCCESS", h456=("SUCCESS", "执行成功"), h457=("SUCCESS", "执行成功"))
+
+    def cancel_next_host(**__):
+        ActiveProfilingHostExecution.objects.filter(execution_id=execution.id, bk_host_id=457).update(
+            status="cancelled"
+        )
+
+    upgrade_apis["job"].side_effect = cancel_next_host
+    run_later(upgrade_apis, "dispatch_later")
+
+    assert job_hosts(upgrade_apis["job"]) == [456]
+    assert host_states(execution, "status")[1] == (457, "cancelled")
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_host_cancelled_while_querying_failed_upgrade_stays_cancelled(upgrade_apis):
+    execution = submit_upgrading_immediate()
+
+    def cancel_then_fail(**__):
+        ActiveProfilingHostExecution.objects.filter(execution_id=execution.id, bk_host_id=456).update(
+            status="cancelled"
+        )
+        return {
+            "status": "FAILED",
+            "list": [{"bk_host_id": 456, "status": "FAILED", "status_display": "安装插件包 失败"}],
+        }
+
+    upgrade_apis["job_detail"].side_effect = cancel_then_fail
+    run_later(upgrade_apis, "dispatch_later")
+
+    assert host_states(execution, "status")[0] == (456, "cancelled")
+
+
 @pytest.mark.parametrize("request_cls", [SubmitActiveProfilingTaskResource, EditActiveProfilingTaskResource])
 def test_upgrade_hosts_must_belong_to_target(request_cls):
     serializer = request_cls.RequestSerializer(data={**TASK_SUBMIT_REQUEST, "task_id": 1, "upgrade_host_ids": [999]})
@@ -1780,6 +1847,24 @@ def test_plan_marked_failed_when_upgrade_cannot_be_submitted(upgrade_apis):
 
 
 @pytest.mark.django_db(databases="__all__")
+def test_plan_retries_after_unexpected_error_and_fails_after_deadline(upgrade_apis, mocker):
+    task = create_upgrading_plan(upgrade_apis)
+    set_job(upgrade_apis, "SUCCESS", h456=("SUCCESS", "执行成功"))
+    mocker.patch(f"{HANDLER_MODULE}.bk_biz_id_to_bk_tenant_id", side_effect=RuntimeError("db error"))
+
+    # 到期前继续重试，不能让计划停在部署中没有后续
+    assert run_later(upgrade_apis, "deploy_later") is True
+    task.refresh_from_db()
+    assert task.deployment_status == "deploying"
+
+    mocker.patch(f"{HANDLER_MODULE}.time").time.return_value = DISPATCH_NOW_MS / 1000 + UPGRADE_TIMEOUT_SEC + 1
+    assert run_later(upgrade_apis, "deploy_later") is False
+    task.refresh_from_db()
+    assert task.deployment_status == "failed"
+    upgrade_apis["create"].assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
 def test_plan_changed_during_upgrade_is_left_to_the_later_operation(upgrade_apis):
     task = create_upgrading_plan(upgrade_apis)
     set_job(upgrade_apis, "SUCCESS", h456=("SUCCESS", "执行成功"))
@@ -1813,6 +1898,86 @@ def test_plan_edited_during_upgrade_waits_for_hosts_of_the_latest_edit(upgrade_a
     set_job(upgrade_apis, "SUCCESS", h456=("SUCCESS", "执行成功"), h457=("SUCCESS", "执行成功"))
     assert run_later(upgrade_apis, "deploy_later") is False
     upgrade_apis["create"].assert_called_once()
+
+
+def create_disabled_plan(upgrade_apis, **overrides):
+    """已建过订阅、停用中的计划，返回前清掉建立过程中的节点管理调用记录"""
+    task = create_planned_task(**overrides)
+    SwitchActiveProfilingTaskResource().request({"bk_biz_id": 2, "task_id": task.id, "enabled": False})
+    for name in ("create", "switch", "run"):
+        upgrade_apis[name].reset_mock()
+    return task
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_disabled_plan_is_started_after_hosts_upgraded(upgrade_apis):
+    task = create_disabled_plan(upgrade_apis)
+
+    # 999 不在计划的目标主机里（校验之后计划又被编辑），不升级
+    SwitchActiveProfilingTaskResource().request(
+        {"bk_biz_id": 2, "task_id": task.id, "enabled": True, "upgrade_host_ids": [456, 999]}
+    )
+
+    task.refresh_from_db()
+    assert (task.is_enabled, task.deployment_status) == (True, "deploying")
+    assert upgrade_apis["operate"].call_args.kwargs["bk_host_id"] == [456]
+    upgrade_apis["run"].assert_not_called()
+
+    set_job(upgrade_apis, "RUNNING", h456=("RUNNING", "正在 安装插件包"))
+    assert run_later(upgrade_apis, "deploy_later") is True
+    set_job(upgrade_apis, "SUCCESS", h456=("SUCCESS", "执行成功"))
+    assert run_later(upgrade_apis, "deploy_later") is False
+
+    # 与不升级时的启用一致：打开巡检并执行 START，不重复建订阅
+    assert upgrade_apis["switch"].call_args.kwargs["action"] == "enable"
+    assert upgrade_apis["run"].call_args.kwargs["actions"] == {"bkmonitorbeat_active_profile": "START"}
+    upgrade_apis["create"].assert_not_called()
+    upgrade_apis["update"].assert_not_called()
+    task.refresh_from_db()
+    assert task.deployment_status == "success"
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_enabled_plan_is_marked_failed_when_all_hosts_fail_to_upgrade(upgrade_apis):
+    task = create_disabled_plan(upgrade_apis)
+    SwitchActiveProfilingTaskResource().request(
+        {"bk_biz_id": 2, "task_id": task.id, "enabled": True, "upgrade_host_ids": [456]}
+    )
+    set_job(upgrade_apis, "FAILED", h456=("FAILED", "安装插件包 失败"))
+
+    assert run_later(upgrade_apis, "deploy_later") is False
+
+    upgrade_apis["run"].assert_not_called()
+    task.refresh_from_db()
+    assert task.deployment_status == "failed"
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_plan_disabled_again_during_upgrade_is_not_started(upgrade_apis):
+    task = create_disabled_plan(upgrade_apis)
+    SwitchActiveProfilingTaskResource().request(
+        {"bk_biz_id": 2, "task_id": task.id, "enabled": True, "upgrade_host_ids": [456]}
+    )
+    SwitchActiveProfilingTaskResource().request({"bk_biz_id": 2, "task_id": task.id, "enabled": False})
+    set_job(upgrade_apis, "SUCCESS", h456=("SUCCESS", "执行成功"))
+
+    assert run_later(upgrade_apis, "deploy_later") is False
+
+    actions = [call.kwargs["actions"]["bkmonitorbeat_active_profile"] for call in upgrade_apis["run"].call_args_list]
+    assert actions == ["STOP"]
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_list_tasks_can_be_limited_to_one_plan(deploy_apis):
+    create_planned_task()
+    task = create_planned_task(name="another-plan")
+    query = {"bk_biz_id": 2, "page": 1, "page_size": 1}
+
+    result = ListActiveProfilingTasksResource().request({**query, "task_id": task.id})
+
+    assert (result["total"], [row["task_id"] for row in result["data"]]) == (1, [task.id])
+    # 其他业务查不到
+    assert ListActiveProfilingTasksResource().request({**query, "bk_biz_id": 3, "task_id": task.id})["data"] == []
 
 
 @pytest.mark.django_db(databases="__all__")
