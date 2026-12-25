@@ -652,6 +652,10 @@ def test_llm_observability_apigw_contract() -> None:
     expected_resources: dict[str, tuple[str, str]] = {
         "/app/apm/list_llm_spans/": ("list_llm_spans", "/api/v4/apm_llm_web/list_spans/"),
         "/app/apm/list_llm_flows/": ("list_llm_flows", "/api/v4/apm_llm_web/list_flows/"),
+        "/app/apm/list_llm_session_messages/": (
+            "list_llm_session_messages",
+            "/api/v4/apm_llm_web/list_session_messages/",
+        ),
         "/app/apm/llm_token_statistics/": (
             "llm_token_statistics",
             "/api/v4/apm_llm_web/token_statistics/",

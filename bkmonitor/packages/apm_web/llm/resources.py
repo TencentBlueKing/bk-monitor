@@ -36,6 +36,7 @@ from apm_web.llm.adapter.fields import (
     resolve_query_field,
     resolve_query_fields,
 )
+from apm_web.llm.builders import messages
 from apm_web.llm.builders.flow import TOKEN_FIELDS, FlowBuilder
 from apm_web.llm.builders.preview import PREVIEW_LENGTH, prepare_flow_spans
 from apm_web.llm.builders.summary import TraceSummary
@@ -424,6 +425,132 @@ class ListSpansResource(Resource):
             "total": len(spans),
             "spans": spans,
         }
+
+
+class ListSessionMessagesResource(Resource):
+    """按会话、执行过程和工具详情分步加载小鲸消息。"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField()
+        app_name = serializers.CharField()
+        mode = serializers.ChoiceField(choices=("session", "process", "tool"))
+        session_id = serializers.CharField(required=False)
+        trace_id = serializers.CharField(required=False)
+        span_id = serializers.CharField(required=False)
+        start_time = serializers.IntegerField(required=False)
+        end_time = serializers.IntegerField(required=False)
+        offset = serializers.IntegerField(min_value=0, default=0)
+        limit = serializers.IntegerField(min_value=1, max_value=30, default=20)
+
+        def validate(self, attrs):
+            required = {"session": ("session_id",), "process": ("trace_id",), "tool": ("trace_id", "span_id")}
+            for field in required[attrs["mode"]]:
+                if field not in attrs:
+                    raise serializers.ValidationError({field: "该字段必填"})
+            start, end = attrs.get("start_time"), attrs.get("end_time")
+            if (start is None) != (end is None) or (start is not None and start > end):
+                raise serializers.ValidationError("start_time 和 end_time 需同时传入，且开始时间不能晚于结束时间")
+            return attrs
+
+    @staticmethod
+    def _session(query: LLMQuery, entity_set: EntitySet, params: dict[str, Any]) -> dict[str, Any]:
+        limit = params["limit"]
+        session_id = params["session_id"]
+        session_filter = Q(*(Q(**{f"{key}__eq": [session_id]}) for key in messages.SESSION_KEYS), _connector=Q.OR)
+        ids = query.query_group_list(
+            params.get("start_time"),
+            params.get("end_time"),
+            OtlpKey.TRACE_ID,
+            params["offset"],
+            limit + 1,
+            extra_filter=session_filter,
+            order_by=("end_time desc", "trace_id asc"),
+        )
+        trace_ids = ids[:limit]
+        if not trace_ids:
+            return {"mode": "session", "messages": [], "links": [], "has_more": False}
+        products = {resolve_product(entity_set, service) for service in entity_set.service_names} - {""}
+
+        def operations(names: list[str]) -> Q:
+            # 用 | 展平各产品的别名，查询条件不支持嵌套 OR。
+            condition = Q()
+            for product in sorted(products):
+                condition |= operation_query(product, names)
+            return condition
+
+        # 每轮折叠到最外层调用，不把中间模型的输入历史带到首屏。
+        first = query.query_trace_preview(
+            trace_ids,
+            extra_filter=operations(["invoke_agent", "invoke_workflow"]),
+            sort=["start_time asc", "end_time desc", "span_id asc"],
+            fields=messages.SESSION_FIELDS,
+        )
+        by_trace = {span["trace_id"]: span for span in first}
+        missing = [tid for tid in trace_ids if tid not in by_trace]
+        # 旧版 agent.execution 可能没有终答，批量取末次模型输出作为候选。
+        output_ids = missing + [tid for tid, span in by_trace.items() if span["span_name"] == "agent.execution"]
+        last = []
+        if output_ids:
+            models = operations(["chat", "generate_content", "text_completion", "fetch_response"])
+            if missing:
+                first.extend(
+                    query.query_trace_preview(
+                        missing,
+                        extra_filter=models,
+                        sort=["start_time asc", "span_id asc"],
+                        fields=messages.SESSION_FIELDS,
+                    )
+                )
+            last = query.query_trace_preview(
+                output_ids,
+                extra_filter=models,
+                sort=["end_time desc", "span_id desc"],
+                fields=(*messages.PROCESS_FIELDS, *messages.SESSION_KEYS),
+            )
+
+        # 子调用可能属于其他会话。仅排除不匹配的候选，保留主调用已有的问答。
+        def in_session(span: dict[str, Any]) -> bool:
+            return all(LLMQuery.get_field_value(span, key) in (None, "", session_id) for key in messages.SESSION_KEYS)
+
+        result = messages.build_session(
+            trace_ids, [s for s in first if in_session(s)], [s for s in last if in_session(s)], entity_set
+        )
+        return {**result, "has_more": len(ids) > limit}
+
+    def perform_request(self, validated_request_data):
+        params = validated_request_data
+        mode, biz_id, app_name = params["mode"], params["bk_biz_id"], params["app_name"]
+        empty = {"mode": mode, "messages": [], "links": []}
+        if mode == "session":
+            empty["has_more"] = False
+        if not (0 in settings.LLM_BIZ_LIST or biz_id in settings.LLM_BIZ_LIST):
+            return empty
+        entity_set = EntitySet(bk_biz_id=biz_id, app_name=app_name)
+        if not any(resolve_product(entity_set, name) for name in entity_set.service_names):
+            return empty
+        application = Application.objects.get(bk_biz_id=biz_id, app_name=app_name)
+        query = get_query(application.build_data_sources())
+        if mode == "session":
+            return self._session(query, entity_set, params)
+        trace_id = params["trace_id"]
+        if mode == "tool":
+            span_id = params["span_id"]
+            spans = query.query_by_group_ids(
+                OtlpKey.SPAN_ID,
+                [span_id],
+                extra_filter=Q(trace_id__eq=[trace_id]),
+                fields=messages.TOOL_FIELDS,
+                limit=1,
+            )
+            return messages.build_tool(
+                [s for s in spans if s["trace_id"] == trace_id and s["span_id"] == span_id], entity_set
+            )
+        spans = query.query_by_group_ids(OtlpKey.TRACE_ID, [trace_id], fields=messages.PROCESS_FIELDS)
+        if len(spans) >= query.QUERY_MAX_LIMIT:
+            raise serializers.ValidationError("Trace 达到单次查询上限，无法还原完整执行过程")
+        # 历史路由可能重复返回同一个 Span。
+        unique = {s["span_id"]: s for s in spans if s.get("span_id") and s["trace_id"] == trace_id}
+        return messages.build_process(list(unique.values()), entity_set)
 
 
 class ListToolCallsResource(Resource):

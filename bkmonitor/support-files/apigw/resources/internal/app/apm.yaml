@@ -1475,6 +1475,24 @@ paths:
           userVerifiedRequired: false
           resourcePermissionRequired: true
         descriptionEn: "query hierarchical Agent spans by group"
+  /app/apm/list_llm_session_messages/:
+    post:
+      operationId: list_llm_session_messages
+      description: 查询智能体会话消息、执行过程和工具详情
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_llm_web/list_session_messages/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "query Agent session messages, execution steps and tool details"
   /app/apm/llm_token_statistics/:
     post:
       operationId: llm_token_statistics
