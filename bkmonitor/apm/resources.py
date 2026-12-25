@@ -2176,7 +2176,7 @@ class SubmitActiveProfilingTaskResource(Resource):
 
         handler = ActiveProfilingNodeManHandler(bk_biz_id)
         task = ActiveProfilingTask.create_task(bk_biz_id, validated_request_data)
-        handler.deploy(task)
+        handler.deploy(task, validated_request_data.get("upgrade_host_ids"))
         return {"task_id": task.id}
 
 
@@ -2189,7 +2189,7 @@ class EditActiveProfilingTaskResource(Resource):
         task = ActiveProfilingTask.get_task(validated_request_data["bk_biz_id"], validated_request_data["task_id"])
         handler = ActiveProfilingNodeManHandler(validated_request_data["bk_biz_id"])
         task.update_config(validated_request_data)
-        handler.deploy(task)
+        handler.deploy(task, validated_request_data.get("upgrade_host_ids"))
 
 
 class DeleteActiveProfilingTaskResource(Resource):

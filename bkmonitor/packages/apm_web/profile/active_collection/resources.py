@@ -12,7 +12,6 @@ import base64
 import json
 import logging
 import os
-from collections import defaultdict
 
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
@@ -20,19 +19,28 @@ from django.utils.translation import gettext_lazy as _
 from apm.models import ProfileDataSource
 from apm_web.profile.active_collection.constants import (
     BKMONITORBEAT_RELATIVE_PATH,
+    COLLECTION_MIN_VERSIONS,
     ERROR_TYPE_CONFIG_INVALID,
     ERROR_TYPE_DISPATCH_FAILED,
     EXECUTION_DETAIL_HOST_COLUMNS,
     EXECUTION_LIST_TASK_COLUMNS,
     HOST_QUERY_COLUMNS,
     META_CONFIG,
-    PLUGIN_MIN_VERSION,
+    PLUGIN_NAME,
+    PREVIEW_MIN_VERSION,
     PROCESS_MATCH_SCRIPT,
+    PROCESS_MATCH_UNSUPPORTED_OUTPUT,
     PROCESS_PREVIEW_COLUMNS,
     PROCESS_PREVIEW_MAX_HOSTS,
     TASK_LIST_COLUMNS,
 )
-from apm_web.profile.active_collection.handlers import ActiveProfilingResultMixin
+from apm_web.profile.active_collection.handlers import (
+    ActiveProfilingResultMixin,
+    BeatUpgradeMixin,
+    BeatVersionHandler,
+    is_version_satisfied,
+    parse_beat_host,
+)
 from apm_web.profile.active_collection.serializers import (
     EnableRequestSerializer,
     EventListRequestSerializer,
@@ -60,7 +68,6 @@ from apm_web.profile.resources import QueryServicesDetailResource
 from apm_web.tasks import check_active_profiling_lag
 from bkmonitor.utils.nodeman import host_queries
 from bkmonitor.utils.request import get_request_tenant_id
-from bkmonitor.utils.version import compare_versions
 from constants.apm import BUILTIN_PROFILING_APP_NAME
 from core.drf_resource import Resource, api, resource
 
@@ -150,41 +157,58 @@ class PreviewProcessesResource(Resource):
     @staticmethod
     def _parse_failure(host):
         """退出码非 0 时 bkmonitorbeat 的 stdout 是带 error_type 的 JSON，作业平台把它放进 errmsg；
-        旧版采集端输出的是错误文本，按配置不被支持归类。退出码为 0 说明作业平台没有执行成功"""
+        旧版采集端输出的是错误文本，按配置不被支持归类，其中没有预览命令的版本输出的是参数用法，换成版本提示。
+        退出码为 0 说明作业平台没有执行成功"""
         if not host["exit_code"]:
             return {"error_type": ERROR_TYPE_DISPATCH_FAILED, "err_msg": host["errmsg"]}
         try:
             failure = json.loads(host["errmsg"])
         except ValueError:
-            return {"error_type": ERROR_TYPE_CONFIG_INVALID, "err_msg": host["errmsg"]}
+            err_msg = host["errmsg"]
+            if PROCESS_MATCH_UNSUPPORTED_OUTPUT in err_msg:
+                err_msg = _("采集器版本低于 {}，暂时无法预览进程").format(PREVIEW_MIN_VERSION)
+            return {"error_type": ERROR_TYPE_CONFIG_INVALID, "err_msg": err_msg}
         return {"error_type": failure["error_type"], "err_msg": failure["message"]}
 
 
 class CheckPluginVersionResource(Resource):
-    """校验目标主机的插件是否满足主动 Profiling 的最低版本；只提示不拦截，plugin_version、invalid_host
-    与采集配置的 check_plugin_version 一致。节点管理查不到的主机不参与校验。
+    """校验目标主机的 bkmonitorbeat 版本，plugin_version、invalid_host 与采集配置的 check_plugin_version 一致，
+    节点管理查不到的主机不参与校验。分两个时机：
+    - 选择目标主机时不传 collection_method：列出低于进程预览最低版本的主机，只提示不拦截；
+    - 点击提交时传 collection_method：按该采集方式的最低版本校验，可以自动升级的主机不列出，
+      只列出要用户手动升级的，明细见 manual_upgrade_hosts，这些主机不处理时提交会被拒绝。
     校验结论用 is_valid 而不是 result：Trace 的响应钩子把 Resource 返回值里的 result 当作请求成败，
     版本不满足会被记成请求异常"""
 
     RequestSerializer = PluginVersionCheckRequestSerializer
 
     def perform_request(self, validated_request_data):
-        hosts = host_queries.beat_plugin_status(
-            bk_biz_ids=[validated_request_data["bk_biz_id"]],
-            bk_host_ids=[node["bk_host_id"] for node in validated_request_data["target_config"]["nodes"]],
-        )
-        invalid_host = defaultdict(list)
-        for host in hosts:
-            versions = {plugin["name"]: plugin["version"] for plugin in host["plugin_status"]}
-            for plugin_name, min_version in PLUGIN_MIN_VERSION.items():
-                # 未安装或版本号无法比较都按不满足处理
-                version = versions.get(plugin_name)
-                if version and compare_versions(version, min_version) == 1:
-                    continue
-                invalid_host[plugin_name].append(
-                    (host.get("inner_ip") or host.get("inner_ipv6") or "", host["bk_cloud_id"])
-                )
-        return {"is_valid": not invalid_host, "plugin_version": PLUGIN_MIN_VERSION, "invalid_host": invalid_host}
+        bk_biz_id = validated_request_data["bk_biz_id"]
+        bk_host_ids = [node["bk_host_id"] for node in validated_request_data["target_config"]["nodes"]]
+        collection_method = validated_request_data.get("collection_method")
+        if collection_method:
+            __, manual_hosts = BeatVersionHandler(bk_biz_id, collection_method).classify(bk_host_ids)
+            return {
+                **self._build_result(COLLECTION_MIN_VERSIONS[collection_method], manual_hosts),
+                "manual_upgrade_hosts": manual_hosts,
+            }
+
+        hosts = host_queries.beat_plugin_status(bk_biz_ids=[bk_biz_id], bk_host_ids=bk_host_ids)
+        low_hosts = [
+            host
+            for host in map(parse_beat_host, hosts)
+            if not is_version_satisfied(host["version"], PREVIEW_MIN_VERSION)
+        ]
+        return self._build_result(PREVIEW_MIN_VERSION, low_hosts)
+
+    @staticmethod
+    def _build_result(min_version, invalid_hosts):
+        invalid_host = {PLUGIN_NAME: [(host["ip"], host["bk_cloud_id"]) for host in invalid_hosts]}
+        return {
+            "is_valid": not invalid_hosts,
+            "plugin_version": {PLUGIN_NAME: min_version},
+            "invalid_host": invalid_host if invalid_hosts else {},
+        }
 
 
 class ListTasksResource(Resource):
@@ -199,23 +223,23 @@ class ListTasksResource(Resource):
         }
 
 
-class SubmitTaskResource(Resource):
+class SubmitTaskResource(BeatUpgradeMixin, Resource):
     """统一提交立即、指定时间或周期采集"""
 
     RequestSerializer = TaskSubmitRequestSerializer
 
     def perform_request(self, validated_request_data):
         # 返回 {"task_id": ...}，页面不使用；外部接口靠它精确定位立即执行
-        return api.apm_api.submit_active_profiling_task(**validated_request_data)
+        return api.apm_api.submit_active_profiling_task(**self._with_upgrade_hosts(validated_request_data))
 
 
-class EditTaskResource(Resource):
+class EditTaskResource(BeatUpgradeMixin, Resource):
     """编辑计划"""
 
     RequestSerializer = TaskEditRequestSerializer
 
     def perform_request(self, validated_request_data):
-        api.apm_api.edit_active_profiling_task(**validated_request_data)
+        api.apm_api.edit_active_profiling_task(**self._with_upgrade_hosts(validated_request_data))
 
 
 class DeleteTaskResource(Resource):

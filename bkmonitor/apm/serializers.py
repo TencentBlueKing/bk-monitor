@@ -175,10 +175,18 @@ class ActiveProfilingTaskSubmitRequestSerializer(serializers.Serializer):
     resource_guard_config = serializers.DictField(label="资源保护参数")
     # 从计划点立即执行时传该计划 ID，按计划筛选执行时一并命中
     source_task_id = serializers.IntegerField(label="触发计划 ID", min_value=1, required=False)
+    # SaaS 校验出的 bkmonitorbeat 版本过低的主机，先升级再采集；不传时全部主机直接下发
+    upgrade_host_ids = serializers.ListField(
+        label="需要先升级的主机 ID", child=serializers.IntegerField(), required=False
+    )
 
     def validate(self, attrs):
         if "source_task_id" in attrs and attrs["schedule"].get("type") != "immediate":
             raise serializers.ValidationError("source_task_id 只能随立即执行提交")
+        if "upgrade_host_ids" in attrs:
+            target_host_ids = {node["bk_host_id"] for node in attrs["target_config"]["nodes"]}
+            if not set(attrs["upgrade_host_ids"]) <= target_host_ids:
+                raise serializers.ValidationError("upgrade_host_ids 中的主机必须属于 target_config")
         return attrs
 
 

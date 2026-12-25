@@ -13,13 +13,13 @@
 
 | 主机状态                           | 含义                         | 下一步                                       |
 |--------------------------------|----------------------------|-------------------------------------------|
-| `running`                      | 采集中                        | 继续轮询                                      |
+| `running`                      | 采集中，或采集前正在升级 bkmonitorbeat    | 继续轮询                                      |
 | `parsing`                      | 采集已结束，处于入库等待窗口（结束后 30 秒内显示该状态），此时查不到结果 | 继续轮询，`result` 为 null                      |
 | `succeed` / `partial_succeed`  | 采集成功                       | `result.data_types` 非空时读取 `result`，或调用 `apm_export_active_profiling_result` 导出；为空时见下方说明 |
 | `failed` / `timeout` / `cancelled` / `unknown` | 采集未成功                | 终止轮询，原因见 `error_type` 与 `message`               |
 | `outdate`                      | 结果已超过 Profiling 数据保留期       | 终止轮询，数据已不可查                               |
 
-建议轮询间隔不小于 5 秒，并按采集时长设置整体超时。
+建议轮询间隔不小于 5 秒，并按采集时长设置整体超时。主机需要先升级 bkmonitorbeat 时，升级最多等待 10 分钟，整体超时要相应加长。
 
 `parsing` 只是采集结束后 30 秒内的展示状态，不保证此后数据一定已入库。主机状态已是 `succeed` / `partial_succeed`、但数据仍未入库时，`result` 只有以下三个字段：
 
@@ -106,7 +106,7 @@
 | bk_host_id  | int        | 主机 ID                                                  |
 | ip          | str        | 主内网 IP                                                 |
 | status      | str        | 主机状态，取值与含义见上方「轮询方式」                                    |
-| error_type  | str        | 失败类型，如 `dispatch_failed`（采集作业下发失败）                         |
+| error_type  | str        | 失败类型，如 `dispatch_failed`（采集作业下发失败）、`upgrade_failed`（采集前升级 bkmonitorbeat 失败，原因见 `message`） |
 | message     | str        | 执行信息或失败原因                                              |
 | processes   | list[dict] | 本次采集到的进程，元素含 `process_name`、`pid`                      |
 | started_at  | int        | 开始时间(毫秒)                                               |

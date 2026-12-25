@@ -4,6 +4,8 @@
 
 调用前业务须已在 Profiling 页面开通主动采集。接口返回执行定位键（`schedule_type`、`scheduled_at`、`task_id`）与目标主机，后续用 `apm_query_active_profiling_result` 轮询状态和查看结果，用 `apm_export_active_profiling_result` 导出 pprof。
 
+目标主机的 bkmonitorbeat 低于该采集方式要求的版本时，会先自动升级再开始采集，升级会重启主机上的 bkmonitorbeat，期间主机状态为 `running`。主机的 bkmonitorbeat 由节点管理部署策略管控时无法自动升级，接口直接报错并列出这些主机，手动升级后再调用。
+
 **后续查询与导出必须原样带上返回的 `task_id`**：同一业务可能在同一毫秒下发多次立即执行（如多条流水线并发触发），只按 `scheduled_at` 定位可能查到另一次执行的状态或结果。
 
 ### 请求参数
