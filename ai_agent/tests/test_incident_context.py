@@ -504,11 +504,18 @@ def test_incident_direct_report_never_supplements_denied_panels(
     assert str(collector.fences).count("来自关联故障 #2 的共享分析证据。") == 2
 
 
-def test_sub_panel_summaries_unwrap_entity_tokens_and_bold_and_map_event_groups(incident):
+def test_sub_panel_summaries_preserve_raw_entity_tokens_and_bold_and_map_event_groups(incident):
+    from ai_agent.services.alert_diagnosis_cards import project_diagnosis_panels
+
+    raw_dim = "异常集中在 ${BcsCluster:BCS-K8S-00001}，命中 **3** 个组合。"
+    raw_trace = "调用拓扑显示 ${APMService:order-svc} 依赖 ${APMService:query-svc}，共 **46** 次，分散在 **6** 个 Pod。"
+    raw_log = "在 ${BcsPod:order-svc-0} 发现 **12** 条错误日志。"
+    raw_event = "关联 ${BcsWorkload:Deployment:order-svc} 变更 **2** 次。"
     incident["analysis"].update(
-        trace_summary="调用拓扑显示 ${APMService:order-svc} 依赖 ${APMService:query-svc}，共 **46** 次，分散在 **6** 个 Pod。",
-        logs_summary="在 ${BcsPod:order-svc-0} 发现 **12** 条错误日志。",
-        events_summary="关联 ${BcsWorkload:Deployment:order-svc} 变更 **2** 次。",
+        dimension_summary=f" {raw_dim} ",
+        trace_summary=f" {raw_trace} ",
+        logs_summary=f" {raw_log} ",
+        events_summary=f" {raw_event} ",
     )
     incident["analysis"]["tool_call_results"]["events_analysis"] = {
         "k8s_warning_events": {"items": [{"title": "BackOff", "reason": "restarting"}], "total": 3},
@@ -521,10 +528,10 @@ def test_sub_panel_summaries_unwrap_entity_tokens_and_bold_and_map_event_groups(
         resource_permission=Mock(return_value="granted"),
     )
     by_type = {c["card_type"]: c["data"] for c in projected["cards"]}
-    assert by_type["alert_trace"]["summary"] == ("调用拓扑显示 order-svc 依赖 query-svc，共 46 次，分散在 6 个 Pod。")
-    assert by_type["alert_log"]["summary"] == "在 order-svc-0 发现 12 条错误日志。"
-    assert by_type["alert_event"]["summary"] == "关联 Deployment:order-svc 变更 2 次。"
-    assert "${" not in by_type["alert_trace"]["summary"] and "**" not in by_type["alert_trace"]["summary"]
+    assert by_type["alert_dimension"]["summary"] == raw_dim
+    assert by_type["alert_trace"]["summary"] == raw_trace
+    assert by_type["alert_log"]["summary"] == raw_log
+    assert by_type["alert_event"]["summary"] == raw_event
     groups = by_type["alert_event"]["groups"]
     assert [(g["id"], g["title"], g.get("source")) for g in groups] == [
         ("k8s_warning_events", "Kubernetes 警告事件", "bcs"),
@@ -532,3 +539,39 @@ def test_sub_panel_summaries_unwrap_entity_tokens_and_bold_and_map_event_groups(
     ]
     for card in projected["cards"]:
         validate_ui_spec(build_card_spec(card["card_type"], card["data"], block_id="test"))
+
+    legacy = project_diagnosis_panels(
+        {
+            "incident_diagnosis": {
+                "sub_panels": {
+                    "anomaly_analysis": {
+                        "is_show": True,
+                        "individual_summary": f" {raw_dim} ",
+                        "content": {"dimension_drill": [{"dimensions": {"k": "v"}}]},
+                    },
+                    "trace_analysis": {
+                        "is_show": True,
+                        "individual_summary": f" {raw_trace} ",
+                        "content": [{"app_name": "app-a", "pattern": "trace-only"}],
+                    },
+                    "log_analysis": {
+                        "is_show": True,
+                        "individual_summary": f" {raw_log} ",
+                        "content": [{"index_set_id": 1, "pattern": "log-only"}],
+                    },
+                    "event_analysis": {
+                        "is_show": True,
+                        "individual_summary": f" {raw_event} ",
+                        "content": {"k8s_warning_events": [{"title": "BackOff"}]},
+                    },
+                }
+            }
+        },
+        components=["report"],
+        alert_id=ALERT,
+    )
+    legacy_by_type = {c["card_type"]: c["data"] for c in legacy["cards"]}
+    assert legacy_by_type["alert_dimension"]["summary"] == raw_dim
+    assert legacy_by_type["alert_trace"]["summary"] == raw_trace
+    assert legacy_by_type["alert_log"]["summary"] == raw_log
+    assert legacy_by_type["alert_event"]["summary"] == raw_event
