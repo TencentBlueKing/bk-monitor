@@ -15,8 +15,6 @@ from typing import Dict, List
 
 from django.conf import settings
 from django.utils.translation import ugettext as _
-from monitor_web.commons.cc.utils import ServiceCategorySearcher, topo_tree_tools
-from monitor_web.commons.cc.utils.cmdb import CmdbUtil
 
 from api.cmdb.define import Host
 from bkmonitor.strategy.new_strategy import Item
@@ -27,6 +25,8 @@ from constants.cmdb import TargetNodeType, TargetObjectType
 from core.drf_resource import api, resource
 from core.drf_resource.base import Resource
 from core.drf_resource.contrib.cache import CacheResource
+from monitor_web.commons.cc.utils import ServiceCategorySearcher, topo_tree_tools
+from monitor_web.commons.cc.utils.cmdb import CmdbUtil
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +244,7 @@ class GetHostInstanceByIpResource(CacheResource):
                 "bk_cloud_name": host.bk_cloud_name,
                 "agent_status": agent_status_display.get(agent_status),
                 "bk_os_type": settings.OS_TYPE_NAME_DICT.get(int(host.bk_os_type)) if host.bk_os_type else "",
-                "bk_supplier_id": host.bk_supplier_account,
+                "bk_supplier_id": getattr(host, "bk_supplier_account", None) or settings.BK_SUPPLIER_ACCOUNT or "0",
                 "is_external_ip": False,
                 "is_innerip": is_innerip,
                 "is_outerip": is_outerip,

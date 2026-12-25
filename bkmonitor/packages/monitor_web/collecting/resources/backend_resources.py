@@ -828,7 +828,9 @@ class BatchRetryConfigResource(Resource):
             return {
                 "ip": instance["instance_info"]["host"]["bk_host_innerip"],
                 "bk_cloud_id": int(instance["instance_info"]["host"]["bk_cloud_id"]),
-                "bk_supplier_id": instance["instance_info"]["host"]["bk_supplier_account"],
+                "bk_supplier_id": instance["instance_info"]["host"].get("bk_supplier_account")
+                or settings.BK_SUPPLIER_ACCOUNT
+                or "0",
             }
         else:
             return {"id": instance["instance_info"]["service"]["id"]}
@@ -1579,7 +1581,9 @@ class BaseCollectTargetStatusResource(Resource):
                     or instance["instance_info"]["host"].get("bk_host_innerip_v6", ""),
                     "bk_host_name": instance["instance_info"]["host"].get("bk_host_name", ""),
                     "bk_cloud_id": int(instance["instance_info"]["host"]["bk_cloud_id"]),
-                    "bk_supplier_id": instance["instance_info"]["host"]["bk_supplier_account"],
+                    "bk_supplier_id": instance["instance_info"]["host"].get("bk_supplier_account")
+                    or settings.BK_SUPPLIER_ACCOUNT
+                    or "0",
                     "status": instance["status"],
                     "log": self.get_instance_log(instance),
                     "action": self.get_instance_action(instance),
@@ -1610,7 +1614,9 @@ class BaseCollectTargetStatusResource(Resource):
                     "ip": instance["instance_info"]["host"]["bk_host_innerip"],
                     "bk_host_id": instance["instance_info"]["host"]["bk_host_id"],
                     "bk_cloud_id": int(instance["instance_info"]["host"]["bk_cloud_id"]),
-                    "bk_supplier_id": instance["instance_info"]["host"]["bk_supplier_account"],
+                    "bk_supplier_id": instance["instance_info"]["host"].get("bk_supplier_account")
+                    or settings.BK_SUPPLIER_ACCOUNT
+                    or "0",
                     "bk_host_name": instance["instance_info"]["host"].get("bk_host_name", ""),
                     "status": instance["status"],
                     "log": self.get_instance_log(instance),

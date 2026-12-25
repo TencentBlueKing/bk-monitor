@@ -91,7 +91,7 @@ def cmdb_api_list(bk_biz_id):
         {
             "api": client.get_biz_internal_module,
             "args": (),
-            "kwargs": {"bk_biz_id": bk_biz_id, "bk_supplier_account": settings.BK_SUPPLIER_ACCOUNT},
+            "kwargs": {"bk_biz_id": bk_biz_id},
         },
         {"api": api.cmdb.get_service_instance_by_biz, "args": (bk_biz_id,), "kwargs": {}},
         {"api": client.list_service_category, "args": (), "kwargs": {"bk_biz_id": bk_biz_id}},

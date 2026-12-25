@@ -1,0 +1,105 @@
+# -*- coding: utf-8 -*-
+"""
+Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
+Copyright (C) 2017-2021 THL A29 Limited, a Tencent company. All rights reserved.
+Licensed under the MIT License (the "License"); you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://opensource.org/licenses/MIT
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+"""
+from unittest import TestCase, mock
+
+from django.test import override_settings
+
+from api.cmdb import client as cmdb_client
+from api.cmdb.default import _get_topo_tree
+from api.cmdb.define import Host
+from bkm_ipchooser.query.resource import ResourceQueryHelper
+from bkmonitor.action.alert_assign import AlertAssignMatchManager
+from bkmonitor.utils.range import load_condition_instance
+
+
+class TestCMDBSupplierAccountCompat(TestCase):
+    def test_cmdb_base_resource_does_not_inject_default_supplier_account(self):
+        resource = cmdb_client.SearchBusiness()
+        with mock.patch("api.cmdb.client.get_backend_username", return_value="admin"):
+            for value in ("", "0"):
+                with override_settings(BK_SUPPLIER_ACCOUNT=value):
+                    data = resource.full_request_data({})
+                self.assertNotIn("bk_supplier_account", data)
+
+    def test_cmdb_base_resource_preserves_custom_supplier_account_and_strips_on_object_attr(self):
+        biz_resource = cmdb_client.SearchBusiness()
+        attr_resource = cmdb_client.SearchObjectAttribute()
+        with mock.patch("api.cmdb.client.get_backend_username", return_value="admin"), mock.patch(
+            "api.cmdb.client.validate_bk_biz_id", side_effect=lambda x: x
+        ), override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"):
+            biz_data = biz_resource.full_request_data({})
+            attr_data = attr_resource.full_request_data({"bk_obj_id": "host", "bk_biz_id": 2})
+
+        self.assertEqual(biz_data.get("bk_supplier_account"), "custom_vendor")
+        self.assertNotIn("bk_supplier_account", attr_data)
+        self.assertEqual(attr_data["bk_biz_id"], 2)
+
+    def test_get_topo_tree_does_not_pass_supplier_account(self):
+        captured = {}
+
+        def _fake_internal_module(**kwargs):
+            captured["kwargs"] = kwargs
+            return {"bk_set_id": 10, "bk_set_name": "free", "module": []}
+
+        with mock.patch(
+            "api.cmdb.default.client.search_biz_inst_topo", return_value=[{"bk_inst_name": "biz-2", "child": []}]
+        ), mock.patch("api.cmdb.default.client.get_biz_internal_module", side_effect=_fake_internal_module):
+            _get_topo_tree(2)
+
+        self.assertEqual(captured["kwargs"], {"bk_biz_id": 2})
+
+    def test_host_fields_and_ipchooser_exclude_supplier_account(self):
+        self.assertNotIn("bk_supplier_account", Host.Fields)
+
+        captured = {}
+
+        def _fake_batch_request(func, params):
+            captured["params"] = params
+            return []
+
+        with mock.patch("bkm_ipchooser.query.resource.batch_request", side_effect=_fake_batch_request):
+            ResourceQueryHelper.fetch_biz_hosts(bk_biz_id=2)
+
+        self.assertNotIn("bk_supplier_account", captured["params"]["fields"])
+
+    def test_host_supplier_account_compat_for_alert_assign_rules(self):
+        raw_host = {
+            "bk_host_id": 1,
+            "bk_host_innerip": "127.0.0.1",
+            "bk_cloud_id": 0,
+            "bk_os_type": "1",
+        }
+        trimmed_host = {k: v for k, v in raw_host.items() if k in Host.Fields}
+        manager = object.__new__(AlertAssignMatchManager)
+
+        with override_settings(BK_SUPPLIER_ACCOUNT="0"):
+            default_host = Host(dict(trimmed_host))
+        default_dims = manager.get_match_cmdb_dimensions({"host": default_host, "sets": [], "modules": []})
+        self.assertEqual(default_host.bk_supplier_account, "0")
+        self.assertEqual(default_dims["host.bk_supplier_account"], ["0"])
+        self.assertTrue(
+            load_condition_instance([[{"field": "host.bk_supplier_account", "method": "eq", "value": ["0"]}]]).is_match(
+                default_dims
+            )
+        )
+
+        with override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"):
+            custom_host = Host(dict(trimmed_host))
+            explicit_host = Host(dict(trimmed_host, bk_supplier_account="explicit_vendor"))
+        custom_dims = manager.get_match_cmdb_dimensions({"host": custom_host, "sets": [], "modules": []})
+        explicit_dims = manager.get_match_cmdb_dimensions({"host": explicit_host, "sets": [], "modules": []})
+        self.assertEqual(custom_dims["host.bk_supplier_account"], ["custom_vendor"])
+        self.assertTrue(
+            load_condition_instance(
+                [[{"field": "host.bk_supplier_account", "method": "eq", "value": ["custom_vendor"]}]]
+            ).is_match(custom_dims)
+        )
+        self.assertEqual(explicit_dims["host.bk_supplier_account"], ["explicit_vendor"])

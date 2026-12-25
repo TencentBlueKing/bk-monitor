@@ -57,7 +57,8 @@ class CMDBBaseResource(six.with_metaclass(abc.ABCMeta, APIResource)):
     def full_request_data(self, validated_request_data):
         setattr(self, "bk_username", get_backend_username())
         validated_request_data = super(CMDBBaseResource, self).full_request_data(validated_request_data)
-        validated_request_data.update(bk_supplier_account=settings.BK_SUPPLIER_ACCOUNT)
+        if settings.BK_SUPPLIER_ACCOUNT and settings.BK_SUPPLIER_ACCOUNT != "0":
+            validated_request_data["bk_supplier_account"] = settings.BK_SUPPLIER_ACCOUNT
         # 业务id判定
         if "bk_biz_id" not in validated_request_data:
             return validated_request_data
@@ -157,6 +158,14 @@ class SearchObjectAttribute(CMDBBaseResource):
     cache_type = CacheType.CC_BACKEND
     action = "search_object_attribute"
     method = "POST"
+
+    def full_request_data(self, validated_request_data):
+        """
+        这个接口传入bk_supplier_account会使用该字段进行过滤，在某些环境数据下会有问题，因此需要移除该字段
+        """
+        result = super(SearchObjectAttribute, self).full_request_data(validated_request_data)
+        result.pop("bk_supplier_account", None)
+        return result
 
 
 class SearchBusiness(CMDBBaseResource):
