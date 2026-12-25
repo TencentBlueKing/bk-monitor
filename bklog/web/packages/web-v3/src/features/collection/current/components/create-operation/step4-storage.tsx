@@ -36,6 +36,7 @@ import { Collapse as TCollapse, CollapsePanel as TCollapsePanel, type CollapseVa
 import type { IClusterItem } from '../business-comp/step4/cluster-table';
 import type { IFormData } from '../../type';
 import type { CleanFormState } from './clean-form.type';
+import { resolveStorageSubmitNumber } from './storage-submit-params';
 
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref } from 'vue';
 
@@ -688,7 +689,7 @@ export default defineComponent({
         bk_data_id,
         custom_type,
         retention,
-        allocation_min_days,
+        allocation_min_days: allocationMinDays,
         storage_replies,
         category_id,
         description,
@@ -700,12 +701,12 @@ export default defineComponent({
         bk_data_id,
         custom_type,
         storage_cluster_id,
-        retention: Number(retention),
-        allocation_min_days: Number(allocation_min_days),
-        storage_replies: Number(storage_replies),
+        retention: resolveStorageSubmitNumber(retention, STORAGE_DEFAULTS.retention),
+        allocation_min_days: resolveStorageSubmitNumber(allocationMinDays, STORAGE_DEFAULTS.allocation_min_days),
+        storage_replies: resolveStorageSubmitNumber(storage_replies, STORAGE_DEFAULTS.storage_replies),
         category_id,
         description,
-        es_shards: Number(es_shards),
+        es_shards: resolveStorageSubmitNumber(es_shards, STORAGE_DEFAULTS.es_shards),
         parent_index_set_ids,
         collector_config_name_en,
         collector_config_name: collectorConfigName || indexSetName,
@@ -744,7 +745,7 @@ export default defineComponent({
         etl_params: etlParams,
         fields,
         retention,
-        allocation_min_days,
+        allocation_min_days: allocationMinDays,
         storage_replies,
         es_shards,
       } = formData.value;
@@ -769,11 +770,11 @@ export default defineComponent({
       const data = {
         clean_template_id: formData.value.clean_template_id ?? null,
         collector_config_id: collectorConfigId,
-        retention: Number(retention),
-        allocation_min_days: Number(allocation_min_days),
-        storage_replies: Number(storage_replies),
+        retention: resolveStorageSubmitNumber(retention, STORAGE_DEFAULTS.retention),
+        allocation_min_days: resolveStorageSubmitNumber(allocationMinDays, STORAGE_DEFAULTS.allocation_min_days),
+        storage_replies: resolveStorageSubmitNumber(storage_replies, STORAGE_DEFAULTS.storage_replies),
         etl_params: submitEtlParams,
-        es_shards: Number(es_shards),
+        es_shards: resolveStorageSubmitNumber(es_shards, STORAGE_DEFAULTS.es_shards),
         fields,
         etl_config,
         table_id: tableId,

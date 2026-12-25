@@ -42,6 +42,7 @@ import { useOverlayZIndex } from '@/shared/global/overlay';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import type { EtlParams, EtlField, EtlConfigInput, CleanFormState, CleanTemplate, TemplateConfigSnapshot } from './clean-form.type';
 import { renderCleaningFormSkeleton } from './form-skeleton';
+import { resolveCleanStorageSubmitFields } from './storage-submit-params';
 import {
   loadCleanResultPreviewDialog,
   loadCleanTemplateDialog,
@@ -2539,11 +2540,9 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           }
           const {
             storage_cluster_id: storageClusterId,
-            allocation_min_days: allocationMinDays,
             storage_replies,
             es_shards: esShards,
             table_id,
-            retention,
             storage_shards_nums: storageShardsNums,
           } = curCollect.value;
           /**
@@ -2596,18 +2595,18 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             },
           };
           const fieldsList = cleaningMode.value === 'bk_log_text' ? [] : etlFields;
-          const isDorisEdit = isUpdate.value && curCollect.value.storage_cluster_type === 'doris';
+          const cleanStorageSubmitFields = resolveCleanStorageSubmitFields(curCollect.value);
           const requestData = isNeedCreate
             ? {
                 ...data,
                 clean_template_id: getSubmitCleanTemplateId(),
                 fields: fieldsList,
                 storage_cluster_id: storageClusterId,
-                allocation_min_days: allocationMinDays ?? (isDorisEdit ? 0 : undefined),
+                allocation_min_days: cleanStorageSubmitFields.allocation_min_days,
                 storage_replies,
                 es_shards: esShards ?? storageShardsNums,
                 table_id,
-                retention: retention ?? (isDorisEdit ? 7 : undefined),
+                retention: cleanStorageSubmitFields.retention,
                 etl_config: cleaningMode.value,
               }
             : {
