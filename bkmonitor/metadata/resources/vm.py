@@ -127,6 +127,16 @@ class QueryBcsClusterVmTableIds(Resource):
         return query_bcs_cluster_vm_rts(data["bcs_cluster_id"])
 
 
+class VMQueryRouterField(serializers.DictField):
+    def to_internal_value(self, data):
+        if isinstance(data, list):
+            return serializers.ListField(child=serializers.DictField(), allow_empty=False).run_validation(data)
+        return super().to_internal_value(data)
+
+    def to_representation(self, value):
+        return value
+
+
 class ApplyVMShortLinkResource(Resource):
     """短链路接入入口：只做接入/覆盖接入，配置微调走 UpdateVMShortLinkResource。"""
 
@@ -135,7 +145,7 @@ class ApplyVMShortLinkResource(Resource):
         bk_biz_id = serializers.IntegerField(required=True, label="业务ID")
         vmrts = serializers.ListField(required=True, label="VM结果表ID列表", child=serializers.CharField())
         is_global = serializers.BooleanField(required=False, label="是否为同空间类型全局表", default=False)
-        query_router_config = serializers.DictField(required=False, label="查询路由配置", default=dict)
+        query_router_config = VMQueryRouterField(required=False, label="查询路由配置", default=dict)
         data_labels = serializers.ListField(
             required=False, label="数据标签列表", child=serializers.CharField(allow_blank=False), default=list
         )
@@ -198,7 +208,7 @@ class UpdateVMShortLinkResource(Resource):
         is_global = serializers.BooleanField(
             required=False, allow_null=True, default=None, label="是否为同空间类型全局表，未传则不修改"
         )
-        query_router_config = serializers.DictField(
+        query_router_config = VMQueryRouterField(
             required=False, allow_null=True, default=None, label="查询路由配置，未传则不修改"
         )
         data_labels = serializers.ListField(
