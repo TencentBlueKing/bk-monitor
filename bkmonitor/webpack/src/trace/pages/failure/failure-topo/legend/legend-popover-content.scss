@@ -3,18 +3,18 @@
   flex-direction: row;
 
   .edge-legend {
-    border-left: 1px solid #313238;
     padding-left: 16px;
+    border-left: 1px solid #313238;
   }
 
   .node-type-title {
     display: inline-block;
     height: 22px;
-    line-height: 22px;
+    margin-bottom: 8px;
     font-size: 14px;
     font-weight: 700;
+    line-height: 22px;
     color: #fff;
-    margin-bottom: 8px;
   }
 
   .node-type {
@@ -25,8 +25,8 @@
     color: #dcdee5;
 
     .node-type-subtitle {
-      color: #eaebf0;
       font-weight: 700;
+      color: #eaebf0;
     }
 
     li {
@@ -55,7 +55,7 @@
         border-top: 6px solid transparent;
         border-bottom: 6px solid transparent;
         border-left: 12px solid #979797;
-        transform: translate(0px, -50%);
+        transform: translate(0, -50%);
       }
     }
 
@@ -74,8 +74,8 @@
       width: 16px;
       height: 16px;
       overflow: hidden;
-      background: #c5c5c533;
-      border: 1px solid #979ba5;
+      background: rgb(143 159 189 / 35%);
+      border: none;
       border-radius: 100%;
 
       i {
@@ -91,20 +91,20 @@
 
       i {
         position: absolute;
-        left: 2px;
         top: 1px;
+        left: 2px;
       }
     }
 
-    .notRestored {
+    .not-restored {
       position: relative;
-      background: #f55555;
-      border: 1px solid #f55555;
+      background: #f55858;
+      border: 1px solid #f55858;
 
       i {
         position: absolute;
-        left: 2px;
         top: 1px;
+        left: 2px;
       }
     }
 
@@ -112,16 +112,17 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      background: #ff666633;
-      border: 1px solid #f55555;
+      background: rgb(229 64 64 / 60%);
+      border: none;
+
       i {
         font-size: 12px;
-        color: #ffdddd;
+        color: #fdd;
       }
     }
 
     .circle-wrap:has(.root),
-    .circle-wrap:has(.feedBackRoot) {
+    .circle-wrap:has(.feedback-root) {
       margin-right: 8px;
     }
 
@@ -133,12 +134,12 @@
       line-height: 12px;
       color: #fff;
       text-align: center;
-      background: #f55555;
-      border: 1px solid #f55555;
+      background: #f55858;
+      border: 1px solid #fff;
       border-radius: 7px;
     }
 
-    .feedBackRoot {
+    .feedback-root {
       display: inline-block;
       width: 24px;
       height: 14px;
@@ -167,9 +168,9 @@
   .text-ellipse {
     max-width: 71px;
     height: 16px;
-    line-height: 16px;
     overflow: hidden;
-    white-space: nowrap;
     text-overflow: ellipsis;
+    line-height: 16px;
+    white-space: nowrap;
   }
 }

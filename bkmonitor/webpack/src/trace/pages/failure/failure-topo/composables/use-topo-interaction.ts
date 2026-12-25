@@ -37,7 +37,7 @@
  * - 详情跳转交互（handleToDetailSlider, handleToDetailTab, handleRootToSpan, goToTracePage）
  * - 聚合配置交互（handleUpdateAggregateConfig）
  * - 导航计算属性（navSelectNode）
- * - 辅助函数（handleNodeInfoTooltip, getCanvasByPoint, moveComboLabelPosition）
+ * - 辅助函数（handleNodeInfoTooltip, getCanvasByPoint）
  *
  * ## 依赖注入
  * - state: 从 useTopoState 接收响应式状态
@@ -51,14 +51,21 @@ import { type Ref, computed } from 'vue';
 import { Message } from 'bkui-vue';
 import { cloneDeep } from 'lodash';
 import { feedbackIncidentRoot } from 'monitor-api/modules/incident';
+import { copyText } from 'monitor-common/utils/utils';
 
 import { checkIsRoot } from '../../utils';
 import { getComboCanvasBounds } from '../graph/get-canvas-by-point';
-import { topologyEdgeId } from '../snapshot-analysis';
-import { typeToLinkHandle } from '../utils';
+import {
+  currentFrameRootCauseSource,
+  escapeTooltipText,
+  resolveRootCauseDisplay,
+  rootCauseTypeI18nKey,
+  topologyEdgeId,
+} from '../snapshot-analysis';
+import { canJumpByType, handleToLink, typeToLinkHandle } from '../utils';
 
 import type { GraphAccess, RenderGraphAccess, TooltipAccess, TopoEmitFn } from '../types/composable';
-import type { ComboLabelPoint, DetailType, NavSelectNodeItem, TooltipType, TopoRawDataCache } from '../types/g6';
+import type { DetailType, NavSelectNodeItem, TooltipType, TopoRawDataCache } from '../types/g6';
 import type { IEdge, IEntity, IncidentDetailData, ITopoData, ITopoNode } from '../types/topo';
 import type { ResourceGraphExpose, TooltipCompExpose } from './use-topo-state';
 import type { Graph, ICombo, Item } from '@antv/g6';
@@ -105,7 +112,6 @@ export interface TopoInteractionState {
   resourceEdgeId: Ref<string>;
   resourceGraphRef: Ref<ResourceGraphExpose>;
   resourceNodeId: Ref<string>;
-  rootComboMovePoint: Ref<ComboLabelPoint>;
   selectNode: Ref<ReadonlyArray<number | string>>;
   showLegend: Ref<boolean>;
   showResourceGraph: Ref<boolean>;
@@ -181,25 +187,16 @@ export function useTopoInteraction(
   /** 获取 combo 在画布坐标系下的包围盒边界（包装 getComboCanvasBounds） */
   const getCanvasByPoint = (combo: ICombo) => getComboCanvasBounds(combo, graph()!);
 
-  /** 拖拽时设置 combo label 的位置 */
-  const moveComboLabelPosition = (point: { x?: number; y?: number }) => {
-    const g = graph();
-    // biome-ignore lint/complexity/noForEach: <explanation>
-    g.getCombos().forEach(combo => {
-      if (!combo.getModel().parentId) {
-        (combo.getContainer() as any).shapeMap['text-shape'].attr(point);
-      }
-    });
-  };
-
-  /** 将所有边置于顶层 */
-  const toFrontAnomalyEdge = () => {
+  /** 容器 < 普通边 < 高亮边 < 节点和文字底色。动画只更新虚线，不再改层级。 */
+  const toFrontAnomalyEdge = (selected?: Item) => {
     const g = graph();
     const edges = g.getEdges();
-    // biome-ignore lint/complexity/noForEach: <explanation>
-    edges.forEach(edge => {
-      edge.toFront();
-    });
+    for (const edge of edges) edge.toFront();
+    for (const edge of edges) {
+      if (edge.hasState('highlight')) edge.toFront();
+    }
+    selected?.toFront();
+    for (const node of g.getNodes()) node.toFront();
   };
 
   /** 清除边状态 */
@@ -207,9 +204,9 @@ export function useTopoInteraction(
     const g = graph();
     g.getEdges().forEach(edge => {
       g.clearItemStates(edge, ['dark', highlight && 'highlight']);
-      g.setItemState(item, 'dark', true);
-      edge.toFront();
     });
+    g.setItemState(item, 'dark', true);
+    toFrontAnomalyEdge(item);
   };
 
   /** 清除高亮状态（供 initGraph click 事件使用） */
@@ -228,9 +225,39 @@ export function useTopoInteraction(
     });
     // biome-ignore lint/complexity/noForEach: <explanation>
     g.getNodes().forEach(node => {
-      g.clearItemStates(node, ['dark', 'highlight']);
+      g.clearItemStates(node, ['dark', 'highlight', 'running']);
       node.toFront();
     });
+    g.paint();
+    g.setAutoPaint(true);
+  };
+
+  /** 同一时刻只保留一个节点的选中高亮，样式与画布手动点击一致 */
+  const highlightSelectedNode = (itemOrId?: Item | string) => {
+    const g = graph();
+    if (!g || g.get('destroyed')) return;
+    const item = typeof itemOrId === 'string' ? g.findById(itemOrId) : itemOrId;
+    if (itemOrId && !item) return;
+    g.setAutoPaint(false);
+    // biome-ignore lint/complexity/noForEach: preserve existing graph item iteration
+    g.getEdges().forEach(edge => {
+      if (item && (edge.getSource() === item || edge.getTarget() === item)) {
+        g.setItemState(edge, 'dark', true);
+        edge.toFront();
+      } else {
+        g.setItemState(edge, 'dark', false);
+      }
+    });
+    // biome-ignore lint/complexity/noForEach: preserve existing graph item iteration
+    g.getNodes().forEach(node => {
+      g.clearItemStates(node, ['dark', 'highlight', 'running']);
+      g.setItemState(node, 'dark', true);
+      node.toFront();
+    });
+    if (item?.getType() === 'node') {
+      g.setItemState(item, 'dark', false);
+      g.setItemState(item, 'highlight', true);
+    }
     g.paint();
     g.setAutoPaint(true);
   };
@@ -243,7 +270,7 @@ export function useTopoInteraction(
   const handleNodeInfoTooltip = (model: ITopoNode) => {
     const isShowRootText = model.is_feedback_root || checkIsRoot(model?.entity);
     const isAggregatedNode = model.aggregated_nodes.length > 0;
-    const nodeDetailTips: { label: string; value: string }[] = [];
+    const nodeDetailTips: { label: string; value: string; variant?: 'root-reason' }[] = [];
 
     // 节点名称
     if (!isAggregatedNode) {
@@ -260,10 +287,6 @@ export function useTopoInteraction(
         } `,
       });
     }
-    // 节点异常信息
-    if (isShowRootText && model.entity?.rca_trace_info?.abnormal_message) {
-      nodeDetailTips.push({ label: state.t('异常信息'), value: model.entity.rca_trace_info.abnormal_message });
-    }
     // 节点其他信息组
     const res = [
       { label: state.t('分类'), value: model.entity.rank.rank_category.category_alias },
@@ -274,6 +297,16 @@ export function useTopoInteraction(
     // 节点服务信息
     if (model.entity?.tags?.BcsService) {
       nodeDetailTips.push({ label: state.t('所属服务'), value: model.entity?.tags?.BcsService?.name });
+    }
+    const rootCauseFrame = currentFrameRootCauseSource(topoData.topoRawDataCache.value, state.timelinePosition.value);
+    const rootCause = resolveRootCauseDisplay(model, rootCauseFrame.analysis, rootCauseFrame.nodes);
+    const rootCauseTypeKey = rootCauseTypeI18nKey(rootCause.type);
+    if (isShowRootText && (rootCauseTypeKey || rootCause.summary)) {
+      nodeDetailTips.push({
+        label: rootCauseTypeKey ? state.t(rootCauseTypeKey) : '',
+        value: rootCause.summary,
+        variant: 'root-reason',
+      });
     }
 
     // 聚合节点标题
@@ -296,16 +329,73 @@ export function useTopoInteraction(
     }
 
     const itemsHtml = nodeDetailTips
-      .map(
-        item =>
-          `<div class='node-detail-tips_item'>
+      .map(item => {
+        if (item.variant === 'root-reason') {
+          const tagHtml = item.label ? `<span class='item-reason-tag'>${escapeTooltipText(item.label)}</span>` : '';
+          return `<div class='node-detail-tips_item node-detail-tips_item--reason'>
+              <span class='item-label'>${tagHtml}</span>
+              <span class='item-value'>${escapeTooltipText(item.value)}</span>
+            </div>`;
+        }
+        return `<div class='node-detail-tips_item'>
               <span class='item-label'>${item.label}：</span>
               <span class='item-value'>${item.value}</span>
-            </div>`
-      )
+            </div>`;
+      })
       .join('');
 
-    return aggregateTitleHtml + itemsHtml;
+    return `<div class='node-detail-tips_body'>${aggregateTitleHtml}${itemsHtml}</div>${
+      isAggregatedNode ? '' : buildNodeTipActions(model)
+    }`;
+  };
+
+  /** 悬浮层底部操作，和设计稿的三个入口一致 */
+  const buildNodeTipActions = (model: ITopoNode) => {
+    const actions = [
+      `<button type='button' class='node-detail-tips_action' data-tip-action='overview'>
+        <i class='icon-monitor icon-mc-overview'></i><span>${state.t('节点概览')}</span>
+      </button>`,
+    ];
+    if (canJumpByType(model)) {
+      const title = typeToLinkHandle[model?.entity?.entity_type]?.title ?? state.t('服务详情页');
+      const jumpText = state.t('前往 <{0}> 查看', [title]);
+      const jumpLabel = jumpText.includes('{0}') ? jumpText.replace('{0}', title) : jumpText;
+      actions.push(
+        `<button type='button' class='node-detail-tips_action' data-tip-action='link'>
+          <i class='icon-monitor icon-fenxiang'></i><span>${jumpLabel}</span>
+        </button>`
+      );
+    }
+    actions.push(
+      `<button type='button' class='node-detail-tips_action' data-tip-action='copy'>
+        <i class='icon-monitor icon-mc-copy'></i><span>${state.t('复制节点名')}</span>
+      </button>`
+    );
+    return `<div class='node-detail-tips_actions'>${actions.join("<i class='node-detail-tips_divider'></i>")}</div>`;
+  };
+
+  /** 悬浮层底部操作：概览、跳转、复制 */
+  const handleNodeTipAction = (model: ITopoNode, action: string) => {
+    if (action === 'overview') {
+      handleViewServiceFromTopo({
+        type: 'node',
+        data: model,
+        sourceNode: model,
+        isAggregatedEdge: false,
+      });
+      return;
+    }
+    if (action === 'link') {
+      handleToLink(model, state.bkzIds.value, state.incidentDetailData.value);
+      return;
+    }
+    if (action === 'copy') {
+      copyText(model?.entity?.entity_name || '');
+      Message({
+        theme: 'success',
+        message: state.t('复制成功'),
+      });
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -330,24 +420,26 @@ export function useTopoInteraction(
   };
 
   /** 点击节点概览中的关联边，画布中对应的边高亮 */
-  const handleHighlightEdge = (edge: ITopoNode) => {
+  const handleHighlightEdge = (edge: IEdge) => {
     const g = graph();
     // 对于聚合边，每个边上会携带当前最外层作为容器变的属性，聚合边需要高亮的是容器边
     const isAggregated = edge?.properties?.aggregated_by?.length > 0;
     const sourceId = isAggregated ? edge.properties.aggregated_by[0] : edge.source;
     const targetId = isAggregated ? edge.properties.aggregated_by[1] : edge.target;
-    const legacyContainer = isAggregated && !edge.properties?.aggregated_by_id && g.getEdges().find(item => {
-      const model = item.getModel();
-      return model.source === sourceId && model.target === targetId && model.edge_type === edge.edge_type;
-    });
-    state.resourceEdgeId.value = edge.properties?.aggregated_by_id
-      || topologyEdgeId(legacyContainer ? legacyContainer.getModel() : edge);
+    const legacyContainer =
+      isAggregated &&
+      !edge.properties?.aggregated_by_id &&
+      g.getEdges().find(item => {
+        const model = item.getModel();
+        return model.source === sourceId && model.target === targetId && model.edge_type === edge.edge_type;
+      });
+    state.resourceEdgeId.value =
+      edge.properties?.aggregated_by_id || topologyEdgeId(legacyContainer ? legacyContainer.getModel() : edge);
     g.setAutoPaint(false);
     // biome-ignore lint/complexity/noForEach: <explanation>
     g.getNodes().forEach(function (node) {
       g.clearItemStates(node, ['dark', 'highlight']);
       g.setItemState(node, 'highlight', true);
-      node.toFront();
     });
     // biome-ignore lint/complexity/noForEach: <explanation>
     g.getEdges().forEach(curEdge => {
@@ -356,9 +448,9 @@ export function useTopoInteraction(
       if (topologyEdgeId(curEdge.getModel()) === state.resourceEdgeId.value) {
         g.setItemState(curEdge, 'dark', false);
         g.setItemState(curEdge, 'highlight', true);
-        curEdge.toFront();
       }
     });
+    toFrontAnomalyEdge();
     g.paint();
     g.setAutoPaint(true);
   };
@@ -385,16 +477,14 @@ export function useTopoInteraction(
       const nodeData = tooltipData as ITopoNode;
       const srcNode = sourceNode as ITopoNode;
       setHighlightEdge(false, srcNode.id);
+      if (
+        state.showServiceOverview.value ||
+        (state.resourceNodeId.value && state.resourceNodeId.value !== srcNode.id)
+      ) {
+        highlightSelectedNode(srcNode.id);
+      }
       if (!state.showServiceOverview.value) {
         state.showServiceOverview.value = true;
-      } else {
-        const node = g.findById(srcNode.id);
-        g.setItemState(node, 'running', true);
-      }
-      // 如果之前有选中的节点且不是当前节点，取消其 'running' 状态
-      if (state.resourceNodeId.value && state.resourceNodeId.value !== srcNode.id) {
-        const node = g.findById(state.resourceNodeId.value);
-        g.setItemState(node, 'running', false);
       }
 
       state.nodeDetail.value = nodeData;
@@ -424,8 +514,11 @@ export function useTopoInteraction(
           if (selected.properties?.aggregated_by_id) {
             return topologyEdgeId(model) === selected.properties.aggregated_by_id;
           }
-          return model.source === srcNodes?.[0]?.entity?.entity_id
-            && model.target === srcNodes?.[1]?.entity?.entity_id && model.edge_type === selected.edge_type;
+          return (
+            model.source === srcNodes?.[0]?.entity?.entity_id &&
+            model.target === srcNodes?.[1]?.entity?.entity_id &&
+            model.edge_type === selected.edge_type
+          );
         });
         if (edge && !edge.hasState('highlight')) {
           clearEdgeState(edge);
@@ -478,18 +571,12 @@ export function useTopoInteraction(
     node: ITopoNode & { model?: { entity?: IEntity } };
     sourceNode: ITopoNode;
   }) => {
-    const g = graph();
     const t = g6Tooltip();
-    if (!state.showResourceGraph.value) {
-      state.showResourceGraph.value = !state.showResourceGraph.value;
-    } else {
-      const node = g.findById(sourceNode.id);
-      g.setItemState(node, 'running', true);
+    if (state.showResourceGraph.value || (state.resourceNodeId.value && state.resourceNodeId.value !== sourceNode.id)) {
+      highlightSelectedNode(sourceNode.id);
     }
-    // 如果之前有选中的节点(resourceNodeId.value存在)且不是当前节点，则取消其 'running' 状态
-    if (state.resourceNodeId.value && state.resourceNodeId.value !== sourceNode.id) {
-      const node = g.findById(state.resourceNodeId.value);
-      g.setItemState(node, 'running', false);
+    if (!state.showResourceGraph.value) {
+      state.showResourceGraph.value = true;
     }
     // 保存当前选中节点的ID
     state.resourceNodeId.value = sourceNode.id;
@@ -688,13 +775,14 @@ export function useTopoInteraction(
     navSelectNode,
     // 辅助函数（供 initGraph / renderGraph 使用）
     getCanvasByPoint,
-    moveComboLabelPosition,
     toFrontAnomalyEdge,
     clearEdgeState,
     clearAllStats,
+    highlightSelectedNode,
     MIN_ZOOM,
     // 节点详情 tooltip
     handleNodeInfoTooltip,
+    handleNodeTipAction,
     // 边高亮交互
     setHighlightEdge,
     handleHighlightEdge,

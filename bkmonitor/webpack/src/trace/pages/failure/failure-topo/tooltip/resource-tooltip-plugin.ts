@@ -67,7 +67,7 @@ export default class TopoTooltip extends Tooltip {
 
   constructor(config: TooltipConfig, disabled?: (e: IG6GraphEvent) => boolean) {
     super(config);
-    disabled && (this.disabled = disabled);
+    if (disabled) this.disabled = disabled;
   }
 
   public getDefaultCfgs(): TooltipConfig {
@@ -101,6 +101,8 @@ export default class TopoTooltip extends Tooltip {
 
   onClick(e: IG6GraphEvent) {
     if (this.disabled?.(e)) return;
+    const shouldBegin = this.get('shouldBegin') as ((evt?: IG6GraphEvent) => boolean) | undefined;
+    if (typeof shouldBegin === 'function' && !shouldBegin(e)) return;
     const itemTypes = this.get('itemTypes');
     if (e.item?.getType && itemTypes.indexOf(e.item.getType()) === -1) return;
 

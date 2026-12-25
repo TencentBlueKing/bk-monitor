@@ -33,28 +33,24 @@ import { registerEdge } from '@antv/g6';
 
 import { isDirectedEdge } from '../edge-relation';
 import { createConnectedParallelCurves } from '../utils';
+import { scheduleEdgeAnimation } from './edge-animation';
+import { pathToPoints, pointsToPath } from './topo-curves';
 
-import type { EdgeIntervalItem } from '../types/g6';
 import type { IEdge } from '../types/topo';
 import type { IGroup, Item, ModelConfig } from '@antv/g6';
 
 /** 边业务字段：registerEdge 回调入参仍用官方 ModelConfig，内部再断言 */
 type EdgeBizCfg = IEdge & ModelConfig;
 
-// ============================================================================
-// 边动画定时器管理（模块内部变量）
-// ============================================================================
-
-/** 模块内部：存储边动画定时器，用于重新渲染或卸载时清除 */
-let edgeInterval: EdgeIntervalItem[] = [];
-
-/** 清除所有边动画定时器（渲染新数据前或组件卸载时调用） */
-export function clearEdgeIntervals(): void {
-  // biome-ignore lint/complexity/noForEach: <explanation>
-  edgeInterval.forEach(interval => {
-    clearInterval(interval.timer);
-  });
-  edgeInterval = [];
+export function updateHighlightPaths(group: IGroup) {
+  const children = group.get('children');
+  const [left, right, mid] = edgeUtils.highlightPaths(children[0]);
+  for (const child of children) {
+    const name = child.get('name');
+    if (name === 'select-edge-path-left') child.attr('path', left);
+    if (name === 'select-edge-path-right') child.attr('path', right);
+    if (name === 'select-edge-path-mid') child.attr('path', mid);
+  }
 }
 
 // ============================================================================
@@ -62,14 +58,21 @@ export function clearEdgeIntervals(): void {
 // ============================================================================
 
 const edgeUtils = {
-  /** 绘制高亮边（选中时显示蓝色平行线） */
-  handelCreateHighlightEdge(shape: any, group: IGroup) {
+  highlightPaths(shape: any) {
     const offset = shape.attrs.endArrow ? 6 : 0;
-    const [left, right, mid] = createConnectedParallelCurves(
-      shape.attrs.path,
+    const path = shape.attrs.path;
+    // 复合圆角路径不能只偏移其中的 L 段；沿实际曲线采样后再生成平行高亮线。
+    const rounded = path[1]?.[0] === 'L' && path.some(cmd => cmd[0] === 'Q');
+    return createConnectedParallelCurves(
+      rounded ? pointsToPath(pathToPoints(path)) : path,
       Math.max(shape.attrs.lineWidth - 1, 1),
       offset
     );
+  },
+
+  /** 绘制高亮边（选中时显示蓝色平行线） */
+  handelCreateHighlightEdge(shape: any, group: IGroup) {
+    const [left, right, mid] = edgeUtils.highlightPaths(shape);
     group.addShape('path', {
       attrs: {
         ...shape.attrs,
@@ -106,47 +109,18 @@ const edgeUtils = {
     });
   },
 
-  /**
-   * 处理边动画（异常边的流动虚线动画）
-   * 边动画定时器由模块内 edgeInterval 统一管理
-   */
-  handleEdgeAnimation(shape: any, item: Item, cfg: EdgeBizCfg) {
-    // biome-ignore lint/complexity/noForEach: <explanation>
+  /** 同一画布只调度一个虚线时钟。 */
+  handleEdgeAnimation(shape: any, cfg: EdgeBizCfg) {
     const { is_anomaly, anomaly_score, events } = cfg;
-    const lineDash = anomaly_score === 0 ? [6] : [10];
     if (is_anomaly && events?.[0] && isDirectedEdge(cfg)) {
-      const { direction } = events[0];
-      let index = 0;
-      // 这里改为定时器执行，自带的动画流动速度控制不了
-      const interVal: EdgeIntervalItem = {
-        id: cfg.id as string,
-        timer: setInterval(() => {
-          if (item.hasState('highlight')) {
-            item.toFront();
-          }
-          shape.animate(() => {
-            index = index + 1;
-            if (index > (anomaly_score === 0 ? 60 : 120)) {
-              index = 0;
-            }
-            const res = {
-              lineDash,
-              lineDashOffset: direction === 'reverse' ? index : -index,
-            };
-            return res;
-          });
-        }, 30),
-      };
-      // 避免反复存储
-      const intervalIndex = edgeInterval.findIndex(item => item.id === cfg.id);
-      if (intervalIndex === -1) {
-        edgeInterval.push(interVal);
-      } else {
-        clearInterval(edgeInterval[intervalIndex].timer);
-        edgeInterval[intervalIndex] = null;
-        edgeInterval.splice(intervalIndex, 1, interVal);
-      }
+      shape.attr('lineDash', anomaly_score === 0 ? [6] : [10]);
+      scheduleEdgeAnimation(shape, events[0].direction === 'reverse', anomaly_score === 0);
     }
+  },
+
+  routePath(cfg: EdgeBizCfg, fallback?: any[]) {
+    if (cfg.routePath?.length) return cfg.routePath;
+    return cfg.routePoints?.length >= 2 ? pointsToPath(cfg.routePoints) : fallback;
   },
 
   /** 添加聚合点（聚合边中点显示圆形数字标记） */
@@ -158,6 +132,7 @@ const edgeUtils = {
     // 在中点增加一个圆形，注意圆形的原点在其左上角
     group.addShape('circle', {
       zIndex: 10,
+      name: 'topo-edge-count',
       attrs: {
         cursor: 'pointer',
         r: 10,
@@ -198,6 +173,7 @@ const edgeUtils = {
         item.show();
         break;
       case 'highlight':
+        if (value) updateHighlightPaths(group);
         // biome-ignore lint/complexity/noForEach: <explanation>
         group.get('children').forEach(shape => {
           const name = shape.get('name');
@@ -231,10 +207,9 @@ const edgeUtils = {
 const createEdgeConfig = () => ({
   afterDraw(cfg: ModelConfig, group: IGroup) {
     const shape = group.get('children')[0];
-    const item = group.get('item') as Item;
     // 业务边字段从 ModelConfig 断言读取
     const edgeCfg = cfg as EdgeBizCfg;
-    edgeUtils.handleEdgeAnimation(shape, item, edgeCfg);
+    edgeUtils.handleEdgeAnimation(shape, edgeCfg);
     edgeUtils.addAggregationMarkers(edgeCfg, group);
     // 绘制异常选中的高亮边
     edgeUtils.handelCreateHighlightEdge(shape, group);
@@ -245,13 +220,71 @@ const createEdgeConfig = () => ({
   update: undefined,
 });
 
+const createPolylineEdgeConfig = () => ({
+  draw(cfg: ModelConfig, group: IGroup) {
+    const edgeCfg = cfg as EdgeBizCfg;
+    const start = (cfg as any).startPoint || { x: 0, y: 0 };
+    const end = (cfg as any).endPoint || start;
+    const path = edgeUtils.routePath(edgeCfg) || [
+      ['M', start.x, start.y],
+      ['L', end.x, end.y],
+    ];
+    return group.addShape('path', {
+      attrs: {
+        path,
+        stroke: edgeCfg.style?.stroke,
+        lineWidth: edgeCfg.style?.lineWidth,
+        lineDash: edgeCfg.style?.lineDash,
+        endArrow: edgeCfg.style?.endArrow,
+        cursor: 'pointer',
+        lineAppendWidth: 15,
+      },
+      name: 'edge-shape',
+    });
+  },
+  update(cfg: ModelConfig, item: Item) {
+    const group = item.getContainer();
+    const shape = group.get('children')[0];
+    const edgeCfg = { ...(item.getModel() as EdgeBizCfg), ...(cfg as EdgeBizCfg) };
+    const path = edgeUtils.routePath(edgeCfg, shape?.attr?.('path'));
+    if (shape && path) {
+      shape.attr({
+        path,
+        stroke: edgeCfg.style?.stroke,
+        lineWidth: edgeCfg.style?.lineWidth,
+        lineDash:
+          edgeCfg.is_anomaly && edgeCfg.events?.[0] && isDirectedEdge(edgeCfg)
+            ? [edgeCfg.anomaly_score === 0 ? 6 : 10]
+            : edgeCfg.style?.lineDash,
+        endArrow: edgeCfg.style?.endArrow,
+      });
+      if (item.hasState('highlight')) updateHighlightPaths(group);
+      const marker = edgeCfg.aggregated && edgeCfg.count ? shape.getPoint(0.5) : null;
+      if (!marker) return;
+      for (const child of group.get('children')) {
+        const name = child.get('name');
+        if (name === 'topo-edge-count') child.attr({ x: marker.x, y: marker.y });
+        if (name === 'topo-node-text') child.attr({ x: marker.x, y: marker.y + 1, text: edgeCfg.count });
+      }
+    }
+  },
+  afterDraw(cfg: ModelConfig, group: IGroup) {
+    const shape = group.get('children')[0];
+    const edgeCfg = cfg as EdgeBizCfg;
+    edgeUtils.handleEdgeAnimation(shape, edgeCfg);
+    edgeUtils.addAggregationMarkers(edgeCfg, group);
+    edgeUtils.handelCreateHighlightEdge(shape, group);
+  },
+  setState(name: string, value: boolean | string, item: Item) {
+    edgeUtils.handleEdgeState(name, value, item);
+  },
+});
+
 /**
  * 注册自定义拓扑边
- * 注册 'topo-edge' (普通边/二次曲线) 和 'topo-edge-loop' (自环边) 两种边类型
+ * 注册 'topo-edge' (直线/贝塞尔/避障折线) 和 'topo-edge-loop' (自环边) 两种边类型
  */
 export function registerTopoEdge(): void {
-  // 普通边
-  registerEdge('topo-edge', createEdgeConfig(), 'quadratic');
-  // 自环边
+  registerEdge('topo-edge', createPolylineEdgeConfig());
   registerEdge('topo-edge-loop', createEdgeConfig(), 'loop');
 }

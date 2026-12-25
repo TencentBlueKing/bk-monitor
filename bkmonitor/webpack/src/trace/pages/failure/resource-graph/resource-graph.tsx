@@ -35,10 +35,16 @@ import { useI18n } from 'vue-i18n';
 
 import ExceptionComp from '../../../components/exception';
 import { isDirectedEdge } from '../failure-topo/edge-relation';
-import { NODE_TYPE_SVG } from '../failure-topo/node-type-svg';
+import { getNodeTypeSvg, NODE_TYPE_ICON_FALLBACK_TEXT, NODE_TYPE_SVG } from '../failure-topo/node-type-svg';
 import FailureTopoTooltips from '../failure-topo/tooltip/failure-topo-tooltips';
 import TopoTooltip from '../failure-topo/tooltip/resource-tooltip-plugin';
-import { getApmServiceType, getNodeAttrs } from '../failure-topo/utils';
+import {
+  getApmServiceType,
+  getNodeAttrs,
+  measureTopoText,
+  resolveNodeFill,
+  TOPO_NODE_FONT,
+} from '../failure-topo/utils';
 import { checkIsRoot, useIncidentInject } from '../utils';
 import { registerDragCanvasMoveBase, registerScrollCanvasBase } from './g6-behaviors';
 import { createGraphData } from './resource-data';
@@ -243,26 +249,20 @@ export default defineComponent({
           const isRoot = checkIsRoot(entity);
           const nodeAttrs = getNodeAttrs(cfg as ITopoNode);
           if (isRoot || is_feedback_root) {
-            group.addShape('circle', {
-              attrs: {
-                lineDash: [3],
-                lineWidth: 1, // 描边宽度
-                cursor: 'pointer', // 手势类型
-                r: 25, // 圆半径
-                stroke: isRoot ? '#F55555' : '#FF9C01',
-              },
-              name: 'resource-node-root-border',
-            });
+            const rootLabel = t('根因');
+            const tagWidth = Math.max(40, measureTopoText(rootLabel, 14, 500) + 12);
             group.addShape('rect', {
               zIndex: 10,
               attrs: {
-                x: -15,
-                y: 12,
-                width: 30,
-                height: 16,
-                radius: 8,
-                stroke: '#3A3B3D',
-                fill: isRoot ? '#F55555' : '#FF9C01',
+                x: -tagWidth / 2,
+                y: 18,
+                width: tagWidth,
+                height: 22,
+                radius: 11,
+                lineWidth: 2,
+                cursor: 'pointer',
+                stroke: '#fff',
+                fill: isRoot ? '#F55858' : '#FF9C01',
               },
               name: 'resource-node-rect',
             });
@@ -270,11 +270,13 @@ export default defineComponent({
               zIndex: 11,
               attrs: {
                 x: 0,
-                y: 20,
+                y: 29,
                 textAlign: 'center',
                 textBaseline: 'middle',
-                text: t('根因'),
-                fontSize: 11,
+                text: rootLabel,
+                fontSize: 14,
+                fontWeight: 500,
+                fontFamily: TOPO_NODE_FONT,
                 fill: '#fff',
                 ...nodeAttrs.textAttrs,
               },
@@ -282,26 +284,28 @@ export default defineComponent({
             });
           }
           if (entity.is_on_alert || alert_all_recorved) {
+            const showRoot = isRoot || entity.is_feedback_root || is_feedback_root;
+            const badgeOffset = (showRoot ? 28 : 22) - 2;
             group.addShape('circle', {
               attrs: {
-                x: 15,
-                y: -14,
+                x: badgeOffset,
+                y: -badgeOffset,
                 zIndex: 10,
-                lineWidth: 1, // 描边宽度
-                cursor: 'pointer', // 手势类型
-                r: 8, // 圆半径
-                fill: entity.is_on_alert ? '#F55555' : '#6C6F78',
+                lineWidth: 0,
+                cursor: 'pointer',
+                r: 10,
+                fill: entity.is_on_alert ? '#F55858' : '#6C6F78',
               },
               name: 'topo-tag-border',
             });
             group.addShape('image', {
               zIndex: 12,
               attrs: {
-                x: 9,
-                y: -21,
-                width: 12,
-                height: 12,
-                cursor: 'pointer', // 手势类型
+                x: badgeOffset - 7,
+                y: -badgeOffset - 7,
+                width: 14,
+                height: 14,
+                cursor: 'pointer',
                 img: NODE_TYPE_SVG.Alert,
               },
               draggable: true,
@@ -314,124 +318,161 @@ export default defineComponent({
           // 是否为根因节点
           const isRoot = checkIsRoot(entity);
           // 是否展示根因节点或反馈根因节点
-          const showRoot = isRoot || entity.is_feedback_root;
+          const showRoot = isRoot || entity.is_feedback_root || is_feedback_root;
           const nodeAttrs = getNodeAttrs(cfg as ITopoNode);
           const isAggregated = aggregated_nodes.length > 0;
+          const nodeRadius = showRoot ? 28 : 22;
+          const iconSize = showRoot ? 36 : 28;
           let nodeShapeWrap = null;
           if (!showAggregated) {
             nodeShapeWrap = group.addShape('rect', {
               zIndex: 10,
               attrs: {
-                x: showRoot ? -25 : -20,
-                y: showRoot ? -28 : -22,
-                lineWidth: 1, // 描边宽度
-                cursor: 'pointer', // 手势类型
-                width: showRoot ? 50 : 40, // 根因有外边框整体宽度为50
-                height: showRoot ? 82 : isAggregated ? 63 : 67, // 根因展示根因提示加节点类型加节点名称 聚合节点展示聚合提示加类型 普通节点展示名字与类型
+                x: showRoot ? -32 : -24,
+                y: showRoot ? -32 : -26,
+                lineWidth: 0,
+                cursor: 'pointer',
+                width: showRoot ? 64 : 48,
+                height: showRoot ? 104 : isAggregated ? 72 : 78,
               },
               draggable: true,
               name: 'topo-node-shape-wrap',
             });
           }
-          const nodeShape = group.addShape('circle', {
-            zIndex: 10,
+          group.addShape('circle', {
             attrs: {
-              lineWidth: 1, // 描边宽度
-              cursor: 'pointer', // 手势类型
-              r: 20, // 圆半径
-              ...nodeAttrs.groupAttrs,
-              fill: showRoot ? '#F55555' : nodeAttrs.groupAttrs.fill,
+              cursor: 'pointer',
+              r: nodeRadius + 8,
+              lineWidth: 0,
+              stroke: '#3974FF',
             },
-            name: 'resource-node-shape',
-          });
-          if (showAggregated) nodeShapeWrap = nodeShape;
-          group.addShape('image', {
-            zIndex: 9,
-            attrs: {
-              x: -12,
-              y: -12,
-              width: 24,
-              height: 24,
-              cursor: 'pointer', // 手势类型
-              img: NODE_TYPE_SVG[getApmServiceType(entity)],
-            },
-            name: 'resource-node-img',
+            name: 'topo-node-running-shadow',
           });
           group.addShape('circle', {
             attrs: {
-              lineWidth: 0, // 描边宽度
-              cursor: 'pointer', // 手势类型
-              r: 22, // 圆半径
-              stroke: 'rgba(5, 122, 234, 1)',
+              cursor: 'pointer',
+              r: nodeRadius + 4.5,
+              lineWidth: 0,
+              stroke: '#3974FF',
             },
             name: 'resource-node-running',
           });
           group.addShape('circle', {
             attrs: {
-              lineWidth: 0,
               cursor: 'pointer',
-              r: 27,
-              stroke: '#3a84ff4d',
+              r: nodeRadius + 1.5,
+              lineWidth: 0,
+              stroke: '#232529',
             },
-            name: 'topo-node-running-shadow',
+            name: 'resource-node-hover-ring',
           });
-          if (aggregated_nodes?.length) {
-            group.addShape('rect', {
-              zIndex: 10,
+          const nodeShape = group.addShape('circle', {
+            zIndex: 10,
+            attrs: {
+              cursor: 'pointer',
+              r: nodeRadius,
+              lineWidth: 0,
+              ...nodeAttrs.groupAttrs,
+            },
+            name: 'resource-node-shape',
+          });
+          if (showAggregated) nodeShapeWrap = nodeShape;
+          const typeSvg = getNodeTypeSvg(getApmServiceType(entity));
+          if (typeSvg) {
+            group.addShape('image', {
+              zIndex: 12,
               attrs: {
-                x: -15,
-                y: 12,
-                width: 30,
-                height: 16,
+                x: -iconSize / 2,
+                y: -iconSize / 2,
+                width: iconSize,
+                height: iconSize,
                 cursor: 'pointer',
-                radius: 8,
-                fill: '#fff',
-                ...nodeAttrs?.rectAttrs,
+                img: typeSvg,
+              },
+              name: 'resource-node-img',
+            });
+          } else {
+            group.addShape('text', {
+              zIndex: 12,
+              attrs: {
+                x: 0,
+                y: 0,
+                text: NODE_TYPE_ICON_FALLBACK_TEXT,
+                fontFamily: 'icon-monitor',
+                fontSize: Math.round(iconSize * 0.56),
+                fill: '#EAEBF0',
+                textAlign: 'center',
+                textBaseline: 'middle',
+                cursor: 'pointer',
+              },
+              name: 'resource-node-img',
+            });
+          }
+          if (isAggregated && !showRoot) {
+            const countText = String(aggregated_nodes.length + 1);
+            const badgeWidth = Math.max(20, countText.length * 8 + 8);
+            const badgeAnomaly = (cfg as ITopoNode).anomaly_count > 0 || entity.is_anomaly;
+            group.addShape('rect', {
+              zIndex: 13,
+              attrs: {
+                x: -badgeWidth / 2,
+                y: nodeRadius - 10,
+                width: badgeWidth,
+                height: 20,
+                radius: 10,
+                cursor: 'pointer',
+                fill: '#232529',
+                stroke: badgeAnomaly ? '#E54040' : '#8F9FBD',
+                lineWidth: 1,
               },
               name: 'resource-aggregated-node-rect',
             });
             group.addShape('text', {
-              zIndex: 11,
+              zIndex: 14,
               attrs: {
                 x: 0,
-                y: 20,
-                isAggregateNode: aggregated_nodes.length > 0,
+                y: nodeRadius,
                 textAlign: 'center',
                 cursor: 'pointer',
                 textBaseline: 'middle',
-                text: isRoot ? t('根因') : aggregated_nodes.length + 1,
+                text: countText,
                 fontSize: 12,
-                fill: '#fff',
-                ...nodeAttrs.textAttrs,
+                fontWeight: 700,
+                fill: badgeAnomaly ? '#faafaf' : 'rgba(255, 255, 255, 0.78)',
               },
               name: 'resource-aggregated-node-text',
             });
           }
+          const typeText = accumulatedWidth(entity?.properties?.entity_show_type || entity.entity_type);
+          const nameText = aggregated_nodes.length === 0 ? accumulatedWidth(entity.entity_name) : '';
+          const typeY = showRoot ? 54 : 44;
           group.addShape('text', {
             zIndex: 11,
             attrs: {
               x: 0,
-              y: aggregated_nodes?.length || isRoot || is_feedback_root ? 36 : 28,
+              y: typeY,
               textAlign: 'center',
               textBaseline: 'middle',
               cursor: 'pointer',
-              text: accumulatedWidth(entity?.properties?.entity_show_type || entity.entity_type),
-              fontSize: 10,
+              text: typeText,
+              fontSize: 12,
+              fontFamily: TOPO_NODE_FONT,
               ...nodeAttrs.textNameAttrs,
             },
             name: 'resource-node-type-text',
           });
-          aggregated_nodes.length === 0 &&
+          nameText &&
             group.addShape('text', {
               zIndex: 11,
               attrs: {
                 x: 0,
-                y: isRoot || is_feedback_root ? 48 : 40,
+                y: showRoot ? 74 : 64,
                 textAlign: 'center',
-                cursor: 'point',
+                cursor: 'pointer',
                 textBaseline: 'middle',
-                text: accumulatedWidth(entity.entity_name),
-                fontSize: 10,
+                text: nameText,
+                fontSize: 12,
+                fontFamily: TOPO_NODE_FONT,
                 ...nodeAttrs.textNameAttrs,
               },
               name: 'resource-node-name-text',
@@ -440,51 +481,53 @@ export default defineComponent({
         },
         setState(name, value, item) {
           const group = item.getContainer();
-          const shape = group.get('children')?.[0]; // 顺序根据 draw 时确定
-          if (name === 'hover') {
+          const model = item.getModel() as ITopoNode;
+          const showRoot = checkIsRoot(model?.entity) || model?.entity?.is_feedback_root || model?.is_feedback_root;
+          const nodeRadius = showRoot ? 28 : 22;
+          const paintCircleFill = () => {
+            const states = item.getStates?.() ?? [];
+            const hoverOn = name === 'hover' ? Boolean(value) : states.includes('hover');
+            const highlightOn = name === 'highlight' ? Boolean(value) : states.includes('highlight');
+            const runningOn = name === 'running' ? Boolean(value) : states.includes('running');
+            const shape = group.find(element => element.get('name') === 'resource-node-shape');
             shape?.attr({
-              shadowColor: value ? 'rgba(0, 0, 0, 0.5)' : false,
-              shadowBlur: value ? 6 : false,
-              shadowOffsetX: value ? 0 : false,
-              shadowOffsetY: value ? 2 : false,
-              strokeOpacity: value ? 0.6 : 1,
-              cursor: 'pointer', // 手势类型
+              fill: resolveNodeFill(model, hoverOn || highlightOn || runningOn),
+              stroke: 'transparent',
+              lineWidth: 0,
             });
-          } else if (name === 'running') {
-            const runningShape = group.find(e => e.get('name') === 'resource-node-running');
-            const runningShadowShape = group.find(e => e.get('name') === 'topo-node-running-shadow');
-            const rootBorderShape = group.find(e => e.get('name') === 'resource-node-root-border');
-            if (value) {
-              rootBorderShape?.attr({
-                opacity: 0,
-              });
-              runningShape.attr({
-                lineWidth: 3,
-                r: 24,
-                strokeOpacity: 1,
-              });
-              runningShadowShape.attr({
-                lineWidth: 3,
-                r: 27,
-                strokeOpacity: 1,
-              });
-            } else {
-              rootBorderShape?.attr({
-                opacity: 1,
-              });
-              runningShape.attr({
-                lineWidth: 0, // 描边宽度
-                cursor: 'pointer', // 手势类型
-                r: 22, // 圆半径
-                stroke: 'rgba(5, 122, 234, 1)',
-              });
-              runningShadowShape.attr({
-                lineWidth: 0,
-                cursor: 'pointer',
-                r: 27,
-                stroke: '#3a84ff4d',
-              });
-            }
+          };
+          const paintFocusRing = (visible: boolean) => {
+            const runningShape = group.find(element => element.get('name') === 'resource-node-running');
+            const runningShadowShape = group.find(element => element.get('name') === 'topo-node-running-shadow');
+            runningShape?.attr({
+              lineWidth: visible ? 3 : 0,
+              r: nodeRadius + 4.5,
+              stroke: '#3974FF',
+              strokeOpacity: visible ? 1 : 0,
+            });
+            runningShadowShape?.attr({
+              lineWidth: visible ? 4 : 0,
+              r: nodeRadius + 8,
+              stroke: '#3974FF',
+              strokeOpacity: visible ? 0.25 : 0,
+            });
+          };
+          if (name === 'hover') {
+            paintCircleFill();
+            const hoverRing = group.find(element => element.get('name') === 'resource-node-hover-ring');
+            hoverRing?.attr({
+              lineWidth: value ? 3 : 0,
+              r: nodeRadius + 1.5,
+              stroke: '#232529',
+              strokeOpacity: value ? 0.25 : 0,
+              cursor: 'pointer',
+            });
+          } else if (name === 'running' || name === 'highlight') {
+            const states = item.getStates?.() ?? [];
+            const highlightOn = name === 'highlight' ? Boolean(value) : states.includes('highlight');
+            const runningOn = name === 'running' ? Boolean(value) : states.includes('running');
+            paintCircleFill();
+            paintFocusRing(highlightOn || runningOn);
           } else if (name === 'dark') {
             group.attr({
               opacity: value ? 0.4 : 1,
@@ -757,7 +800,7 @@ export default defineComponent({
             });
             return keyShape;
           },
-          setState(name, value, item) {
+          setState(name, _value, item) {
             const { nodes } = graph.getComboChildren(item as ICombo);
             if (name === 'highlight') {
               nodes.forEach(node => {
@@ -968,7 +1011,7 @@ export default defineComponent({
       return Math.max(Math.max.apply(null, nodesW), Math.max.apply(null, comboW));
     };
     /** 修复当前combo前后的节点的位置 */
-    const fixComboPrevAndNext = (nodes, combo) => {
+    const fixComboPrevAndNext = (_nodes, combo) => {
       if (!combo) return {};
       const comboBBox = combo.getBBox();
       if (openNodePrev?.id) {
@@ -1178,6 +1221,7 @@ export default defineComponent({
                 } else {
                   shape = e;
                 }
+                return false;
               });
               /** 修正node节点位置保证node节点不会出现在左侧title区域 */
               if (nodes.length) {
@@ -1208,7 +1252,7 @@ export default defineComponent({
       });
       /** 清除高亮的节点 */
       graph.on('click', e => {
-        if (!e.item || e.item.getType() !== 'node') {
+        if (e.item?.getType() !== 'node') {
           clearAllStats();
         }
       });

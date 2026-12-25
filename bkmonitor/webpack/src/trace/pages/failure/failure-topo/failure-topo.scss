@@ -1,4 +1,6 @@
 /* stylelint-disable declaration-no-important */
+@import './failure-topo-dark-tooltip';
+
 .failure-topo {
   display: flex;
   flex-direction: column;
@@ -103,7 +105,7 @@
       width: 100%;
       height: 100%;
       padding: 16px;
-      background: #000;
+      background: #232529;
     }
 
     .topo-graph {
@@ -153,45 +155,119 @@
 
   .node-detail-tips {
     position: fixed;
-    display: block;
-    visibility: hidden;
-    pointer-events: none;
     z-index: 999;
-    padding: 7px 14px;
-
-    &--aggregated {
-      padding: 12px 14px 7px;
-    }
-
+    display: flex;
+    visibility: hidden;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 443px;
+    padding: 1px;
+    font-size: 12px;
+    line-height: 20px;
     color: #fff;
-    background: #333;
-    border: 1px solid #454547;
-    border-radius: 2px;
-    box-shadow: 0 2px 6px 0 #00000080;
+    pointer-events: auto;
+    background: #2b2e38;
+    border: 1px solid #3d4047;
+    border-radius: 6px;
+    box-shadow: 0 4px 16px 0 #00000047;
+
+    &_body {
+      padding: 12px;
+    }
 
     &_item {
       display: flex;
-      justify-content: center;
-      line-height: 24px;
+      align-items: center;
+      margin-bottom: 6px;
+      line-height: 20px;
+
+      &:last-child {
+        margin-bottom: 0;
+      }
 
       .item-label {
-        display: inline-block;
-        width: 60px;
-        margin-right: 2px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        color: #c4c6cc;
-        text-align: right;
+        display: flex;
+        flex: none;
+        align-items: center;
+        justify-content: flex-end;
+        width: 72px;
+        min-width: 72px;
+        margin-right: 4px;
+        overflow: visible;
+        color: #c1cde5;
         white-space: nowrap;
+      }
+
+      &--reason .item-label {
+        justify-content: flex-start;
+      }
+
+      .item-label .item-reason-tag {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        height: 18px;
+        padding: 0 8px;
+        color: #fff;
+        white-space: nowrap;
+        background: #e54040;
+        border-radius: 4px;
       }
 
       .item-value {
         flex: 1;
-        max-width: 240px;
+        max-width: 343px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+    }
+
+    &_actions {
+      display: flex;
+      gap: 24px;
+      align-items: center;
+      padding: 9px 23px;
+      background: #373b47;
+      border-top: 1px solid #232529;
+    }
+
+    &_action {
+      display: inline-flex;
+      gap: 5px;
+      align-items: center;
+      padding: 0;
+      margin: 0;
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 20px;
+      color: #e6ebf5;
+      white-space: nowrap;
+      cursor: pointer;
+      background: transparent;
+      border: 0;
+
+      .icon-monitor {
+        font-size: 13px;
+        line-height: 13px;
+      }
+
+      .icon-fenxiang {
+        font-size: 11px;
+        line-height: 11px;
+      }
+
+      .icon-mc-copy {
+        font-size: 16px;
+        line-height: 16px;
+      }
+    }
+
+    &_divider {
+      flex: none;
+      width: 1px;
+      height: 14px;
+      background: #232529;
     }
 
     .info-aggregate-title {
@@ -206,11 +282,28 @@
       }
 
       &__error-color {
-        color: #ff5656;
         font-weight: 700;
+        color: #ff5656;
       }
     }
   }
+}
+
+.node-detail-value-tip {
+  position: fixed;
+  z-index: 10000;
+  display: none;
+  visibility: hidden;
+  max-width: 360px;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 20px;
+  color: #e6ebf5;
+  word-break: break-all;
+  background: #2b2e38;
+  border: 1px solid #454547;
+  border-radius: 2px;
+  box-shadow: 0 2px 6px 0 #00000080;
 }
 
 .failure-topo-empty {
@@ -248,5 +341,3 @@
   border-radius: 2px !important;
   box-shadow: 0 2px 6px 0 #00000080 !important;
 }
-
-@import './failure-topo-dark-tooltip';

@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/naming-convention */
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -31,7 +30,8 @@ import { copyText } from 'monitor-common/utils/utils';
 import { useI18n } from 'vue-i18n';
 
 import { checkIsRoot } from '../../utils';
-import { NODE_TYPE_ICON } from '../node-type-svg';
+import { getNodeTypeIconClass } from '../node-type-svg';
+import { type RootCauseNodeLike, resolveRootCauseDisplay, rootCauseTypeI18nKey } from '../snapshot-analysis';
 import AggregatedEdgesList from '../tooltip/aggregated-edges-list';
 import { canJumpByType, getApmServiceType, handleToLink, truncateText, typeToLinkHandle } from '../utils';
 import MetricView from './metric-view';
@@ -67,6 +67,14 @@ export default defineComponent({
     showServiceOverview: {
       type: Boolean,
       default: false,
+    },
+    graphAnalysis: {
+      type: null,
+      default: null,
+    },
+    frameNodes: {
+      type: Array as PropType<RootCauseNodeLike[]>,
+      default: () => [],
     },
   },
   emits: [
@@ -194,6 +202,8 @@ export default defineComponent({
       const isRoot = checkIsRoot(node?.entity);
       const isShowRootText = node.is_feedback_root || isRoot;
       const bgColor = isRoot ? '#EA3636' : '#FF9C01';
+      const rootCause = resolveRootCauseDisplay(node, props.graphAnalysis, props.frameNodes);
+      const rootCauseTypeKey = rootCauseTypeI18nKey(rootCause.type);
       return (
         <div class='node-info'>
           <div class='node-info-header'>
@@ -201,7 +211,7 @@ export default defineComponent({
               <i
                 class={[
                   'icon-monitor',
-                  NODE_TYPE_ICON[getApmServiceType(node?.entity)],
+                  getNodeTypeIconClass(getApmServiceType(node?.entity)),
                   (isShowRootText || node?.entity?.is_anomaly) && 'item-anomaly',
                 ]}
               />
@@ -354,6 +364,16 @@ export default defineComponent({
             ))}
             {node.entity?.tags?.BcsService &&
               createCommonForm(`${t('所属服务')}：`, () => <>{node.entity.tags.BcsService.name}</>)}
+            {isShowRootText && (rootCauseTypeKey || rootCause.summary) && (
+              <div class='content-form content-form--reason'>
+                <div class='content-form-label'>
+                  {rootCauseTypeKey ? <span class='root-type-tag'>{t(rootCauseTypeKey)}</span> : null}
+                </div>
+                <div class='content-form-value'>
+                  {rootCause.summary ? <span class='root-type-text'>{rootCause.summary}</span> : null}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       );

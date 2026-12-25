@@ -51,7 +51,7 @@ import { useIncidentInject } from '../../utils';
 
 import type { SpaceInfo } from '../../../../components/data-access';
 import type { G6TooltipInstance } from '../types/composable';
-import type { ComboLabelPoint, DetailType, ErrorData, TooltipType } from '../types/g6';
+import type { DetailType, ErrorData, TooltipType } from '../types/g6';
 import type {
   IEdge,
   IEntity,
@@ -247,9 +247,6 @@ export function useTopoState(props: TopoStateProps) {
   /** 自动刷新间隔时间（毫秒），默认 5 分钟，由工具栏的刷新时间设置组件修改 */
   const refreshTime = deepRef<number>(5 * 60 * 1000);
 
-  /** 缓存根 combo 拖拽后 label 的坐标，拖拽结束时更新 combo label 位置 */
-  const rootComboMovePoint = deepRef<ComboLabelPoint>({ x: null, y: null });
-
   // ---------------------------------------------------------------------------
   // UI 控制状态
   // ---------------------------------------------------------------------------
@@ -365,7 +362,6 @@ export function useTopoState(props: TopoStateProps) {
     detailInfo,
     cacheResize,
     refreshTime,
-    rootComboMovePoint,
     // UI — 界面控制状态
     loading,
     errorData,

@@ -46,7 +46,6 @@
 
 import type { Ref, ShallowRef } from 'vue';
 
-import { type IG6GraphEvent } from '@antv/g6';
 import { random } from 'monitor-common/utils/utils.js';
 
 import FailureTopoG6Tooltip from '../tooltip/failure-tooltip-plugin';
@@ -55,6 +54,7 @@ import type { G6TooltipInstance, GraphAccess } from '../types/composable';
 import type { TooltipType, TopoRawDataCache } from '../types/g6';
 import type { IEdge, ITopoNode } from '../types/topo';
 import type { ResourceGraphExpose, TooltipCompExpose } from './use-topo-state';
+import type { IG6GraphEvent } from '@antv/g6';
 
 // ============================================================================
 // 类型定义
@@ -70,6 +70,8 @@ export interface TopoTooltipData {
 export interface TopoTooltipInteraction {
   /** 生成节点详情 info tooltip HTML 内容 */
   handleNodeInfoTooltip: (model: ITopoNode) => string;
+  /** 悬浮层底部操作：概览、跳转、复制 */
+  handleNodeTipAction: (model: ITopoNode, action: string) => void;
   /** 通过主画布 tooltip 打开节点/边概览 */
   handleViewServiceFromTopo: (params: {
     data: IEdge | ITopoNode;
@@ -113,6 +115,110 @@ export function useTopoTooltip(
 ) {
   const graph = () => graphAccess.getGraph();
 
+  let nodeTipHideTimer: null | ReturnType<typeof setTimeout> = null;
+  let nodeTipModel: ITopoNode | null = null;
+  /** 点击钉住的节点。钉住后只有点到卡片外面才收起 */
+  let pinnedNodeId: null | string = null;
+
+  const clearNodeTipHideTimer = () => {
+    if (nodeTipHideTimer) {
+      clearTimeout(nodeTipHideTimer);
+      nodeTipHideTimer = null;
+    }
+  };
+
+  let valueTipHideTimer: null | ReturnType<typeof setTimeout> = null;
+
+  const hideValueTip = () => {
+    if (valueTipHideTimer) {
+      clearTimeout(valueTipHideTimer);
+      valueTipHideTimer = null;
+    }
+    const valueTip = document.getElementById('node-detail-value-tip');
+    if (valueTip) valueTip.style.visibility = 'hidden';
+  };
+
+  /** 值被截断时，在右侧展示全文 */
+  const showValueTip = (valueEl: HTMLElement) => {
+    if (valueTipHideTimer) {
+      clearTimeout(valueTipHideTimer);
+      valueTipHideTimer = null;
+    }
+    if (valueEl.scrollWidth <= valueEl.clientWidth + 1) {
+      hideValueTip();
+      return;
+    }
+    let valueTip = document.getElementById('node-detail-value-tip');
+    if (!valueTip) {
+      valueTip = document.createElement('div');
+      valueTip.id = 'node-detail-value-tip';
+      valueTip.className = 'node-detail-value-tip';
+      document.body.appendChild(valueTip);
+      valueTip.addEventListener('mouseenter', () => {
+        if (valueTipHideTimer) {
+          clearTimeout(valueTipHideTimer);
+          valueTipHideTimer = null;
+        }
+        clearNodeTipHideTimer();
+      });
+      valueTip.addEventListener('mouseleave', () => {
+        hideValueTip();
+        scheduleHideNodeDetailTip();
+      });
+    }
+    valueTip.textContent = valueEl.textContent || '';
+    valueTip.style.visibility = 'hidden';
+    valueTip.style.display = 'block';
+    const tipWidth = valueTip.offsetWidth;
+    const tipHeight = valueTip.offsetHeight;
+    const rect = valueEl.getBoundingClientRect();
+    const gap = 8;
+    let left = rect.right + gap;
+    if (left + tipWidth > window.innerWidth - 8) {
+      left = Math.max(8, rect.left - gap - tipWidth);
+    }
+    let top = rect.top + (rect.height - tipHeight) / 2;
+    top = Math.min(Math.max(8, top), window.innerHeight - tipHeight - 8);
+    valueTip.style.left = `${left}px`;
+    valueTip.style.top = `${top}px`;
+    valueTip.style.visibility = 'visible';
+  };
+
+  const scheduleHideValueTip = () => {
+    if (valueTipHideTimer) clearTimeout(valueTipHideTimer);
+    valueTipHideTimer = setTimeout(() => {
+      hideValueTip();
+    }, 160);
+  };
+
+  const hideNodeDetailTip = () => {
+    clearNodeTipHideTimer();
+    hideValueTip();
+    pinnedNodeId = null;
+    const nodeInfoTooltip = document.getElementById('node-detail-tips');
+    if (nodeInfoTooltip) nodeInfoTooltip.style.visibility = 'hidden';
+    nodeTipModel = null;
+  };
+
+  /** 离开节点后稍等，让鼠标能移进悬浮层。点击钉住时不收起 */
+  const scheduleHideNodeDetailTip = () => {
+    if (pinnedNodeId) return;
+    clearNodeTipHideTimer();
+    nodeTipHideTimer = setTimeout(() => {
+      hideNodeDetailTip();
+    }, 160);
+  };
+
+  /** 画布外的点击收起已钉住的卡片；卡片自身和画布点击交给各自的处理 */
+  const handleDocumentMouseDown = (event: MouseEvent) => {
+    if (!pinnedNodeId) return;
+    const tip = document.getElementById('node-detail-tips');
+    if (tip?.contains(event.target as Node)) return;
+    const container = graph()?.getContainer();
+    if (container?.contains(event.target as Node)) return;
+    hideNodeDetailTip();
+  };
+
   // ---------------------------------------------------------------------------
   // G6 Tooltip 插件注册
   // ---------------------------------------------------------------------------
@@ -126,12 +232,19 @@ export function useTopoTooltip(
       offsetY: 20,
       container: document.querySelector('.topo-graph') as HTMLDivElement,
       trigger: 'click',
-      // 覆盖插件默认 shouldBegin: false，否则 click 无法展示 tip
-      shouldBegin: () => true,
+      // 普通节点的操作已并入悬浮层；聚合节点列表和边仍走点击 tip
+      shouldBegin: (e: IG6GraphEvent) => {
+        const item = e?.item;
+        if (!item) return false;
+        if (item.getType() === 'edge') return true;
+        const model = item.getModel() as ITopoNode;
+        return (model.aggregated_nodes?.length ?? 0) > 0;
+      },
       itemTypes: ['edge', 'node'],
       getContent: (e: IG6GraphEvent) => {
         // 切换节点/边前收起聚合列表内嵌套 Popover，避免残留干扰
         state.tooltipCompRef.value?.hide?.();
+        hideNodeDetailTip();
 
         const type = e.item.getType();
         const model = e.item.getModel();
@@ -295,12 +408,74 @@ export function useTopoTooltip(
   // Node Detail tips DOM 操作
   // ---------------------------------------------------------------------------
 
+  /** 把新卡片放到节点上方。hover 随鼠标收起，click 钉住直到点到外面 */
+  const showNodeDetailTip = (item: IG6GraphEvent['item'], mode: 'click' | 'hover') => {
+    const g = graph();
+    if (!g || !item) return;
+    const model = item.getModel() as ITopoNode;
+    const bbox = item.getBBox();
+    const canvasPoint = g.getCanvasByPoint(bbox.x, bbox.y);
+    const containerRect = g.getContainer().getBoundingClientRect();
+    const x = containerRect.left + canvasPoint.x;
+    const y = containerRect.top + canvasPoint.y;
+    const nodeInfoTooltip = document.getElementById('node-detail-tips');
+    if (!nodeInfoTooltip) return;
+    clearNodeTipHideTimer();
+    nodeTipModel = model;
+    const isAggNode = (model.aggregated_nodes?.length ?? 0) > 0;
+    const modeClass = mode === 'click' ? ' node-detail-tips--click' : ' node-detail-tips--hover';
+    nodeInfoTooltip.className = `node-detail-tips${isAggNode ? ' node-detail-tips--aggregated' : ''}${modeClass}`;
+    nodeInfoTooltip.innerHTML = interaction.handleNodeInfoTooltip(model);
+    if (!isAggNode) g6TooltipRef.value?.hide?.();
+    const { offsetWidth, offsetHeight } = nodeInfoTooltip;
+    const isNearLeft = canvasPoint.x < offsetWidth / 2;
+    const isNearRight = canvasPoint.x + offsetWidth / 2 >= containerRect.width;
+    if (isNearLeft) {
+      nodeInfoTooltip.style.left = `${x}px`;
+    } else if (isNearRight) {
+      nodeInfoTooltip.style.left = `${x - offsetWidth}px`;
+    } else {
+      nodeInfoTooltip.style.left = `${x - offsetWidth / 2 + 40}px`;
+    }
+    nodeInfoTooltip.style.top = `${y - offsetHeight - 5}px`;
+    nodeInfoTooltip.style.visibility = 'visible';
+  };
+
   /** 初始化 node-detail-tips DOM 元素 */
   const initNodeInfoTooltip = () => {
     const nodeInfoTooltip = document.getElementById('node-detail-tips');
-    if (nodeInfoTooltip) {
-      nodeInfoTooltip.innerHTML = ' ';
-    }
+    if (!nodeInfoTooltip) return;
+    nodeInfoTooltip.innerHTML = ' ';
+    if (nodeInfoTooltip.dataset.tipBound === '1') return;
+    nodeInfoTooltip.dataset.tipBound = '1';
+    document.addEventListener('mousedown', handleDocumentMouseDown);
+    nodeInfoTooltip.addEventListener('mouseenter', () => {
+      clearNodeTipHideTimer();
+    });
+    nodeInfoTooltip.addEventListener('mouseleave', () => {
+      scheduleHideNodeDetailTip();
+    });
+    nodeInfoTooltip.addEventListener('mouseover', event => {
+      const valueEl = (event.target as HTMLElement | null)?.closest?.('.item-value');
+      if (!valueEl || !nodeInfoTooltip.contains(valueEl)) return;
+      showValueTip(valueEl as HTMLElement);
+    });
+    nodeInfoTooltip.addEventListener('mouseout', event => {
+      const valueEl = (event.target as HTMLElement | null)?.closest?.('.item-value');
+      if (!valueEl || !nodeInfoTooltip.contains(valueEl)) return;
+      const related = event.relatedTarget as Node | null;
+      const valueTip = document.getElementById('node-detail-value-tip');
+      if (related && (valueEl.contains(related) || valueTip?.contains(related))) return;
+      scheduleHideValueTip();
+    });
+    nodeInfoTooltip.addEventListener('click', event => {
+      const target = (event.target as HTMLElement | null)?.closest?.('[data-tip-action]');
+      if (!target || !nodeTipModel) return;
+      event.preventDefault();
+      event.stopPropagation();
+      interaction.handleNodeTipAction(nodeTipModel, target.getAttribute('data-tip-action') || '');
+      hideNodeDetailTip();
+    });
   };
 
   /** 节点鼠标进入 — 显示详情 tooltip + Combo 悬停联动 */
@@ -325,59 +500,34 @@ export function useTopoTooltip(
       combo && g.setItemState(combo, 'hover', true);
     }
 
-    /**
-     * 计算并显示节点信息工具提示
-     * 1. 获取节点在画布中的位置
-     * 2. 转换为页面绝对坐标
-     * 3. 动态调整提示框位置避免超出视口
-     */
-    // 获取节点的包围盒
-    const bbox = item.getBBox();
-    // 将画布坐标转换为页面坐标
-    // 获取节点左上角画布坐标
-    const canvasPoint = g.getCanvasByPoint(bbox.x, bbox.y);
-    // 获取画布容器视口信息
-    const containerRect = g.getContainer().getBoundingClientRect();
-    // 计算页面绝对X坐标、Y坐标
-    const x = containerRect.left + canvasPoint.x;
-    const y = containerRect.top + canvasPoint.y;
+    // 已有点击钉住的卡片时，悬停其他节点不把它换掉
+    if (pinnedNodeId && pinnedNodeId !== model.id) return;
+    showNodeDetailTip(item, pinnedNodeId === model.id ? 'click' : 'hover');
+  };
 
-    // 生成工具提示内容
-    const nodeInfoTooltip = document.getElementById('node-detail-tips');
-    if (!nodeInfoTooltip) return;
-    const isAggNode = model.aggregated_nodes?.length > 0;
-    nodeInfoTooltip.className = `node-detail-tips${isAggNode ? ' node-detail-tips--aggregated' : ''}`;
-    nodeInfoTooltip.innerHTML = interaction.handleNodeInfoTooltip(model);
-    // 获取提示框渲染后尺寸
-    const { offsetWidth, offsetHeight } = nodeInfoTooltip;
+  /** 点击普通节点：钉住新卡片，不再弹出旧的操作菜单 */
+  const handleNodeClick = (e: IG6GraphEvent) => {
+    const item = e.item;
+    if (!item) return;
+    const model = item.getModel() as ITopoNode;
+    if ((model.aggregated_nodes?.length ?? 0) > 0) return;
+    pinnedNodeId = model.id;
+    g6TooltipRef.value?.hide?.();
+    showNodeDetailTip(item, 'click');
+  };
 
-    // 判断节点是否靠近画布左侧/右侧边缘
-    const isNearLeft = canvasPoint.x < offsetWidth / 2;
-    const isNearRight = canvasPoint.x + offsetWidth / 2 >= containerRect.width;
-    if (isNearLeft) {
-      // 提示框左对齐节点左上角
-      nodeInfoTooltip.style.left = `${x}px`;
-    } else if (isNearRight) {
-      // 提示框右对齐节点左上角
-      nodeInfoTooltip.style.left = `${x - offsetWidth}px`;
-    } else {
-      // 提示框中心对齐节点顶部中心
-      nodeInfoTooltip.style.left = `${x - offsetWidth / 2 + 40}px`;
-    }
-    // 提示框底部对齐节点顶部，预留5px间隙
-    nodeInfoTooltip.style.top = `${y - offsetHeight - 5}px`;
-    nodeInfoTooltip.style.visibility = 'visible';
+  /** 点到节点以外时收起点击钉住的卡片 */
+  const dismissPinnedNodeTip = () => {
+    if (!pinnedNodeId) return;
+    hideNodeDetailTip();
   };
 
   /** 节点鼠标离开 — 隐藏详情 tooltip */
   const handleNodeMouseLeave = (e: IG6GraphEvent) => {
     const g = graph();
     if (!g) return;
-    // 鼠标移出隐藏node详情Tooltip
-    const nodeInfoTooltip = document.getElementById('node-detail-tips');
-    if (nodeInfoTooltip) {
-      nodeInfoTooltip.style.visibility = 'hidden';
-    }
+    // 延迟收起，鼠标移入悬浮层时会取消
+    scheduleHideNodeDetailTip();
 
     const nodeItem = e.item;
     // 移出隐藏名称
@@ -425,6 +575,8 @@ export function useTopoTooltip(
     // Node detail tips handlers
     handleNodeMouseEnter,
     handleNodeMouseLeave,
+    handleNodeClick,
+    dismissPinnedNodeTip,
     // tooltipchange handler
     handleTooltipChange,
     // Tooltip 隐藏辅助

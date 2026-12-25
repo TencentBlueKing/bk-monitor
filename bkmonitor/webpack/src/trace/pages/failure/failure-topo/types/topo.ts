@@ -29,8 +29,8 @@
  * @description 定义拓扑图中节点、边、实体、指标、事件等业务数据结构
  */
 
-import type { ModelConfig } from '@antv/g6';
 import type { SnapshotAnalysis } from '../snapshot-analysis';
+import type { ModelConfig } from '@antv/g6';
 
 /** 节点概览页类型切换tab，linkedEdge-关联边，metric-指标 */
 export type ActiveTab = 'linkedEdge' | 'metric';
@@ -71,7 +71,6 @@ export interface EventStatistics {
 
 /** 拓扑图边数据 */
 export interface IEdge {
-  graph_analysis?: SnapshotAnalysis | null;
   [key: string]: any;
   aggregated?: boolean;
   aggregated_edges?: IEdge[];
@@ -80,6 +79,7 @@ export interface IEdge {
   direction?: string;
   edge_type: string;
   events: Record<string, any>[];
+  graph_analysis?: null | SnapshotAnalysis;
   is_anomaly: boolean;
   nodes?: ITopoNode[];
   source?: string;
@@ -223,7 +223,7 @@ export interface IRank {
 /** 时间序列数据 */
 export interface ITimeSeries {
   [key: string]: any;
-  datapoints: Array<[number, number | null, number]>; // 指标数据，null 保留缺失时间点
+  datapoints: Array<[number, null | number, number]>; // 指标数据，null 保留缺失时间点
   unit: string;
 }
 
@@ -253,7 +253,6 @@ export interface ITopoEdge extends ModelConfig {
 
 /** 拓扑图节点数据（G6 ModelConfig 扩展） */
 export interface ITopoNode extends ModelConfig {
-  graph_analysis?: SnapshotAnalysis | null;
   aggregated_nodes?: ITopoNode[];
   alert_all_recorved?: boolean;
   alert_ids?: string[];
@@ -262,6 +261,7 @@ export interface ITopoNode extends ModelConfig {
   bk_biz_name?: string;
   comboId?: string;
   entity?: IEntity;
+  graph_analysis?: null | SnapshotAnalysis;
   id?: string;
   is_deleted?: boolean;
   is_feedback_root?: boolean;

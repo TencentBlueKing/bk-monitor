@@ -30,18 +30,12 @@
  */
 
 import type { IEdge, ITopoCombo, ITopoNode } from './topo';
-import type { Graph, ICombo, INode } from '@antv/g6';
+import type { Graph } from '@antv/g6';
 
 /** 画布坐标转换结果（getComboCanvasBounds 返回值） */
 export interface CanvasByPointResult {
   bottomRight: { x: number; y: number };
   topLeft: { x: number; y: number };
-}
-
-/** Combo 拖拽后 label 坐标缓存 */
-export interface ComboLabelPoint {
-  x: null | number;
-  y: null | number;
 }
 
 /** 详情面板类型枚举 */
@@ -62,36 +56,13 @@ export interface DiffItem {
   };
 }
 
-/** drag-canvas-move 行为的 this 上下文 */
-export interface DragCanvasBehaviorContext {
-  comboRect: DragCanvasComboRect;
-  dragging: boolean;
+/** 节点与画布拖拽行为的上下文，分别持有自己的手势。 */
+export interface DragBehaviorContext {
   graph: Graph;
-}
-
-/** drag-canvas-move 行为中的 comboRect 临时状态 */
-export interface DragCanvasComboRect {
-  bottomCombo?: ICombo;
-  el: HTMLElement;
-  height?: number;
-  labelPoint?: { x: number; y: number };
-  topCombo?: ICombo;
-  width?: number;
-  xCombo?: ICombo;
-}
-
-/** drag-node-with-fixed-combo 行为的 this 上下文 */
-export interface DragNodeBehaviorContext {
-  currentComboId?: null | string;
-  currentNodes?: INode[];
-  graph: Graph;
-  origin?: { x: number; y: number };
-}
-
-/** 边动画定时器项 */
-export interface EdgeIntervalItem {
-  id: string;
-  timer: null | ReturnType<typeof setInterval>;
+  drag?: {
+    finish: () => void;
+    move: (x: number, y: number) => void;
+  };
 }
 
 /** 错误数据状态 */
@@ -129,6 +100,7 @@ export type TooltipType = 'edge' | 'node';
 export interface TopoCacheFrame {
   combos?: ITopoCombo[];
   edges?: IEdge[];
+  graph_analysis?: unknown;
   nodes: ITopoNode[];
   sub_combos?: ITopoCombo[];
 }

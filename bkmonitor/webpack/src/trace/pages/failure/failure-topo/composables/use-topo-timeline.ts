@@ -48,12 +48,16 @@ import type { Ref } from 'vue';
 import isEqual from 'lodash/isEqual';
 import { random } from 'monitor-common/utils/utils.js';
 
+import { activeNodeDrags } from '../graph/behaviors/drag-frame';
+import { createFrameAlignment, stopFrameMotion } from '../graph/frame-alignment';
 import ServiceCombo from '../graph/service-combo';
+import { createTimelineLayout } from '../graph/timeline-layout';
+import { preserveTopoGeometry } from '../graph/topo-geometry';
 import { frameEdges } from '../graph/topology-history';
 
 import type { GraphAccess, TopoEmitFn } from '../types/composable';
 import type { PlayOption, TopoRawDataCache } from '../types/g6';
-import type { IEdge, ITopoNode } from '../types/topo';
+import type { IEdge, ITopoData, ITopoNode } from '../types/topo';
 import type { INode } from '@antv/g6';
 
 // ============================================================================
@@ -105,6 +109,34 @@ export function useTopoTimeline(
   let isProcessingQueue = false;
   /** 处理播放队列中的下一帧 */
   let processNext: (() => void) | null = null;
+  let switchLayout: ReturnType<typeof createTimelineLayout> | undefined;
+  let alignment: ReturnType<typeof createFrameAlignment> | undefined;
+
+  const syncLayout = () => {
+    const graph = graphAccess.getGraph();
+    if (graph) activeNodeDrags.get(graph)?.();
+    const latestIndex = Math.max(0, data.topoRawDataCache.value.diff.length - 1);
+    const latest = !state.isPlay.value && state.timelinePosition.value === latestIndex;
+    alignment?.reset(latest);
+    switchLayout?.(latest);
+  };
+
+  const installLayout = (latest?: ITopoData) => {
+    const graph = graphAccess.getGraph();
+    if (graph) stopFrameMotion(graph);
+    const frames = data.topoRawDataCache.value.diff;
+    alignment = graph && frames.length > 1 ? createFrameAlignment(graph, frames) : undefined;
+    switchLayout = latest && graph ? createTimelineLayout(graph, latest) : undefined;
+    syncLayout();
+  };
+
+  const finishPlayback = () => {
+    isProcessingQueue = false;
+    state.isPlay.value = false;
+    syncLayout();
+    emit('playing', false);
+    data.handleChangeRefleshTime(state.refreshTime.value);
+  };
 
   // ---------------------------------------------------------------------------
   // 渲染时间轴帧数据
@@ -119,7 +151,7 @@ export function useTopoTimeline(
     graph.getEdges().forEach(edge => {
       const current = data.findEdges(visibleEdges, edge.getModel() as IEdge);
       if (current) {
-        graph.updateItem(edge, { ...current, is_deleted: false });
+        graph.updateItem(edge, preserveTopoGeometry(edge.getModel() as IEdge, { ...current, is_deleted: false }));
         graph.showItem(edge);
       } else {
         graph.hideItem(edge);
@@ -178,6 +210,7 @@ export function useTopoTimeline(
   };
 
   const handleRenderTimeline = () => {
+    syncLayout();
     /** 播放时关闭查看资源态 */
     state.showResourceGraph.value = false;
     /** 播放时关闭查看节点/边概览态 */
@@ -204,13 +237,13 @@ export function useTopoTimeline(
       const edgeModel = edge.getModel() as IEdge;
       const targetEdge = data.findEdges(updateEdges, edgeModel);
       if (targetEdge) {
-        g.updateItem(edge, { ...edgeModel, ...targetEdge });
+        g.updateItem(edge, preserveTopoGeometry(edgeModel, { ...edgeModel, ...targetEdge }));
       } else {
         // 如果当前帧没有该边，尝试从 showEdges 或 complete.edges 中恢复
         const currEdges =
           data.findEdges(showEdges, edgeModel) || data.findEdges(data.topoRawDataCache.value.complete.edges, edgeModel);
         if (currEdges && edgeModel && !isEqual(currEdges, edgeModel)) {
-          g.updateItem(edge, { ...edgeModel, ...currEdges });
+          g.updateItem(edge, preserveTopoGeometry(edgeModel, { ...edgeModel, ...currEdges }));
         }
       }
     });
@@ -246,8 +279,7 @@ export function useTopoTimeline(
             // 新节点：需要设置动画
             next = true;
             g.updateItem(node, {
-              ...node,
-              ...updateNode,
+              ...preserveTopoGeometry(model, { ...updateNode }),
               comboId: model.comboId,
               subComboId: model.subComboId,
             });
@@ -267,19 +299,22 @@ export function useTopoTimeline(
             if (diffNode?.is_deleted) {
               // 节点被标记为删除
               node?.hide?.();
-              (node as INode)?.getEdges()?.forEach(edge => edge?.hide());
+              (node as INode)?.getEdges()?.forEach(edge => {
+                edge?.hide();
+              });
             } else {
               // 节点应该显示
               // 如果节点之前是隐藏状态，先显示
               if (model.is_deleted) {
                 node?.show?.();
-                (node as INode)?.getEdges()?.forEach(edge => edge?.show());
+                (node as INode)?.getEdges()?.forEach(edge => {
+                  edge?.show();
+                });
               }
               // 更新节点数据
               g.showItem(node);
               g.updateItem(node, {
-                ...updateNode,
-                is_deleted: false,
+                ...preserveTopoGeometry(model, { ...updateNode, is_deleted: false }),
                 comboId: model.comboId,
                 subComboId: model.subComboId,
               });
@@ -323,6 +358,7 @@ export function useTopoTimeline(
     });
     applyNestedComboVisibility();
     applyRootComboVisibility();
+    alignment?.align(state.timelinePosition.value, true);
     return currNodes.length === 0 || !next;
   };
 
@@ -365,10 +401,7 @@ export function useTopoTimeline(
 
       if (playQueue.length === 0) {
         // 队列处理完成
-        isProcessingQueue = false;
-        state.isPlay.value = false;
-        emit('playing', false);
-        data.handleChangeRefleshTime(state.refreshTime.value);
+        finishPlayback();
         return;
       }
 
@@ -390,10 +423,7 @@ export function useTopoTimeline(
       const len = data.topoRawDataCache.value.diff.length;
       if (currentIndex >= len) {
         state.timelinePosition.value = data.topoRawDataCache.value.diff.length - 1;
-        state.isPlay.value = false;
-        emit('playing', false);
-        data.handleChangeRefleshTime(state.refreshTime.value);
-        isProcessingQueue = false;
+        finishPlayback();
         return;
       }
 
@@ -414,9 +444,7 @@ export function useTopoTimeline(
           isProcessingQueue = false;
           if (state.isPlay.value && playQueue.length === 0) {
             // 队列处理完成
-            state.isPlay.value = false;
-            emit('playing', false);
-            data.handleChangeRefleshTime(state.refreshTime.value);
+            finishPlayback();
           }
         }
       }, 600); // 没有动画时，短暂延迟即可
@@ -465,9 +493,7 @@ export function useTopoTimeline(
       // 如果队列为空，说明已经播放完毕
       if (playQueue.length === 0) {
         state.timelinePosition.value = data.topoRawDataCache.value.diff.length - 1;
-        state.isPlay.value = false;
-        emit('playing', false);
-        data.handleChangeRefleshTime(state.refreshTime.value);
+        finishPlayback();
         return;
       }
 
@@ -479,6 +505,8 @@ export function useTopoTimeline(
       processPlayQueue();
     } else {
       // 暂停播放：不清空队列，保留队列状态以便恢复播放
+      const graph = graphAccess.getGraph();
+      if (graph) stopFrameMotion(graph);
       // 清除定时器，停止队列处理
       clearTimeout(playTime!);
       // 重置处理标志，确保恢复播放时可以重新开始
@@ -522,9 +550,7 @@ export function useTopoTimeline(
       }
       // 如果队列为空，停止播放
       if (playQueue.length === 0) {
-        state.isPlay.value = false;
-        emit('playing', false);
-        data.handleChangeRefleshTime(state.refreshTime.value);
+        finishPlayback();
       } else {
         // 继续处理队列
         processPlayQueue();
@@ -534,6 +560,7 @@ export function useTopoTimeline(
     }
 
     state.timelinePosition.value = value;
+    syncLayout();
     if (!state.isPlay.value && data.topoRawDataCache.value.diff[value]) {
       /** 切换帧时关闭侧滑面板（除非明确要求保留，如 resize 场景） */
       if (!keepSidePanel) {
@@ -569,11 +596,17 @@ export function useTopoTimeline(
             // 如果节点之前是隐藏状态，先显示
             if (model.is_deleted) {
               node?.show?.();
-              (node as INode)?.getEdges()?.forEach(edge => edge?.show());
+              (node as INode)?.getEdges()?.forEach(edge => {
+                edge?.show();
+              });
             }
             // 更新节点数据
             g.showItem(node);
-            g.updateItem(node, { ...updateNode, is_deleted: false, comboId: model.comboId, subComboId: model.subComboId });
+            g.updateItem(node, {
+              ...preserveTopoGeometry(model, { ...updateNode, is_deleted: false }),
+              comboId: model.comboId,
+              subComboId: model.subComboId,
+            });
           }
         }
       });
@@ -585,13 +618,13 @@ export function useTopoTimeline(
 
         const targetEdge = data.findEdges(updateEdges, edgeModel);
         if (targetEdge) {
-          g.updateItem(edge, { ...edgeModel, ...targetEdge });
+          g.updateItem(edge, preserveTopoGeometry(edgeModel, { ...edgeModel, ...targetEdge }));
         } else {
           const currEdges =
             data.findEdges(showEdges, edgeModel) ||
             data.findEdges(data.topoRawDataCache.value.complete.edges, edgeModel);
           if (currEdges && edgeModel && !isEqual(currEdges, edgeModel)) {
-            g.updateItem(edge, { ...edgeModel, ...currEdges });
+            g.updateItem(edge, preserveTopoGeometry(edgeModel, { ...edgeModel, ...currEdges }));
           }
         }
       });
@@ -626,6 +659,7 @@ export function useTopoTimeline(
       });
       applyNestedComboVisibility();
       applyRootComboVisibility();
+      if (value < data.topoRawDataCache.value.diff.length - 1) alignment?.align(value, false);
     }
   };
 
@@ -636,7 +670,7 @@ export function useTopoTimeline(
   /** 供 initGraph 的 afteritemstatechange 事件绑定的回调 */
   const onAnimationStateChange = () => {
     // 如果正在播放且正在处理队列，动画完成后继续处理队列
-    if (state.isPlay.value && isProcessingQueue && processNext) {
+    if (state.isPlay.value && isProcessingQueue && processNext && playQueue.length) {
       clearTimeout(playTime!);
       playTime = setTimeout(() => {
         // 动画完成后继续处理队列中的下一帧
@@ -654,12 +688,17 @@ export function useTopoTimeline(
   /** 组件卸载时清理播放状态 */
   const cleanupTimeline = () => {
     clearTimeout(playTime!);
+    const graph = graphAccess.getGraph();
+    if (graph) stopFrameMotion(graph);
+    alignment = undefined;
+    switchLayout = undefined;
     // 清空播放队列
     playQueue = [];
     isProcessingQueue = false;
   };
 
   return {
+    installLayout,
     handleResetPlay,
     handlePlay,
     handleTimelineChange,

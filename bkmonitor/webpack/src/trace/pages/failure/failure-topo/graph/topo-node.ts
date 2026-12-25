@@ -32,8 +32,15 @@
 import { registerNode } from '@antv/g6';
 
 import { checkIsRoot } from '../../utils';
-import { NODE_TYPE_SVG } from '../node-type-svg';
-import { getApmServiceType, getNodeAttrs, truncateText } from '../utils';
+import { getNodeTypeSvg, NODE_TYPE_ICON_FALLBACK_TEXT, NODE_TYPE_SVG } from '../node-type-svg';
+import {
+  getApmServiceType,
+  getNodeAttrs,
+  measureTopoText,
+  resolveNodeFill,
+  TOPO_NODE_FONT,
+  truncateText,
+} from '../utils';
 
 import type { NodeStyleAttrs, TruncateByTextWidthFn } from '../types/g6';
 import type { ITopoNode } from '../types/topo';
@@ -78,7 +85,9 @@ let activeAnimation: { stop?: () => void }[] = [];
 
 /** 清理所有节点动画（组件卸载时调用） */
 export function clearActiveAnimations(): void {
-  activeAnimation.forEach(animation => animation?.stop?.());
+  activeAnimation.forEach(animation => {
+    animation?.stop?.();
+  });
   activeAnimation = [];
 }
 
@@ -105,26 +114,20 @@ export function registerTopoNode(truncateByTextWidth: TruncateByTextWidthFn): vo
       const { entity, alert_all_recorved, is_feedback_root } = model;
       const isRoot = checkIsRoot(entity);
       if (isRoot || is_feedback_root) {
-        group.addShape('circle', {
-          attrs: {
-            lineDash: [3],
-            lineWidth: 1, // 描边宽度
-            cursor: 'pointer', // 手势类型
-            r: 25, // 圆半径
-            stroke: isRoot ? '#F55555' : '#FF9C01',
-          },
-          name: 'topo-node-root-border',
-        });
+        const rootLabel = truncateText(window.i18n.t('根因'), 80, 14, TOPO_NODE_FONT);
+        const tagWidth = Math.max(40, measureTopoText(rootLabel, 14, 500) + 12);
         group.addShape('rect', {
           zIndex: 10,
           attrs: {
-            x: -15,
-            y: 12,
-            width: 30,
-            height: 16,
-            radius: 8,
-            stroke: '#3A3B3D',
-            fill: isRoot ? '#F55555' : '#FF9C01',
+            x: -tagWidth / 2,
+            y: 18,
+            width: tagWidth,
+            height: 22,
+            radius: 11,
+            lineWidth: 2,
+            cursor: 'pointer',
+            stroke: '#fff',
+            fill: isRoot ? '#F55858' : '#FF9C01',
           },
           name: 'topo-node-rect',
         });
@@ -132,11 +135,13 @@ export function registerTopoNode(truncateByTextWidth: TruncateByTextWidthFn): vo
           zIndex: 11,
           attrs: {
             x: 0,
-            y: 21,
+            y: 29,
             textAlign: 'center',
             textBaseline: 'middle',
-            text: truncateText(window.i18n.t('根因'), 28, 11, 'PingFangSC-Medium'),
-            fontSize: 11,
+            text: rootLabel,
+            fontSize: 14,
+            fontWeight: 500,
+            fontFamily: TOPO_NODE_FONT,
             fill: '#fff',
             ...nodeAttrs.textAttrs,
           },
@@ -144,32 +149,47 @@ export function registerTopoNode(truncateByTextWidth: TruncateByTextWidthFn): vo
         });
       }
       if (entity.is_on_alert || alert_all_recorved) {
+        const showRoot = isRoot || entity.is_feedback_root || is_feedback_root;
+        const badgeOffset = (showRoot ? 28 : 22) - 2;
         group.addShape('circle', {
+          zIndex: 10,
           attrs: {
-            x: 15,
-            y: -14,
-            zIndex: 10,
-            lineWidth: 1, // 描边宽度
-            cursor: 'pointer', // 手势类型
-            r: 8, // 圆半径
-            fill: entity.is_on_alert ? '#F55555' : '#6C6F78',
+            x: badgeOffset,
+            y: -badgeOffset,
+            lineWidth: 0,
+            cursor: 'pointer',
+            r: 10,
+            fill: entity.is_on_alert ? '#F55858' : '#6C6F78',
           },
           name: 'topo-tag-border',
         });
         group.addShape('image', {
           zIndex: 12,
           attrs: {
-            x: 9,
-            y: -21,
-            width: 12,
-            height: 12,
-            cursor: 'pointer', // 手势类型
+            x: badgeOffset - 7,
+            y: -badgeOffset - 7,
+            width: 14,
+            height: 14,
+            cursor: 'pointer',
             img: NODE_TYPE_SVG.Alert,
           },
           draggable: true,
           name: 'topo-tag-img',
         });
       }
+      // 图标弱化时，角标仍需遮住底层虚线。复用实际形状，避免重复推算根因文字和数字宽度。
+      if (typeof model.labelBackground !== 'string') return;
+      for (const name of ['topo-node-rect', 'topo-tag-border']) {
+        const badge = group.find(child => child.get('name') === name);
+        if (!badge) continue;
+        group.addShape(name === 'topo-node-rect' ? 'rect' : 'circle', {
+          name: 'topo-node-badge-background',
+          zIndex: 9,
+          capture: false,
+          attrs: { ...badge.attr(), fill: model.labelBackground, lineWidth: 0 },
+        });
+      }
+      group.sort();
     },
     draw(cfg: ModelConfig, group: IGroup) {
       // registerNode 回调入参为 ModelConfig，内部断言为业务节点
@@ -177,211 +197,223 @@ export function registerTopoNode(truncateByTextWidth: TruncateByTextWidthFn): vo
       const { entity, aggregated_nodes, anomaly_count, is_feedback_root } = model;
       const nodeAttrs: NodeStyleAttrs = getNodeAttrs(model);
       const isRoot = checkIsRoot(entity);
-      const showRoot = isRoot || entity.is_feedback_root;
+      const showRoot = isRoot || entity.is_feedback_root || is_feedback_root;
       const isAggregated = (aggregated_nodes?.length ?? 0) > 0;
+      const nodeRadius = showRoot ? 28 : 22;
+      const iconSize = showRoot ? 36 : 28;
       const nodeShapeWrap = group.addShape('rect', {
         zIndex: 10,
         attrs: {
-          x: showRoot ? -25 : -20,
-          y: showRoot ? -28 : -22,
-          lineWidth: 1, // 描边宽度
-          cursor: 'pointer', // 手势类型
-          width: showRoot ? 50 : 40, // 根因有外边框整体宽度为50
-          height: showRoot ? 82 : isAggregated ? 63 : 67, // 根因展示根因提示加节点类型加节点名称 聚合节点展示聚合提示加类型 普通节点展示名字与类型
+          x: showRoot ? -36 : -28,
+          y: showRoot ? -36 : -32,
+          lineWidth: 0,
+          cursor: 'pointer',
+          width: showRoot ? 72 : 56,
+          height: showRoot ? 120 : isAggregated ? 88 : 108,
         },
         draggable: true,
         name: 'topo-node-shape-wrap',
       });
       group.addShape('circle', {
-        zIndex: 10,
         attrs: {
-          lineWidth: 1, // 描边宽度
-          cursor: 'pointer', // 手势类型
-          r: 20, // 圆半径
-          ...nodeAttrs.groupAttrs,
-          fill: showRoot ? '#F55555' : nodeAttrs.groupAttrs.fill,
+          cursor: 'pointer',
+          r: nodeRadius + 8,
+          lineWidth: 0,
+          stroke: '#3974FF',
         },
-        draggable: true,
-        name: 'topo-node-shape',
-      });
-      group.addShape('image', {
-        zIndex: 12,
-        attrs: {
-          x: -14,
-          y: -14,
-          width: 28,
-          height: 28,
-          cursor: 'pointer', // 手势类型
-          img: NODE_TYPE_SVG[getApmServiceType(entity)],
-        },
-        draggable: true,
-        name: 'topo-node-img',
+        name: 'topo-node-running-shadow',
       });
       group.addShape('circle', {
         attrs: {
-          lineWidth: 0, // 描边宽度
-          cursor: 'pointer', // 手势类型
-          r: 22, // 圆半径
-          stroke: 'rgba(5, 122, 234, 1)',
+          cursor: 'pointer',
+          r: nodeRadius + 4.5,
+          lineWidth: 0,
+          stroke: '#3974FF',
         },
         name: 'topo-node-running',
       });
       group.addShape('circle', {
         attrs: {
-          lineWidth: 0,
           cursor: 'pointer',
-          r: 27,
-          stroke: '#3a84ff4d',
+          r: nodeRadius + 1.5,
+          lineWidth: 0,
+          stroke: '#232529',
         },
-        name: 'topo-node-running-shadow',
+        name: 'topo-node-hover-ring',
       });
-
-      if (aggregated_nodes?.length) {
-        group.addShape('rect', {
-          zIndex: 10,
+      group.addShape('circle', {
+        zIndex: 10,
+        attrs: {
+          cursor: 'pointer',
+          r: nodeRadius,
+          lineWidth: 0,
+          ...nodeAttrs.groupAttrs,
+        },
+        draggable: true,
+        name: 'topo-node-shape',
+      });
+      const typeSvg = getNodeTypeSvg(getApmServiceType(entity));
+      if (typeSvg) {
+        group.addShape('image', {
+          zIndex: 12,
           attrs: {
-            x: (anomaly_count as number) > 0 ? -17 : -8,
-            y: 12,
-            width: (anomaly_count as number) > 0 ? 32 : 16,
+            x: -iconSize / 2,
+            y: -iconSize / 2,
+            width: iconSize,
+            height: iconSize,
             cursor: 'pointer',
-            height: 16,
-            radius: 8,
-            fill: '#fff',
-            ...nodeAttrs.rectAttrs,
+            img: typeSvg,
+          },
+          draggable: true,
+          name: 'topo-node-img',
+        });
+      } else {
+        group.addShape('text', {
+          zIndex: 12,
+          attrs: {
+            x: 0,
+            y: 0,
+            text: NODE_TYPE_ICON_FALLBACK_TEXT,
+            fontFamily: 'icon-monitor',
+            fontSize: Math.round(iconSize * 0.56),
+            fill: '#EAEBF0',
+            textAlign: 'center',
+            textBaseline: 'middle',
+            cursor: 'pointer',
+          },
+          draggable: true,
+          name: 'topo-node-img',
+        });
+      }
+      if (isAggregated && !showRoot) {
+        const countText = String(aggregated_nodes.length + 1);
+        const badgeWidth = Math.max(20, countText.length * 8 + 8);
+        const badgeAnomaly = (anomaly_count as number) > 0 || entity.is_anomaly;
+        group.addShape('rect', {
+          zIndex: 13,
+          attrs: {
+            x: -badgeWidth / 2,
+            y: nodeRadius - 10,
+            width: badgeWidth,
+            height: 20,
+            radius: 10,
+            cursor: 'pointer',
+            fill: '#232529',
+            stroke: badgeAnomaly ? '#E54040' : '#8F9FBD',
+            lineWidth: 1,
           },
           name: 'topo-node-rect',
         });
-        (anomaly_count as number) > 0 &&
-          group.addShape('text', {
-            zIndex: 11,
-            attrs: {
-              x: -9,
-              y: 21,
-              cursor: 'cursor',
-              textAlign: 'center',
-              textBaseline: 'middle',
-              text: anomaly_count,
-              fontSize: 11,
-              ...nodeAttrs.textAttrs,
-              fill: '#FF6666',
-            },
-            name: 'topo-node-err-text',
-          });
-        (anomaly_count as number) > 0 &&
-          group.addShape('text', {
-            zIndex: 11,
-            attrs: {
-              x: -2,
-              y: 21,
-              cursor: 'default',
-              textAlign: 'center',
-              textBaseline: 'middle',
-              text: '/',
-              fontSize: 11,
-              ...nodeAttrs.textAttrs,
-              fill: '#979BA5',
-            },
-            name: 'topo-node-err-text',
-          });
-
         group.addShape('text', {
-          zIndex: 11,
+          zIndex: 14,
           attrs: {
-            x: 0 + ((anomaly_count as number) > 0 ? 5 : 0),
-            y: 21,
+            x: 0,
+            y: nodeRadius,
             textAlign: 'center',
-            cursor: 'cursor',
             textBaseline: 'middle',
-            text:
-              isRoot || is_feedback_root
-                ? truncateText(window.i18n.t('根因'), 28, 11, 'PingFangSC-Medium')
-                : aggregated_nodes.length + 1,
-            fontSize: 11,
-            fill: '#EAEBF0',
-            ...nodeAttrs.textAttrs,
+            cursor: 'pointer',
+            text: countText,
+            fontSize: 12,
+            fontWeight: 700,
+            fill: badgeAnomaly ? '#faafaf' : 'rgba(255, 255, 255, 0.78)',
           },
           name: 'topo-node-text',
         });
       }
-      group.addShape('text', {
-        zIndex: 11,
-        attrs: {
-          x: 0,
-          y: aggregated_nodes?.length || isRoot || is_feedback_root ? 36 : 28,
-          textAlign: 'center',
-          textBaseline: 'middle',
-          cursor: 'cursor',
-          text: truncateByTextWidth(entity?.properties?.entity_show_type || entity.entity_type),
-          fontSize: 10,
-          ...nodeAttrs.textNameAttrs,
-        },
-        name: 'topo-node-type-text',
-      });
-      aggregated_nodes.length === 0 &&
-        group.addShape('text', {
+      const typeText = truncateByTextWidth(entity?.properties?.entity_show_type || entity.entity_type);
+      const nameText = isAggregated ? '' : truncateByTextWidth(entity.entity_name);
+      const drawLabel = (text: string, y: number, name: string) => {
+        if (!text) return;
+        const label = group.addShape('text', {
           zIndex: 11,
           attrs: {
             x: 0,
-            y: isRoot || is_feedback_root ? 48 : 40,
+            y,
             textAlign: 'center',
             textBaseline: 'middle',
-            cursor: 'cursor',
-            text: truncateByTextWidth(entity.entity_name),
-            fontSize: 10,
+            cursor: 'pointer',
+            text,
+            fontSize: 12,
+            fontFamily: TOPO_NODE_FONT,
             ...nodeAttrs.textNameAttrs,
           },
-          name: 'topo-node-name-text',
+          name,
         });
+        if (typeof model.labelBackground !== 'string' || !model.labelBackground) return;
+        // 按截断后的实际宽度遮住文字下方的线，不扩大节点的交互区域。
+        const box = label.getBBox();
+        group.addShape('rect', {
+          name: 'topo-node-label-background',
+          zIndex: 10,
+          capture: false,
+          attrs: {
+            x: box.minX - 2,
+            y: box.minY - 1,
+            width: box.width + 4,
+            height: box.height + 2,
+            fill: model.labelBackground,
+            lineWidth: 0,
+          },
+        });
+      };
+      drawLabel(typeText, showRoot ? 54 : 44, 'topo-node-type-text');
+      drawLabel(nameText, showRoot ? 74 : 64, 'topo-node-name-text');
       group.sort();
       return nodeShapeWrap;
     },
     setState(name: string, value: boolean | string, item: Item) {
       const group = item.getContainer();
-      if (name === 'hover') {
-        const shape = group.find(e => e.get('name') === 'topo-node-shape');
+      const model = item.getModel() as ITopoNode;
+      const showRoot = checkIsRoot(model?.entity) || model?.entity?.is_feedback_root || model?.is_feedback_root;
+      const nodeRadius = showRoot ? 28 : 22;
+      const paintCircleFill = () => {
+        const states = item.getStates?.() ?? [];
+        const hoverOn = name === 'hover' ? Boolean(value) : states.includes('hover');
+        const highlightOn = name === 'highlight' ? Boolean(value) : states.includes('highlight');
+        const runningOn = name === 'running' ? Boolean(value) : states.includes('running');
+        const shape = group.find(element => element.get('name') === 'topo-node-shape');
         shape?.attr({
-          shadowColor: value ? 'rgba(0, 0, 0, 0.5)' : false,
-          shadowBlur: value ? 6 : false,
-          shadowOffsetX: value ? 0 : false,
-          shadowOffsetY: value ? 2 : false,
-          strokeOpacity: value ? 0.6 : 1,
-          cursor: 'pointer', // 手势类型
+          fill: resolveNodeFill(model, hoverOn || highlightOn || runningOn),
+          stroke: 'transparent',
+          lineWidth: 0,
         });
-      } else if (name === 'running') {
-        const runningShape = group.find(e => e.get('name') === 'topo-node-running');
-        const runningShadowShape = group.find(e => e.get('name') === 'topo-node-running-shadow');
-        const rootBorderShape = group.find(e => e.get('name') === 'topo-node-root-border');
-        if (value) {
-          rootBorderShape?.attr({
-            opacity: 0,
+      };
+      const paintFocusRing = (visible: boolean) => {
+        const runningShape = group.find(element => element.get('name') === 'topo-node-running');
+        const runningShadowShape = group.find(element => element.get('name') === 'topo-node-running-shadow');
+        runningShape?.attr({
+          lineWidth: visible ? 3 : 0,
+          r: nodeRadius + 4.5,
+          stroke: '#3974FF',
+          strokeOpacity: visible ? 1 : 0,
+        });
+        runningShadowShape?.attr({
+          lineWidth: visible ? 4 : 0,
+          r: nodeRadius + 8,
+          stroke: '#3974FF',
+          strokeOpacity: visible ? 0.25 : 0,
+        });
+      };
+      if (name === 'hover') {
+        paintCircleFill();
+        const hoverRing = group.find(element => element.get('name') === 'topo-node-hover-ring');
+        hoverRing?.attr({
+          lineWidth: value ? 3 : 0,
+          r: nodeRadius + 1.5,
+          stroke: '#232529',
+          strokeOpacity: value ? 0.25 : 0,
+          cursor: 'pointer',
+        });
+      } else if (name === 'running' || name === 'highlight') {
+        const states = item.getStates?.() ?? [];
+        const highlightOn = name === 'highlight' ? Boolean(value) : states.includes('highlight');
+        const runningOn = name === 'running' ? Boolean(value) : states.includes('running');
+        paintCircleFill();
+        paintFocusRing(highlightOn || runningOn);
+        if (name === 'running' && !value) {
+          activeAnimation.forEach(animation => {
+            animation?.stop?.();
           });
-          runningShape.attr({
-            lineWidth: 3,
-            r: 24,
-            strokeOpacity: 1,
-          });
-          runningShadowShape.attr({
-            lineWidth: 3,
-            r: 27,
-            strokeOpacity: 1,
-          });
-        } else {
-          rootBorderShape?.attr({
-            opacity: 1,
-          });
-          runningShape.attr({
-            lineWidth: 0, // 描边宽度
-            cursor: 'pointer', // 手势类型
-            r: 22, // 圆半径
-            stroke: 'rgba(5, 122, 234, 1)',
-          });
-          runningShadowShape.attr({
-            lineWidth: 0,
-            cursor: 'pointer',
-            r: 27,
-            stroke: '#3a84ff4d',
-          });
-          activeAnimation.forEach(animation => animation?.stop?.());
           activeAnimation = [];
         }
       } else if (name === 'show-animate') {
@@ -398,9 +430,12 @@ export function registerTopoNode(truncateByTextWidth: TruncateByTextWidthFn): vo
           }
         );
       } else if (name === 'dark') {
-        group.attr({
-          opacity: value ? 0.4 : 1,
-        });
+        // 弱化文字和图标时保持底色不透明，避免选中的异常边重新透出。
+        for (const child of group.get('children')) {
+          const shapeName = child.get('name');
+          if (shapeName === 'topo-node-label-background' || shapeName === 'topo-node-badge-background') continue;
+          child.attr('opacity', value ? 0.4 : 1);
+        }
       }
     },
   });

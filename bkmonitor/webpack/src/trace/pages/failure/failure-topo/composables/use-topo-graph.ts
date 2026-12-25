@@ -40,7 +40,7 @@
  * - interaction / timeline / tooltip: 各 composable 返回的能力子集
  */
 
-import { type Ref, type ShallowRef, nextTick } from 'vue';
+import { type Ref, type ShallowRef, nextTick, watch } from 'vue';
 
 import { type ICombo, type IG6GraphEvent, type INode, type Item, Arrow, Graph } from '@antv/g6';
 import { addListener, removeListener } from '@blueking/fork-resize-detector';
@@ -48,15 +48,17 @@ import { debounce } from 'throttle-debounce';
 import { useI18n } from 'vue-i18n';
 
 import { isDirectedEdge } from '../edge-relation';
-import ElkjsUtils from '../graph/elkjs-utils';
+import { activeNodeDrags } from '../graph/behaviors/drag-frame';
+import { clearEdgeIntervals } from '../graph/edge-animation';
+import TopoLayout from '../graph/elkjs-utils';
 import { clearAllG6Animations, registerAllAfterGraph, registerAllBeforeGraph } from '../graph/register-all';
-import { clearEdgeIntervals } from '../graph/topo-edge';
+import { syncRootLabels } from '../graph/root-combo-label';
 import { createTruncateByTextWidth } from '../graph/topo-node';
 import { topologyEdgeId } from '../snapshot-analysis';
 import { canJumpByType, handleToLink } from '../utils';
 
 import type { G6TooltipInstance } from '../types/composable';
-import type { CanvasByPointResult, ComboLabelPoint, ErrorData, NavSelectNodeItem, TopoRawDataCache } from '../types/g6';
+import type { CanvasByPointResult, ErrorData, NavSelectNodeItem, TopoRawDataCache } from '../types/g6';
 import type { IncidentDetailData, ITopoCombo, ITopoData, ITopoNode } from '../types/topo';
 import type { TooltipCompExpose } from './use-topo-state';
 import type { GraphData } from '@antv/g6';
@@ -73,7 +75,7 @@ export interface TopoGraphData {
   topoRawDataCache: Ref<TopoRawDataCache>;
   /** 如果指定节点不在视口内，将视口移动到该节点中心 */
   moveToCenterIfNeeded: (graph: Graph, itemId: string, containerWidth: number, containerHeight: number) => void;
-  /** ELK 布局计算 */
+  /** 拓扑布局计算 */
   resolveLayout: (data: LayoutInput) => Promise<ResolveLayoutResult>;
 }
 
@@ -93,8 +95,8 @@ export interface TopoGraphInteraction {
   handleFeedBack: (model: ITopoNode) => void;
   /** 画布缩放 */
   handleZoomChange: (value: number) => void;
-  /** 拖拽时设置 combo label 的位置 */
-  moveComboLabelPosition: (point: { x?: number; y?: number }) => void;
+  /** 同一时刻只保留一个节点的选中高亮 */
+  highlightSelectedNode: (itemOrId?: Item | string) => void;
   /** 切换 node 清除高亮边信息 */
   setHighlightEdge: (highlight?: boolean, nodeId?: string) => void;
   /** 将所有边置于顶层 */
@@ -126,8 +128,6 @@ export interface TopoGraphState {
   resourceEdgeId: Ref<string>;
   /** 当前选中资源图的节点 ID */
   resourceNodeId: Ref<string>;
-  /** 缓存根 combo 拖拽后 label 的坐标 */
-  rootComboMovePoint: Ref<ComboLabelPoint>;
   /** 时间轴停留帧索引 */
   timelinePosition: Ref<number>;
   /** Tooltip Vue 组件实例引用 */
@@ -144,16 +144,21 @@ export interface TopoGraphTimeline {
   applyRootComboVisibility: () => void;
   /** 帧切换 */
   handleTimelineChange: (value: number, init?: boolean, keepSidePanel?: boolean) => void;
+  installLayout: (latest?: ITopoData) => void;
   /** afteritemstatechange 事件回调 */
   onAnimationStateChange: () => void;
 }
 
 /** useTopoGraph 需要从 useTopoTooltip 接收的 tooltip 函数子集 */
 export interface TopoGraphTooltip {
+  /** 点到节点以外 — 收起钉住的卡片 */
+  dismissPinnedNodeTip: () => void;
   /** Combo 鼠标进入 — 显示 label tooltip + 反馈根因文本 */
   handleComboMouseEnter: (e: IG6GraphEvent) => void;
   /** Combo 鼠标离开 — 隐藏 label tooltip + 反馈根因文本 */
   handleComboMouseLeave: (e: IG6GraphEvent) => void;
+  /** 点击普通节点 — 钉住新卡片 */
+  handleNodeClick: (e: IG6GraphEvent) => void;
   /** 节点鼠标进入 — 显示详情 tooltip */
   handleNodeMouseEnter: (e: IG6GraphEvent) => void;
   /** 节点鼠标离开 — 隐藏详情 tooltip */
@@ -187,7 +192,8 @@ type LayoutInput = ITopoData & { sub_combos?: ITopoCombo[] };
 /** resolveLayout 返回结构（与 use-topo-data 中 ResolveLayoutResult 等价） */
 type ResolveLayoutResult = {
   data: LayoutInput;
-  /** ELK 原始布局结果 */
+  latestLayout?: ITopoData;
+  /** 容器布局树 */
   layouted: unknown;
 };
 
@@ -212,6 +218,7 @@ export function useTopoGraph(
    * 避免组件卸载后访问已销毁 Graph，或后完成的旧渲染覆盖新渲染。
    */
   let renderVersion = 0;
+  let manuallyPositioned = false;
   /** toFrontAnomalyEdge 延迟定时器句柄，cleanupGraph 时显式清理，避免卸载后触发 */
   let toFrontEdgeTimer: null | ReturnType<typeof setTimeout> = null;
 
@@ -223,7 +230,7 @@ export function useTopoGraph(
   const renderGraph = (renderData = topoData.topoRawDataCache.value.complete, renderComplete = false) => {
     const graph = getGraph();
     if (!graph) return;
-    clearEdgeIntervals();
+    clearEdgeIntervals(graph.get('canvas'));
     /** 捕获当前渲染版本号；布局完成时若版本已过期或 Graph 已销毁，直接跳过，
      *  避免自动刷新/聚合等并发场景下后完成的旧渲染覆盖新渲染，或卸载后访问已销毁实例。 */
     const myVersion = ++renderVersion;
@@ -231,13 +238,26 @@ export function useTopoGraph(
       .then(() => topoData.resolveLayout(renderData))
       .then(resp => {
         if (myVersion !== renderVersion || graph.get('destroyed')) return;
-        // LayoutInput 与 G6 GraphData 字段对齐，断言后写入画布
+        activeNodeDrags.get(graph)?.();
+        const prevSelectedId =
+          graph.findAllByState('node', 'highlight')[0]?.getID() ||
+          graph.findAllByState('node', 'running')[0]?.getID() ||
+          '';
+        // G6 创建 combo 时会按子项包围盒平移后代，并原地修改传入的 model。
+        // 先保存标量，再由父到子恢复坐标，保持图元与绝对路径处于同一坐标系。
+        const positions = [...resp.data.combos, ...resp.data.nodes].map(({ id, x, y }) => ({ id: String(id), x, y }));
         graph.data(resp.data as GraphData);
         graph.render();
-        if (state.resourceNodeId.value) {
-          const node = graph.findById(state.resourceNodeId.value);
-          node && graph.setItemState(node, 'running', true);
+        for (const { id, x, y } of positions) {
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+          const item = graph.findById(id);
+          const model = item?.getModel();
+          if (model && (model.x !== x || model.y !== y)) graph.updateItem(item, { x, y });
         }
+        timeline.installLayout(resp.latestLayout);
+        const restoreId =
+          (prevSelectedId && graph.findById(prevSelectedId) && prevSelectedId) || state.resourceNodeId.value;
+        restoreId && graph.findById(restoreId) && interaction.highlightSelectedNode(restoreId);
         interaction.setHighlightEdge();
         state.isRenderComplete.value = renderComplete;
         // 获取用户拖动设置后的zoom缩放级别
@@ -247,12 +267,6 @@ export function useTopoGraph(
           interaction.handleZoomChange(Number(zoom));
           state.zoomValue.value = Number(zoom);
         }
-        topoData.moveToCenterIfNeeded(
-          graph,
-          state.resourceNodeId.value,
-          state.graphRef.value!.clientWidth,
-          state.graphRef.value!.clientHeight
-        );
         // biome-ignore lint/complexity/noForEach: preserve existing graph item iteration
         renderData.nodes.forEach(node => {
           if (node.is_deleted) {
@@ -270,7 +284,14 @@ export function useTopoGraph(
         timeline.applyRootComboVisibility();
         /** 重绘后按当前时间轴帧恢复节点、边和 Combo 显隐；init=true 避免位置未变化时提前返回 */
         timeline.handleTimelineChange(state.timelinePosition.value, true, true);
-        /** 布局渲染完将边置于顶层；存句柄以便卸载时清理，执行前再校验版本，避免卸载后触发 */
+        topoData.moveToCenterIfNeeded(
+          graph,
+          state.resourceNodeId.value,
+          state.graphRef.value!.clientWidth,
+          state.graphRef.value!.clientHeight
+        );
+        interaction.toFrontAnomalyEdge();
+        /** 动画结束后再同步一次图层，避免延迟重绘改变节点和边的顺序。 */
         if (toFrontEdgeTimer !== null) clearTimeout(toFrontEdgeTimer);
         toFrontEdgeTimer = setTimeout(() => {
           if (myVersion !== renderVersion) return;
@@ -299,22 +320,22 @@ export function useTopoGraph(
     const graphWidth = graph.getWidth();
     const { height } = document.querySelector('.failure-topo')!.getBoundingClientRect();
     const { width } = state.graphRef.value.getBoundingClientRect();
+    if (width <= 0 || height <= 40) return;
+    state.cacheResize.value = false;
     state.tooltipCompRef.value?.hide?.();
-    state.rootComboMovePoint.value = { x: null, y: null };
     tooltip.hideG6Tooltip();
-    // getModel() 返回 G6 ModelConfig，业务层按 ITopoCombo 使用
-    const combosList = graph.getCombos().map(combo => combo.getModel()) as ITopoCombo[];
-    ElkjsUtils.setRootComboStyle(combosList, width, !(graphWidth - width > 450));
-    // biome-ignore lint/complexity/noForEach: preserve existing graph item iteration
-    graph.getCombos().forEach(combo => {
-      if (!combo.getModel()?.parentId) {
-        const com = combosList.find(c => c.id === combo.getID());
-        // updateItem 官方 cfg 类型偏窄，业务 combo 模型此处宽松传入
-        graph.updateItem(combo, com as any);
-      }
-    });
     graph.changeSize(width, height - 40);
     graph.get('viewController').changeSize(width, height - 40);
+    // G6 layout() 不会重新执行容器投影。宽度变化时复用完整图和当前帧，不重取接口。
+    if (!manuallyPositioned && Math.round(graphWidth) !== Math.round(width) && graph.getNodes().length) {
+      return renderGraph(topoData.topoRawDataCache.value.complete, state.isRenderComplete.value);
+    }
+    // 仅扩展外框，修改中心会让 G6 一并平移后代，拖离已有路径。
+    for (const combo of graph.getCombos()) {
+      const model = combo.getModel() as ITopoCombo;
+      if (model.parentId || width <= model.width) continue;
+      graph.updateItem(combo, { width, size: [width, model.height], fixSize: [width, model.height] });
+    }
     graph.layout();
     /** resize + layout 完成后，触发缓存的回调（如 handleResetPlay 延迟启动播放）
      *  G6 v3 中 graph.layout() 只触发 afterlayout 事件，不触发 afterrender，
@@ -330,21 +351,19 @@ export function useTopoGraph(
       interaction.handleZoomChange(Number(zoom));
       state.zoomValue.value = Number(zoom);
     }
-    state.timelinePosition.value = topoData.topoRawDataCache.value.diff.length - 1;
-    /** resize 后同步渲染最后一帧的节点状态 */
-    timeline.handleTimelineChange(topoData.topoRawDataCache.value.diff.length - 1, true, true);
+    timeline.handleTimelineChange(state.timelinePosition.value, true, true);
     /** 打开时会触发导致动画消失 */
-    if (state.resourceNodeId.value) {
+    const highlightedNode = graph.findAllByState('node', 'highlight')[0];
+    if (highlightedNode) {
+      interaction.highlightSelectedNode(highlightedNode);
+    } else if (state.resourceNodeId.value) {
       const isNavSelectNode = interaction.navSelectNode.value.some(node => node.id === state.resourceNodeId.value);
       if (isNavSelectNode) {
-        // biome-ignore lint/complexity/noForEach: preserve existing graph item iteration
-        interaction.navSelectNode.value.forEach(node => {
-          graph.setItemState(graph.findById(node.id), 'running', true);
-        });
+        const navNodeId = interaction.navSelectNode.value[0]?.id;
+        navNodeId && interaction.highlightSelectedNode(navNodeId);
         return;
       }
-      const node = graph.findById(state.resourceNodeId.value);
-      node && graph.setItemState(node, 'running', true);
+      interaction.highlightSelectedNode(state.resourceNodeId.value);
     }
     if (!state.resourceEdgeId.value) {
       // biome-ignore lint/complexity/noForEach: preserve existing graph item iteration
@@ -355,6 +374,9 @@ export function useTopoGraph(
   }
 
   const onResize = debounce(300, handleResize);
+  watch(state.isPlay, playing => {
+    if (!playing && state.cacheResize.value) onResize();
+  });
 
   // ---------------------------------------------------------------------------
   // Graph 初始化
@@ -364,13 +386,10 @@ export function useTopoGraph(
   const initGraph = async () => {
     if (!topoData.topoRawData.value) return;
     const { width, height } = state.graphRef.value!.getBoundingClientRect();
-    const maxHeight = Math.max(160 * ElkjsUtils.getRootCombos(topoData.topoRawData.value).length, height);
+    const maxHeight = Math.max(160 * TopoLayout.getRootCombos(topoData.topoRawData.value).length, height);
 
     // 注册自定义 G6 类型（需要在 Graph 创建之前注册 edge、combo、behavior）
     registerAllBeforeGraph({
-      toFrontAnomalyEdge: interaction.toFrontAnomalyEdge,
-      rootComboMovePoint: state.rootComboMovePoint,
-      moveComboLabelPosition: interaction.moveComboLabelPosition,
       getCanvasByPoint: interaction.getCanvasByPoint,
     });
     tooltip.registerCustomTooltip();
@@ -454,7 +473,7 @@ export function useTopoGraph(
 
       const edg = {
         ...cfg,
-        shape: 'quadratic',
+        type: 'topo-edge',
         style: {
           cursor: 'pointer',
           lineAppendWidth: 15,
@@ -472,7 +491,6 @@ export function useTopoGraph(
           lineDash: is_anomaly ? [4, 2] : false,
         },
       };
-      if (!cfg.color) return edg;
       if (isSelfLoop) {
         return {
           ...edg,
@@ -484,11 +502,7 @@ export function useTopoGraph(
           },
         };
       }
-      return {
-        ...edg,
-        shape: 'quadratic',
-        type: 'topo-edge',
-      };
+      return edg;
     });
     graph.combo((cfg: any) => {
       const originLabel = cfg.originLabel || cfg.label;
@@ -506,7 +520,7 @@ export function useTopoGraph(
           type: 'service-combo',
           label: truncateByTextWidth(cfg.label, labelWidth),
           style: {
-            fill: '#34383d',
+            fill: cfg.style?.fill ?? '#34383d',
             stroke: '#7A7C80',
             lineWidth: 1,
             lineDash: [2, 3],
@@ -540,72 +554,46 @@ export function useTopoGraph(
       if (!e.item || (e.item.getType() !== 'node' && e.item.getType() !== 'edge')) {
         interaction.clearAllStats();
       }
+      if (e.item?.getType?.() !== 'node') tooltip.dismissPinnedNodeTip();
       setTimeout(interaction.toFrontAnomalyEdge, 500);
     });
 
     // 初始化 DOM tooltip 元素并绑定 combo/node tooltip 事件
     tooltip.initComboLabelTooltip();
     tooltip.initNodeInfoTooltip();
-    graph.on('combo:mouseenter', tooltip.handleComboMouseEnter);
-    graph.on('combo:mouseleave', tooltip.handleComboMouseLeave);
-    graph.on('node:mouseenter', tooltip.handleNodeMouseEnter);
-    graph.on('node:mouseleave', tooltip.handleNodeMouseLeave);
+    const whenNotDragging = (handler: (event: IG6GraphEvent) => void) => (event: IG6GraphEvent) => {
+      if (!activeNodeDrags.has(graph)) handler(event);
+    };
+    graph.on('combo:mouseenter', whenNotDragging(tooltip.handleComboMouseEnter));
+    graph.on('combo:mouseleave', whenNotDragging(tooltip.handleComboMouseLeave));
+    graph.on('node:mouseenter', whenNotDragging(tooltip.handleNodeMouseEnter));
+    graph.on('node:mouseleave', whenNotDragging(tooltip.handleNodeMouseLeave));
+    graph.on('node:click', tooltip.handleNodeClick);
 
     /** 监听手势缩放联动缩放轴数据 */
     graph.on('viewportchange', ({ action }) => {
       if (action === 'zoom') {
         state.zoomValue.value = graph.getZoom() * 10;
       }
-      const currentZoom = graph.getZoom();
-      // if (action === 'translate') {
-      const firstCombo = graph.getCombos()[0] as ICombo;
-      const comboModel = firstCombo.getModel() as { height: number; width: number };
-      const labelPoint = {
-        x: -(comboModel.width / 2 + 10) * currentZoom,
-        y: -(comboModel.height / 2 + 30) * currentZoom,
-      };
-      const canvasCenter = graph.getGraphCenterPoint(); // 画布中心
-      if (canvasCenter.x < Math.abs(labelPoint.x)) {
-        const x = -(canvasCenter.x - 5) / currentZoom;
-        interaction.moveComboLabelPosition({ x });
-        state.rootComboMovePoint.value.x = x;
-      } else {
-        state.rootComboMovePoint.value.x = null;
-        interaction.moveComboLabelPosition({ x: labelPoint.x / currentZoom });
-      }
-      // }
+      syncRootLabels(graph);
     });
-    /** resize之后的render 调用一次缓存的函数 通知可以播放 */
+    graph.on('afterupdateitem', ({ item }) => {
+      if (item.getType() === 'combo' && !item.getModel().parentId) syncRootLabels(graph, [item as ICombo]);
+    });
+    // 手工调整后的布局只改变视口尺寸，直至数据重绘。
+    const markPositioned = () => {
+      manuallyPositioned = true;
+    };
+    graph.on('node:drag', markPositioned);
+    graph.on('combo:drag', markPositioned);
     graph.on('afterrender', () => {
+      manuallyPositioned = false;
+      syncRootLabels(graph);
       state.resizeCacheCallback.value?.();
     });
     /** 设置节点高亮状态 */
     graph.on('node:click', event => {
-      const { item } = event;
-      graph.setAutoPaint(false);
-      /** 根据边的关系设置节点状态 */
-      // biome-ignore lint/complexity/noForEach: preserve existing graph item iteration
-      graph.getEdges().forEach(edge => {
-        if (edge.getSource() === item) {
-          graph.setItemState(edge, 'dark', true);
-          edge.toFront();
-        } else if (edge.getTarget() === item) {
-          graph.setItemState(edge, 'dark', true);
-          edge.toFront();
-        } else {
-          graph.setItemState(edge, 'dark', false);
-        }
-      });
-      // biome-ignore lint/complexity/noForEach: preserve existing graph item iteration
-      graph.getNodes().forEach(node => {
-        graph.clearItemStates(node, ['dark', 'highlight']);
-        graph.setItemState(node, 'dark', true);
-        node.toFront();
-      });
-      graph.setItemState(item, 'dark', false);
-      graph.setItemState(item, 'highlight', true);
-      graph.paint();
-      graph.setAutoPaint(true);
+      interaction.highlightSelectedNode(event.item);
     });
     /** 设置边高亮状态 */
     graph.on('edge:click', ({ item }) => {
@@ -615,7 +603,6 @@ export function useTopoGraph(
       interaction.clearEdgeState(item, count === 1);
       graph.paint();
       graph.setAutoPaint(true);
-      item.toFront();
       state.resourceEdgeId.value = topologyEdgeId(model);
       if (count === 1) {
         graph.setItemState(item, 'highlight', true);
@@ -662,10 +649,11 @@ export function useTopoGraph(
     /** 清理 toFrontAnomalyEdge 延迟回调，避免卸载后触发 */
     if (toFrontEdgeTimer !== null) clearTimeout(toFrontEdgeTimer);
     toFrontEdgeTimer = null;
-    clearAllG6Animations();
     const graphEl = state.graphRef.value;
     graphEl && removeListener(graphEl as HTMLElement, onResize);
     const graph = getGraph();
+    if (graph) activeNodeDrags.get(graph)?.();
+    clearAllG6Animations(graph);
     if (graph && !graph.get('destroyed')) {
       graph.destroy();
     }
