@@ -854,8 +854,8 @@ importers:
         specifier: 3.2.1-beta.1
         version: 3.2.1-beta.1(highlight.js@11.5.1)(supports-color@8.1.1)(typescript@5.9.3)(vue@3.5.44(typescript@5.9.3))
       '@blueking/ai-whale-cards':
-        specifier: 0.1.4
-        version: 0.1.4(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)
+        specifier: 0.1.7
+        version: 0.1.7(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)
       '@blueking/bk-user-display-name':
         specifier: 1.0.3-beta.3
         version: 1.0.3-beta.3
@@ -1785,8 +1785,8 @@ packages:
     peerDependencies:
       vue: ^3.5.24
 
-  '@blueking/ai-whale-cards@0.1.4':
-    resolution: {integrity: sha512-SaEEOETZKt3nYrYq/4+MXeF9A+RCvBsUSqilC15IdsjZUC/WD3Zc7rUy987ou7VvcDwaECqHs283PMXYli9w1A==}
+  '@blueking/ai-whale-cards@0.1.7':
+    resolution: {integrity: sha512-Pqpim7YrYCOfWXqsapsnf87czoSZaj6bgkLjDZDJxSChcol3gPs3huNekMcbTUzjj+Pgja0CdwkwtN6psbXoAA==}
     engines: {node: '>=20.17'}
     peerDependencies:
       '@blueking/bkui-library': ^0.0.0-beta.5
@@ -10842,9 +10842,10 @@ snapshots:
       - supports-color
       - typescript
 
-  '@blueking/ai-whale-cards@0.1.4(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)':
+  '@blueking/ai-whale-cards@0.1.7(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)':
     dependencies:
       echarts: 5.6.0
+      marked: 16.4.2
       vue: 3.5.44(typescript@5.9.3)
     optionalDependencies:
       '@blueking/bkui-library': 0.0.0-beta.6
