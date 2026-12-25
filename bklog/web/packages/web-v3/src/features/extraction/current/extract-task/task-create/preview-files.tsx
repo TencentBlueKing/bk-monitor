@@ -31,12 +31,14 @@ import { Alert as TAlert } from 'tdesign-vue-next';
 import { Checkbox as TCheckbox, RadioGroup as TRadioGroup, Radio as TRadio } from 'tdesign-vue-next';
 
 import { Button as TButton, Table, type PageInfo, type PrimaryTableCol, type TableSort } from 'tdesign-vue-next';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 import { ServicesInstance } from '@/platform/services';
 
 import { debounce } from 'lodash-es';
-import { defineComponent, ref, computed, watch, onBeforeUnmount } from 'vue';
+import { defineComponent, ref, shallowRef, computed, watch, onBeforeUnmount } from 'vue';
 
 import { formatDate } from '@/shared/lib/util';
+import PermissionNotice from '@/shared/ui/common/permission-notice.vue';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import useLocale from '@/shared/composables/use-locale';
@@ -75,6 +77,7 @@ export default defineComponent({
     const explorerList = ref<any[]>([]);
     const historyStack = ref<{ exploreList: any[]; fileOrPath: string }[]>([]);
     const emptyType = ref('empty');
+    const denial = shallowRef<{ failure: PermissionFailure; retry: () => void }>();
     const filterInputValue = ref('');
     const filterKeyword = ref('');
     const extractionDirection = ref('forward');
@@ -217,6 +220,8 @@ export default defineComponent({
       () => props.ipList,
       val => {
         explorerRequestVersion += 1;
+        denial.value = undefined;
+        emptyType.value = 'empty';
         isLoading.value = false;
         previewIp.value = val.length ? [getIpListID(val[0])] : [];
         currentPage.value = 1;
@@ -226,22 +231,55 @@ export default defineComponent({
       },
     );
 
+    const readExplorer = async (
+      data: { path: string; [key: string]: unknown },
+      onSuccess: (rows: any[]) => void,
+      onFailure?: (failure?: PermissionFailure) => void,
+    ) => {
+      const version = ++explorerRequestVersion;
+      denial.value = undefined;
+      explorerList.value = [];
+      isLoading.value = true;
+      emptyType.value = 'search-empty';
+      emit('update:fileOrPath', data.path);
+      try {
+        const res = await ServicesInstance.extract.getExplorerList({ data }, { permissionMode: 'local' });
+        if (version === explorerRequestVersion) onSuccess(res.data);
+      } catch (err) {
+        if (version !== explorerRequestVersion) return;
+        const failure = parsePermissionFailure(err, { source: 'extract/getExplorerList' });
+        if (failure) {
+          // 回退后表单已指向父目录，手动重试仍读取原目标。
+          denial.value = {
+            failure,
+            retry: () => {
+              if (version === explorerRequestVersion) return readExplorer(data, onSuccess, onFailure);
+            },
+          };
+        } else {
+          emptyType.value = '500';
+        }
+        onFailure?.(failure);
+      } finally {
+        if (version === explorerRequestVersion) isLoading.value = false;
+      }
+    };
+
     // 首条历史是检索起点；返回时用弹出记录恢复列表，用剩余栈顶恢复路径。
     const getExplorerList = (row: any = {}) => {
       if (row.path === '../' && !hasParentDirectory.value) {
         return;
       }
-      explorerRequestVersion += 1;
-      const version = explorerRequestVersion;
       const path = row.path ?? props.fileOrPath;
-      const cache = { exploreList: [...explorerList.value], fileOrPath: path };
       currentPage.value = 1;
-      clearSelectedFiles();
 
       if (path === '../') {
         const parent = historyStack.value.at(-1);
         const previous = historyStack.value.at(-2);
         if (!parent || !previous) return;
+        explorerRequestVersion += 1;
+        denial.value = undefined;
+        clearSelectedFiles();
         historyStack.value.pop();
         explorerList.value = parent.exploreList;
         emit('update:fileOrPath', previous.fileOrPath);
@@ -251,47 +289,34 @@ export default defineComponent({
       }
 
       const enteringDirectory = isDirectory(row);
+      const cache = { exploreList: enteringDirectory ? explorerList.value : [], fileOrPath: path };
       if (!enteringDirectory) {
         historyStack.value = [];
+        clearSelectedFiles();
       }
-      explorerList.value = [];
-      emit('update:fileOrPath', path);
-      isLoading.value = true;
-      emptyType.value = 'search-empty';
-      return ServicesInstance.extract.getExplorerList({
-          data: {
-            bk_biz_id: store.bkBizId,
-            ip_list: getFindIpList(),
-            path,
-            time_range: timeRange.value,
-            start_time: timeStringValue.value[0],
-            end_time: timeStringValue.value[1],
-            is_search_child: isSearchChild.value,
-          },
-        })
-        .then(res => {
-          if (version !== explorerRequestVersion) {
-            return;
-          }
+      return readExplorer(
+        {
+          bk_biz_id: store.bkBizId,
+          ip_list: getFindIpList(),
+          path,
+          time_range: timeRange.value,
+          start_time: timeStringValue.value[0],
+          end_time: timeStringValue.value[1],
+          is_search_child: isSearchChild.value,
+        },
+        rows => {
+          if (enteringDirectory) clearSelectedFiles();
           historyStack.value.push(cache);
-          explorerList.value = res.data;
-        })
-        .catch(err => {
-          if (version !== explorerRequestVersion) {
-            return;
-          }
-          console.warn(err);
-          emptyType.value = '500';
+          explorerList.value = rows;
+        },
+        failure => {
+          if (enteringDirectory && !failure) clearSelectedFiles();
           if (enteringDirectory) {
             explorerList.value = cache.exploreList;
             emit('update:fileOrPath', historyStack.value.at(-1)?.fileOrPath ?? path);
           }
-        })
-        .finally(() => {
-          if (version === explorerRequestVersion) {
-            isLoading.value = false;
-          }
-        });
+        },
+      );
     };
 
     const findPreviewIpListValue = (previewIpList: any[], ipList: any[]) =>
@@ -316,8 +341,6 @@ export default defineComponent({
       file_path: downloadFiles,
     }: any) => {
       extractionDirection.value = 'forward';
-      explorerRequestVersion += 1;
-      const version = explorerRequestVersion;
       const initialSelection = selectedFilePathSet.value;
       timeRange.value = timeRangeVal;
       timeValue.value = [formatDate(new Date(startTime), false), formatDate(new Date(endTime), false)];
@@ -326,48 +349,37 @@ export default defineComponent({
       previewIp.value = findIpList.map(getIpListID);
       currentPage.value = 1;
       historyStack.value = [];
-      isLoading.value = true;
-      emptyType.value = 'search-empty';
-      return ServicesInstance.extract.getExplorerList({
-          data: {
-            bk_biz_id: store.bkBizId,
-            ip_list: findIpList,
-            path,
-            time_range: timeRangeVal,
-            start_time: startTime,
-            end_time: endTime,
-            is_search_child: isSearchChildVal,
-          },
-        })
-        .then(res => {
-          if (version !== explorerRequestVersion) {
-            return;
-          }
+      return readExplorer(
+        {
+          bk_biz_id: store.bkBizId,
+          ip_list: findIpList,
+          path,
+          time_range: timeRangeVal,
+          start_time: startTime,
+          end_time: endTime,
+          is_search_child: isSearchChildVal,
+        },
+        rows => {
           historyStack.value = [{ exploreList: [], fileOrPath: path }];
-          explorerList.value = res.data;
+          explorerList.value = rows;
           if (selectedFilePathSet.value === initialSelection) {
             setSelectedFilePaths(downloadFiles);
             emitSelectedFiles();
           }
-          return true;
-        })
-        .catch(err => {
-          if (version === explorerRequestVersion) {
-            console.warn(err);
-            emptyType.value = '500';
-          }
-        })
-        .finally(() => {
-          if (version === explorerRequestVersion) {
-            isLoading.value = false;
-          }
-        });
+        },
+      );
     };
 
     const handleOperation = (type: string) => {
-      if (type === 'clear-filter' || type === 'refresh') {
-        getExplorerList({});
+      if (type === 'refresh' && denial.value) return denial.value.retry();
+      if (type === 'clear-filter') {
+        updateFilterKeyword.cancel();
+        filterInputValue.value = '';
+        filterKeyword.value = '';
+        currentPage.value = 1;
+        return;
       }
+      if (type === 'refresh') return getExplorerList({});
     };
 
     const handleSelect = (selection: (string | number)[]) => {
@@ -524,6 +536,9 @@ export default defineComponent({
             </div>
           </div>
           <div class='preview-table-container'>
+            {denial.value && pageRows.value.length > 0 && (
+              <PermissionNotice failure={denial.value.failure} onRetry={denial.value.retry} />
+            )}
             <ManagementListLoading loading={isLoading.value}>
               <Table
                 class='preview-scroll-table bklog-legacy-table'
@@ -543,11 +558,14 @@ export default defineComponent({
                       {hasParentDirectory.value && renderParentDirectory()}
                       <div class='bklog-table-empty-region'>
                         {!isLoading.value && (
-                          <EmptyStatus emptyType={emptyType.value} onOperation={handleOperation}>
-                            {emptyType.value === 'search-empty' && (
-                              <div>{t('可以尝试{0}或{1}', { 0: t('调整预览地址'), 1: t('调整文件日期') })}</div>
-                            )}
-                          </EmptyStatus>
+                          <EmptyStatus
+                            emptyType={emptyType.value}
+                            permissionFailure={denial.value?.failure}
+                            onOperation={handleOperation}
+                            v-slots={!denial.value && emptyType.value === 'search-empty' && !filterKeyword.value ? {
+                              default: () => <div>{t('可以尝试{0}或{1}', { 0: t('调整预览地址'), 1: t('调整文件日期') })}</div>,
+                            } : {}}
+                          />
                         )}
                       </div>
                     </>

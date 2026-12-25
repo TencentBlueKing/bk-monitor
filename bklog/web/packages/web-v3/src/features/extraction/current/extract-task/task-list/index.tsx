@@ -198,11 +198,14 @@ export default defineComponent({
           return;
         }
         try {
-          const res = await ServicesInstance.extract.pollingTaskStatus({
-            query: {
-              task_list: pollingList.value.map(item => item.task_id).join(','),
+          const res = await ServicesInstance.extract.pollingTaskStatus(
+            {
+              query: {
+                task_list: pollingList.value.map(item => item.task_id).join(','),
+              },
             },
-          });
+            { permissionMode: 'silent' },
+          );
 
           for (const newItem of res.data) {
             const taskItem = taskList.value.find(item => item.task_id === newItem.task_id);

@@ -383,12 +383,15 @@ import { ServicesInstance } from '@/platform/services';
         // 组件已销毁则不再查询状态
         if (this.isDestroyed) return;
 
-        return ServicesInstance.source.collectList({
+        return ServicesInstance.source.collectList(
+          {
             params: {
               collector_config_id: this.$route.params.collectorId,
             },
             manualSchema: true,
-          })
+          },
+          ...(isLoading ? [] : [{ permissionMode: 'silent' }]),
+        )
           .then(res => {
             this.statusFailed = false;
             this.dataFir = res.data;

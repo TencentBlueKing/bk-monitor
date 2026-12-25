@@ -1019,6 +1019,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
   import { projectManages, judgeNumber } from '@/shared/lib/util';
+  import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
   import AuthContainerPage from '@/shared/ui/common/auth-container-page';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import { computed, getCurrentInstance } from 'vue';
@@ -2718,7 +2719,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
             },
           ],
         };
-        const res = await useApplicationStore().checkAndGetData(paramData);
+        const res = await checkPermission(useApplicationStore(), paramData, true);
         if (requestId !== this.collectorRequestId) return;
         if (res.isAllowed === false) {
           this.authPageInfo = res.data;
@@ -2745,7 +2746,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         this.$el.click(); // 手动关闭下拉
         const loading = this.showFullscreenLoading();
         try {
-          const res = await useApplicationStore().getApplyData({
+          const paramData = {
             action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
             resources: [
               {
@@ -2753,8 +2754,8 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
                 id: item.collector_config_id,
               },
             ],
-          });
-          window.open(res.data.apply_url, '_blank', 'noopener,noreferrer');
+          };
+          await requestPermission(useApplicationStore(), paramData, 'link');
         } catch (err) {
           console.warn(err);
         } finally {

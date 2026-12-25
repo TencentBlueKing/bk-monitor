@@ -88,6 +88,8 @@ async function setup(component, props = { isCleanField: true }) {
     '../../utils': { showMessage() {}, showCollectSaveFailure() {} },
     './log-timezone': { useLogTimeZone: () => ({}) },
     './route-utils': { isCollectionEditRoute: () => false },
+    './storage-submit-params': { resolveCleanStorageSubmitFields: () => ({}) },
+    '@/shared/lib/permission-actions': { checkPermission: async (s, p) => s.checkAndGetData(p) },
   };
   const exports = {};
   component(exports, id => deps[id] ?? {}, {});

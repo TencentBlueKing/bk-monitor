@@ -256,6 +256,7 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { ServicesInstance } from '@/platform/services';
 
   import { formatFileSize, utcFormatDate } from '@/shared/lib/util';
+  import { presentPermission } from '@/shared/lib/permission-actions';
 
   import useUtils from '@/shared/composables/use-utils';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
@@ -395,7 +396,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       handleClickEdit() {
         if (!this.editAuth && this.editAuthData) {
-          useApplicationStore().updateState({ authDialogData: this.editAuthData });
+          presentPermission(useApplicationStore(), this.editAuthData);
           return;
         }
         const params = {};

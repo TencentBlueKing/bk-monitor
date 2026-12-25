@@ -20,11 +20,17 @@
 
 import JSONBigNumber from 'json-bignumber';
 
+import { parsePermissionFailure } from '@/platform/http/permission';
 import type { RetrieveRowStoreName } from '../core/db';
 import { getRetrieveRowRepository } from '../repositories/retrieve-row.repository.ts';
 import { cloneSearchMeta } from '../utils/clone-search-value';
 import { diagnoseIndexedDB, IndexedDBSearchError } from '../utils/indexeddb-diagnostic';
-import { isSearchJsonEnvelope, parseNDJSONByteStream, shouldUseNDJSONStream } from '../utils/ndjson-stream';
+import {
+  isNDJSONContentType,
+  isSearchJsonEnvelope,
+  parseNDJSONByteStream,
+  shouldUseNDJSONStream,
+} from '../utils/ndjson-stream';
 import {
   categorizeIngestError,
   // logRetrieveSearchIngest,
@@ -112,8 +118,29 @@ const postFailure = (id: string, error: any, stage: RetrieveSearchIngestStage, c
 
 const parseJsonEnvelope = async (response: Response) => {
   const text = sanitizeBidi(await response.text());
+  if (!response.ok && isNDJSONContentType(response.headers.get('content-type') ?? '')) {
+    return JSONBigNumber.parse(text.trim().split('\n', 1)[0]);
+  }
   return JSONBigNumber.parse(text);
 };
+
+// 失败只传输结构化信息，是否展示由持有当前请求的主线程决定。
+const failedSearch = (envelope: Record<string, any>, timings: Record<string, number>, status?: number) => ({
+  response: {
+    code: cloneSearchMeta(envelope?.code),
+    data: cloneSearchMeta(envelope?.data),
+    // 空 403 的本地化提示由主线程决定，不能把合成文案当成网关返回的诊断。
+    message: envelope?.message || (status && !parsePermissionFailure(envelope, { status })
+      ? `Search request failed with status ${status}` : undefined),
+    permission: cloneSearchMeta(envelope?.permission ?? envelope?.apply_data),
+    apply_url: envelope?.apply_url,
+    status: status ?? cloneSearchMeta(envelope?.status),
+    result: false,
+  },
+  rowKeys: [] as string[],
+  size: 0,
+  timings,
+});
 
 const ingestJsonEnvelopeRows = async (
   message: SearchStreamMessage,
@@ -122,18 +149,7 @@ const ingestJsonEnvelopeRows = async (
 ) => {
   const data = envelope?.data;
   if (!envelope?.result || !data) {
-    return {
-      response: {
-        code: envelope?.code,
-        data: cloneSearchMeta(data),
-        message: envelope?.message,
-        permission: cloneSearchMeta(envelope?.permission),
-        result: !!envelope?.result,
-      },
-      rowKeys: [] as string[],
-      size: 0,
-      timings,
-    };
+    return failedSearch(envelope, timings);
   }
 
   const renderRows = data.list;
@@ -160,7 +176,7 @@ const ingestJsonEnvelopeRows = async (
 
   return {
     response: {
-      code: envelope.code,
+      code: cloneSearchMeta(envelope.code),
       data: cloneSearchMeta(meta),
       message: envelope.message,
       permission: cloneSearchMeta(envelope.permission),
@@ -210,7 +226,10 @@ const ingestNDJSONStream = async (
 
     // 兜底：响应实际不是 NDJSON（后端未流式返回或 content-type 丢失），
     // 在尚未处理任何 meta/row 事件时探测到 JSON envelope，则按整包解析，避免数据被静默丢弃。
-    if (metaPayload === null && rowCount === 0 && isSearchJsonEnvelope(event)) {
+    if (
+      metaPayload === null && rowCount === 0 &&
+      (isSearchJsonEnvelope(event) || (!event.event && parsePermissionFailure(event)))
+    ) {
       // logRetrieveSearchIngest('warn', 'search response is JSON envelope, fallback from NDJSON parsing', {
       //   queryKey: message.queryKey,
       //   source: 'worker',
@@ -223,13 +242,15 @@ const ingestNDJSONStream = async (
     if (event.event === 'meta') {
       const { event: _event, ...meta } = event;
       metaPayload = meta;
-      await writer.init().catch(throwWriteFailure);
+      const failed = meta.result === false || !!parsePermissionFailure(meta);
+      if (!failed) await writer.init().catch(throwWriteFailure);
       postProgress(message.id, 'meta', {
         meta: cloneSearchMeta(metaPayload),
         queryKey: message.queryKey,
         rowCount: 0,
         rowKeys: [],
       });
+      if (failed) return failedSearch(meta, timings);
       continue;
     }
 
@@ -312,19 +333,15 @@ const runSearchStream = async (message: SearchStreamMessage) => {
 
     const contentType = response.headers.get('content-type') || '';
     if (!response.ok) {
-      const envelope = await parseJsonEnvelope(response);
+      // 网关可能只返回状态码、空响应或 HTML；解析失败不能覆盖原始 HTTP 状态。
+      const envelope = await parseJsonEnvelope(response).catch(error => {
+        if (error?.name === 'AbortError') throw error;
+        return {};
+      });
       postMessageSafe({
         id: message.id,
         ok: true,
-        response: {
-          code: envelope?.code,
-          data: cloneSearchMeta(envelope?.data),
-          message: envelope?.message || `Search request failed with status ${response.status}`,
-          permission: cloneSearchMeta(envelope?.permission),
-          result: !!envelope?.result,
-        },
-        rowKeys: [],
-        size: 0,
+        ...failedSearch(envelope, timings, response.status),
         timings: { ...timings, total: Date.now() - startedAt },
       });
       return;

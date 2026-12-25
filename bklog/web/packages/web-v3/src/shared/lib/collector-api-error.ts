@@ -31,6 +31,7 @@ import { zIndexManager } from '@/shared/global/overlay/z-index-manager';
 import { messageError } from './message';
 import { makeMessage } from './util';
 import i18n from '@/platform/i18n/i18n';
+import { parsePermissionFailure, reportPermissionFailure } from '@/platform/http/permission';
 
 import ApiErrorToast from './api-error-toast.vue';
 import parser from './collector-api-error.parser';
@@ -153,6 +154,8 @@ export function showCaughtApiError(error, traceparent, { catchIsShowMessage = tr
 }
 
 export function showClusterSelectError(error, traceparent) {
+  const failure = parsePermissionFailure(error);
+  if (failure) return reportPermissionFailure(failure);
   const original = toRawMessage(error);
   const parsed = parseCollectorApiError(original, traceparent);
   return showCaughtApiError(error, traceparent, {

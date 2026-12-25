@@ -761,8 +761,9 @@ test('storage edits made while clean settings load are guarded and saved only wi
       }),
     },
     '../../hook/useOperation': { useOperation: () => ({ cardRender: value => { cards = value; }, sortByPermission: v => v }) },
-    '../../save-failure': {}, '../../utils': {}, '../business-comp/step4/cluster-table': {},
+    '../../save-failure': {}, '../../utils': { showUnshownRequestError() {} }, '../business-comp/step4/cluster-table': {},
     './route-utils': { isCollectionEditRoute: () => true },
+    './storage-submit-params': loadTypeScript(new URL('../src/features/collection/current/components/create-operation/storage-submit-params.ts', import.meta.url)),
   }, { jsx: ts.JsxEmit.ReactJSX, jsxImportSource: 'vue' });
   const render = component.setup({ isEdit: true, configData: { storage_cluster_id: 1, collector_config_id: 1 } },
     { emit() {}, expose: api => { exposed = api; } });

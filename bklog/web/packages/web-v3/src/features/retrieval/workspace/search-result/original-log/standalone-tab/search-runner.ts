@@ -1,4 +1,8 @@
 import { axiosInstance } from '@/platform/http/index';
+import { parsePermissionFailure } from '@/platform/http/permission';
+import type { RequestConfig } from '@/platform/http/types';
+import { permissionDescription } from '@/shared/lib/permission-actions';
+import i18n from '@/platform/i18n/i18n';
 import { readBlobRespToJson } from '@/shared/lib/util';
 
 export interface StandaloneSearchPayload {
@@ -66,7 +70,8 @@ export const buildStandaloneSearchPayload = (routeQuery: Record<string, any>): S
 
 export const requestStandaloneSearch = async (payload: StandaloneSearchPayload) => {
   const baseURL = process.env.NODE_ENV === 'development' ? 'api/v1' : window.AJAX_URL_PREFIX;
-  const response = await axiosInstance({
+  const config: RequestConfig = {
+    permissionMode: 'local',
     method: 'post',
     url: `/search/index_set/${payload.indexSetId}/search/`,
     baseURL,
@@ -77,10 +82,15 @@ export const requestStandaloneSearch = async (payload: StandaloneSearchPayload) 
       payload.routeQuery.spaceUid || payload.routeQuery.space_uid
         ? { 'X-Bk-Space-Uid': payload.routeQuery.spaceUid || payload.routeQuery.space_uid }
         : undefined,
-  });
+  };
+  const response = await axiosInstance(config);
 
   const body = await readBlobRespToJson(response.data);
   if (!body?.result) {
+    const failure = parsePermissionFailure(body);
+    if (failure) {
+      throw Object.assign(new Error(i18n.t(permissionDescription(failure))), { permissionFailure: failure });
+    }
     throw new Error(body?.message || 'search failed');
   }
 

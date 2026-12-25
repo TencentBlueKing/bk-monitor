@@ -66,6 +66,7 @@ import BklogPopover from '@/shared/ui/bklog-popover/index';
 import GrokModeSwitch from '@/features/grok/current/components/grok-mode-switch';
 import { useSpaceSelector } from '@/shared/composables/use-space-selector';
 import * as authorityMap from '@/shared/lib/authority-map';
+import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
 import {
   DEFAULT_EXPAND_DEPTH,
   EXT_JSON_EXPAND_DEPTH_TOGGLE,
@@ -1452,6 +1453,10 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         });
       return result;
     };
+    const collectionPermission = (id: number) => ({
+      action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
+      resources: [{ type: 'collection', id }],
+    });
     /**
      * 在清洗列表进入的时候，选择采集项之后的操作
      * @param id
@@ -1468,17 +1473,8 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       const requestId = selectCollector(id);
       basicLoading.value = true;
       // 先校验有无采集项管理权限
-      const paramData = {
-        action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
-        resources: [
-          {
-            type: 'collection',
-            id,
-          },
-        ],
-      };
       try {
-        const res = await store.checkAndGetData(paramData);
+        const res = await checkPermission(store, collectionPermission(id));
         if (requestId !== collectorRequestId || res.isAllowed === false) return;
       } finally {
         if (requestId === collectorRequestId) basicLoading.value = false;
@@ -1488,15 +1484,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
     /** 模板场景仅使用采集项获取调试日志，不回填采集项已有的清洗规则 */
     const handleTemplateDebugSourceChange = async (id: number) => {
       const requestId = selectCollector(id);
-      const res = await store.checkAndGetData({
-        action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
-        resources: [
-          {
-            type: 'collection',
-            id,
-          },
-        ],
-      });
+      const res = await checkPermission(store, collectionPermission(id));
       if (requestId !== collectorRequestId) return;
       if (res.isAllowed === false) {
         cleanCollectorId.value = undefined;
@@ -1505,18 +1493,9 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       getDataLog('init', id);
     };
     // 采集项列表点击申请采集项目管理权限
-    const applyProjectAccess = async (item: never) => {
+    const applyProjectAccess = async (item: { collector_config_id: number }) => {
       try {
-        const res = await store.getApplyData({
-          action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
-          resources: [
-            {
-              type: 'collection',
-              id: item.collector_config_id,
-            },
-          ],
-        });
-        window.open(res.data.apply_url);
+        await requestPermission(store, collectionPermission(item.collector_config_id), 'link');
       } catch (err) {
         console.warn(err);
       }

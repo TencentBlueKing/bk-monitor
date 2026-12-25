@@ -3,7 +3,7 @@
   "id": "features/collection",
   "purpose": "日志采集创建、编辑、详情与源节点选择",
   "root": "src/features/collection",
-  "files": 177,
+  "files": 178,
   "entryPoints": [
     "features/collection/access/components/index-import-modal/index.tsx",
     "features/collection/access/components/log-filter/index.tsx",
@@ -36,9 +36,11 @@
   ],
   "tests": [
     "tests/cleaning-leave.test.mjs",
+    "tests/collection-hook-contracts.test.mjs",
     "tests/collection-step-leave.test.mjs",
     "tests/extract-mask-leave.test.mjs",
     "tests/ip-selector-layout-native.test.mjs",
+    "tests/permission-handling.test.mjs",
     "tests/sidebar-diff.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",
