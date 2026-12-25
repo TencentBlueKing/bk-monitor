@@ -29,9 +29,9 @@ import { storeToRefs } from 'pinia';
 
 import TraceExploreTable from '../../../../trace-explore/components/trace-explore-table/trace-explore-table';
 import { useAlertTraces } from '../../../composables/use-alert-traces';
-import { ALERT_TRACE_FIELD_CONFIGS } from './constants';
+import { useAlarmCenterDetailStoreContext } from '../../composables/use-alarm-center-detail-context';
 import { DetailLoadStatus } from '../../detail-loading';
-import { useAlarmCenterDetailStore } from '@/store/modules/alarm-center-detail';
+import { ALERT_TRACE_FIELD_CONFIGS } from './constants';
 
 import type { IDimensionField } from '../../../../trace-explore/typing';
 
@@ -48,7 +48,7 @@ export default defineComponent({
     alertId: String as PropType<string>,
   },
   setup(props) {
-    const alarmCenterDetailStore = useAlarmCenterDetailStore();
+    const alarmCenterDetailStore = useAlarmCenterDetailStoreContext();
     const { bizId } = storeToRefs(alarmCenterDetailStore);
     const { traceList, traceQueryConfig, tableLoading, pagination, tableHasMoreData, error, retry, loadMore } = useAlertTraces(
       toRef(props, 'alertId')

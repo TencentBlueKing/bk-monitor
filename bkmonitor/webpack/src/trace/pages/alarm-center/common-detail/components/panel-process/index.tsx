@@ -30,10 +30,10 @@ import { random } from 'monitor-common/utils';
 import { echartsConnect } from 'monitor-ui/monitor-echarts/utils';
 import { storeToRefs } from 'pinia';
 
-import DetailLoading, { DetailLoadStatus } from '@/pages/alarm-center/common-detail/detail-loading';
-import { useAlarmCenterDetailStore } from '../../../../../store/modules/alarm-center-detail';
 import AlarmMetricsDashboard from '../../../components/alarm-metrics-dashboard/alarm-metrics-dashboard';
 import { useSceneView } from '../../../composables/use-scene-view';
+import { useAlarmCenterDetailStoreContext } from '../../composables/use-alarm-center-detail-context';
+import DetailLoading, { DetailLoadStatus } from '@/pages/alarm-center/common-detail/detail-loading';
 
 import type { IDataQuery } from '../../../../../plugins/typings';
 import type { DateValue } from '@blueking/date-picker';
@@ -44,7 +44,7 @@ import './index.scss';
 export default defineComponent({
   name: 'PanelProcess',
   setup() {
-    const { bizId, interval, timeRange, alarmDetail } = storeToRefs(useAlarmCenterDetailStore());
+    const { bizId, interval, timeRange, alarmDetail } = storeToRefs(useAlarmCenterDetailStoreContext());
     const { dashboards: processDashboards, loading: sceneViewLoading, error: sceneError, retry: retryScene } = useSceneView(bizId, 'process');
     /** 图表联动Id */
     const dashboardId = shallowRef(random(10));

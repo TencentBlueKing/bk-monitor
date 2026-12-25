@@ -29,10 +29,10 @@ import * as authMap from 'monitor-pc/pages/event-center/authority-map';
 import { storeToRefs } from 'pinia';
 import EventDetailHead from 'trace/pages/alarm-center/alarm-detail/components/event-detail-head';
 
-import { useAlarmCenterDetailStore } from '../../../../../../store/modules/alarm-center-detail';
 import { getAuthorityMap, useAuthorityStore } from '../../../../../../store/modules/authority';
-import { AlarmType } from '../../../../typings';
 import DetailCommon from '../../../../common-detail/common-detail';
+import { provideScopedAlarmCenterDetailStore } from '../../../../common-detail/composables/use-alarm-center-detail-context';
+import { AlarmType } from '../../../../typings';
 
 import type { AlarmCenterPanelTabType } from '@/pages/alarm-center/utils/constant';
 import type { IAuthority } from '@/typings/authority';
@@ -63,7 +63,7 @@ export default defineComponent({
     },
   },
   setup(props) {
-    const alarmCenterDetailStore = useAlarmCenterDetailStore();
+    const { store: alarmCenterDetailStore, dispose: disposeScopedStore } = provideScopedAlarmCenterDetailStore();
     const { alarmId, alarmDetail, bizId } = storeToRefs(alarmCenterDetailStore);
     const authorityStore = useAuthorityStore();
     const authority = shallowReactive<IAuthority>({
@@ -89,7 +89,7 @@ export default defineComponent({
     );
 
     onUnmounted(() => {
-      if (alarmId.value === props.alarmId) alarmCenterDetailStore.reset();
+      disposeScopedStore();
     });
     const init = async () => {
       authority.auth = await getAuthorityMap(authMap);

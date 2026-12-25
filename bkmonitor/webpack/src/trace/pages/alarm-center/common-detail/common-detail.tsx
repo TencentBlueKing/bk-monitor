@@ -28,7 +28,6 @@ import { type PropType, computed, defineComponent, inject, KeepAlive, shallowRef
 import { Tab } from 'bkui-vue';
 import { storeToRefs } from 'pinia';
 
-import { useAlarmCenterDetailStore } from '../../../store/modules/alarm-center-detail';
 import { useAlarmBasicInfo } from '../composables/use-alarm-baseinfo';
 import { AlarmDetail } from '../typings';
 import { ALARM_CENTER_PANEL_TAB_MAP } from '../utils/constant';
@@ -50,6 +49,7 @@ import PanelLog from './components/panel-log';
 // import PanelMetric from './components/panel-metric';
 import PanelProcess from './components/panel-process';
 import PanelTrace from './components/panel-trace';
+import { useAlarmCenterDetailStoreContext } from './composables/use-alarm-center-detail-context';
 import { useOpenIssueDetail } from './composables/use-issue-detail-opener';
 import DetailLoading, { DetailLoadStatus } from './detail-loading';
 
@@ -74,7 +74,7 @@ export default defineComponent({
   },
   setup(props) {
     const boxWrapRef = useTemplateRef<HTMLDivElement>('boxWrap');
-    const alarmCenterDetailStore = useAlarmCenterDetailStore();
+    const alarmCenterDetailStore = useAlarmCenterDetailStoreContext();
     const { alarmDetail, bizId, alarmId, timeRange, loading, alertError } = storeToRefs(alarmCenterDetailStore);
     const currentPanel = shallowRef(alarmDetail.value?.alarmTabList?.[0]?.name);
     const { alarmStatusOverview, alarmStatusActions, alarmStatusTotal, loading: statusLoading, error: statusError, retry: retryStatus } = useAlarmBasicInfo();

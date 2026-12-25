@@ -24,13 +24,13 @@
  * IN THE SOFTWARE.
  */
 
-import { type MaybeRef, reactive, shallowRef, watch, onScopeDispose } from 'vue';
+import { type MaybeRef, onScopeDispose, reactive, shallowRef, watch } from 'vue';
 
 import { get } from '@vueuse/core';
 import { alertTraces } from 'monitor-api/modules/alert_v2';
 
+import { useAlarmCenterDetailStoreContext } from '../common-detail/composables/use-alarm-center-detail-context';
 import { ExploreTableLoadingEnum } from '@/pages/trace-explore/components/trace-explore-table/typing';
-import { useAlarmCenterDetailStore } from '@/store/modules/alarm-center-detail';
 
 import type { ALertTracesData, ALertTracesQueryConfig } from '../typings';
 
@@ -40,7 +40,7 @@ import type { ALertTracesData, ALertTracesQueryConfig } from '../typings';
  * @param {MaybeRef<string>} alertId 告警ID
  */
 export const useAlertTraces = (alertId: MaybeRef<string>) => {
-  const alarmCenterDetailStore = useAlarmCenterDetailStore();
+  const alarmCenterDetailStore = useAlarmCenterDetailStoreContext();
 
   /** 调用链表格展示数据 */
   const traceList = shallowRef([]);

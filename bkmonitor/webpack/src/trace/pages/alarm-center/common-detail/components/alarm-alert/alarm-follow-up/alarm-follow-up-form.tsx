@@ -28,9 +28,10 @@ import { type PropType, defineComponent } from 'vue';
 import { Radio } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import LinkExistingIssue from '../../../../components/link-existing-issue/link-existing-issue';
+import LinkExistingIssue, { type LinkExistingIssueItem } from '../../../../components/link-existing-issue/link-existing-issue';
+import { toFollowUpValidationHandle } from './validation';
 
-import type { AlertIssueItem, FollowMode, LinkExistingIssueItem } from './types';
+import type { AlertIssueItem, FollowMode, FollowUpValidationHandleRef } from './types';
 
 export default defineComponent({
   name: 'AlarmFollowUpForm',
@@ -90,11 +91,11 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
-    let selectRef: null | { validate: () => boolean } = null;
+    let selectRef: FollowUpValidationHandleRef = null;
 
     /** 记录选择组件实例 */
     function setSelectRef(el: unknown) {
-      selectRef = (el as null | { validate: () => boolean }) || null;
+      selectRef = toFollowUpValidationHandle(el);
     }
 
     /** 校验当前表单 */
@@ -149,12 +150,12 @@ export default defineComponent({
       <div class='follow-up-form'>
         {this.showBanner ? (
           <div class='follow-up-banner'>
-            <i class='icon-monitor icon-tips follow-up-banner__icon' />
-            <span class='follow-up-banner__label'>{this.t('已关联 Issue')}：</span>
+            <i class='icon-monitor icon-hint follow-up-banner__icon' />
+            <span class='follow-up-banner__label'>{this.t('已关联 Issue')}:</span>
             <div class='follow-up-banner__names'>
               {this.relatedIssues.map(item => (
                 <span
-                  key={String(item.id)}
+                  key={item.id}
                   class='follow-up-banner__name'
                   onClick={() => this.handleBannerIssueClick(item)}
                 >

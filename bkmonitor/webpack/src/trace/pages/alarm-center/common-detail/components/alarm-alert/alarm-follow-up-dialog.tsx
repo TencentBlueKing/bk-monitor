@@ -35,8 +35,9 @@ import { useFollowUpFlow } from './alarm-follow-up/composables/use-follow-up-flo
 import { useFollowUpLinkSubmit } from './alarm-follow-up/composables/use-follow-up-link-submit';
 import { useFollowUpRelatedIssues } from './alarm-follow-up/composables/use-follow-up-related-issues';
 import { useFollowUpShields } from './alarm-follow-up/composables/use-follow-up-shields';
+import { toFollowUpValidationHandle } from './alarm-follow-up/validation';
 
-import type { FollowUpValidationHandle } from './alarm-follow-up/types';
+import type { FollowUpValidationHandleRef } from './alarm-follow-up/types';
 
 import './alarm-follow-up-dialog.scss';
 
@@ -77,18 +78,18 @@ export default defineComponent({
     });
 
     /** 表单组件实例 */
-    let formRef: FollowUpValidationHandle | null = null;
+    let formRef: FollowUpValidationHandleRef = null;
     /** 摘要态组件实例 */
-    let summaryRef: FollowUpValidationHandle | null = null;
+    let summaryRef: FollowUpValidationHandleRef = null;
 
     /** 记录表单组件实例 */
     function setFormRef(el: unknown) {
-      formRef = (el as FollowUpValidationHandle | null) || null;
+      formRef = toFollowUpValidationHandle(el);
     }
 
     /** 记录摘要态组件实例 */
     function setSummaryRef(el: unknown) {
-      summaryRef = (el as FollowUpValidationHandle | null) || null;
+      summaryRef = toFollowUpValidationHandle(el);
     }
 
     /** 校验当前视图的表单 */
@@ -151,7 +152,7 @@ export default defineComponent({
                 summaryAssigneeList={this.summaryAssigneeList}
                 summaryIsOverdue={this.summaryIsOverdue}
                 summaryLinkMode={this.summaryLinkMode}
-                summaryRemindReceiverNames={this.summaryRemindReceiverNames}
+                summaryRemindReceivers={this.summaryRemindReceivers}
                 onSelectChange={this.handleSelectedIssueChange}
                 onSummaryIssueClick={this.handleSummaryIssueClick}
                 onUpdate:selectedId={this.handleSelectedIdChange}

@@ -30,7 +30,8 @@ import { alertIssues } from 'monitor-api/modules/issue';
 import { IssueStatusEnum } from '../../../../../alarm-issues/constant';
 
 import type { IssueStatusType } from '../../../../../alarm-issues/typing/constants';
-import type { AlertIssueItem, AlertIssuesResponse, FollowUpDialogProps, LinkExistingIssueItem } from '../types';
+import type { LinkExistingIssueItem } from '../../../../../components/link-existing-issue/link-existing-issue';
+import type { AlertIssueItem, AlertIssuesResponse, FollowUpDialogProps } from '../types';
 
 export type RelatedIssuesFetchOutcome =
   | {

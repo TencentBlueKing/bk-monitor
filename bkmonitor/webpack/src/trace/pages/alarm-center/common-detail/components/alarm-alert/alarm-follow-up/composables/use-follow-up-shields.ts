@@ -26,15 +26,9 @@
 import { computed, shallowRef } from 'vue';
 
 import { issueShields } from 'monitor-api/modules/issue';
-import { getReceiver } from 'monitor-api/modules/notice_group';
 import { useI18n } from 'vue-i18n';
 
-import type {
-  AlertCoverageItem,
-  FollowUpDialogProps,
-  IssueShieldsResponse,
-  LinkExistingIssueRemindReceiver,
-} from '../types';
+import type { AlertCoverageItem, FollowUpDialogProps, IssueShieldsResponse } from '../types';
 
 export function useFollowUpShields(props: FollowUpDialogProps) {
   const { t } = useI18n();
@@ -45,11 +39,7 @@ export function useFollowUpShields(props: FollowUpDialogProps) {
   const shieldsError = shallowRef(false);
   /** 当前告警覆盖态 */
   const alertCoverageList = shallowRef<AlertCoverageItem[]>([]);
-  /** 用户组名称映射 */
-  const groupNameMap = shallowRef(new Map<string, string>());
 
-  /** 用户组名称是否已请求 */
-  let groupLoaded = false;
   /** 屏蔽请求序号 */
   let shieldsRequestId = 0;
 
@@ -119,46 +109,6 @@ export function useFollowUpShields(props: FollowUpDialogProps) {
     return { text: t('待核验'), className: 'is-pending' };
   });
 
-  /**
-   * @description 加载用户组名称，用于提醒人名称兜底
-   * @returns {void}
-   */
-  function loadReceiverGroup() {
-    if (groupLoaded) return;
-    groupLoaded = true;
-    getReceiver()
-      .then((data: Array<{ children?: Array<Record<string, unknown>>; id: string }>) => {
-        const children = data?.find(item => item.id === 'group')?.children || [];
-        const map = new Map<string, string>();
-        for (const item of children) {
-          const name = (item.display_name || item.name) as string;
-          map.set(String(item.id), name || String(item.id));
-        }
-        groupNameMap.value = map;
-      })
-      .catch(() => {
-        groupLoaded = false;
-      });
-  }
-
-  /**
-   * @description 构造超时通知提醒人名称展示文案
-   * @param {LinkExistingIssueRemindReceiver[]} receivers - 提醒人列表
-   * @returns {string} 显示名称
-   */
-  function buildRemindReceiverNames(receivers: LinkExistingIssueRemindReceiver[] = []) {
-    return receivers
-      .map(item => {
-        if (item.display_name) return item.display_name;
-        if (item.type === 'group') {
-          const groupName = groupNameMap.value.get(String(item.id));
-          if (groupName) return groupName;
-        }
-        return String(item.id);
-      })
-      .join('、');
-  }
-
   /** 清空屏蔽数据 */
   function clearShieldsData() {
     shieldsLoading.value = false;
@@ -219,8 +169,6 @@ export function useFollowUpShields(props: FollowUpDialogProps) {
   return {
     shieldsError,
     currentShieldView,
-    loadReceiverGroup,
-    buildRemindReceiverNames,
     resetShields,
     cancelRequest,
     fetchShields,

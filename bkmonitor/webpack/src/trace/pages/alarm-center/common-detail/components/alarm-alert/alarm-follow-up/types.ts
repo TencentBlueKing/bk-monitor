@@ -1,4 +1,3 @@
-import type { IssueStatusType } from '../../../../alarm-issues/typing/constants';
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -24,10 +23,9 @@ import type { IssueStatusType } from '../../../../alarm-issues/typing/constants'
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import type {
-  LinkExistingIssueItem,
-  LinkExistingIssueRemindReceiver,
-} from '../../../../components/link-existing-issue/link-existing-issue';
+
+import type { IssueStatusType } from '../../../../alarm-issues/typing/constants';
+import type { LinkExistingIssueRemindReceiver } from '../../../../components/link-existing-issue/link-existing-issue';
 
 /** 告警屏蔽覆盖项 */
 export interface AlertCoverageItem {
@@ -71,6 +69,9 @@ export interface FollowUpValidationHandle {
   validate: () => boolean;
 }
 
+/** 可空的表单/摘要校验句柄 */
+export type FollowUpValidationHandleRef = FollowUpValidationHandle | null;
+
 /** 屏蔽查询响应 */
 export interface IssueShieldsResponse {
   alerts_coverage?: AlertCoverageItem[];
@@ -85,5 +86,3 @@ export interface LinkAlertResponse {
 
 /** 视图模式 */
 export type ViewMode = 'form' | 'summary';
-
-export type { LinkExistingIssueItem, LinkExistingIssueRemindReceiver };

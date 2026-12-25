@@ -26,15 +26,15 @@
 import { type PropType, computed, defineComponent, shallowRef, toRef, watch } from 'vue';
 
 import { get } from '@vueuse/core';
+import { resolveLegacyHostHash } from 'monitor-pc/common/legacy-host-url';
 import { storeToRefs } from 'pinia';
 
-import { resolveLegacyHostHash } from 'monitor-pc/common/legacy-host-url';
-import DetailLoading, { DetailLoadStatus } from '../../detail-loading';
-import { useAlarmCenterDetailStore } from '../../../../../store/modules/alarm-center-detail';
 // import AiHighlightCard from '../../../components/ai-highlight-card/ai-highlight-card';
 import AlarmDashboardGroup from '../../../components/alarm-dashboard-group/alarm-dashboard-group';
 import { useAlertHost } from '../../../composables/use-alert-host';
 import { useSceneView } from '../../../composables/use-scene-view';
+import { useAlarmCenterDetailStoreContext } from '../../composables/use-alarm-center-detail-context';
+import DetailLoading, { DetailLoadStatus } from '../../detail-loading';
 import PanelEmpty from './components/panel-empty/panel-empty';
 import PanelHostSelector from './components/panel-host-selector/panel-host-selector';
 
@@ -50,7 +50,7 @@ export default defineComponent({
     alertId: String as PropType<string>,
   },
   setup(props) {
-    const { bizId, interval, timeRange } = storeToRefs(useAlarmCenterDetailStore());
+    const { bizId, interval, timeRange } = storeToRefs(useAlarmCenterDetailStoreContext());
     const { currentTarget, targetList, loading, error, retry } = useAlertHost({ alertId: toRef(props, 'alertId'), bizId });
     const { dashboards: hostDashboards, loading: sceneViewLoading, error: sceneError, retry: retryScene } = useSceneView(bizId, 'host');
     /** 图表执行 dataZoom 框线缩放后的时间范围 */

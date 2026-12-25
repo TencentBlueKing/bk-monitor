@@ -28,9 +28,13 @@ import { type PropType, defineComponent } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { ISSUES_STATUS_MAP } from '../../../../alarm-issues/constant';
-import LinkExistingIssue from '../../../../components/link-existing-issue/link-existing-issue';
+import LinkExistingIssue, {
+  type LinkExistingIssueItem,
+  type LinkExistingIssueRemindReceiver,
+} from '../../../../components/link-existing-issue/link-existing-issue';
+import { toFollowUpValidationHandle } from './validation';
 
-import type { AlertIssueItem, LinkExistingIssueItem } from './types';
+import type { AlertIssueItem, FollowUpValidationHandleRef } from './types';
 
 export default defineComponent({
   name: 'AlarmFollowUpSummary',
@@ -101,9 +105,9 @@ export default defineComponent({
       default: () => [],
     },
     /** 超时通知提醒人 */
-    summaryRemindReceiverNames: {
-      type: String,
-      default: '',
+    summaryRemindReceivers: {
+      type: Array as PropType<LinkExistingIssueRemindReceiver[]>,
+      default: () => [],
     },
   },
   emits: {
@@ -114,11 +118,11 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
-    let selectRef: null | { validate: () => boolean } = null;
+    let selectRef: FollowUpValidationHandleRef = null;
 
     /** 记录选择组件实例 */
     function setSelectRef(el: unknown) {
-      selectRef = (el as null | { validate: () => boolean }) || null;
+      selectRef = toFollowUpValidationHandle(el);
     }
 
     /** 校验当前选择 */
@@ -131,7 +135,7 @@ export default defineComponent({
       return item.status_display || ISSUES_STATUS_MAP[item.status]?.alias || '--';
     }
 
-    /** 点击已关联 Issue：切换当前展示 */
+    /** 点击已关联 Issue：切换当前展示并打开详情 */
     function handleSummaryIssueClick(issue: AlertIssueItem) {
       emit('summaryIssueClick', issue);
     }
@@ -158,7 +162,7 @@ export default defineComponent({
         <div class='follow-up-summary__links'>
           {props.relatedIssues.map(item => (
             <span
-              key={String(item.id)}
+              key={item.id}
               class='follow-up-summary__link'
               onClick={() => handleSummaryIssueClick(item)}
             >
@@ -219,8 +223,7 @@ export default defineComponent({
         </div>
       );
     }
-    const active = this.activeSummaryIssue;
-    if (!active) {
+    if (!this.activeSummaryIssue) {
       if (this.readPartial) {
         return <div class='follow-up-summary'>{this.renderPartialNotice(false)}</div>;
       }
@@ -234,7 +237,7 @@ export default defineComponent({
       <div class='follow-up-summary'>
         {this.readPartial ? this.renderPartialNotice(true) : undefined}
         {this.renderSummaryLinks()}
-        <div class='follow-up-summary__issue-title'>{this.t('{name} 的跟进信息', { name: active.name })}</div>
+        <div class='follow-up-summary__issue-title'>{this.t('{name} 的跟进信息', { name: this.activeSummaryIssue.name })}</div>
         <div class='follow-up-summary__detail'>
           <div class='follow-up-summary__row'>
             <span class='follow-up-summary__label'>{this.t('预期解决时间')}</span>
@@ -258,7 +261,7 @@ export default defineComponent({
                       key={name}
                       class='follow-up-summary__tag'
                     >
-                      <i class='icon-monitor icon-mc-user-group follow-up-summary__tag-icon' />
+                      <i class='icon-monitor icon-mc-user-one follow-up-summary__tag-icon' />
                       {name}
                     </span>
                   ))
@@ -269,9 +272,25 @@ export default defineComponent({
             <span class='follow-up-summary__label'>{this.t('超时通知提醒人')}</span>
             <span
               class='follow-up-summary__value follow-up-summary__value--remind'
-              title={this.summaryRemindReceiverNames}
+              title={this.summaryRemindReceivers.map(item => String(item.id)).join('、')}
             >
-              {this.summaryRemindReceiverNames || this.t('未设置')}
+              {this.summaryRemindReceivers.length
+                ? this.summaryRemindReceivers.map(item => (
+                    <span
+                      key={`${item.type}-${item.id}`}
+                      class='follow-up-summary__tag'
+                    >
+                      <i
+                        class={[
+                          'icon-monitor',
+                          item.type === 'user' ? 'icon-mc-user-one' : 'icon-mc-user-group',
+                          'follow-up-summary__tag-icon',
+                        ]}
+                      />
+                      {String(item.id)}
+                    </span>
+                  ))
+                : this.t('未设置')}
             </span>
           </div>
         </div>
@@ -279,7 +298,7 @@ export default defineComponent({
           class='follow-up-summary__view-link'
           onClick={this.handleViewActiveIssueDetail}
         >
-          {this.t('查看 {name} 详情', { name: active.name })}
+          {this.t('查看 {name} 详情', { name: this.activeSummaryIssue.name })}
         </span>
       </div>
     );

@@ -41,7 +41,7 @@ import { useI18n } from 'vue-i18n';
 
 import TemporaryShareNew from '../../../../components/temporary-share/temporary-share-new';
 import AIFavicon from '../../../../static/img/failure/AI.png';
-import { useAlarmCenterDetailStore } from '../../../../store/modules/alarm-center-detail';
+import { useAlarmCenterDetailStoreContext } from '../../common-detail/composables/use-alarm-center-detail-context';
 import DetailLoading from '../../common-detail/detail-loading';
 import { fetchListAlertFeedback } from '../../services/alarm-detail';
 import Feedback from './feedback';
@@ -91,7 +91,7 @@ export default defineComponent({
   setup(props, { emit }) {
     const { t } = useI18n();
     // const route = useRoute();
-    const alarmCenterDetailStore = useAlarmCenterDetailStore();
+    const alarmCenterDetailStore = useAlarmCenterDetailStoreContext();
     /** 是否反馈 */
     const isFeedback = shallowRef(false);
 

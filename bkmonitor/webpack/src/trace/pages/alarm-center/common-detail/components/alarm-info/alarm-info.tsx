@@ -42,8 +42,8 @@ import {
   getTargetJumpUrl,
   isTargetDimension,
 } from '../../../utils/dimension-scene-links';
+import { useAlarmCenterDetailStoreContext } from '../../composables/use-alarm-center-detail-context';
 import { DetailLoadStatus } from '../../detail-loading';
-import { useAlarmCenterDetailStore } from '@/store/modules/alarm-center-detail';
 
 import type { AlarmDetail, AlertActionOverview, IDimension } from '../../../typings';
 
@@ -67,7 +67,7 @@ export default defineComponent({
   emits: ['statusRetry', 'manualProcess', 'alarmDispatch', 'alarmStatusDetailShow'],
   setup(props, { emit }) {
     const { t } = useI18n();
-    const { bizItem, loading, timeRange } = storeToRefs(useAlarmCenterDetailStore());
+    const { bizItem, loading, timeRange } = storeToRefs(useAlarmCenterDetailStoreContext());
     const bizIdName = computed(() =>
       bizItem.value?.space_type_id === ETagsType.BKCC
         ? `#${bizItem.value?.id}`

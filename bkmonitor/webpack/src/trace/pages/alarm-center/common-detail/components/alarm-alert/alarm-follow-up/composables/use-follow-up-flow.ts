@@ -31,13 +31,8 @@ import { useI18n } from 'vue-i18n';
 
 import { IssueStatusEnum } from '../../../../../alarm-issues/constant';
 
-import type {
-  AlertIssueItem,
-  FollowMode,
-  FollowUpDialogProps,
-  LinkExistingIssueItem,
-  ViewMode,
-} from '../types';
+import type { LinkExistingIssueItem } from '../../../../../components/link-existing-issue/link-existing-issue';
+import type { AlertIssueItem, FollowMode, FollowUpDialogProps, ViewMode } from '../types';
 import type { useFollowUpLinkSubmit } from './use-follow-up-link-submit';
 import type { useFollowUpRelatedIssues } from './use-follow-up-related-issues';
 import type { useFollowUpShields } from './use-follow-up-shields';
@@ -73,7 +68,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
   const expectedResolveTimeText = computed(() => {
     const timestamp = related.activeSummaryIssue.value?.expected_resolve_time;
     if (!timestamp) return t('未设置');
-    return dayjs.tz(timestamp * 1000, window.timezone).format('YYYY-MM-DD HH:mm ZZ');
+    return dayjs.tz(timestamp * 1000, window.timezone).format('YYYY-MM-DD HH:mm Z');
   });
 
   /** 摘要态是否超时 */
@@ -89,10 +84,8 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     return Array.isArray(assignee) ? assignee.map(item => String(item)) : [];
   });
 
-  /** 摘要态超时通知提醒人名称 */
-  const summaryRemindReceiverNames = computed(() =>
-    shields.buildRemindReceiverNames(related.activeSummaryIssue.value?.remind_receivers || [])
-  );
+  /** 摘要态超时通知提醒人 */
+  const summaryRemindReceivers = computed(() => related.activeSummaryIssue.value?.remind_receivers || []);
 
   /** 表单顶部已关联提示条是否展示 */
   const showBanner = computed(
@@ -175,7 +168,6 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
   /** 打开弹窗时初始化并拉取数据 */
   function openDialog() {
     resetDialogState();
-    shields.loadReceiverGroup();
     fetchAlertIssues();
   }
 
@@ -260,7 +252,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     bannerVisible.value = false;
   }
 
-  /** 摘要态点击已关联 Issue：切换当前展示的跟进信息 */
+  /** 摘要态点击已关联 Issue：切换当前展示并打开 Issue 详情 */
   function handleSummaryIssueClick(issue: AlertIssueItem) {
     if (summaryLinkMode.value) return;
     const id = String(issue.id);
@@ -269,6 +261,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     if (!related.readPartial.value && (changed || shields.shieldsError.value)) {
       shields.fetchShields(id);
     }
+    dependencies.onOpenIssueDetail(id);
   }
 
   /** 摘要态点击「查看 Issue 详情」：打开当前展示 Issue 的详情侧滑 */
@@ -373,7 +366,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     expectedResolveTimeText,
     summaryIsOverdue,
     summaryAssigneeList,
-    summaryRemindReceiverNames,
+    summaryRemindReceivers,
     currentShieldView: shields.currentShieldView,
     showBanner,
     submitLoading: submit.submitLoading,
