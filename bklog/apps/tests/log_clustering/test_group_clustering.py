@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from django.core.cache.backends.locmem import LocMemCache
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from jinja2 import Environment
 from rest_framework.exceptions import ValidationError as RequestValidationError
@@ -30,6 +30,8 @@ from apps.log_clustering.models import (
 )
 from apps.log_clustering.serializers import CreateOrUpdateReportSerializer, SendReportSerializer
 from apps.log_clustering.tasks.group import sync_group_routes
+from apps.log_clustering.views.clustering_config_views import ClusteringConfigViewSet
+from apps.log_clustering.views.pattern_views import PatternViewSet
 from apps.log_search.constants import IndexSetDataType
 from apps.log_search.exceptions import GetAllFieldsException, PlatformIndexRouterSyncException
 from apps.log_search.handlers.index_set import BaseIndexSetHandler, IndexSetHandler
@@ -82,6 +84,23 @@ class TestGroupClustering(TestCase):
             "include_origin_log": True,
             "year_on_year_hour": 1,
         }
+
+    def test_group_status_returns_coverage_for_active_transitioning_and_empty_groups(self):
+        view = ClusteringConfigViewSet()
+        request = SimpleNamespace(data={}, query_params={})
+        for phase, count in (("running", 2), ("reopening", 0), ("stopped", 0)):
+            with self.subTest(phase=phase):
+                LogClusteringRuntime.objects.update(phase=phase)
+                status = view.access_status(request, index_set_id="10").data
+                self.assertEqual(status, view.get_config(request, index_set_id="10").data)
+                self.assertTrue(status["is_group"])
+                self.assertIs(status["access_finished"], count > 0)
+                self.assertEqual(status["group_summary"]["clustered_count"], count)
+                self.assertEqual(status["group_summary"]["total_count"], 3)
+                if not count:
+                    page = SimpleNamespace(params_valid=lambda _: self.query.copy())
+                    self.assertEqual(PatternViewSet.search(page, request, "10").data, [])
+        self.assertFalse(ClusteringConfig.objects.exists())
 
     @patch("apps.log_clustering.handlers.group.TransferApi")
     def test_mixed_group_routes_and_scope(self, api):
@@ -449,6 +468,38 @@ class TestGroupClustering(TestCase):
         monitor.save_alarm_strategy_v3.assert_not_called()
         handler.set_clustering_owner({**params, "owners": []})
 
+    @override_settings(USE_NEW_MONITOR_APIGATEWAY=True)
+    @patch("apps.log_clustering.utils.monitor.MonitorApi")
+    def test_shared_owner_skips_missing_notice_group_but_rolls_back_on_rpc_error(self, monitor):
+        handler = GroupPatternHandler(self.group, {})
+        params = {"signature": "a", "origin_pattern": "p", "groups": {}}
+        handler.set_clustering_owner({**params, "owners": ["first"]})
+        remark = ClusteringRemark.objects.get()
+        for group_id, notice_id in ((10, 6), (11, 7)):
+            SignatureStrategySettings.objects.create(
+                index_set_id=group_id,
+                strategy_type=StrategiesType.PATTERN_STRATEGY,
+                remark_id=remark.id,
+                bk_biz_id=2,
+                notice_group_id=notice_id,
+            )
+
+        monitor.search_user_groups.side_effect = lambda query: (
+            [] if query["ids"] == [6] else [{"name": "group", "bk_biz_id": 2}]
+        )
+        with self.assertLogs("apps.log_clustering.utils.monitor", level="WARNING"):
+            handler.set_clustering_owner({**params, "owners": ["second"]})
+        monitor.save_notice_group.assert_called_once()
+        saved = monitor.save_notice_group.call_args.kwargs["params"]
+        self.assertEqual(saved["id"], 7)
+        self.assertEqual(saved["duty_arranges"][0]["users"], [{"type": "user", "id": "second"}])
+
+        monitor.search_user_groups.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            handler.set_clustering_owner({**params, "owners": ["third"]})
+        remark.refresh_from_db()
+        self.assertEqual(remark.owners, ["second"])
+
     @patch("apps.log_clustering.utils.monitor.MonitorUtils.sync_notice_owners")
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils.save_notice_group", return_value={"id": 6})
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi")
@@ -710,10 +761,12 @@ class TestGroupClustering(TestCase):
     @patch("apps.log_clustering.handlers.quix.query.GROUP_LOOKUP_INCOMPLETE")
     @patch("apps.log_clustering.handlers.quix.query.UnifyQueryApi.query_ts_raw")
     def test_partial_pattern_lookup_keeps_rows_and_reports_metric(self, raw, metric):
-        handler = GroupPatternHandler(self.group, {**self.query, "include_origin_log": False})
+        page = SimpleNamespace(params_valid=lambda _: {**self.query, "include_origin_log": False})
+        request = SimpleNamespace(data={}, query_params={})
         raw.return_value = {"list": [], "status": {"code": "QUERY_RAW_PARTIAL"}}
-        with patch.object(handler, "_multi_query", return_value={"pattern_aggs": [{"key": "a", "doc_count": 2}]}):
-            (row,) = handler.pattern_search()
+        result = {"pattern_aggs": [{"key": "a", "doc_count": 2}]}
+        with patch.object(GroupPatternHandler, "_multi_query", return_value=result):
+            (row,) = PatternViewSet.search(page, request, "10").data
         self.assertEqual(row["count"], 2)
         self.assertTrue(row["lookup_incomplete"])
         metric.labels.assert_called_once_with(kind="pattern", reason="partial")

@@ -2,6 +2,7 @@
 
 from functools import cached_property
 
+from django.utils.translation import gettext as _
 from rest_framework.exceptions import ValidationError
 
 from apps.api import TransferApi
@@ -94,7 +95,7 @@ class GroupClusteringContext:
         ).exclude(active_config={})
         if signature_fields == {SIGNATURE_FIELD} and not excluded.exists():
             return False
-        raise ValidationError("索引组暂无可用于聚类下钻的同空间非平台级子集")
+        raise ValidationError(_("索引组暂无可用于聚类下钻的同空间非平台级子集"))
 
     def summary(self):
         unsupported = self.bkdata_ids | set(

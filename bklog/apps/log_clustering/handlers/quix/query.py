@@ -28,6 +28,7 @@ import arrow
 from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone
+from django.utils.translation import gettext as _
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.api import TransferApi, UnifyQueryApi
@@ -184,7 +185,7 @@ def _pattern_storage_policies(runtimes: list[LogClusteringRuntime]):
             days = int(config["retention"])
             warm_days = config["warm_phase_days"]
             if days <= 0 or not isinstance(warm_days, int) or warm_days < 0:
-                raise ValueError("聚类模板保留期或转暖天数无效")
+                raise ValueError(_("聚类模板保留期或转暖天数无效"))
             fresh[keys[table]] = (days, warm_days)
         policies.update(fresh)
         try:

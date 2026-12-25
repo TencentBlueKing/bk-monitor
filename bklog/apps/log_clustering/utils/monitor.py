@@ -19,6 +19,8 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+import logging
+
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _  # noqa
 
@@ -33,6 +35,9 @@ from apps.log_clustering.constants import (
 from apps.log_clustering.models import ClusteringConfig, NoticeGroup
 from apps.log_databus.constants import EMPTY_REQUEST_USER
 from apps.log_search.models import LogIndexSet
+
+
+logger = logging.getLogger(__name__)
 
 
 class MonitorUtils:
@@ -60,7 +65,11 @@ class MonitorUtils:
     @staticmethod
     def sync_notice_owners(notice_group_id, bk_biz_id, owners):
         if settings.USE_NEW_MONITOR_APIGATEWAY:
-            user_group = MonitorApi.search_user_groups({"bk_biz_ids": [bk_biz_id], "ids": [notice_group_id]})[0]
+            user_groups = MonitorApi.search_user_groups({"bk_biz_ids": [bk_biz_id], "ids": [notice_group_id]})
+            if not user_groups:
+                logger.warning("聚类通知组不存在，跳过负责人同步 notice_group_id=%s", notice_group_id)
+                return
+            user_group = user_groups[0]
             MonitorApi.save_notice_group(
                 params={
                     "id": notice_group_id,
