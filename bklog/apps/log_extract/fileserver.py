@@ -26,13 +26,14 @@ import re
 import shlex
 from typing import List, Tuple
 
+from django.conf import settings
+from django.template import engines
+from django.utils.translation import ugettext_lazy as _
+
 from apps.api import JobApi
 from apps.log_commons.job import JobHelper
 from apps.log_extract import constants
 from apps.log_extract.exceptions import PipelineApiFailed
-from django.conf import settings
-from django.template import engines
-from django.utils.translation import ugettext_lazy as _
 
 
 class FileServer(object):
@@ -127,19 +128,30 @@ class FileServer(object):
         # file_target_path:目标路径
         # target_ip_list:目标IP列表
         # bk_biz_id: 业务ID
-        for file_source in file_source_list:
-            ip_list = file_source["server"].pop("ip_list", [])
-            if settings.ENABLE_DHCP:
-                file_source["server"]["host_id_list"] = [item["bk_host_id"] for item in ip_list]
-            else:
-                file_source["server"]["ip_list"] = [
-                    {"ip": item["ip"], "bk_cloud_id": item["bk_cloud_id"]} for item in ip_list
-                ]
+        # 打包阶段通常为每台主机构造一个源。统一解析后按原顺序拆分，失败时保留输入供重试。
+        groups = [
+            source["server"]["ip_list"]
+            if "ip_list" in source["server"]
+            else [{"bk_host_id": host_id} for host_id in source["server"].get("host_id_list", [])]
+            for source in file_source_list
+        ]
+        hosts = [host for group in groups for host in group]
+        server_key = "host_id_list" if settings.ENABLE_DHCP else "ip_list"
+        targets = JobHelper.adapt_hosts_target_server(bk_biz_id=bk_biz_id, hosts=hosts)[server_key]
+        sources = []
+        offset = 0
+        for source, group in zip(file_source_list, groups):
+            server = dict(source["server"])
+            server.pop("ip_list", None)
+            server.pop("host_id_list", None)
+            server[server_key] = targets[offset : offset + len(group)]
+            sources.append(dict(source, server=server))
+            offset += len(group)
 
         kwargs = {
             "bk_username": operator,
             "bk_biz_id": bk_biz_id,
-            "file_source_list": file_source_list,
+            "file_source_list": sources,
             "account": account,
             "account_alias": account,
             "file_target_path": file_target_path,

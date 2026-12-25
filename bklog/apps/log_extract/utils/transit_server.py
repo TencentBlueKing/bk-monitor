@@ -19,9 +19,11 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 
-from apps.log_commons.adapt_ipv6 import fill_bk_host_id
+from django.conf import settings
+
+from apps.log_commons.adapt_ipv6 import fill_bk_host_id, fill_ip_and_cloud_id
 
 
 @dataclass
@@ -29,8 +31,16 @@ class TransitServer(object):
     ip: str
     target_dir: str
     bk_cloud_id: int
+    bk_biz_id: InitVar[int] = None
 
-    def __post_init__(self):
-        self.bk_host_id = fill_bk_host_id(ip_list=[dict(bk_cloud_id=self.bk_cloud_id, ip=self.ip)])[0].get(
-            "bk_host_id", 0
-        )
+    def __post_init__(self, bk_biz_id):
+        # BKRepo 使用平台业务，普通链路使用自身的执行业务。
+        if bk_biz_id is None:
+            bk_biz_id = settings.BLUEKING_BK_BIZ_ID
+        host_info = {"bk_cloud_id": self.bk_cloud_id, "ip": self.ip}
+        if settings.ENABLE_DHCP:
+            resolved = fill_bk_host_id(ip_list=[host_info], bk_biz_id=bk_biz_id)[0]
+        else:
+            resolved = fill_ip_and_cloud_id(ip_list=[host_info], bk_biz_id=bk_biz_id)[0]
+        self.bk_host_id = resolved.get("bk_host_id", 0)
+        self.bk_cloud_id = resolved.get("bk_cloud_id", self.bk_cloud_id)

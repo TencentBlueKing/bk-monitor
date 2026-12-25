@@ -31,6 +31,8 @@ from apps.api import CCApi
 from apps.constants import ExternalPermissionActionEnum
 from apps.exceptions import ApiResultError
 from apps.iam import ActionEnum, Permission
+from apps.log_commons.adapt_ipv6 import adapt_legacy_unassigned_hosts
+from apps.log_commons.exceptions import SearchHostException
 from apps.log_commons.models import ExternalPermission
 from apps.log_extract import constants, exceptions
 from apps.log_extract.constants import (
@@ -90,7 +92,7 @@ class ExplorerHandler(object):
             task_result = FileServer.execute_script(
                 content=script_content["content"],
                 script_params=script_content["script_params"],
-                ip=ip,
+                ip=strategies["authorized_hosts"],
                 bk_biz_id=bk_biz_id,
                 operator=operator,
                 account=self.get_account(bk_os_type),
@@ -210,7 +212,8 @@ class ExplorerHandler(object):
         :return: 返回用户在对应业务下所选择的多个服务器中可访问目录及目录下文件类型的交集
         """
         # step 1: 获取ip所属模块列表
-        request_topo_list = self.get_module_by_ip(bk_biz_id, ip_list)
+        authorized_hosts = self._resolve_targets(bk_biz_id, ip_list)
+        request_topo_list = self.get_module_by_ip(bk_biz_id, authorized_hosts, resolved=True)
 
         # 用户选择的业务机器数量需要和返回的topo列表数量一致，这代表用户选择的每个服务器都由对应的TOPO
         request_topo_list_len = len(request_topo_list)
@@ -242,7 +245,12 @@ class ExplorerHandler(object):
         for ip_allowed_strategies in allowed_strategies:
             result = self.get_intersection_strategies(result, ip_allowed_strategies)
 
-        return {"allowed_dir_file_list": result, "bk_os_type": host_os_type, "operator": result[0]["operator"]}
+        return {
+            "allowed_dir_file_list": result,
+            "bk_os_type": host_os_type,
+            "operator": result[0]["operator"],
+            "authorized_hosts": authorized_hosts,
+        }
 
     def list_accessible_topo(self, bk_biz_id):
         """
@@ -632,17 +640,54 @@ class ExplorerHandler(object):
 
         return condition
 
+    @staticmethod
+    def _resolve_targets(bk_biz_id, ip_list):
+        try:
+            return adapt_legacy_unassigned_hosts(ip_list, bk_biz_id, resolve_current=True)
+        except SearchHostException as exc:
+            raise exceptions.ExplorerStrategiesFailed(str(exc)) from exc
+
     @classmethod
-    def get_module_by_ip(cls, bk_biz_id, ip_list):
+    def get_module_by_ip(cls, bk_biz_id, ip_list, *, resolved=False):
+        resolved_ip_list = ip_list if resolved else cls._resolve_targets(bk_biz_id, ip_list)
         search_topo_of_host = {
             "bk_biz_id": bk_biz_id,
             "fields": ["bk_host_id", "bk_os_type", "bk_os_name", "bk_cloud_id", "bk_host_innerip"],
-            "host_property_filter": cls._get_topo_filter_rule(ip_list),
+            "host_property_filter": cls._get_topo_filter_rule(resolved_ip_list),
         }
         # host_info 是一个列表，host_info[i-1](host_info[1]) 代表所查询第i台(第2台)主机的信息，包括topo信息和主机详情信息
         host_info = batch_request(func=CCApi.list_biz_hosts_topo, params=search_topo_of_host)
-        if not host_info:
+        # 数量一致不能证明返回的就是请求的主机，尤其是 IP 在两次查询之间被复用时。
+        expected_ids = {item["bk_host_id"] for item in resolved_ip_list if item.get("bk_host_id")}
+        returned_hosts = [
+            row["host"] for row in (host_info or []) if isinstance(row, dict) and isinstance(row.get("host"), dict)
+        ]
+        if not host_info or (expected_ids and not expected_ids.issubset({h.get("bk_host_id") for h in returned_hosts})):
             raise exceptions.ExplorerStrategiesFailed
+        if returned_hosts:
+            from collections import defaultdict
+
+            from apps.log_commons.adapt_ipv6 import (
+                _extract_host_ips,
+                _normalize_ip,
+                normalize_cloud_id,
+            )
+
+            by_cloud_ip = defaultdict(set)
+            for h in returned_hosts:
+                hid = h.get("bk_host_id")
+                if not hid or h.get("bk_cloud_id") is None:
+                    continue
+                cid = normalize_cloud_id(h["bk_cloud_id"])
+                for addr in _extract_host_ips(h):
+                    by_cloud_ip[(cid, addr)].add(hid)
+            for item in resolved_ip_list:
+                if item.get("bk_host_id") or item.get("bk_cloud_id") is None or not item.get("ip"):
+                    continue
+                matches = by_cloud_ip.get((normalize_cloud_id(item["bk_cloud_id"]), _normalize_ip(item["ip"])), set())
+                if len(matches) != 1:
+                    raise exceptions.ExplorerStrategiesFailed
+                item["bk_host_id"] = next(iter(matches))
         return host_info
 
     @classmethod

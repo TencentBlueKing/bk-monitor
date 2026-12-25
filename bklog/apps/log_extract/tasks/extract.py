@@ -24,6 +24,10 @@ import os
 import random
 import time
 
+from celery.task import task as celery_task
+from django.conf import settings
+from django.utils.translation import ugettext as _
+
 from apps.log_extract import constants
 from apps.log_extract.constants import (
     BATCH_GET_JOB_INSTANCE_IP_LOG_IP_LIST_SIZE,
@@ -46,9 +50,6 @@ from apps.log_extract.utils.transit_server import TransitServer
 from apps.utils.db import array_chunk
 from apps.utils.log import logger
 from apps.utils.remote_storage import BKREPOStorage
-from celery.task import task as celery_task
-from django.conf import settings
-from django.utils.translation import ugettext as _
 
 
 @celery_task(ignore_result=True, queue="async_export")
@@ -264,6 +265,7 @@ class LogExtractUtils(object):
                         ip=settings.BKLOG_NODE_IP,
                         target_dir=settings.BKLOG_STORAGE_ROOT_PATH,
                         bk_cloud_id=settings.BKLOG_CLOUD_ID,
+                        bk_biz_id=extract_link.op_bk_biz_id or None,
                     )
                 ],
                 constants.TRANSIT_SERVER_PACKING_PATH,
@@ -273,7 +275,15 @@ class LogExtractUtils(object):
         if not hosts:
             raise Exception(_("请配置链路中转服务器"))
         return (
-            [TransitServer(ip=host.ip, target_dir=host.target_dir, bk_cloud_id=host.bk_cloud_id) for host in hosts],
+            [
+                TransitServer(
+                    ip=host.ip,
+                    target_dir=host.target_dir,
+                    bk_cloud_id=host.bk_cloud_id,
+                    bk_biz_id=extract_link.op_bk_biz_id,
+                )
+                for host in hosts
+            ],
             constants.TRANSIT_SERVER_PACKING_PATH,
             os.path.join(constants.TRANSIT_SERVER_DISTRIBUTION_PATH, packed_dir_name),
         )

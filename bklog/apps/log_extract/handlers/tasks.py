@@ -179,7 +179,8 @@ class TasksHandler(object):
             "created_by": request_user,
         }
         task = Tasks.objects.create(**params)
-        params["ip_list"] = ip_list
+        # 保留原始配置用于展示和克隆，执行链路沿用本次鉴权的主机 ID。
+        params["ip_list"] = list_strategies_dict.get("authorized_hosts", ip_list)
         for pop_field in [
             "download_status",
             "expiration_date",

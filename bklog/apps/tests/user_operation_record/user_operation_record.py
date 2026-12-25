@@ -22,13 +22,14 @@ the project delivered to anyone in the future.
 
 from unittest.mock import patch
 
+from django.test import TestCase
+
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_extract import constants
 from apps.log_extract.handlers.link import LinkHandler
 from apps.log_extract.handlers.strategies import StrategiesHandler
 from apps.log_extract.handlers.tasks import TasksHandler
 from apps.log_search.handlers.index_set import IndexSetHandler
-from django.test import TestCase
 
 
 def user_operation_record_delay(operation_record):
@@ -95,7 +96,12 @@ class MetaHandlerTest(object):
 
 class ExplorerHandlerTest(object):
     def get_strategies(self, bk_biz_id, ip_list):
-        return {"allowed_dir_file_list": ["tmp"], "bk_os_type": "test", "operator": "admin"}
+        return {
+            "allowed_dir_file_list": ["tmp"],
+            "bk_os_type": "test",
+            "operator": "admin",
+            "authorized_hosts": ip_list,
+        }
 
     @staticmethod
     def filter_server_access_file(allowed_dir_file_list, request_file, request_file_type="fname"):
