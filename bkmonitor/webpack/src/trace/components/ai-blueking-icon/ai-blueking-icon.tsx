@@ -68,16 +68,15 @@ export default defineComponent({
           if (shortcut) {
             let fillBackFieldMap = props.fillBackFieldMap || {};
             if (typeof props.onGetFillBackFieldMap === 'function') {
-              fillBackFieldMap = props.onGetFillBackFieldMap(props.fillBackFieldMap);
+              fillBackFieldMap = props.onGetFillBackFieldMap(fillBackFieldMap);
             }
-            aiWhale.sendShortcut({
+            // Trace 和 Profiling 的页面入口只预填参数，等用户确认后再发起分析。
+            aiWhale.selectShortcut({
               ...shortcut,
-              components: shortcut.components?.map(component => {
-                return {
-                  ...component,
-                  default: fillBackFieldMap?.[component.key] || '',
-                };
-              }),
+              components: shortcut.components.map(component => ({
+                ...component,
+                default: fillBackFieldMap?.[component.key] ?? component.default,
+              })),
             });
           }
         }}

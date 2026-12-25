@@ -166,24 +166,35 @@ def extract_plain_text(content: Any) -> str:
     return ""
 
 
-def direct_model_specs():
-    from hermes_core.whale import DirectModelSpec
-
+def configured_direct_default_model() -> str:
+    """Return the configured direct default LLM code when direct API key is enabled."""
     direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
     if not direct_key:
-        return ()
-    model_code = str(getattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "") or "").strip()
+        return ""
+    return str(getattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "") or "").strip()
+
+
+def direct_model_specs():
+    from hermes_core.whale import DirectModelSpec, parse_direct_model_codes
+
+    model_code = configured_direct_default_model()
     if not model_code:
         return ()
     default_effort = str(getattr(settings, "AI_AGENT_HERMES_LLM_REASONING_EFFORT", "") or "").strip() or None
-    return (
+    codes = parse_direct_model_codes(
+        getattr(settings, "AI_AGENT_HERMES_LLM_DIRECT_MODELS", ""),
+        direct_default_model=model_code,
+        direct_provider=str(getattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "") or ""),
+    )
+    return tuple(
         DirectModelSpec(
-            llm_code=model_code,
-            llm_name=model_code,
+            llm_code=code,
+            llm_name=code,
             support_vision=True,
             reasoning_options=("none", "low", "medium", "high"),
             default_reasoning_effort=default_effort,
-        ),
+        )
+        for code in (codes or (model_code,))
     )
 
 
@@ -197,6 +208,20 @@ def list_monitor_llms(
 ) -> list[dict[str, Any]]:
     from hermes_core.whale import list_available_llms
 
+    direct_specs = direct_model_specs()
+    fallback_model = configured_direct_default_model()
+    if not fallback_model and not direct_specs:
+        target_agent = str(getattr(settings, "AIDEV_AGENT_APP_CODE", "") or "").strip()
+        if target_agent and hasattr(interface, "get_agent_info"):
+            try:
+                info = interface.get_agent_info(target_agent)
+                data = info.get("data") if isinstance(info, Mapping) else {}
+                prompt_setting = data.get("prompt_setting") if isinstance(data, Mapping) else {}
+                if isinstance(prompt_setting, Mapping):
+                    fallback_model = str(prompt_setting.get("llm_code") or "").strip()
+            except Exception:
+                fallback_model = ""
+
     return list_available_llms(
         interface.api_client,
         username=username,
@@ -204,7 +229,9 @@ def list_monitor_llms(
         llm_type=llm_type,
         fuzzy=fuzzy,
         supports=supports,
-        direct_models=direct_model_specs(),
+        direct_models=direct_specs,
+        fallback_model=fallback_model,
+        prefer_aidev=True,
     )
 
 

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -174,8 +175,15 @@ def _dashboard_rows(folders):
     ]
 
 
-def _event_samples(data):
-    """事件检索只返回当前页，不能用 limit、样本数或过滤后的条数推算命中总数。"""
+def _valid_event_total(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    total = int(value)
+    return total if total >= 0 and float(value) == total else None
+
+
+def _event_samples(data: dict[str, Any], *, host_filtered: bool = False) -> dict[str, Any]:
+    """裁剪事件检索的模型展示字段；无可靠命中总数或经过本地二次过滤时禁止推断总数发卡。"""
 
     def display(field):
         if isinstance(field, dict):
@@ -184,12 +192,26 @@ def _event_samples(data):
 
     keys = ("time", "source", "event_name", "type", "target", "event.content")
     items = [{key: display(row[key]) for key in keys if key in row} for row in data["list"] if isinstance(row, dict)]
-    return {
+    upstream_total = _valid_event_total(data.get("total"))
+    if not host_filtered and upstream_total is not None:
+        return {
+            "list": items,
+            "sample_count": len(items),
+            "total": upstream_total,
+        }
+    out: dict[str, Any] = {
         "list": items,
         "sample_count": len(items),
         "total": None,
-        "display_hint": "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不调用发卡工具。",
+        "display_hint": (
+            "row_keyword 仅过滤当前页样本，无法代表全量命中事件总数。直接用文字列出匹配样本，不调用发卡工具。"
+            if host_filtered
+            else "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不调用发卡工具。"
+        ),
     }
+    if host_filtered and upstream_total is not None:
+        out["upstream_total"] = upstream_total
+    return out
 
 
 def schema_outline(schema: dict[str, Any], *, limit: int = 3000) -> dict[str, Any]:
@@ -991,8 +1013,19 @@ class InlineObservabilitySession:
             # Follow-ups may inherit the actual resource from a server-bound card.
             resource_scope = {
                 key: values[key]
-                for key in ("index_set_id", "app_name", "service_name", "alert_id", "id", "dashboard_uid", "table_id")
-                if type(values.get(key)) in (int, str)
+                for key in (
+                    "index_set_id",
+                    "app_name",
+                    "service_name",
+                    "alert_id",
+                    "id",
+                    "dashboard_uid",
+                    "table_id",
+                    "table",
+                    "data_source_label",
+                    "data_type_label",
+                )
+                if type(values.get(key)) is int or (isinstance(values.get(key), str) and values[key].strip())
             }
             if tool_name in {"search_logs", "analyze_field"}:
                 resource_scope["target_type"] = target_type
@@ -1426,6 +1459,12 @@ def build_inline_observability_tools(
                 elif evidence_store is not None and not is_error and name == "execute_tool":
                     # Record full data payload so publish_*_card(result_ref=...) can project without truncation.
                     evidence_payload = res.get("data") if isinstance(res, dict) and "data" in res else res
+                    if (
+                        underlying_name == "search_event_log"
+                        and isinstance(evidence_payload, dict)
+                        and res.get("host_filter")
+                    ):
+                        evidence_payload = {**evidence_payload, "total": None, "host_filtered": True}
                     ref_id = evidence_store.record(
                         underlying_name,
                         evidence_payload,
@@ -1448,8 +1487,8 @@ def build_inline_observability_tools(
                 # 保留本轮原始证据；只给模型发送展示字段，避免重复的原始事件和查询配置挤占预算。
                 if not is_error and res.get("tool_name") == "search_event_log":
                     data = res.get("data")
-                    if isinstance(data, dict) and data.get("total") is None and isinstance(data.get("list"), list):
-                        res = {**res, "data": _event_samples(data)}
+                    if isinstance(data, dict) and isinstance(data.get("list"), list):
+                        res = {**res, "data": _event_samples(data, host_filtered=bool(res.get("host_filter")))}
                 bounded = (
                     bound_tool_result_for_model(res)
                     if is_error

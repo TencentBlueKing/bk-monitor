@@ -55,7 +55,7 @@ import monitorLogo from '../static/images/svg/monitor-logo.svg';
 // #if APP !== 'external'
 import BizSelect from '../components/biz-select/biz-select';
 import NoticeGuide, { type IStepItem } from '../components/novice-guide/notice-guide';
-import AiWhale, { AI_WHALE_EXCLUDE_ROUTES } from '../components/ai-whale/ai-whale';
+import { setAiWhaleEntryEnabled, setAiWhaleRouteNameGetter } from '../components/ai-whale/ai-whale-bridge';
 import HeaderSettingModal from './header-setting-modal';
 // #endif
 
@@ -130,7 +130,15 @@ export default class App extends tsc<object> {
   routeViewKey = random(10);
   // 是否显示AI智能助手
   get enableAiAssistant() {
-    return aiWhaleStore.enableAiAssistant;
+    const route = this.$route.name;
+    return (
+      !!route &&
+      !this.readonly &&
+      !window.__POWERED_BY_BK_WEWEB__ &&
+      !['no-business', 'error-exception', 'share'].includes(route) &&
+      this.hasBusinessAuth &&
+      aiWhaleStore.enableAiAssistant
+    );
   }
   get bizId() {
     return this.$store.getters.bizId;
@@ -286,9 +294,18 @@ export default class App extends tsc<object> {
     bus.$on(WATCH_SPACE_STICKY_LIST, this.handleWatchSpaceStickyList);
     process.env.NODE_ENV === 'production' && process.env.APP === 'pc' && useCheckVersion();
     this.getGlobalConfig();
+    // #if APP !== 'external'
+    // 新版小鲸独立挂载到 body，主站只同步当前路由和入口权限。
+    setAiWhaleRouteNameGetter(() => this.$route.name || '');
+    this.$watch(() => this.enableAiAssistant, setAiWhaleEntryEnabled, { immediate: true });
+    // #endif
     aiWhaleStore.setEnableAiAssistantAction();
   }
   beforeDestroy() {
+    // #if APP !== 'external'
+    setAiWhaleEntryEnabled(false);
+    setAiWhaleRouteNameGetter();
+    // #endif
     this.needMenu && removeListener(this.navHeaderRef, this.handleNavHeaderResize);
     bus.$off(WATCH_SPACE_STICKY_LIST);
   }
@@ -1035,19 +1052,6 @@ export default class App extends tsc<object> {
             }
           </div>
         </bk-navigation>
-        {
-          // #if APP !== 'external'
-          !(this.readonly || window.__POWERED_BY_BK_WEWEB__) &&
-            this.$route.name &&
-            !AI_WHALE_EXCLUDE_ROUTES.includes(this.$route.name) &&
-            this.hasBusinessAuth && (
-              <AiWhale
-                key={this.bizId}
-                enableAiAssistant={this.enableAiAssistant}
-              />
-            )
-          // #endif
-        }
       </div>
     );
   }

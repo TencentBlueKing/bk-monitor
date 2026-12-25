@@ -1100,3 +1100,209 @@ def test_pr_review_regressions_optional_sdk_raw_binary_upload_and_expired_fork_s
     )
     assert steer_no_sdk.status_code == 409
     assert json.loads(steer_no_sdk.content)["code"] == "STEER_UNSUPPORTED"
+
+
+def test_plan_a_multi_model_slider_contract_and_dual_channel_executor_routing(monkeypatch, tmp_path):
+    """Verify Plan A AIDEV-first model listing, supported_efforts slider contract, and direct+LLMGW routing."""
+    monkeypatch.setattr(django_settings, "AI_AGENT_BACKEND", "hermes", raising=False)
+    monkeypatch.setattr(django_settings, "AI_AGENT_STREAM_PROTOCOL", "agui", raising=False)
+    monkeypatch.setattr(django_settings, "AI_AGENT_HERMES_HOME", str(tmp_path / "hermes-home"), raising=False)
+    monkeypatch.setattr(django_settings, "AI_AGENT_HERMES_LLM_API_KEY", "sk-synthetic-direct", raising=False)
+    monkeypatch.setattr(
+        django_settings, "AI_AGENT_HERMES_LLM_BASE_URL", "https://direct.example.invalid/v1", raising=False
+    )
+    monkeypatch.setattr(django_settings, "AI_AGENT_HERMES_LLM_MODEL", "hy4-flash", raising=False)
+    monkeypatch.setattr(django_settings, "AI_AGENT_HERMES_LLM_PROVIDER", "tokenlink", raising=False)
+    monkeypatch.setattr(
+        django_settings, "AIDEV_AGENT_LLM_GW_ENDPOINT", "https://llmgw.example.invalid/v1", raising=False
+    )
+
+    aidev_llms = [
+        {
+            "id": None,
+            "llm_code": "hy4-flash",
+            "llm_name": "hy4-flash",
+            "property": {
+                "support_vision": True,
+                "support_thinking": True,
+                "support_thinking_quick": True,
+                "max_model_len": 256000,
+                "reasoning": {
+                    "supported_efforts": [
+                        {"key": "none", "value": "关闭思考"},
+                        {"key": "high", "value": "高"},
+                    ],
+                    "default_effort": "none",
+                    "mandatory": False,
+                },
+            },
+        },
+        {
+            "id": None,
+            "llm_code": "hy4",
+            "llm_name": "hy4",
+            "property": {
+                "support_vision": True,
+                "support_thinking": True,
+                "support_thinking_quick": True,
+                "max_model_len": 256000,
+                "reasoning": {
+                    "supported_efforts": [
+                        {"key": "none", "value": "关闭思考"},
+                        {"key": "high", "value": "高"},
+                    ],
+                    "default_effort": "none",
+                    "mandatory": False,
+                },
+            },
+        },
+        {
+            "id": None,
+            "llm_code": "deepseek-v4.1-flash",
+            "llm_name": "deepseek-v4.1-flash",
+            "property": {
+                "support_vision": False,
+                "support_thinking": True,
+                "support_thinking_quick": True,
+                "max_model_len": 1024000,
+                "reasoning": {
+                    "supported_efforts": [
+                        {"key": "low", "value": "低"},
+                        {"key": "high", "value": "高"},
+                    ],
+                    "default_effort": "low",
+                    "mandatory": True,
+                },
+            },
+        },
+    ]
+    monkeypatch.setattr(
+        resources.aidev_interface.api_client.api,
+        "list_agents_v1_llms",
+        Mock(return_value={"result": True, "data": aidev_llms}),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        resources.aidev_interface.api_client.api,
+        "retrieve_agent_config",
+        Mock(
+            return_value={
+                "result": True,
+                "data": {
+                    "agent_code": "synthetic-agent",
+                    "prompt_setting": {"llm_code": "legacy-saas-model", "content": []},
+                },
+            }
+        ),
+        raising=False,
+    )
+
+    # 1. GET /chat/agent/info/ exposes host direct default model (hy4-flash) in prompt_setting.llm_code
+    info_resp = _dispatch_url("GET", "/chat/agent/info/")
+    assert info_resp.status_code == 200
+    assert json.loads(info_resp.render().content)["data"]["prompt_setting"]["llm_code"] == "hy4-flash"
+
+    # 2. GET /chat/llms/ returns full AIDEV model list (+ extra direct family if missing) with supported_efforts
+    llms_resp = _dispatch_url("GET", "/chat/llms/")
+    assert llms_resp.status_code == 200
+    listed = json.loads(llms_resp.render().content)["data"]
+    listed_codes = [item["llm_code"] for item in listed]
+    assert "hy4-flash" in listed_codes
+    assert "hy4" in listed_codes
+    assert "deepseek-v4.1-flash" in listed_codes
+
+    # Fallback when AIDEV list_agents_v1_llms fails still emits supported_efforts slider contract
+    monkeypatch.setattr(
+        resources.aidev_interface.api_client.api,
+        "list_agents_v1_llms",
+        Mock(side_effect=RuntimeError("AIDEV offline")),
+        raising=False,
+    )
+    fallback_resp = _dispatch_url("GET", "/chat/llms/")
+    assert fallback_resp.status_code == 200
+    fb_items = json.loads(fallback_resp.render().content)["data"]
+    assert [m["llm_code"] for m in fb_items] == ["hy4-flash", "hy4", "hy3"]
+    assert [e["key"] for e in fb_items[0]["property"]["reasoning"]["supported_efforts"]] == [
+        "none",
+        "low",
+        "medium",
+        "high",
+    ]
+
+    # 3. HermesChatExecutor dual-channel routing: hy4 -> direct, deepseek-v4.1-flash -> LLMGW with mandatory effort "low"
+    cfg_mgr = SimpleNamespace(
+        get_config=lambda _code, _client: SimpleNamespace(
+            llm_model_name="legacy-saas-model",
+            role_prompt="你是测试助手",
+            agent_name="Synthetic Whale",
+        )
+    )
+    exec_hy4 = HermesChatExecutor(
+        resources.aidev_interface,
+        "sess-hy4",
+        "synthetic-agent",
+        "demo-user",
+        [{"role": "user", "content": "测试直连 hy4"}],
+        cfg_mgr,
+        requested_model="hy4",
+        requested_reasoning_effort="high",
+        available_llms=listed,
+        enforce_model_access=True,
+    )
+    agent_hy4, _, _, _ = exec_hy4.prepare()
+    assert agent_hy4.config.base_url == "https://direct.example.invalid/v1"
+    assert agent_hy4.config.model == "hy4"
+    assert agent_hy4.config.request_overrides.get("reasoning_effort") == "high"
+    assert agent_hy4.telemetry.provider_name == "tokenlink"
+
+    exec_ds = HermesChatExecutor(
+        resources.aidev_interface,
+        "sess-ds",
+        "synthetic-agent",
+        "demo-user",
+        [{"role": "user", "content": "测试网关 deepseek-v4.1-flash"}],
+        cfg_mgr,
+        requested_model="deepseek-v4.1-flash",
+        session_data={"model": "hy4-flash", "reasoning_effort": "none"},
+        available_llms=listed,
+        enforce_model_access=True,
+    )
+    agent_ds, _, _, _ = exec_ds.prepare()
+    assert agent_ds.config.base_url == "https://llmgw.example.invalid/v1"
+    assert agent_ds.config.model == "deepseek-v4.1-flash"
+    assert agent_ds.config.request_overrides["extra_headers"]["X-Model-Name"] == "deepseek-v4.1-flash"
+    assert agent_ds.config.request_overrides.get("reasoning_effort") == "low"
+    assert agent_ds.telemetry.provider_name == "bkaidev"
+
+    # Session-saved model without per-turn requested_model also enforces authorization & loads mandatory effort
+    exec_session_ds = HermesChatExecutor(
+        resources.aidev_interface,
+        "sess-saved-ds",
+        "synthetic-agent",
+        "demo-user",
+        [{"role": "user", "content": "沿用会话保存的 deepseek-v4.1-flash"}],
+        cfg_mgr,
+        session_data={"model": "deepseek-v4.1-flash", "reasoning_effort": "none"},
+        available_llms=listed,
+        enforce_model_access=True,
+    )
+    agent_saved_ds, _, _, _ = exec_session_ds.prepare()
+    assert agent_saved_ds.config.base_url == "https://llmgw.example.invalid/v1"
+    assert agent_saved_ds.config.model == "deepseek-v4.1-flash"
+    assert agent_saved_ds.config.request_overrides.get("reasoning_effort") == "low"
+
+    from hermes_core.whale import WhaleModelError
+
+    exec_unauth_session = HermesChatExecutor(
+        resources.aidev_interface,
+        "sess-saved-unauth",
+        "synthetic-agent",
+        "demo-user",
+        [{"role": "user", "content": "会话内未授权模型"}],
+        cfg_mgr,
+        session_data={"model": "revoked-model"},
+        available_llms=listed,
+        enforce_model_access=True,
+    )
+    with pytest.raises(WhaleModelError):
+        exec_unauth_session.prepare()

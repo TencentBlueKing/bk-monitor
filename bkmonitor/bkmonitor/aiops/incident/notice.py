@@ -23,7 +23,7 @@ from django.utils.translation import gettext as _
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.incident import IncidentDocument, incident_extra_info
 from bkmonitor.aiops.incident.delivery import dispatch_once, digest
-from bkmonitor.aiops.incident.ownership import normalize_host_owners
+from bkmonitor.aiops.incident.ownership import HOST_OWNER_PREFIX, normalize_host_owners
 from bkmonitor.utils.send import IncidentSender
 from constants.action import NoticeWay
 from constants.alert import EventStatus
@@ -54,7 +54,6 @@ class IncidentNoticeHelper:
         "group_robot": NoticeWay.WX_BOT,
         "bk_info_flow": NoticeWay.BK_CHAT,
     }
-    HOST_OWNER_PREFIX = "主机负责人："
     INCIDENT_OWNER_GROUP = "incident-owner"
     ALERT_OWNER_GROUP = "alert-owner"
 
@@ -767,7 +766,7 @@ class IncidentNoticeHelper:
                 # SMS omits the diagnosis. Keep only the final CMDB mapping line.
                 if cls._host_notice_owners(incident):
                     last_line = (context.get("incident_reason") or "").rstrip().rsplit("\n", 1)[-1]
-                    if last_line.startswith(cls.HOST_OWNER_PREFIX):
+                    if last_line.startswith(HOST_OWNER_PREFIX):
                         context["host_owner_annotation"] = last_line
                 title_template = "notice/incident/sms_title.jinja"
                 content_template = "notice/incident/sms_content.jinja"

@@ -796,6 +796,31 @@ class GetDataViewConfigResource(Resource):
         return telemetry_handler_registry(TelemetryDataType.RUM.value, app=app).get_data_view_config()
 
 
+class GetDataHistogramResource(Resource):
+    """获取 BKBase RUM 数据量直方图"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField(label="业务ID")
+        app_name = serializers.CharField(label="应用名称")
+        start_time = serializers.IntegerField(label="开始时间")
+        end_time = serializers.IntegerField(label="结束时间")
+        data_view_config = serializers.JSONField(label="数据视图查询配置")
+
+    def perform_request(self, validated_request_data):
+        try:
+            app = Application.objects.get(
+                bk_biz_id=validated_request_data["bk_biz_id"], app_name=validated_request_data["app_name"]
+            )
+        except Application.DoesNotExist:
+            raise ValueError(_("应用不存在"))
+
+        return telemetry_handler_registry(TelemetryDataType.RUM.value, app=app).get_data_histogram(
+            start_time=validated_request_data["start_time"],
+            end_time=validated_request_data["end_time"],
+            **validated_request_data["data_view_config"],
+        )
+
+
 class GetNoDataStrategyInfoResource(Resource):
     """
     RUM 无数据告警策略查询，对齐 apm_web.meta.resources.NoDataStrategyInfoResource。

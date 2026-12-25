@@ -118,8 +118,10 @@ def merge_system_prompt(*parts) -> str | None:
     return "\n\n".join(cleaned) if cleaned else None
 
 
-def resolve_hermes_provider_name() -> str:
+def resolve_hermes_provider_name(*, channel: str | None = None) -> str:
     """Resolve telemetry/runtime provider name consistently across config & OTel."""
+    if channel == "llmgw":
+        return "bkaidev"
     direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
     if direct_key:
         provider = str(getattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "") or "").strip()
@@ -127,6 +129,61 @@ def resolve_hermes_provider_name() -> str:
             raise ImproperlyConfigured("Hermes 直连模型已启用，但未配置 AI_AGENT_HERMES_LLM_PROVIDER")
         return provider
     return "bkaidev"
+
+
+def _resolve_llmgw_endpoint() -> str:
+    configured = str(getattr(settings, "AIDEV_AGENT_LLM_GW_ENDPOINT", "") or "").strip()
+    if configured:
+        return configured
+    try:
+        from aidev_agent.config import settings as aidev_settings
+
+        return str(aidev_settings.LLM_GW_ENDPOINT or "").strip()
+    except Exception:
+        return ""
+
+
+def _resolve_monitor_transport(model: str, *, explicit_model: bool = False):
+    direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
+    direct_base_url = str(getattr(settings, "AI_AGENT_HERMES_LLM_BASE_URL", "") or "").strip()
+    direct_default_model = str(getattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "") or "").strip()
+    direct_provider = str(getattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "") or "").strip()
+    direct_model_codes = getattr(settings, "AI_AGENT_HERMES_LLM_DIRECT_MODELS", "")
+    llmgw_endpoint = _resolve_llmgw_endpoint() if (not direct_key or explicit_model) else ""
+
+    try:
+        from hermes_core.whale import resolve_llm_transport_target
+
+        return resolve_llm_transport_target(
+            model=model,
+            direct_api_key=direct_key,
+            direct_base_url=direct_base_url,
+            direct_default_model=direct_default_model,
+            direct_provider=direct_provider,
+            direct_model_codes=direct_model_codes,
+            llmgw_endpoint=llmgw_endpoint,
+            explicit_model=explicit_model,
+        )
+    except ImportError:
+        from types import SimpleNamespace
+
+        req_model = str(model or "").strip()
+        if direct_key:
+            if not explicit_model:
+                return SimpleNamespace(channel="direct", base_url=direct_base_url, model=direct_default_model)
+            raw_codes = [c.strip() for c in str(direct_model_codes or "").split(",") if c.strip()]
+            allowed = set(raw_codes)
+            if direct_default_model:
+                allowed.add(direct_default_model)
+            if not raw_codes and (
+                direct_default_model in {"hy4-flash", "hy4", "hy3"} or direct_provider.lower() == "tokenlink"
+            ):
+                allowed.update({"hy4-flash", "hy4", "hy3"})
+            eff = req_model or direct_default_model
+            if eff in allowed or not llmgw_endpoint:
+                return SimpleNamespace(channel="direct", base_url=direct_base_url, model=eff)
+            return SimpleNamespace(channel="llmgw", base_url=llmgw_endpoint, model=eff)
+        return SimpleNamespace(channel="llmgw", base_url=llmgw_endpoint, model=req_model)
 
 
 def _resolve_direct_temperature(default_temperature):
@@ -151,15 +208,17 @@ def build_model_config(
     *,
     reasoning_effort=_DEFAULT_REASONING_EFFORT,
     supports_vision=None,
+    explicit_model=False,
 ):
     from hermes_core import AgentConfig
 
     direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
-    if direct_key:
-        endpoint = str(getattr(settings, "AI_AGENT_HERMES_LLM_BASE_URL", "") or "").strip()
-        model = str(getattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "") or "").strip()
-        provider = resolve_hermes_provider_name()
-        if not all((endpoint, model, provider)):
+    target = _resolve_monitor_transport(model, explicit_model=explicit_model)
+    if target.channel == "direct":
+        endpoint = target.base_url
+        effective_model = target.model
+        provider = resolve_hermes_provider_name(channel="direct")
+        if not all((endpoint, effective_model, provider)):
             raise ImproperlyConfigured("Hermes 直连模型必须配置 BASE_URL、MODEL 和 PROVIDER")
         overrides = {}
         resolved_temp = _resolve_direct_temperature(temperature)
@@ -167,19 +226,16 @@ def build_model_config(
             overrides["temperature"] = resolved_temp
         api_key = direct_key
     else:
-        from aidev_agent.config import settings as aidev_settings
-
-        endpoint = str(
-            getattr(settings, "AIDEV_AGENT_LLM_GW_ENDPOINT", "") or aidev_settings.LLM_GW_ENDPOINT or ""
-        ).strip()
-        if not endpoint or not model:
+        endpoint = target.base_url
+        effective_model = target.model
+        if not endpoint or not effective_model:
             raise ImproperlyConfigured("Hermes 缺少模型网关地址或模型名称")
         api_key = getattr(settings, "AI_AGENT_HERMES_ACCESS_TOKEN", "") or "empty"
         overrides = {
             "temperature": temperature,
             "extra_headers": {
                 "X-Bkapi-Authorization": json.dumps({"bk_app_code": app_code, "bk_app_secret": app_secret}),
-                "X-Model-Name": model,
+                "X-Model-Name": effective_model,
             },
         }
     if reasoning_effort is _DEFAULT_REASONING_EFFORT:
@@ -201,7 +257,7 @@ def build_model_config(
     return AgentConfig(
         base_url=endpoint,
         api_key=api_key,
-        model=model,
+        model=effective_model,
         session_id=session_id,
         home=prepare_home(),
         enabled_toolsets=(),
@@ -212,7 +268,7 @@ def build_model_config(
     )
 
 
-def build_telemetry(agent_config, agent_code, username):
+def build_telemetry(agent_config, agent_code, username, *, channel: str | None = None):
     from hermes_core import TelemetryConfig
 
     enabled = bool(getattr(settings, "AI_AGENT_OTEL_ENABLED", False))
@@ -228,7 +284,7 @@ def build_telemetry(agent_config, agent_code, username):
         agent_name=str(getattr(agent_config, "agent_name", "") or agent_code),
         agent_description="监控智能助手，结合会话上下文和已授权的工具回答问题。",
         agent_version=str(getattr(settings, "VERSION", "") or ""),
-        provider_name=resolve_hermes_provider_name(),
+        provider_name=resolve_hermes_provider_name(channel=channel),
         user_id=username,
         user_name=username,
         capture_content=bool(getattr(settings, "AI_AGENT_OTEL_CAPTURE_CONTENT", False)),
@@ -291,16 +347,25 @@ class HermesChatExecutor:
         )
         message, _ = split_followup_input(message)
 
-        effective_model = config.llm_model_name
+        direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
+        direct_default_model = (
+            str(getattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "") or "").strip() if direct_key else ""
+        )
+        default_model = direct_default_model or config.llm_model_name
+        effective_model = default_model
         effective_effort = _DEFAULT_REASONING_EFFORT
         supports_vision = None
+        has_explicit_model = bool(
+            str(self.requested_model or "").strip()
+            or (isinstance(self.session_data, dict) and str(self.session_data.get("model") or "").strip())
+        )
         if (
             self.requested_model is not None
             or self.requested_reasoning_effort is not _DEFAULT_REASONING_EFFORT
             or self.session_data is not None
             or self.available_llms is not None
         ):
-            from hermes_core.whale import UNSET, resolve_turn_model_settings
+            from hermes_core.whale import UNSET, resolve_turn_model_settings, validate_requested_model
 
             effort_arg = (
                 UNSET
@@ -314,11 +379,13 @@ class HermesChatExecutor:
                 requested_model=self.requested_model,
                 requested_effort=effort_arg,
                 session_data=self.session_data,
-                default_model=config.llm_model_name,
+                default_model=default_model,
                 host_default_effort=host_default_effort,
                 available_llms=self.available_llms,
                 enforce_model_access=self.enforce_model_access,
             )
+            if has_explicit_model and self.enforce_model_access and self.available_llms is not None:
+                validate_requested_model(resolved.model, available_llms=self.available_llms)
             effective_model = resolved.model
             effective_effort = resolved.reasoning_effort
             if resolved.llm_metadata:
@@ -357,6 +424,7 @@ class HermesChatExecutor:
         else:
             static_prompt = prompt if (prompt and prompt != config.role_prompt) else None
         ephemeral_prompt = merge_system_prompt(HISTORY_INSTRUCTION, self.extra_system_prompt, attachment_prompt)
+        transport = _resolve_monitor_transport(effective_model, explicit_model=has_explicit_model)
         model_config = build_model_config(
             sdk_session,
             effective_model,
@@ -366,9 +434,12 @@ class HermesChatExecutor:
             ephemeral_system_prompt=ephemeral_prompt,
             reasoning_effort=effective_effort,
             supports_vision=supports_vision,
+            explicit_model=has_explicit_model,
         )
         agent = HermesAgent(
-            model_config, tools=self.extra_tools, telemetry=build_telemetry(config, self.agent_code, self.username)
+            model_config,
+            tools=self.extra_tools,
+            telemetry=build_telemetry(config, self.agent_code, self.username, channel=transport.channel),
         )
         return agent, static_prompt, history, message
 
@@ -935,7 +1006,8 @@ def create_chat_completion(
 
         available_llms = None
         enforce_model_access = False
-        if requested_model:
+        session_model = str(session_data.get("model") or "").strip() if isinstance(session_data, dict) else ""
+        if requested_model or session_model:
             available_llms = list_monitor_llms(interface, username=username)
             enforce_model_access = True
         else:

@@ -35,6 +35,10 @@ class HostDiscover(CachedDiscoverMixin, DiscoverBase):
     DEFAULT_BK_CLOUD_ID = -1
     HOST_ID_SPLIT = ":"
     model = HostInstance
+    SPAN_FIELDS: tuple[str, ...] = (
+        OtlpKey.get_resource_key(SpanAttributes.NET_HOST_IP),
+        OtlpKey.get_attributes_key(SpanAttributes.NET_HOST_IP),
+    )
 
     @classmethod
     def _get_cache_type(cls) -> str:

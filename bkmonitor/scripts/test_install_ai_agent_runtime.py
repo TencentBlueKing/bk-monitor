@@ -9,10 +9,10 @@ from . import install_ai_agent_runtime as runtime
 @pytest.mark.parametrize(
     "version,has_ui,has_whale,expected",
     [
-        ("0.8.3", True, True, 1),
-        ("0.8.4", False, True, 1),
-        ("0.8.4", True, False, 1),
-        ("0.8.4", True, True, 0),
+        ("0.8.4", True, True, 1),
+        ("0.8.5", False, True, 1),
+        ("0.8.5", True, False, 1),
+        ("0.8.5", True, True, 0),
     ],
 )
 def test_required_runtime_checks_generative_ui_and_whale(monkeypatch, version, has_ui, has_whale, expected):
@@ -29,6 +29,7 @@ def test_required_runtime_checks_generative_ui_and_whale(monkeypatch, version, h
             upload_pv_files=object,
             SteerMailbox=object,
             resolve_turn_model_settings=object,
+            resolve_llm_transport_target=object,
             SessionModelPreferenceStore=object,
         ),
     }
@@ -43,8 +44,8 @@ def test_required_runtime_checks_generative_ui_and_whale(monkeypatch, version, h
 
 def test_parse_packages_accepts_pinned_specs_and_verified_direct_urls():
     url = "https://packages.example.org/pkg-1.0-py3-none-any.whl#sha256=" + "a" * 64
-    specs = runtime.parse_packages(f'bkai-hermes-core[generative-ui]==0.8.4 "bkai-otel-hermes @ {url}"')
-    assert specs == ["bkai-hermes-core[generative-ui]==0.8.4", f"bkai-otel-hermes @ {url}"]
+    specs = runtime.parse_packages(f'bkai-hermes-core[generative-ui]==0.8.5 "bkai-otel-hermes @ {url}"')
+    assert specs == ["bkai-hermes-core[generative-ui]==0.8.5", f"bkai-otel-hermes @ {url}"]
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,7 @@
 
 import json
 import logging
+from collections import defaultdict
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, final
@@ -195,7 +196,7 @@ class TaskManager:
         # 2) 版本校验：仅拦截「有记录但版本过低」的节点
         # 无记录（未经节点管理订阅安装）或版本无法解析时无法判定采集器不可用，
         # 放行并交由第 3 步的测试下发实测兜底，避免把登记缺失误报成版本过低。
-        bk_host_ids = [int(host_id) for host_id in all_nodes.values_list("bk_host_id", flat=True).distinct() if host_id]
+        bk_host_ids = list(dict.fromkeys(node.bk_host_id for node in all_nodes if node.bk_host_id))
         # 不传节点的 bk_biz_id：公共节点的主机属于其他业务，节点也可能挂在负数空间下。
         # 业务交给 V3 按 CMDB 中主机实际所属业务推导（推导为空即主机已不在 CMDB 时报错）；
         # V2 只按主机查询，不访问 CMDB。
@@ -239,6 +240,12 @@ class TaskManager:
                     "nodes": ",".join(too_old_nodes),
                 }
             )
+
+        # 回填、版本校验和下发使用同一批节点。等待外部接口期间若目标发生变化，禁止按旧 IP 兜底。
+        target_fields = ("pk", "bk_tenant_id", "bk_biz_id", "is_common", "ip", "plat_id", "bk_host_id", "is_deleted")
+        expected_targets = {tuple(getattr(node, field) for field in target_fields) for node in all_nodes}
+        if expected_targets != set(all_nodes.values_list(*target_fields)):
+            raise TestTaskError(_("拨测节点目标已变更，请重新测试"))
 
         # 3) 下发测试并收集结果
         success: list[dict[str, Any]] = []
@@ -301,6 +308,14 @@ class TaskManager:
             if not success:
                 raise TestTaskError(_("采集器无返回"))
 
+            # 对照下发时的节点定位失败结果，避免同 IP 跨区误报或逐条回查数据库。
+            names_by_host: defaultdict[int, list[str]] = defaultdict(list)
+            names_by_address: defaultdict[tuple[str | None, int | None], list[str]] = defaultdict(list)
+            for node in all_nodes:
+                if node.bk_host_id:
+                    names_by_host[node.bk_host_id].append(node.name)
+                names_by_address[node.ip, node.plat_id].append(node.name)
+
             ok_result: list[str] = []
             fail_result: list[str] = []
             for success_info in success:
@@ -341,12 +356,16 @@ class TaskManager:
                 if not failed_content_list:
                     ok_result.append(RESULT_MSG["0"])
                 else:
-                    q_params = Q(bk_host_id=success_info["bk_host_id"])
-                    if success_info["ip"]:
-                        q_params = Q(ip=success_info["ip"]) | Q(bk_host_id=success_info["bk_host_id"])
-                    node = all_nodes.filter(q_params).first()
-                    assert node is not None
-                    fail_result.append("node:{node}, log:{log}".format(node=node.name, log=" | ".join(error_message)))
+                    host_id = success_info.get("bk_host_id")
+                    if host_id:
+                        names = names_by_host.get(host_id, [])
+                        fallback = f"bk_host_id:{host_id}"
+                    else:
+                        ip, cloud_id = success_info.get("ip"), success_info.get("bk_cloud_id")
+                        names = names_by_address.get((ip, cloud_id), []) if ip and cloud_id is not None else []
+                        fallback = f"{ip}|{cloud_id}" if cloud_id is not None else str(ip or "-")
+                    label = names[0] if len(names) == 1 else fallback
+                    fail_result.append("node:{node}, log:{log}".format(node=label, log=" | ".join(error_message)))
 
             if len(fail_result):
                 raise TestTaskError("\n".join(fail_result))

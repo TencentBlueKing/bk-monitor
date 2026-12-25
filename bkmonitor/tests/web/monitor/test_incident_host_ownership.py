@@ -875,3 +875,35 @@ class TestOwnershipRevocationOrder(SimpleTestCase):
                 AccessIncidentProcess.remember_host_ownership_event(event, incident)
                 self.assertEqual(incident.extra_info[HOST_OWNERSHIP_REVISION_KEY], 5)
                 self.assertEqual(incident.extra_info[HOST_OWNERSHIP_EVENT_ID_KEY], "current")
+
+
+class TestHostReasonEdit(SimpleTestCase):
+    def test_only_unchanged_bkfara_host_annotation_is_restored_on_close(self):
+        from monitor_web.incident.resources import EditIncidentResource
+
+        original = "timeout\n主机负责人：192.0.2.1（user1）"
+        display = "timeout\n主机：192.0.2.1（user1）"
+        changed_mapping = "updated\n主机：192.0.2.1（user2）"
+        resource = EditIncidentResource()
+        for source, submitted, expected in (
+            (BKFARA_NOTICE_SOURCE, display, original),
+            (BKFARA_NOTICE_SOURCE, "updated\r\n主机：192.0.2.1（user1）", "updated\r\n主机负责人：192.0.2.1（user1）"),
+            (BKFARA_NOTICE_SOURCE, changed_mapping, changed_mapping),
+            (BKFARA_NOTICE_SOURCE, None, None),
+            (BKFARA_NOTICE_SOURCE, "updated", "updated"),
+            (BKFARA_NOTICE_SOURCE, "", ""),
+            ("other", display, display),
+        ):
+            incident = SimpleNamespace(extra_info={NOTICE_SOURCE_KEY: source})
+            with (
+                self.subTest(source=source, submitted=submitted),
+                patch.object(resource, "get_incident_document", return_value=incident),
+                patch.object(resource, "get_remote_incident_api") as remote,
+                patch.object(resource, "update_incident_document") as update,
+            ):
+                remote.return_value.get_incident_detail.return_value = {"incident_reason": original}
+                remote.return_value.update_incident_detail.return_value = {"updated_at": 1}
+                resource.perform_request({"id": 1, "incident_id": 1, "status": "closed", "incident_reason": submitted})
+                sent = remote.return_value.update_incident_detail.call_args.kwargs
+                self.assertEqual(sent["incident_reason"], expected)
+                self.assertEqual(update.call_args.args[0]["incident_reason"], expected)

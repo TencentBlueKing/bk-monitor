@@ -1,11 +1,32 @@
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
  */
-import db from '../core/db';
-import { PAGE_INSTANCE_ID } from '../utils/page-instance';
 
-const SUPPORT_NOTICE_KEY = '__bklog_storage_support_notice__';
+import db from '../core/db';
+import {
+  diagnoseIndexedDB,
+  estimateStorageUsage,
+  inspectIndexedDB,
+  type IndexedDBFailure,
+} from '../utils/indexeddb-diagnostic';
+import { createRequestId, PAGE_INSTANCE_ID } from '../utils/page-instance';
+
 const ACTIVE_QUERY_TTL = 5 * 60 * 1000;
 const ACTIVE_QUERY_HEARTBEAT = 60 * 1000;
 
@@ -28,11 +49,9 @@ const showWarning = (message: string) => {
 };
 
 class StorageHealthService {
-  private indexedDBUsable: boolean | null = null;
+  private indexedDBCheck?: Promise<IndexedDBFailure | undefined>;
   private readonly pageInstanceId = PAGE_INSTANCE_ID;
-  private workerFallbackNotified = false;
-  private indexedDBFallbackNotified = false;
-  private compatibilityNotified = false;
+  private lastWarning = 0;
   private activeQueryKey = '';
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private activeMutation = Promise.resolve();
@@ -53,7 +72,7 @@ class StorageHealthService {
   }
 
   isIndexedDBSupported() {
-    return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
+    return !inspectIndexedDB();
   }
 
   isWorkerSupported() {
@@ -61,53 +80,76 @@ class StorageHealthService {
   }
 
   async ensureIndexedDBUsable() {
-    if (this.indexedDBUsable !== null) return this.indexedDBUsable;
+    return !(await this.checkIndexedDB());
+  }
 
-    if (!this.isIndexedDBSupported()) {
-      this.indexedDBUsable = false;
-      return false;
-    }
+  checkIndexedDB() {
+    return (this.indexedDBCheck ??= this.probeIndexedDB(false));
+  }
 
+  recheckIndexedDB() {
+    this.indexedDBCheck = this.probeIndexedDB(true);
+    return this.indexedDBCheck;
+  }
+
+  // 自动诊断只展示结果，不改变共享连接的可用性，也不发起检索。
+  async diagnoseSearchStorage(retry = false) {
+    const [failure, usage] = await Promise.all([
+      retry ? this.recheckIndexedDB() : this.probeIndexedDB(true),
+      estimateStorageUsage(),
+    ]);
+    return { failure, usage };
+  }
+
+  private async verifyReadWrite() {
+    const key = createRequestId('indexeddb-check');
+    // 同一事务内创建、读取并删除探测记录；任一步异常均回滚，不覆盖业务数据。
+    await db.transaction('rw', db.keyValues, async () => {
+      await db.keyValues.add({ key, value: true, updatedAt: Date.now(), expireAt: 0 });
+      if (!(await db.keyValues.get(key))?.value) throw new Error('InvalidStateError');
+      await db.keyValues.delete(key);
+    });
+  }
+
+  private async probeIndexedDB(recheck: boolean): Promise<IndexedDBFailure | undefined> {
+    const unsupported = inspectIndexedDB();
+    if (unsupported) return unsupported;
+
+    // 其他标签占用旧版本时 open() 会一直等待，而不是 reject。
+    let rejectProbe!: (error: Error) => void;
+    const interruption = new Promise<never>((_, reject) => {
+      rejectProbe = reject;
+    });
+    let stage: IndexedDBFailure['stage'] = 'open';
+    const onBlocked = () => rejectProbe(new Error('BlockedError'));
+    // 同一连接再次 open 时 Dexie 可能复用之前仍在等待的请求，不会再次触发 blocked。
+    const timeout = setTimeout(() => rejectProbe(new Error('OpenFailedError')), 8000);
     try {
-      await db.open();
-      this.indexedDBUsable = true;
-      return true;
+      db.on('blocked', onBlocked);
+      await Promise.race([db.open(), interruption]);
+      if (recheck) {
+        stage = 'recheck';
+        await Promise.race([this.verifyReadWrite(), interruption]);
+      }
+      return undefined;
     } catch (error) {
-      console.warn('[bklog-storage] IndexedDB open failed', error);
-      this.indexedDBUsable = false;
-      return false;
+      return diagnoseIndexedDB(error, stage);
+    } finally {
+      clearTimeout(timeout);
+      db.on('blocked').unsubscribe(onBlocked);
     }
   }
 
   resetIndexedDBUsable() {
-    this.indexedDBUsable = null;
+    this.indexedDBCheck = undefined;
   }
 
-  notifyCompatibilityIssue(reason?: string) {
-    if (this.compatibilityNotified || this.safeSessionGet(SUPPORT_NOTICE_KEY) === '1') return;
-    this.compatibilityNotified = true;
-    this.safeSessionSet(SUPPORT_NOTICE_KEY, '1');
-    showWarning(
-      reason ||
-        '当前浏览器不支持或限制了 IndexedDB，本次检索将使用内存降级模式；大日志结果可能出现加载变慢或无法完整展示，建议使用最新版 Chrome / Edge。',
-    );
-  }
-
-  notifyWorkerFallback(reason?: string) {
-    if (this.workerFallbackNotified) return;
-    this.workerFallbackNotified = true;
-    showWarning(
-      reason || 'WebWorker 解析检索结果失败，已自动降级为主线程解析；功能不受影响，但大数据检索期间页面可能短暂卡顿。',
-    );
-  }
-
-  notifyIndexedDBFallback(reason?: string) {
-    if (this.indexedDBFallbackNotified) return;
-    this.indexedDBFallbackNotified = true;
-    showWarning(
-      reason ||
-        'IndexedDB 写入检索结果失败，已自动降级为当前页面内存缓存；功能可继续使用，但刷新或切换页面后结果缓存不会保留。',
-    );
+  notifyCompatibilityIssue() {
+    // 合并同一次渲染的并发失败，不能让后续分页失败在整个会话中静默。
+    if (Date.now() - this.lastWarning < 3000) return;
+    this.lastWarning = Date.now();
+    const message = 'IndexedDB 读写失败，请检查站点存储权限和可用空间后重试。';
+    showWarning((window as any).mainComponent?.$t?.(message) || message);
   }
 
   markActiveQuery(queryKey: string) {
@@ -191,22 +233,6 @@ class StorageHealthService {
       console.warn('[bklog-storage] active query mutation failed', error);
     });
     return task;
-  }
-
-  private safeSessionGet(key: string) {
-    try {
-      return sessionStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  }
-
-  private safeSessionSet(key: string, value: string) {
-    try {
-      sessionStorage.setItem(key, value);
-    } catch {
-      // Storage access can be denied in private or hardened browser contexts.
-    }
   }
 }
 

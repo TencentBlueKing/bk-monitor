@@ -16,21 +16,19 @@ from typing import Any
 from opentelemetry.semconv.resource import ResourceAttributes
 from opentelemetry.semconv.trace import SpanAttributes
 
-from apm.constants import DiscoverRuleType
+from apm.constants import AIDEV_APP_PREFIX, DiscoverRuleType
 from apm.core.discover.base import (
     DiscoverBase,
+    combine_list,
     exists_field,
     extract_field_value,
     get_topo_instance_key,
-    combine_list,
 )
 from apm.models import ApmTopoDiscoverRule, TopoNode
-from apm.utils.base import divide_biscuit
 from bkm_space.errors import NoRelatedResourceError
 from bkm_space.validate import validate_bk_biz_id
 from bkmonitor.models import BCSPod
 from bkmonitor.utils.cache import lru_cache_with_ttl
-from bkmonitor.utils.thread_backend import ThreadPool
 from constants.apm import LLMProduct, OtlpKey, TelemetryDataType, Vendor
 
 
@@ -41,8 +39,16 @@ class NodeDiscover(DiscoverBase):
     DISCOVERY_ALL_SPANS = True
     MAX_COUNT = 100000
     model = TopoNode
-    # 批量处理 span 时 每批次的数量
-    HANDLE_SPANS_BATCH_SIZE = 10000
+    SPAN_FIELDS: tuple[str, ...] = (
+        OtlpKey.END_TIME,
+        OtlpKey.get_resource_key(ResourceAttributes.TELEMETRY_SDK_LANGUAGE),
+        OtlpKey.get_attributes_key("gen_ai.operation.name"),
+        OtlpKey.get_attributes_key("gen_ai.provider.name"),
+        OtlpKey.get_attributes_key("gen_ai.system"),
+        OtlpKey.get_attributes_key("gen_ai.request.model"),
+        OtlpKey.get_attributes_key("gen_ai.span.kind"),
+        OtlpKey.get_attributes_key("langfuse.observation.type"),
+    )
 
     @property
     def extra_data_factory(self):
@@ -111,105 +117,109 @@ class NodeDiscover(DiscoverBase):
         for rule in all_rules:
             rules_map[rule.type].append(rule)
         category_rules = (rules_map.pop(DiscoverRuleType.CATEGORY.value), other_rule)
-        rules = [(k, v) for k, v in rules_map.items()]
+        rules = list(rules_map.items())
 
-        pool = ThreadPool()
-        results = pool.map_ignore_exception(
-            self.batch_execute,
-            [(spans, category_rules, rules) for spans in divide_biscuit(origin_data, self.HANDLE_SPANS_BATCH_SIZE)],
+        # 回查按 trace_id 聚类返回；节点聚合恢复 (-end_time, span_id) 顺序，避免同批分类随 trace_id 顺序变化。
+        node_spans: list[dict[str, Any]] = sorted(
+            origin_data, key=lambda span: (-span[OtlpKey.END_TIME], span[OtlpKey.SPAN_ID])
         )
+        instances_mapping, llm_products = self.batch_execute(node_spans, category_rules, rules)
+        now: datetime = datetime.now()
+        llm_updated_at: int = int(now.timestamp())
 
-        llm_products: dict[str, str] = {}
-        for _, batch_products in results:
-            for topo_key, product in batch_products.items():
-                self.set_preferred_llm_product(llm_products, topo_key, product)
-        llm_updated_at: int = int(datetime.now().timestamp())
+        # 结合发现的数据和已有数据判断创建或更新。
+        exists_instances: dict[str, dict[str, Any]] = self.list_exists()
 
-        # 结合发现的数据和已有数据判断 创建/更新
-        exists_instances = self.list_exists()
-
-        pod_tuples = set()
-        create_instances = {}
-        update_instances = {}
-        for instances_mapping, _ in results:
-            if not instances_mapping:
+        pod_tuples: set[tuple[str, ...]] = set()
+        create_instances: dict[str, dict[str, Any]] = {}
+        update_instances: dict[str, dict[str, Any]] = {}
+        for k, v in instances_mapping.items():
+            if not k:
+                # topo_key 为空，可能是 Span 未上报 service.name，记录异常日志并跳过。
+                logger.warning(
+                    "[NodeDiscover] topo_key empty: bk_biz_id=%s, app_name=%s, skipped",
+                    self.bk_biz_id,
+                    self.app_name,
+                )
                 continue
 
-            for k, v in instances_mapping.items():
-                if not k:
-                    # topo_key 为空，可能是 Span 未上报 service.name，记录异常日志并跳过。
-                    logger.warning(
-                        "[NodeDiscover] topo_key empty: bk_biz_id=%s, app_name=%s, skipped",
-                        self.bk_biz_id,
-                        self.app_name,
-                    )
-                    continue
+            exists_instance = exists_instances.get(k)
+            if v["extra_data"].get("kind") == ApmTopoDiscoverRule.TOPO_SERVICE:
+                if product := llm_products.get(k):
+                    v["extra_data"]["llm"] = {"product": product, "updated_at": llm_updated_at}
+                elif exists_instance and exists_instance["extra_data"].get("llm"):
+                    v["extra_data"]["llm"] = exists_instance["extra_data"]["llm"]
+            v["system"] = list(v["system"].values())
+            v["sdk"] = list(v["sdk"].values())
+            if exists_instance:
+                extra_data = (
+                    self.merge_other_extra_data_preserving_category(exists_instance["extra_data"], v["extra_data"])
+                    if v["extra_data"]["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_OTHER
+                    else v["extra_data"]
+                )
+                update_instances[k] = {
+                    **v,
+                    "extra_data": extra_data,
+                    "source": self.combine_sources(exists_instance["source"], TelemetryDataType.TRACE.value),
+                }
+            else:
+                create_instances[k] = {**v, "source": [TelemetryDataType.TRACE.value]}
 
-                exists_instance = exists_instances.get(k)
-                if v["extra_data"].get("kind") == ApmTopoDiscoverRule.TOPO_SERVICE:
-                    if product := llm_products.get(k):
-                        v["extra_data"]["llm"] = {"product": product, "updated_at": llm_updated_at}
-                    elif exists_instance and exists_instance["extra_data"].get("llm"):
-                        v["extra_data"]["llm"] = exists_instance["extra_data"]["llm"]
-                v.update({"system": list(v["system"].values()), "sdk": list(v["sdk"].values())})
-                if v["extra_data"]["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_OTHER:
-                    if k in update_instances:
-                        self.merge_other_discovery(update_instances[k], v)
-                    elif k in create_instances:
-                        self.merge_other_discovery(create_instances[k], v)
-                    elif exists_instance:
-                        update_instances[k] = {
-                            **v,
-                            "extra_data": self.merge_other_extra_data_preserving_category(
-                                exists_instance["extra_data"], v["extra_data"]
-                            ),
-                            "source": self.combine_sources(exists_instance["source"], TelemetryDataType.TRACE.value),
-                        }
-                    else:
-                        create_instances[k] = {**v, "source": [TelemetryDataType.TRACE.value]}
-                else:
-                    if exists_instance:
-                        update_instances[k] = {
-                            **v,
-                            "source": self.combine_sources(exists_instance["source"], TelemetryDataType.TRACE.value),
-                        }
-                    else:
-                        create_instances[k] = {**v, "source": [TelemetryDataType.TRACE.value]}
+            pod_tuples |= v["platform"].get("pod_tuples", set())
 
-                pod_tuples = pod_tuples | v["platform"].get("pod_tuples", set())
-
-        # update
-        update_combine_instances = []
-        pod_workload_mapping: dict[tuple[str, ...], dict[str, str]] = self.get_pod_workload_mapping(pod_tuples)
+        # update：元数据未变时仅批量刷新 updated_at 心跳。
+        update_combine_instances: list[TopoNode] = []
+        heartbeat_ids: list[int] = []
+        pod_workload_mapping: dict[tuple[str, ...], dict[str, str]] = self.get_pod_workload_mapping(tuple(pod_tuples))
         for topo_key, topo_value in update_instances.items():
-            # 合并数组字段: platform | system
             exist_instance = exists_instances.get(topo_key)
             if not exist_instance:
+                continue
+
+            merged_extra_data: dict[str, Any] = topo_value["extra_data"]
+            merged_platform: dict[str, Any] = self.combine_workloads(
+                pod_workload_mapping, exist_instance["platform"], topo_value.get("platform") or {}
+            )
+            merged_system: list[dict[str, Any]] = combine_list(exist_instance["system"], topo_value["system"])
+            merged_sdk: list[dict[str, Any]] = combine_list(exist_instance["sdk"], topo_value["sdk"])
+            merged_source: list[str] = topo_value["source"]
+            if (
+                merged_extra_data == exist_instance["extra_data"]
+                and merged_platform == (exist_instance["platform"] or {})
+                and merged_system == (exist_instance["system"] or [])
+                and merged_sdk == (exist_instance["sdk"] or [])
+                and merged_source == (exist_instance["source"] or [])
+            ):
+                heartbeat_ids.append(exist_instance["id"])
                 continue
 
             update_combine_instances.append(
                 TopoNode(
                     id=exist_instance["id"],
                     topo_key=topo_key,
-                    extra_data=topo_value["extra_data"],
-                    platform=self.combine_workloads(
-                        pod_workload_mapping, exist_instance["platform"], topo_value.get("platform") or {}
-                    ),
-                    system=combine_list(exist_instance["system"], topo_value["system"]),
-                    sdk=combine_list(exist_instance["sdk"], topo_value["sdk"]),
-                    source=topo_value["source"],
-                    updated_at=datetime.now(),
+                    extra_data=merged_extra_data,
+                    platform=merged_platform,
+                    system=merged_system,
+                    sdk=merged_sdk,
+                    source=merged_source,
+                    updated_at=now,
                 )
             )
 
-        TopoNode.objects.bulk_update(
-            update_combine_instances, fields=["extra_data", "platform", "system", "sdk", "source", "updated_at"]
-        )
+        if heartbeat_ids:
+            TopoNode.objects.filter(
+                bk_biz_id=self.bk_biz_id,
+                app_name=self.app_name,
+                id__in=heartbeat_ids,
+            ).update(updated_at=now)
+        if update_combine_instances:
+            TopoNode.objects.bulk_update(
+                update_combine_instances, fields=["extra_data", "platform", "system", "sdk", "source", "updated_at"]
+            )
 
         # create
-        to_be_created_instances = []
+        to_be_created_instances: list[TopoNode] = []
         for topo_key, topo_value in create_instances.items():
-            # 匹配 Pod 对应的 Workload。
             topo_value["platform"] = self.combine_workloads(
                 pod_workload_mapping, None, topo_value.get("platform") or {}
             )
@@ -247,34 +257,6 @@ class NodeDiscover(DiscoverBase):
         return merged
 
     @classmethod
-    def merge_other_discovery(cls, target: dict[str, Any], source: dict[str, Any]) -> None:
-        target["extra_data"] = cls.merge_other_extra_data_preserving_category(
-            target.get("extra_data"), source["extra_data"]
-        )
-        target["platform"] = cls.merge_platform(target.get("platform") or {}, source.get("platform") or {})
-        target["system"] = combine_list(target.get("system"), source.get("system"))
-        target["sdk"] = combine_list(target.get("sdk"), source.get("sdk"))
-        target["source"] = cls.combine_sources(target.get("source"), TelemetryDataType.TRACE.value)
-
-    @staticmethod
-    def merge_platform(target: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
-        if not source:
-            return target
-        if not target:
-            return source
-
-        if target.get("name") == source.get("name") == ApmTopoDiscoverRule.APM_TOPO_PLATFORM_K8S:
-            merged_platform: dict[str, Any] = {
-                **target,
-                **source,
-                "extra_data": {**target.get("extra_data", {}), **source.get("extra_data", {})},
-                "pod_tuples": set(target.get("pod_tuples", set())) | set(source.get("pod_tuples", set())),
-            }
-            return merged_platform
-
-        return source
-
-    @classmethod
     def combine_workloads(
         cls,
         pod_workload_mapping: dict[tuple[str, ...], dict[str, str]],
@@ -288,23 +270,27 @@ class NodeDiscover(DiscoverBase):
             return source
 
         # 当指标（apm/core/discover/metric/service.py）发现早于节点发现时，可能会出现 target 为 None 的情况。
-        # 将空值的 target 设置为一个空字典，继续对 workloads 进行格式处理。
+        # 将空值的 target 设置为一个空字典，继续对 workloads 进行格式处理，且不原地修改旧快照字典。
         target = target or {}
         merged_workload_mapping: dict[frozenset, dict[str, int | str]] = {}
         for workload in target.get("workloads", []):
-            updated_at: int = workload.pop("updated_at", 0)
-            merged_workload_mapping[frozenset(workload.items())] = {**workload, "updated_at": updated_at}
+            workload_identity = {k: v for k, v in workload.items() if k != "updated_at"}
+            merged_workload_mapping[frozenset(workload_identity.items())] = {
+                **workload_identity,
+                "updated_at": workload.get("updated_at", 0),
+            }
 
+        merged_source: dict[str, Any] = {k: v for k, v in source.items() if k != "pod_tuples"}
         now: int = int(datetime.now().timestamp())
-        for pod_tuple in source.pop("pod_tuples", set()):
+        for pod_tuple in source.get("pod_tuples", set()):
             workload: dict[str, int | str] | None = pod_workload_mapping.get(pod_tuple)
             if not workload:
                 continue
             # 更新存活时间，便于判断 Workload 时效性
             merged_workload_mapping[frozenset(workload.items())] = {**workload, "updated_at": now}
 
-        source["workloads"] = list(merged_workload_mapping.values())
-        return source
+        merged_source["workloads"] = list(merged_workload_mapping.values())
+        return merged_source
 
     def batch_execute(self, origin_data, category_rules, rules) -> tuple[dict[str, Any], dict[str, str]]:
         instance_mapping = self.extra_data_factory
@@ -371,7 +357,7 @@ class NodeDiscover(DiscoverBase):
         )
         is_langfuse: bool = attributes.get("langfuse.observation.type") not in (None, "")
         is_agentlens: bool = str(attributes.get("gen_ai.span.kind", "")).lower() in {"agent", "llm", "tool"}
-        is_aidev: bool = self.app_name.startswith("bkapp_ai0us0") and (
+        is_aidev: bool = self.app_name.startswith(AIDEV_APP_PREFIX) and (
             is_gen_ai
             or is_langfuse
             or attributes.get("chain.type") == "workflow"

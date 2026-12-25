@@ -32,7 +32,7 @@ logger = logging.getLogger("ai_whale")
 GENERATIVE_UI_FENCE = "generative_ui"
 GENERATIVE_UI_EXTRA_KEY = "generative_ui_publications"
 GENERATIVE_UI_PUBLICATION_MARKER = "__generative_ui_publication__"
-CONTRACT_VERSION = "0.1.3"
+CONTRACT_VERSION = "0.1.4"
 MAX_CARDS_PER_TURN = 5
 UNAUTHORIZED_PLACEHOLDER = "展示内容不存在或当前无权查看。"
 
@@ -67,7 +67,7 @@ _FENCE_LINE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 _ANY_INDENT_FENCE_PREFIX = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 _LINE_BREAK = re.compile(r"\r\n|\n|\r")
 
-# Canonical card types aligned with @blueking/ai-whale-cards@0.1.3 (9 alert.* + 6 incident.*)
+# Canonical card types aligned with @blueking/ai-whale-cards (9 alert.* + 6 incident.*)
 # plus legacy whale.* aliases for backward compatibility before frontend upgrade.
 CARD_COMPONENT_MAP = {
     "alert_conclusion": {
@@ -581,7 +581,7 @@ def build_card_spec(
     block_id: str | None = None,
     prefix: str | None = None,
 ) -> dict:
-    """Build and strictly validate a single-card Generative UI spec against the 0.1.3 catalog."""
+    """Build and strictly validate a single-card Generative UI spec against the current catalog."""
     if card_type == "common.text":
         text = (props or {}).get("content") if isinstance(props, dict) else (data or {}).get("content")
         if not isinstance(text, str) or not text.strip():
@@ -1299,6 +1299,9 @@ class GenerativeUIPublicationStore:
                     "index_set_ids",
                     "app_name",
                     "service_name",
+                    "table",
+                    "data_source_label",
+                    "data_type_label",
                     "source_tool",
                     "alert_id",
                     "id",
@@ -1503,6 +1506,73 @@ def _can_replay_apm_trace(tenant_id: str, username: str, bk_biz_id, app_name: st
         return False
 
 
+def required_apm_event_scope(record: dict) -> tuple[str, str] | None:
+    """Return (app_name, service_name) when an event_records card targets APM events and must recheck IAM."""
+    card_type = str(record.get("card_type") or "")
+    component = str(record.get("component") or "")
+    if card_type != "event_records" and component != "alert.event_records":
+        return None
+    context = record.get("query_context")
+    if isinstance(context, dict):
+        raw_app = context.get("app_name")
+        raw_svc = context.get("service_name")
+        if (isinstance(raw_app, str) and raw_app and not raw_app.strip()) or (
+            isinstance(raw_svc, str) and raw_svc and not raw_svc.strip()
+        ):
+            return ("", "")
+        app_name = raw_app.strip() if isinstance(raw_app, str) else ""
+        service_name = raw_svc.strip() if isinstance(raw_svc, str) else ""
+        if app_name and service_name:
+            return (app_name, service_name)
+    try:
+        spec = record["spec"]
+        target = spec["elements"][spec["root"]]["props"]["data"]["result"].get("interaction", {}).get("target", "")
+    except (KeyError, TypeError, AttributeError):
+        target = ""
+    if isinstance(target, str) and "#/apm/service?" in target:
+        from urllib.parse import parse_qs
+
+        parsed = parse_qs(target.split("#/apm/service?", 1)[1])
+        app_name = (parsed.get("filter-app_name") or [""])[0].strip()
+        service_name = (parsed.get("filter-service_name") or [""])[0].strip()
+        return (app_name, service_name)
+    return None
+
+
+def _can_replay_apm_event(tenant_id: str, username: str, bk_biz_id, app_name: str, service_name: str) -> bool:
+    """Recheck APM search_event_log permission for a stored APM event_records card in the current Web session."""
+    try:
+        from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+        from kernel_api.unified_mcp.permissions import session_permission_state
+        from kernel_api.unified_mcp.registry import get_tool_registry
+
+        user = capture_user_context()
+        biz_id = normalize_bk_biz_id(bk_biz_id)
+        if user is None or user.username != username or biz_id in (None, 0, -1):
+            return False
+        user_tenant = getattr(user, "tenant_id", "") or ""
+        if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not tenant_id:
+            return False
+        if user_tenant != (tenant_id or ""):
+            return False
+        with inprocess_request_scope(user, biz_id) as request:
+            tool = get_tool_registry().get("search_event_log")
+            if tool is None:
+                return False
+            return (
+                session_permission_state(
+                    tool,
+                    request,
+                    biz_id,
+                    {"app_name": app_name, "service_name": service_name},
+                )["state"]
+                == "granted"
+            )
+    except Exception as error:
+        logger.warning("Skip APM event_records history card after permission check: %s", type(error).__name__)
+        return False
+
+
 class HistoryPublicationAccess:
     """页面、模型上下文和推荐问题共用绑定检查，鉴权结果仅在当前请求内复用。"""
 
@@ -1510,6 +1580,7 @@ class HistoryPublicationAccess:
         self.scope = {"session_code": session_code, "username": username, "bk_biz_id": bk_biz_id}
         self.can_replay = lru_cache(maxsize=8)(_can_replay_diagnosis)
         self.can_replay_trace = lru_cache(maxsize=32)(_can_replay_apm_trace)
+        self.can_replay_apm_event = lru_cache(maxsize=32)(_can_replay_apm_event)
 
     def authorized(self, refs, *, turn_id=None):
         diagnosis = has_diagnosis_publication(refs)
@@ -1533,6 +1604,18 @@ class HistoryPublicationAccess:
                 tenant = stored.get("tenant_id") or ""
                 if not apps or not all(
                     self.can_replay_trace(tenant, self.scope["username"], stored["bk_biz_id"], app) for app in apps
+                ):
+                    return [], True
+            apm_event = required_apm_event_scope(stored)
+            if apm_event is not None:
+                tenant = stored.get("tenant_id") or ""
+                app_name, service_name = apm_event
+                if (
+                    not app_name
+                    or not service_name
+                    or not self.can_replay_apm_event(
+                        tenant, self.scope["username"], stored["bk_biz_id"], app_name, service_name
+                    )
                 ):
                     return [], True
             records.append(stored)

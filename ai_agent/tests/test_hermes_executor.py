@@ -491,7 +491,28 @@ def test_direct_provider_reasoning_effort_temperature_and_telemetry(monkeypatch)
     hermes_executor.build_model_config("s1", "ignored", "app", "sec", 0.3)
     assert captured["agent_config_kwargs"]["request_overrides"] == {"reasoning_effort": "low"}
 
-    # 3. Whitespace-only direct key falls back cleanly to bkaidev in both config and telemetry
+    # 3. Explicit Whale model selection routes direct family to direct base_url and non-direct models to LLMGW
+    monkeypatch.setattr(settings, "AIDEV_AGENT_LLM_GW_ENDPOINT", "https://llmgw.example.invalid/v1", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "hy4-flash", raising=False)
+    monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "tokenlink", raising=False)
+
+    hermes_executor.build_model_config("s1", "hy4", "app", "sec", 0.3, explicit_model=True)
+    assert captured["agent_config_kwargs"]["base_url"] == "https://gateway.example.com/v1"
+    assert captured["agent_config_kwargs"]["model"] == "hy4"
+    assert hermes_executor.resolve_hermes_provider_name(channel="direct") == "tokenlink"
+
+    hermes_executor.build_model_config(
+        "s1", "deepseek-v4.1-flash", "app", "sec", 0.3, reasoning_effort="low", explicit_model=True
+    )
+    assert captured["agent_config_kwargs"]["base_url"] == "https://llmgw.example.invalid/v1"
+    assert captured["agent_config_kwargs"]["model"] == "deepseek-v4.1-flash"
+    assert (
+        captured["agent_config_kwargs"]["request_overrides"]["extra_headers"]["X-Model-Name"] == "deepseek-v4.1-flash"
+    )
+    assert captured["agent_config_kwargs"]["request_overrides"]["reasoning_effort"] == "low"
+    assert hermes_executor.resolve_hermes_provider_name(channel="llmgw") == "bkaidev"
+
+    # 4. Whitespace-only direct key falls back cleanly to bkaidev in both config and telemetry
     monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "   ", raising=False)
     monkeypatch.setattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "", raising=False)
     hermes_executor.build_telemetry(SimpleNamespace(agent_name="Whale"), "agent-a", "alice")
