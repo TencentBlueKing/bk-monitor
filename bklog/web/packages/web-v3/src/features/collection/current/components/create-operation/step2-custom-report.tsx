@@ -34,18 +34,16 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
 import { useCollectionStore } from '@/app/state/domains/collection-store';
 
 
-import {cloneReactiveData} from '@/shared/lib/clone-reactive-data';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import { Alert as TAlert } from 'tdesign-vue-next';
 
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { defineComponent, ref, computed, onMounted } from 'vue';
+import { defineComponent, ref, computed, onBeforeUnmount, onMounted } from 'vue';
 
 import useLocale from '@/shared/composables/use-locale';
 import { useRoute } from 'vue-router';
-
-import { deepEqual } from '@/shared/lib/util';
 
 import { useOperation } from '../../hook/useOperation';
 import BaseInfo from '../business-comp/step2/base-info';
@@ -78,22 +76,6 @@ export default defineComponent({
     const loading = ref(false);
     const submitLoading = ref(false);
     const bkBizId = computed(() => store.bkBizId);
-    /**
-     * 初始表单数据快照，用于对比是否有变更
-     */
-    const initialFormData = ref(null);
-    /**
-     * 保存初始表单数据快照
-     */
-    const saveInitialFormData = () => {
-      initialFormData.value = cloneReactiveData(configData.value);
-    };
-    /**
-     * 判断配置是否有变更
-     */
-    const hasConfigChanged = () => {
-      return !deepEqual(configData.value, initialFormData.value);
-    };
     const configData = ref({
       collector_config_name_en: '',
       custom_type: 'log',
@@ -108,6 +90,11 @@ export default defineComponent({
       index_set_id: '',
       data_link_id: '',
     });
+    let disposed = false;
+    onBeforeUnmount(() => { disposed = true; });
+    let changeDetector = createChangeDetector(() => configData.value);
+    const hasConfigChanged = (leavingPage = false) =>
+      (leavingPage && submitLoading.value) || changeDetector.hasChanges();
     /** 目标字段选择列表 */
     const targetFieldSelectList = ref<{ id: string; name: string }[]>([]);
     const targetFieldSelectMap = computed(() => new Set(targetFieldSelectList.value.map(item => item.id)));
@@ -136,7 +123,7 @@ export default defineComponent({
     /**
      * 链路配置列表
      */
-    const linkConfigurationList = ref([]);
+    const linkConfigurationList = ref<{ data_link_id: string; link_group_name?: string }[]>([]);
     const linkListLoading = ref(false);
 
     /**
@@ -171,6 +158,7 @@ export default defineComponent({
               collector_config_id: collectorId.value,
             },
           });
+          if (disposed) return;
           const responseData = res?.data ?? {};
           const {
             collector_config_name: collectorConfigName,
@@ -188,7 +176,7 @@ export default defineComponent({
           };
           useCollectionStore().setCurCollect(responseData);
           // 保存初始表单数据快照
-          saveInitialFormData();
+          if (res?.data) changeDetector.captureBaseline();
           emit('detail', configData.value);
           // 编辑模式下初始化字段选择列表
           if (indexSetId) {
@@ -199,6 +187,7 @@ export default defineComponent({
           Object.assign(configData.value, {
             retention: retention ? `${retention}` : defaultRetention.value,
           });
+          changeDetector.captureBaseline();
         }
       } finally {
         loading.value = false;
@@ -248,7 +237,7 @@ export default defineComponent({
         });
         linkConfigurationList.value = res.data.filter((item: { is_active: any; }) => item.is_active);
         if (linkConfigurationList.value.length && !isUpdate.value) {
-          configData.value.data_link_id = linkConfigurationList.value[0].data_link_id;
+          changeDetector.applyDefault('data_link_id', linkConfigurationList.value[0].data_link_id);
         }
       } catch (e) {
         console.log(e);
@@ -366,23 +355,7 @@ export default defineComponent({
       </div>
     );
 
-    /**
-     * 保存按钮
-     * @param options 保存选项配置
-     * @param options.action 操作类型: 'next'(默认) | 'back' | 'saveOnly'
-     * @param options.callback 保存完成后的回调函数
-     */
-    const handleSubmitSave = async ({ action = 'saveOnly', callback }: ISubmitOptions = {}) => {
-      // 表单校验
-      try {
-        await baseInfoRef.value?.validate();
-      } catch {
-        callback?.(false);
-        return;
-      }
-
-      submitLoading.value = true;
-
+    const submitConfig = () => {
       const {
         collector_config_name: collectorConfigName,
         collector_config_name_en,
@@ -427,33 +400,49 @@ export default defineComponent({
         delete submitData.allocation_min_days;
       }
 
-      ServicesInstance.custom.setCustom({
-          params: {
-            collector_config_id: collectorId.value,
-          },
-          data: submitData,
-        })
-        .then(res => {
-          if (res.result) {
-            showMessage(t('保存成功'));
-            // 同步最新配置到父级，避免步骤条切换后存储步骤使用旧快照提交
-            emit('detail', configData.value);
-            callback?.(true);
-            if (action === 'saveOnly') {
-              // 只保存，不跳转
-              return;
-            }
-            emit('cancel');
-          } else {
-            callback?.(false);
-          }
-        })
-        .catch(() => {
+      return ServicesInstance.custom.setCustom({
+        params: { collector_config_id: collectorId.value },
+        data: submitData,
+      });
+    };
+
+    const handleSubmitSave = async ({ action = 'saveOnly', callback }: ISubmitOptions = {}) => {
+      if (disposed || loading.value || submitLoading.value || (action !== 'next' && !props.isEdit)) {
+        callback?.(false);
+        return;
+      }
+      submitLoading.value = true;
+      try {
+        await baseInfoRef.value.validate();
+        if (disposed) return;
+        // 下一步只校验，交给存储步骤统一提交，不能提前更新已保存基线。
+        if (action === 'next') {
+          emit('next', configData.value);
+          return;
+        }
+        const submitted = createChangeDetector(() => configData.value);
+        submitted.captureBaseline();
+        const res = await submitConfig();
+        if (disposed) return;
+        if (!res?.result) {
           callback?.(false);
-        })
-        .finally(() => {
-          submitLoading.value = false;
-        });
+          return;
+        }
+        changeDetector = submitted;
+        if (submitted.hasChanges()) {
+          callback?.(false);
+          return;
+        }
+      } catch {
+        callback?.(false);
+        return;
+      } finally {
+        submitLoading.value = false;
+      }
+      showMessage(t('保存成功'));
+      emit('detail', configData.value);
+      callback?.(true);
+      if (action === 'back') emit('cancel');
     };
 
     const cardConfig = computed(() => {
@@ -486,6 +475,7 @@ export default defineComponent({
     expose({
       hasConfigChanged,
       handleSubmitSave,
+      isSubmitting: () => submitLoading.value,
     });
 
     return () => (
@@ -515,16 +505,7 @@ export default defineComponent({
               class='width-88 mr-8'
               theme='primary'
               variant='outline'
-              onClick={() => {
-                baseInfoRef.value
-                  .validate()
-                  .then(() => {
-                    emit('next', configData.value);
-                  })
-                  .catch(() => {
-                    console.log('error');
-                  });
-              }}
+              onClick={() => handleSubmitSave({ action: 'next' })}
             >
               {t('下一步')}
             </TButton>

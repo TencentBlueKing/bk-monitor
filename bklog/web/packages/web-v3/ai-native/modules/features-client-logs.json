@@ -22,14 +22,16 @@
   ],
   "dependsOn": [
     "app",
-    "features/authorization",
     "features/collection",
     "features/management",
     "features/retrieval",
     "platform",
     "shared"
   ],
-  "tests": [],
+  "tests": [
+    "tests/permission-handling.test.mjs",
+    "tests/client-log-deploy.test.mjs"
+  ],
   "sourceMap": "ai-native/source-map.json",
   "acceptance": "NEEDS_REVIEW",
   "note": "Directory migration preserves source behavior; domain-wide acceptance remains in the existing ledger."

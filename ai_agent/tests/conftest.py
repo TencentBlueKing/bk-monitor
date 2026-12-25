@@ -10,7 +10,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bkmonitor"))
 if not settings.configured:
-    settings.configure(DEFAULT_CHARSET="utf-8", SECRET_KEY="synthetic-test-only", INSTALLED_APPS=[])
+    settings.configure(
+        DEFAULT_CHARSET="utf-8",
+        SECRET_KEY="synthetic-test-only",
+        INSTALLED_APPS=[],
+        BK_IAM_SYSTEM_ID="bk_monitorv3",
+    )
 
 
 @pytest.fixture(autouse=True)

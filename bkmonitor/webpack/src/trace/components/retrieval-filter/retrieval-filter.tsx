@@ -510,6 +510,7 @@ export default defineComponent({
                 clearKey={this.clearKey}
                 fields={this.localFields}
                 fieldSearchAutoFocus={this.fieldSearchAutoFocus}
+                fullTextMaxlength={this.fullTextMaxlength}
                 getValueFn={this.getValueFn}
                 hasShortcutKey={this.hasShortcutKey}
                 limit={this.limit}

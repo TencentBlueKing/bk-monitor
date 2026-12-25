@@ -33,13 +33,18 @@ import { createPinia, getActivePinia, setActivePinia } from 'pinia';
 import directives from '../../directive/index';
 import AiWhale, { type AiWhaleExposed } from './ai-whale';
 
-import type { AiWhaleInstance, AiWhaleMountOptions } from 'monitor-pc/components/ai-whale/types';
+import type { AiWhaleAppOptions } from './mount-options';
+import type { AiWhaleInstance } from 'monitor-pc/components/ai-whale/types';
 
 /**
  * 在指定节点挂载小鲸。整个页面只应有一个实例，对话历史由它统一持有。
  */
-export function mountAiWhale(el: HTMLElement, options: AiWhaleMountOptions): AiWhaleInstance {
+export function mountAiWhale(el: HTMLElement, options: AiWhaleAppOptions): AiWhaleInstance {
   const app = createApp(AiWhale, {
+    canToggle: options.canToggle,
+    settings: options.settings,
+    renderers: options.renderers,
+    onEvent: options.onEvent,
     entryEnabled: options.entryEnabled,
     getBizId: options.getBizId,
     getRouteName: options.getRouteName,
@@ -60,11 +65,26 @@ export function mountAiWhale(el: HTMLElement, options: AiWhaleMountOptions): AiW
     close: () => whale.close(),
     diagnoseAlert: alertOptions => whale.diagnoseAlert(alertOptions),
     dock: dockOptions => whale.dock(dockOptions),
-    open: () => whale.open(),
+    open: settings => whale.open(settings),
+    subscribe: listener => whale.subscribe(listener),
+    registerSelectionAction: action => whale.registerSelectionAction(action),
     registerSidebar: target => whale.registerSidebar(target),
     reset: () => whale.reset(),
     sendMessage: content => whale.sendMessage(content),
-    sendShortcut: shortcut => whale.sendShortcut(shortcut),
+    selectShortcut: (shortcut, text) => whale.selectShortcut(shortcut, text),
+    sendShortcut: (shortcut, text) => whale.sendShortcut(shortcut, text),
+    setInputContent: draft => whale.setInputContent(draft),
+    setCiteText: text => whale.setCiteText(text),
+    focusInput: () => whale.focusInput(),
+    stopGeneration: () => whale.stopGeneration(),
+    addNewSession: options => whale.addNewSession(options),
+    switchToSession: code => whale.switchToSession(code),
+    updateSessionName: (code, name) => whale.updateSessionName(code, name),
+    updateAgentInfo: () => whale.updateAgentInfo(),
+    updatePosition: (x, y) => whale.updatePosition(x, y),
+    updateSize: (width, height) => whale.updateSize(width, height),
+    updatePositionAndSize: (x, y, width, height) => whale.updatePositionAndSize(x, y, width, height),
+    setAssistantLink: link => whale.setAssistantLink(link),
     setEntryEnabled: enabled => whale.setEntryEnabled(enabled),
     toggle: () => whale.toggle(),
     unmount: () => app.unmount(),

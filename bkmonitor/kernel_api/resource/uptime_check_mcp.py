@@ -521,12 +521,10 @@ class ListUptimeCheckGroupsResource(UptimeCheckMCPMixin, MCPResource):
         }
 
 
-class RunUptimeCheckTestResource(UptimeCheckMCPMixin, MCPResource):
-    mcp_action_id: str = ActionEnum.USING_UPTIME_CHECK_EDIT_MCP.id
-    requires_confirmation: bool = False
-
+class RunUptimeCheckTestResource(UptimeCheckEditMCPMixin, MCPResource):
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(required=True)
+        confirm = serializers.BooleanField(required=True)
         protocol = serializers.ChoiceField(required=True, choices=TASK_PROTOCOLS)
         config = serializers.DictField(required=True)
         node_id_list = serializers.ListField(

@@ -29,6 +29,8 @@ import { Table as TTable, Pagination as TPagination } from 'tdesign-vue-next';
 import { computed, defineComponent, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 
 import { formatDateTimeField, getRegExp } from '@/shared/lib/util';
+import { parsePermissionFailure } from '@/platform/http/permission';
+import { presentPermission } from '@/shared/lib/permission-actions';
 import useFieldAliasRequestParams from '@/shared/composables/use-field-alias-request-params';
 import useLocale from '@/shared/composables/use-locale';
 
@@ -230,7 +232,9 @@ export default defineComponent({
       getChartInstance()?.resize();
     });
 
+    let downloadSeq = 0;
     onBeforeUnmount(() => {
+      downloadSeq += 1;
       if (updateTimer) clearTimeout(updateTimer);
       handleChartRootResize.cancel();
     });
@@ -317,8 +321,12 @@ export default defineComponent({
     }
     // 异步下载
     const handleAsyncDownloadData = async () => {
+      const seq = ++downloadSeq;
+      const requestIndex = indexSetId.value;
+      const requestSpace = store.spaceUid;
+      const isStale = () => seq !== downloadSeq || requestIndex !== indexSetId.value || requestSpace !== store.spaceUid;
       const baseUrl = process.env.NODE_ENV === 'development' ? 'api/v1' : window.AJAX_URL_PREFIX.replace(/\/$/, '');
-      const searchUrl = `/search/index_set/${indexSetId.value}/export_chart_data/`;
+      const searchUrl = `/search/index_set/${requestIndex}/export_chart_data/`;
       const fileName = `bklog_${store.indexId}_${dayjs(new Date()).format('YYYYMMDD_HHmmss')}.csv`;
       const { start_time, end_time, keyword, sort_list } = retrieveParams.value;
 
@@ -341,7 +349,16 @@ export default defineComponent({
           },
         });
 
-        if (!response.ok) {
+        if (isStale()) return;
+        // 正常 CSV 保持原始流；只有 HTTP 错误或 JSON 业务响应才读取错误体。
+        if (!response.ok || /\bjson\b/i.test(response.headers.get('content-type') ?? '')) {
+          const body = await response.json().catch(() => undefined);
+          if (isStale()) return;
+          const failure = parsePermissionFailure(body, { status: response.status });
+          if (failure) {
+            presentPermission(store, failure);
+            return;
+          }
           throw new Error(`下载失败: ${response.status} ${response.statusText}`);
         }
 

@@ -8,8 +8,17 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from common.context_processors import get_default_biz_id
-from monitor_web.commons.biz.resources import BusinessListOptionResource, ListSpacesResource
+from monitor_web.commons.biz.resources import BusinessListOptionResource, ListSpacesResource, SpaceIntroduceResource
 from monitor_web.commons.context import resources, views
+
+
+def test_rum_introduction_uses_current_links_on_cache_hit(settings, mocker):
+    settings.RUM_GUIDE_URLS = {"func_introduction": "https://docs.example.org/intro"}
+    cached = json.dumps({"data": {"links": [{"url": "https://docs.example.org/old"}]}})
+    mocker.patch("monitor_web.commons.biz.resources.cache.get", return_value=cached)
+
+    links = SpaceIntroduceResource.get_introduce("rum", 7)["data"]["links"]
+    assert [link["url"] for link in links] == [settings.RUM_GUIDE_URLS["func_introduction"], ""]
 
 
 def test_default_biz_id_falls_back_to_smallest_space_id():

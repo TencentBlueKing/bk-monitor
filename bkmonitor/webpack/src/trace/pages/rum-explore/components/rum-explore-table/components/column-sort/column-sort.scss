@@ -3,13 +3,17 @@
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   padding: 0;
   color: #c1cde5;
   cursor: pointer;
   background: none;
   border: 0;
+
+  svg {
+    display: block;
+  }
 
   .sort-triangle {
     fill: currentcolor;

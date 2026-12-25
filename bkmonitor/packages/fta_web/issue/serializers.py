@@ -13,6 +13,16 @@ from rest_framework import serializers
 from fta_web.alert.serializers import BaseSearchSerializer, SearchConditionSerializer
 
 
+class IssuePermissionSerializer(BaseSearchSerializer):
+    """仅解析鉴权所需的业务范围，沿用查询接口的空间转换和列表解析规则。"""
+
+    class IssueBusinessSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField()
+
+    bk_biz_id = serializers.IntegerField(required=False, allow_null=True)
+    issues = serializers.ListField(child=IssueBusinessSerializer(), required=False, allow_null=True)
+
+
 class IssueSearchSerializer(BaseSearchSerializer):
     """Issue 搜索基础序列化器"""
 

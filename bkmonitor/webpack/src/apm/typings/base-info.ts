@@ -179,6 +179,7 @@ export interface ISelectOption {
 }
 
 export interface IServiceInfo {
+  application_id?: number;
   extra_data: IExtraData;
   instance_count: number;
   labels: string[];

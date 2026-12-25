@@ -43,6 +43,8 @@ import nativeAsset2 from '@/shared/assets/images/cos.png';
 import { defineComponent, ref, reactive, computed, watch } from 'vue';
 
 import * as authorityMap from '@/shared/lib/authority-map';
+import { requestPermission } from '@/shared/lib/permission-actions';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import useLocale from '@/shared/composables/use-locale';
 
 
@@ -126,6 +128,10 @@ export default defineComponent({
       hdfsFormData: hdfsConfigForm(),
       fsFormData: fsConfigForm(),
     });
+    const detector = createChangeDetector(() => ({
+      ...formData,
+      cluster_id: formData.cluster_id ?? '',
+    }));
 
     // 获取业务ID和编辑状态
     const bkBizId = computed(() => store.bkBizId);
@@ -173,6 +179,7 @@ export default defineComponent({
     // 获取ES集群列表
     const getEsClusterList = async () => {
       const request = ++clusterListRequest;
+      detector.reset();
       sliderLoading.value = true;
       clusterListFailed.value = false;
       esClusterList.value = [];
@@ -185,6 +192,7 @@ export default defineComponent({
         });
         if (request === clusterListRequest) {
           esClusterList.value = res.data ?? [];
+          detector.captureBaseline();
         }
       } catch {
         if (request === clusterListRequest) {
@@ -205,6 +213,10 @@ export default defineComponent({
 
     // 取消操作/关闭侧滑弹窗
     const handleCancel = () => {
+      if (!detector.hasChanges()) {
+        emit('handleCancelSlider');
+        return;
+      }
       showConfirmation({
         title: t('确认离开当前页？'),
         subTitle: t('离开将会导致未保存信息丢失'),
@@ -309,7 +321,7 @@ export default defineComponent({
         const event = new Event('click');
         document.dispatchEvent(event);
 
-        const res = await store.getApplyData({
+        const paramData = {
           action_ids: [authorityMap.MANAGE_ES_SOURCE_AUTH],
           resources: [
             {
@@ -317,8 +329,8 @@ export default defineComponent({
               id: option.cluster_config.cluster_id,
             },
           ],
-        });
-        window.open(res.data.apply_url);
+        };
+        await requestPermission(store, paramData, 'link');
       } catch (error) {
         console.warn('权限申请失败:', error);
       }

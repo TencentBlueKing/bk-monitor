@@ -39,6 +39,8 @@ import useLocale from '@/shared/composables/use-locale';
 import RetrieveHelper from '../../../retrieve-helper';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import { renderLogTableSkeleton } from '@/shared/ui/loading/list-skeleton';
+import { isIndexedDBUnavailableMessage } from '@/platform/persistence/utils/indexeddb-diagnostic';
+import IndexeddbTroubleshooting from './indexeddb-troubleshooting.vue';
 import './log-result-exception.scss';
 
 export default defineComponent({
@@ -176,6 +178,15 @@ export default defineComponent({
       }
 
       if (props.type === 'error') {
+        if (isIndexedDBUnavailableMessage(props.message)) {
+          return (
+            <IndexeddbTroubleshooting
+              failure={store.indexSetQueryResult.indexedDBFailure}
+              message={props.message}
+              onRetry={() => store.requestIndexSetQuery()}
+            />
+          );
+        }
         return (
           <div class='bklog-result-exception'>
             <EmptyStatus emptyType='500' showText={false}>{props.message}</EmptyStatus>

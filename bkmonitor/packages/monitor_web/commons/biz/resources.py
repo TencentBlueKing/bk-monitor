@@ -512,16 +512,6 @@ class SpaceIntroduceResource(Resource):
                         {"name": _("新建应用"), "url": "#/trace/rum/application/add"},
                         {"name": "DEMO", "url": ""},
                     ],
-                    "links": [
-                        {
-                            "name": _("产品白皮书"),
-                            "url": settings.RUM_FUNC_INTRODUCTION_URL or "",
-                        },
-                        {
-                            "name": _("接入指引"),
-                            "url": settings.RUM_ACCESS_URL or "",
-                        },
-                    ],
                 },
             }
 
@@ -537,13 +527,18 @@ class SpaceIntroduceResource(Resource):
             "rum": rum,
         }.get(tag, lambda: {})
         ret_from_cache = cache.get(tag_intro_key)
-        if ret_from_cache:
-            return json.loads(ret_from_cache)
-
-        ret = func()
-        if not ret["is_no_data"] and not ret["is_no_source"]:
-            # 该业务对应场景已经在使用中， 持久化该结果
+        ret = json.loads(ret_from_cache) if ret_from_cache else func()
+        if not ret_from_cache and not ret["is_no_data"] and not ret["is_no_source"]:
+            # 业务已使用该场景，持久化介绍信息。
             cache.set(tag_intro_key, json.dumps(ret), None)
+
+        # 介绍信息永久缓存，文档链接按当前配置返回。
+        if tag == "rum":
+            guide_urls: dict[str, str] = settings.RUM_GUIDE_URLS
+            ret["data"]["links"] = [
+                {"name": _("产品白皮书"), "url": guide_urls.get("func_introduction", "")},
+                {"name": _("接入指引"), "url": guide_urls.get("access_url", "")},
+            ]
         return ret
 
     def perform_request(self, validated_request_data):

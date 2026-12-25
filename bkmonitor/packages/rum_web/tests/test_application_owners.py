@@ -69,6 +69,7 @@ def iam_grant(application_db, monkeypatch, settings):
     api = mock.Mock()
     api.rum_api.create_application.return_value = {"application_id": 42}
     monkeypatch.setattr("rum_web.models.application.api", api)
+    monkeypatch.setattr("rum_web.meta.resources.api", api)
     monkeypatch.setattr("rum_web.tasks.report_rum_application_event.delay", mock.Mock())
     monkeypatch.setattr(
         ResourceEnum.BUSINESS,
@@ -121,7 +122,6 @@ def test_create_reports_once_after_commit(iam_grant, settings, mocker):
 )
 def test_update_reports_committed_time_and_user(iam_grant, settings, mocker, resource, params):
     _, username = iam_grant
-    mocker.patch("rum_web.meta.resources.api")
     settings.APM_CUSTOM_EVENT_REPORT_CONFIG = {"data_id": 17, "token": mock.sentinel.token}
     report = mocker.patch.object(tasks, "custom_report_tool")
     mocker.patch("bkm_space.api.SpaceApi.get_space_detail", return_value=None)

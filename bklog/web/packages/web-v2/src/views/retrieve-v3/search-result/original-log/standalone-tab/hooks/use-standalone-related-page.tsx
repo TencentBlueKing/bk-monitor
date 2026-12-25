@@ -5,6 +5,8 @@ import useRoute from '@/hooks/use-route';
 import useRouter from '@/hooks/use-router';
 import useStore from '@/hooks/use-store';
 import { retrieveRowCacheService, storageHealthService } from '@/storage';
+import IndexeddbTroubleshooting from '@/views/retrieve-v2/search-result-panel/log-result/indexeddb-troubleshooting';
+import { IndexedDBSearchError, type IndexedDBFailure } from '@/storage/utils/indexeddb-diagnostic';
 import { createRetrieveRowRenderMeta } from '@/storage/utils/retrieve-render-meta';
 
 import { runStandaloneRelatedSearch, type StandaloneSearchResult } from '../search-runner';
@@ -42,6 +44,7 @@ export const useStandaloneRelatedPage = () => {
   const loading = ref(true);
   const loadingText = ref('Init');
   const error = ref('');
+  const indexedDBFailure = ref<IndexedDBFailure>();
   const result = ref<StandaloneSearchResult | null>(null);
   const targetFields = ref<string[]>([]);
   const targetRow = ref<Record<string, any>>({});
@@ -91,9 +94,9 @@ export const useStandaloneRelatedPage = () => {
 
     store.commit('updateIndexSetQueryResult', {
       ...data,
-      // Keep list/origin_log_list as graceful fallback for environments where IndexedDB is unavailable.
-      list: renderList,
-      origin_log_list: originList,
+      list: [],
+      origin_log_list: [],
+      indexedDBFailure: undefined,
       row_keys: Object.freeze(rowKeys),
       row_query_key: rowQueryKey,
       cached_count: rowKeys.length,
@@ -110,6 +113,9 @@ export const useStandaloneRelatedPage = () => {
     error.value = '';
     pageReady.value = false;
     try {
+      indexedDBFailure.value = undefined;
+      const failure = await storageHealthService.checkIndexedDB();
+      if (failure) throw new IndexedDBSearchError(failure);
       loadingText.value = 'Run search';
       const searchResult = await runStandaloneRelatedSearch(route.query as Record<string, any>);
       result.value = searchResult;
@@ -119,26 +125,34 @@ export const useStandaloneRelatedPage = () => {
       loadingText.value = 'Render logs';
       pageReady.value = true;
     } catch (e) {
+      if (e instanceof IndexedDBSearchError) indexedDBFailure.value = e.indexedDBFailure;
       error.value = e?.message || String(e);
     } finally {
       loading.value = false;
     }
   };
 
-  const renderError = () => (
-    <bk-exception
-      scene='part'
-      type='500'
-    >
-      <div>{error.value}</div>
-      <bk-button
-        theme='primary'
-        onClick={() => router.replace({ name: 'retrieve' })}
+  const renderError = () =>
+    indexedDBFailure.value ? (
+      <IndexeddbTroubleshooting
+        failure={indexedDBFailure.value}
+        message={error.value}
+        retrySearch={init}
+      />
+    ) : (
+      <bk-exception
+        scene='part'
+        type='500'
       >
-        {t('返回检索')}
-      </bk-button>
-    </bk-exception>
-  );
+        <div>{error.value}</div>
+        <bk-button
+          theme='primary'
+          onClick={() => router.replace({ name: 'retrieve' })}
+        >
+          {t('返回检索')}
+        </bk-button>
+      </bk-exception>
+    );
 
   return {
     t,

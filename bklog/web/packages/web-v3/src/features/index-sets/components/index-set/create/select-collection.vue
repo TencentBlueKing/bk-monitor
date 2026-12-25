@@ -177,6 +177,7 @@ import { allocateOverlayZIndex } from '@/shared/global/overlay';
   import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { requestPermission } from '@/shared/lib/permission-actions';
 import { ServicesInstance } from '@/platform/services';
 
   import EmptyStatus from '@/shared/ui/empty-status/index';
@@ -365,7 +366,7 @@ import { ServicesInstance } from '@/platform/services';
         try {
           this.$el.click(); // 因为下拉在loading上面所以需要关闭下拉
           this.basicLoading = true;
-          const res = await useApplicationStore().getApplyData({
+          const paramData = {
             action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
             resources: [
               {
@@ -373,8 +374,8 @@ import { ServicesInstance } from '@/platform/services';
                 id: option.collector_config_id,
               },
             ],
-          });
-          window.open(res.data.apply_url);
+          };
+          await requestPermission(useApplicationStore(), paramData, 'link');
         } catch (err) {
           console.warn(err);
         } finally {

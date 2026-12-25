@@ -15,12 +15,11 @@ class CmdbClient(BkApiClient, ABC):
     apigw_base_url: ClassVar[str] = "api/bk-cmdb/prod"
 
     @override
-    def handle_params(self, params: dict[str, Any]) -> dict[str, Any]:
-        params = super().handle_params(params)
-        # TODO: 可能会影响到接口的请求结果，后续需要去除这段逻辑
-        # cmdb部分接口需要bk_supplier_account， 统一加上该参数
-        params["bk_supplier_account"] = "0"
-        return params
+    def _format_path(self, path: str, keys: list[str], params: dict[str, Any]) -> str:
+        # 仅在 APIGW 路径模板包含 {bk_supplier_account} 占位符时按需补齐默认值，避免污染请求体
+        if "bk_supplier_account" in keys and not params.get("bk_supplier_account"):
+            params["bk_supplier_account"] = "0"
+        return super()._format_path(path, keys, params)
 
 
 class SearchBusiness(CmdbClient):

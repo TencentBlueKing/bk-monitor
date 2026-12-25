@@ -224,6 +224,7 @@ export const IndexSetQueryResult: QueryResultState = {
   is_loading: false,
   is_pagination_loading: false,
   exception_msg: '',
+  indexedDBFailure: undefined,
   is_error: false,
   search_count: 0,
   aggregations: {},

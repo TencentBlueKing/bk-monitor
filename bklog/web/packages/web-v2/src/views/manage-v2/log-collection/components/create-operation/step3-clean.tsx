@@ -2517,18 +2517,18 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             },
           };
           const fieldsList = cleaningMode.value === 'bk_log_text' ? [] : etlFields;
-          const isDorisEdit = isUpdate.value && curCollect.value.storage_cluster_type === 'doris';
+          const isDorisCollector = curCollect.value.storage_cluster_type === 'doris';
           const requestData = isNeedCreate
             ? {
                 ...data,
                 clean_template_id: getSubmitCleanTemplateId(),
                 fields: fieldsList,
                 storage_cluster_id: storageClusterId,
-                allocation_min_days: allocationMinDays ?? (isDorisEdit ? 0 : undefined),
+                allocation_min_days: allocationMinDays ?? 0,
                 storage_replies,
                 es_shards: esShards ?? storageShardsNums,
                 table_id,
-                retention: retention ?? (isDorisEdit ? 7 : undefined),
+                retention: retention ?? (isDorisCollector ? 7 : undefined),
                 etl_config: cleaningMode.value,
               }
             : {

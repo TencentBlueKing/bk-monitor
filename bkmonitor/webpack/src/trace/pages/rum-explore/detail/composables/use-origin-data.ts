@@ -37,8 +37,8 @@ import type { IRumOriginBlockVM, IRumOriginRowVM } from '../typings';
 /** datetime 字段合法的时间单位（小写比较，µs 为微秒在量纲表里的写法） */
 const TIME_UNITS = new Set(['ns', 'us', 'µs', 'ms', 's']);
 
-/** datetime 字段的时间展示格式，与详情侧 use-detail-formatter 保持一致 */
-const DATETIME_FORMAT = 'YYYY-MM-DD HH:mm:ss';
+/** datetime 字段的时间展示格式，与详情侧 use-detail-formatter 保持一致（毫秒精度 + 时区偏移） */
+const DATETIME_FORMAT = 'YYYY-MM-DD HH:mm:ss.SSSZZ';
 
 /** 折叠时单行摘要里展示的键值对数量上限，超出由 CSS 省略 */
 const SUMMARY_ITEM_LIMIT = 8;

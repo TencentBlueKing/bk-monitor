@@ -34,7 +34,8 @@
       :z-index="applyDialogZIndex"
       :close-btn="false"
       :close-on-overlay-click="false"
-      :confirm-btn="$t('申请')"
+      :confirm-btn="target ? $t(target.exact ? 'permission_apply' : 'permission_center') : false"
+      :cancel-btn="target ? $t('取消') : $t('关闭')"
       :width="740"
       @close="closeAuth"
       @confirm="confirmSourceApply"
@@ -45,7 +46,10 @@
           alt="lock"
           src="../../assets/images/lock-radius.svg"
         />
-        <div class="title">{{ $t('该操作需要以下权限') }}</div>
+        <div class="title">
+          {{ $t(description) }}
+          <div v-if="!target && description === 'permission_action_required'">{{ $t('permission_contact') }}</div>
+        </div>
         <TTable
           v-if="tableData.length"
           class="king-table bklog-legacy-table is-borderless"
@@ -90,6 +94,7 @@
 <script>
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { closePermission, openPermission, permissionDescription, permissionRows, permissionTarget } from '@/shared/lib/permission-actions';
 import { allocateOverlayZIndex, Z_INDEX_LAYERS } from '@/shared/global/overlay/index';
 import { Dialog as TDialog, Table as TTable } from 'tdesign-vue-next';
 
@@ -101,69 +106,53 @@ import { Dialog as TDialog, Table as TTable } from 'tdesign-vue-next';
         showConfirmDialog: false,
         applyDialogZIndex: Z_INDEX_LAYERS.DIALOG,
         confirmDialogZIndex: Z_INDEX_LAYERS.DIALOG,
-        tableData: [],
       };
     },
     computed: {
       authDialogData() {
         return useApplicationStore().authDialogData;
       },
+      tableData() {
+        return permissionRows(this.authDialogData);
+      },
+      description() {
+        return permissionDescription(this.authDialogData);
+      },
+      target() {
+        return permissionTarget(this.authDialogData);
+      },
+      spaceUid() {
+        return useApplicationStore().spaceUid;
+      },
     },
     watch: {
+      spaceUid() {
+        if (this.authDialogData) this.closeAuth();
+      },
       authDialogData: {
         handler(val) {
-          if (val) {
-            this.updateData(val);
-          } else {
-            this.tableData.splice(0);
-            this.showApplyDialog = false;
-          }
+          const suppressed = typeof window !== 'undefined' && /[?&]hl=1(?:&|$)/.test(window.location?.hash ?? '');
+          if (val && !suppressed) this.applyDialogZIndex = allocateOverlayZIndex('DIALOG');
+          this.showApplyDialog = Boolean(val) && !suppressed;
           this.showConfirmDialog = false;
         },
         immediate: true,
       },
     },
     methods: {
-      updateData(authData) {
-        try {
-          const tableData = [];
-          authData.apply_data.actions.forEach((action, rowKey) => {
-            const item = {
-              rowKey,
-              system: authData.apply_data.system_name, // 系统
-              sources: [], // 资源
-              permission: action.name, // 需要申请的权限
-            };
-            action.related_resource_types.forEach(resource => {
-              resource.instances.flat().forEach(instance => {
-                item.sources.push(`${instance.type_name}：${instance.name}`);
-              });
-            });
-            tableData.push(item);
-          });
-
-          this.tableData = tableData;
-          this.applyDialogZIndex = allocateOverlayZIndex('DIALOG');
-          this.showApplyDialog = true;
-        } catch (err) {
-          console.log('无权限的数据格式不对', err);
-        }
-      },
       confirmSourceApply() {
+        if (!this.target || !openPermission(this.authDialogData)) return;
+        if (!this.target.exact) return this.closeAuth();
         this.showApplyDialog = false;
-
-        setTimeout(() => {
-          this.confirmDialogZIndex = allocateOverlayZIndex('DIALOG');
-          this.showConfirmDialog = true;
-          window.open(this.authDialogData.apply_url);
-        }, 360);
+        this.confirmDialogZIndex = allocateOverlayZIndex('DIALOG');
+        this.showConfirmDialog = true;
       },
       confirmHasApply() {
         this.closeAuth();
         location.reload();
       },
       closeAuth() {
-        useApplicationStore().updateState({ authDialogData: null });
+        closePermission(useApplicationStore());
       },
     },
   };

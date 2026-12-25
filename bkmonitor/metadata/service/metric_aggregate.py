@@ -22,6 +22,66 @@ def day_number(ms):
     return f"CAST(DATE_FORMAT({window_date(ms)}, '%Y%m%d') AS INT)"
 
 
+def _counter_delta(previous, current):
+    # 小幅回落按部分重置处理，完整重置从当前值重新累计。
+    return f"""CASE WHEN {current} >= {previous} THEN {current} - {previous}
+                    WHEN ({previous} - {current}) * 8 < {previous} THEN 0
+                    ELSE {current} END"""
+
+
+def _branch_filters(params):
+    """按首条匹配规则分配样本，同类规则合并为一次扫描。"""
+    if not params.get("rules"):
+        return {params.get("time_function"): ""}
+    cases = []
+    functions = {}
+    for rule in params["rules"]:
+        conditions = []
+        for item in rule["filters"]:
+            column = quote_identifier(item["field"])
+            operator = "IN" if item["operator"] == "in" else "NOT IN"
+            values = ", ".join(map(_string_literal, item["value"]))
+            conditions.append(f"COALESCE({column}, '') {operator} ({values})")
+        condition = " AND ".join(conditions) or "TRUE"
+        function = rule.get("time_function")
+        code = functions.setdefault(function, len(functions))
+        cases.append(f"WHEN {condition} THEN {code}")
+    # 没有匹配的样本返回 NULL，不进入任一分支。
+    selector = "CASE " + " ".join(cases) + " END"
+    return {function: f" AND ({selector}) = {code}" for function, code in functions.items()}
+
+
+def _counter_samples(source, labels, lookback_ms, window_ms, predicate=""):
+    """先按完整序列去重、计算相邻增量，再由外层裁剪回看区间和聚合维度。"""
+    keys = ", ".join(["metric_name", *map(quote_identifier, labels)])
+    order = f"PARTITION BY {keys} ORDER BY dtEventTimeStamp"
+    # VM 默认向窗口左侧多取 5 分钟。每个窗口独立限制前驱，避免结果随 Job 回看长度变化。
+    previous_ms = 300_000
+    start = f"end_ms - {lookback_ms + previous_ms}"
+    # 冷启动的首点估计与后续样本共用同一份重置修正。
+    next_delta = _counter_delta("metric_value", "__next_value")
+    return f""", points AS (
+    SELECT {keys}, dtEventTimeStamp, MAX(metric_value) AS metric_value
+    FROM {qualified(source)} CROSS JOIN bounds
+    WHERE thedate BETWEEN {day_number(start)} AND {day_number("end_ms")}
+      AND dtEventTimeStamp >= {start} AND dtEventTimeStamp <= end_ms{predicate}
+    GROUP BY {keys}, dtEventTimeStamp
+), ordered_points AS (
+    SELECT {keys}, dtEventTimeStamp, metric_value,
+           LAG(dtEventTimeStamp, 1, NULL) OVER ({order}) AS __prev_time,
+           LAG(metric_value, 1, NULL) OVER ({order}) AS __prev_value,
+           LEAD(metric_value, 1, NULL) OVER ({order}) AS __next_value
+    FROM points
+), increments AS (
+    SELECT {keys}, dtEventTimeStamp,
+           CASE WHEN __prev_time IS NULL OR __prev_time < ((dtEventTimeStamp - 1) DIV {window_ms}) * {window_ms} - {previous_ms} THEN
+                    CASE WHEN metric_value < 10 * (COALESCE({next_delta}, 0) + 1)
+                         THEN metric_value ELSE 0 END
+                ELSE {_counter_delta("__prev_value", "metric_value")} END AS metric_value
+    FROM ordered_points
+)"""
+
+
 def render_sum_without(config):
     params = config["params"]
     source, target = config["sources"]["raw"], config["targets"]["aggregate"]
@@ -44,14 +104,25 @@ def render_sum_without(config):
     prefix = _string_literal(params["output_prefix"])
     columns = ", ".join(["metric_name AS source_metric", *projection, "metric_value"])
     output = ", ".join([f"CONCAT({prefix}, source_metric)", *map(quote_identifier, labels)])
+    branches = _branch_filters(params)
+    extra = ""
+    selects = []
+    for function, predicate in branches.items():
+        if function == "increase":
+            extra = _counter_samples(source, params["series_labels"], lookback_ms, window_ms, predicate)
+            input_table, partition, predicate = "increments", "", ""
+        else:
+            input_table = qualified(source)
+            partition = f"thedate BETWEEN {day_number(f'end_ms - {lookback_ms}')} AND {day_number('end_ms')} AND "
+        selects.append(f"""    SELECT ((dtEventTimeStamp - 1) DIV {window_ms} + 1) * {window_ms} AS window_end, {columns}
+    FROM {input_table} CROSS JOIN bounds
+    WHERE {partition}dtEventTimeStamp > end_ms - {lookback_ms} AND dtEventTimeStamp <= end_ms{predicate}""")
+    samples = "\n    UNION ALL\n".join(selects)
     sql = f"""INSERT INTO {qualified(target)} ({key_columns}, metric_value, source_sample_count, refreshed_at, dtEventTime)
 WITH bounds AS (
     SELECT (UNIX_TIMESTAMP() DIV {window_ms // 1000}) * {window_ms} AS end_ms
-), samples AS (
-    SELECT ((dtEventTimeStamp - 1) DIV {window_ms} + 1) * {window_ms} AS window_end, {columns}
-    FROM {qualified(source)} CROSS JOIN bounds
-    WHERE thedate BETWEEN {day_number(f"end_ms - {lookback_ms}")} AND {day_number("end_ms")}
-      AND dtEventTimeStamp > end_ms - {lookback_ms} AND dtEventTimeStamp <= end_ms
+){extra}, samples AS (
+{samples}
 )
 SELECT {day_number("window_end")}, window_end, {output}, SUM(metric_value), COUNT(*), NOW(),
        DATE_FORMAT({window_date("window_end")}, '%Y-%m-%d %H:%i:%s')

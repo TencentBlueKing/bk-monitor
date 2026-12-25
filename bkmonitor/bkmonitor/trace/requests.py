@@ -15,7 +15,7 @@ from typing import Any
 from opentelemetry.trace import Span, Status, StatusCode
 from requests import PreparedRequest, Response
 
-from bkmonitor.trace.utils import MAX_PARAMS_SIZE, is_blueking_success, jsonify
+from bkmonitor.trace.utils import MAX_PARAMS_SIZE, encodable, is_blueking_success, jsonify, set_response_code
 
 # 写入 span 的响应文本上限（字符）：错误信息、errors 各 1024，非 JSON 响应体摘录 512，
 # 状态描述 256（完整错误信息在 http.response.message），错误码 128
@@ -37,10 +37,10 @@ SENSITIVE_VALUE_PATTERN = re.compile(
 
 
 def mask_and_truncate(value: Any, limit: int) -> str:
-    """脱敏后截断到 limit 个字符；先截到 2 倍长度，避免超长文本整段做正则替换。"""
+    """脱敏后截断到 limit 个字符，结果一定能编码成 UTF-8；先截到 2 倍长度，避免超长文本整段做正则替换。"""
     if value is None:
         return ""
-    text = str(value)[: limit * 2]
+    text = encodable(str(value)[: limit * 2])
     return SENSITIVE_VALUE_PATTERN.sub(r"\1\2******", text)[:limit]
 
 
@@ -103,7 +103,7 @@ def record_blueking_result(span: Span, json_result: dict) -> None:
     else:
         span.set_status(Status(StatusCode.ERROR))
 
-    span.set_attribute("http.response.code", json_result.get("code", 0))
+    set_response_code(span, json_result.get("code", 0))
     span.set_attribute(
         "http.response.message", mask_and_truncate(json_result.get("message", ""), MAX_RESPONSE_TEXT_SIZE)
     )
@@ -130,8 +130,7 @@ def record_failed_response(span: Span, response: Response, json_result: Any) -> 
         code = mask_and_truncate(code, MAX_RESPONSE_CODE_SIZE)
     message = mask_and_truncate(message, MAX_RESPONSE_TEXT_SIZE)
 
-    if code not in (None, ""):
-        span.set_attribute("http.response.code", code)
+    set_response_code(span, code)
     if message:
         span.set_attribute("http.response.message", message)
     else:
@@ -152,11 +151,11 @@ def record_failed_response(span: Span, response: Response, json_result: Any) -> 
 
 
 def get_body_head(response: Response) -> str:
-    """只解码响应体开头的一段字节，不经 response.text，不对整个响应体解码或做编码探测；声明的编码不存在时按 UTF-8"""
+    """只解码响应体开头的一段字节，不经 response.text，不对整个响应体解码或做编码探测；声明的编码不存在或解不了时按 UTF-8"""
     head = (response.content or b"")[:MAX_BODY_EXCERPT_BYTES]
     try:
         return head.decode(response.encoding or "utf-8", errors="replace").strip()
-    except LookupError:
+    except (LookupError, UnicodeError):  # undefined、idna、punycode 不支持 errors="replace"
         return head.decode("utf-8", errors="replace").strip()
 
 

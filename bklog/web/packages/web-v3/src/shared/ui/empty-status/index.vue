@@ -27,13 +27,18 @@
 <template>
   <div class="empty-status-container">
     <!-- TEmpty caches description in a computed; slot presence itself is not reactive. -->
-    <TEmpty :key="slots.default ? 'custom-content' : 'default-content'" class="empty-status-body" :class="{ 'is-part': scene === 'part' }">
+    <TEmpty :key="permissionFailure ? 'permission' : slots.default ? 'custom-content' : 'default-content'" class="empty-status-body" :class="{ 'is-part': scene === 'part' }">
       <template #image>
         <img v-if="imageSource" :src="imageSource" class="exception-image" alt="" />
       </template>
       <template #title><span /></template>
       <template #description>
-        <div class="empty-text-content">
+        <PermissionNotice
+          v-if="permissionFailure"
+          :failure="permissionFailure"
+          :on-retry="showOperation ? () => handleOperation('refresh') : undefined"
+        />
+        <div v-else class="empty-text-content">
           <p v-if="showText" class="empty-text">{{ description ?? typeText }}</p>
           <template v-if="slots.default">
             <div class="empty-text"><slot /></div>
@@ -61,6 +66,8 @@ import {Empty as TEmpty} from 'tdesign-vue-next';
 import useLocale from '@/shared/composables/use-locale';
 import SourceTranslation from '@/platform/i18n/translation';
 import type {EmptyStatusOperation} from './types';
+import type { PermissionFailure } from '@/platform/http/permission';
+import PermissionNotice from '@/shared/ui/common/permission-notice.vue';
 import forbidden from '@/shared/assets/exception/403.svg';
 import notFound from '@/shared/assets/exception/404.svg';
 import serverError from '@/shared/assets/exception/500.svg';
@@ -71,6 +78,7 @@ import login from '@/shared/assets/exception/login.svg';
 
 const props = withDefaults(defineProps<{
   emptyType?: string;
+  permissionFailure?: PermissionFailure;
   description?: string;
   scene?: string;
   showOperation?: boolean;
@@ -86,7 +94,7 @@ const defaultTextMap: Record<string, string> = {
   '500': t('数据获取异常'),
   '403': t('无业务权限'),
 };
-const imageSource = computed(() => images[props.emptyType]);
+const imageSource = computed(() => props.permissionFailure ? forbidden : images[props.emptyType]);
 const typeText = computed(() => defaultTextMap[props.emptyType]);
 const handleOperation = (operation: EmptyStatusOperation) => emit('operation', operation);
 </script>

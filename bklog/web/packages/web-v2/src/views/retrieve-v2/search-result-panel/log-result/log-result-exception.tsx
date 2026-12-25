@@ -30,6 +30,8 @@ import { bkMessage } from 'bk-magic-vue';
 
 import useStore from '../../../../hooks/use-store';
 import RetrieveHelper from '../../../retrieve-helper';
+import { isIndexedDBUnavailableMessage } from '@/storage/utils/indexeddb-diagnostic';
+import IndexeddbTroubleshooting from './indexeddb-troubleshooting';
 
 export default defineComponent({
   props: {
@@ -194,6 +196,15 @@ export default defineComponent({
       }
 
       if (props.type === 'error') {
+        if (isIndexedDBUnavailableMessage(props.message)) {
+          return (
+            <IndexeddbTroubleshooting
+              failure={store.state.indexSetQueryResult.indexedDBFailure}
+              message={props.message}
+              retrySearch={() => store.dispatch('requestIndexSetQuery')}
+            />
+          );
+        }
         return (
           <bk-exception
             style='margin-top: 100px;'

@@ -39,7 +39,6 @@ class GetEsDataResource(Resource):
         index_names = serializers.ListSerializer(
             required=False, label="索引名列表（不为空优先使用）", child=serializers.CharField(required=True, label="索引名")
         )
-        doc_type = serializers.CharField(required=True, label="文档类型")
         query_body = serializers.DictField(required=True, label="查询内容")
         datasource_info = serializers.DictField(required=True, label="链接信息")
 
@@ -52,10 +51,8 @@ class GetEsDataResource(Resource):
                 index: str = f"{validated_request_data['index_name']}*"
 
             es_client = get_client_by_datasource_info(validated_request_data["datasource_info"])
-            data = es_client.search(
-                index=index, doc_type=validated_request_data["doc_type"], body=validated_request_data["query_body"]
-            )
-            return data
+            # 不按文档类型查：ES 8 起没有带类型的查询接口，_search 会被当成文档 ID，变成写入
+            return es_client.search(index=index, body=validated_request_data["query_body"])
         except ConnectionError as conn_err:
             domain_name = validated_request_data["datasource_info"]["domain_name"]
             port = validated_request_data["datasource_info"]["port"]

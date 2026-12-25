@@ -1230,18 +1230,29 @@ def test_card_interactions_trace_links_add_to_chat_and_schema_validation(monkeyp
 
     trace_data = {
         "items": [
-            {"id": "t-1", "appName": "demo-app", "traceId": tid, "spanId": sid, "error": "timeout"},
+            {
+                "id": "t-1",
+                "appName": "demo-app",
+                "serviceName": "order-svc",
+                "traceId": tid,
+                "spanId": sid,
+                "error": "timeout",
+            },
             {"id": "t-bad", "appName": "../bad", "traceId": tid, "spanId": "bad", "error": "x" * 600},
         ]
     }
     decorated = decorate_trusted_card_data("alert_trace", trace_data, is_mock=False)
     fi = decorated["items"][0]["fieldInteractions"]
-    assert set(fi.keys()) == {"traceId", "spanId"}
+    assert set(fi.keys()) == {"traceId", "spanId", "appName", "serviceName"}
     assert fi["traceId"]["type"] == "link" and fi["traceId"]["target"].startswith("#/trace/home?")
+    assert fi["appName"]["target"] == "#/apm/application?filter-app_name=demo-app"
+    assert fi["serviceName"]["target"] == "#/apm/service?filter-app_name=demo-app&filter-service_name=order-svc"
     assert decorated["items"][0]["addToChat"] is True
     assert decorated["items"][0]["addToChatPrompt"]["text"]
+    assert tid in decorated["items"][0]["promptAction"]["text"]
     assert "fieldInteractions" not in decorated["items"][1]
     assert "addToChat" not in decorated["items"][1]
+    assert "promptAction" not in decorated["items"][1]
     validate_ui_spec(build_card_spec("alert_trace", decorated))
 
     # Mock report disables real trace navigation links
@@ -1918,3 +1929,692 @@ def test_conclusion_card_removes_internal_source_prepends_problem_and_keeps_lega
     monkeypatch.setattr(settings, "AI_WHALE_TRACE_APM_APP_NAME", "demo", raising=False)
     monkeypatch.setattr(settings, "AI_WHALE_TRACE_APM_BIZ_ID", "7", raising=False)
     assert trace_footer("a" * 32).startswith("[查看小鲸执行链路 ↗](https://monitor.example.test/")
+
+
+def test_resolve_recent_trace_targets_linked_incident_checks_view_business(monkeypatch):
+    from rest_framework.exceptions import PermissionDenied
+
+    _mock_user_scope(monkeypatch)
+    biz_check = Mock(return_value="view_business_v2")
+    monkeypatch.setattr(permissions, "ensure_session_monitor_business_permission", biz_check)
+    tid = "c" * 32
+    collector = TurnPublicationCollector(
+        session_code="sess-inc-trace", username="alice", bk_biz_id=7, turn_id="turn-inc", tenant_id="default"
+    )
+    ref = collector.publish(
+        "alert_trace",
+        {"items": [{"id": "t-1", "appName": "demo-app", "traceId": tid}]},
+        source_alert_id="10002",
+        query_context={"trusted_trace_source": "alert_diagnosis", "requires_incident_view": True},
+    )
+    collector.bind(assistant_message_id="msg-inc")
+    last_assistant = {
+        "id": "msg-inc",
+        "role": "assistant",
+        "status": "complete",
+        "property": {"turn_id": "turn-inc", "extra": {GENERATIVE_UI_EXTRA_KEY: [ref]}},
+    }
+
+    resolved = resolve_recent_trace_targets(
+        last_assistant, session_code="sess-inc-trace", username="alice", bk_biz_id=7
+    )
+    assert resolved["mode"] == "unique"
+    assert resolved["target"] == {"app_name": "demo-app", "trace_id": tid}
+    biz_check.assert_called_once()
+    assert biz_check.call_args.args[1:] == (7, ("view_business_v2",))
+
+    biz_check.side_effect = PermissionDenied("no view_business_v2")
+    denied = resolve_recent_trace_targets(last_assistant, session_code="sess-inc-trace", username="alice", bk_biz_id=7)
+    assert denied["mode"] == "permission_denied"
+
+
+def test_full_diagnosis_and_observability_card_interactions_014(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    from ai_agent.services.alert_diagnosis_cards import normalize_log_records_data
+
+    monkeypatch.setattr(settings, "SITE_URL", "/monitor", raising=False)
+    monkeypatch.setattr(settings, "BKLOGSEARCH_HOST", "https://logs.example.test/", raising=False)
+    monkeypatch.setattr(settings, "BK_INCIDENT_SAAS_HOST", "https://incident.example.test/", raising=False)
+    from bkm_space import scope as space_scope
+
+    monkeypatch.setattr(space_scope, "bk_biz_id_to_scope_id", lambda biz: f"bkcc_{biz}")
+
+    window = {"begin_time": 1700000000, "end_time": 1700000300}
+
+    # 1. alert_dimension: APM, K8s (with tags. prefix), Host (IPv4 + cloud_id / bk_host_id), Strategy, Alert
+    dim_card = decorate_trusted_card_data(
+        "alert_dimension",
+        {
+            "items": [
+                {
+                    "id": "dim-k8s-apm",
+                    "dimensions": {
+                        "tags.app_name": "demo-app",
+                        "tags.service_name": "order-svc",
+                        "bcs_cluster_id": "BCS-K8S-00001",
+                        "namespace": "prod-ns",
+                        "pod_name": "order-svc-7d8f9-abc",
+                        "ip": "127.0.1.10",
+                        "bk_cloud_id": "0",
+                        "strategy_id": "501",
+                        "alert_id": "17000000009",
+                        ".unsafe_key": "plain-val",
+                    },
+                    "alertCount": 4,
+                    "score": 0.92,
+                }
+            ]
+        },
+        bk_biz_id=7,
+        time_window=window,
+        source_alert_id="17000000001",
+    )
+    sanitized_dim = sanitize_card_data(dim_card)
+    validate_ui_spec(build_card_spec("alert_dimension", sanitized_dim))
+    dim_item = sanitized_dim["items"][0]
+    dim_fi = dim_item["fieldInteractions"]
+    assert dim_fi["tags.app_name"]["target"].startswith("/monitor/?bizId=7#/apm/application?")
+    assert "filter-service_name=order-svc" in dim_fi["tags.service_name"]["target"]
+    k8s_pod_url = urlsplit(dim_fi["pod_name"]["target"])
+    k8s_route, k8s_qs = k8s_pod_url.fragment.split("?", 1)
+    assert k8s_route == "/k8s-new/"
+    k8s_params = parse_qs(k8s_qs)
+    assert k8s_params["cluster"] == ["BCS-K8S-00001"]
+    assert json.loads(k8s_params["filterBy"][0]) == {"namespace": ["prod-ns"], "pod": ["order-svc-7d8f9-abc"]}
+    assert "legacyIpv4=127.0.1.10-0" in dim_fi["ip"]["target"]
+    assert dim_fi["strategy_id"]["target"] == "/monitor/?bizId=7#/strategy-config/detail/501"
+    assert dim_fi["alert_id"]["target"] == "/monitor/?bizId=7#/trace/alarm-center/detail/17000000009"
+    assert "字段：.unsafe_key" in dim_item["dimensions"]
+    assert dim_item["addToChat"] is True and dim_item["addToChatPrompt"]["text"]
+    assert "17000000001" in dim_item["promptAction"]["text"]
+    assert not is_trace_drilldown_question(dim_item["promptAction"]["text"])
+
+    # 2. alert_log & log_records: BKLogSearch links + addToChat + safe promptAction
+    log_card = decorate_trusted_card_data(
+        "alert_log",
+        {
+            "items": [
+                {
+                    "id": "log-1",
+                    "pattern": "request failed trace_id $UUID code $NUMBER",
+                    "sample": "2023-11-14 request failed trace_id 123 code 500",
+                    "logCount": 46,
+                }
+            ]
+        },
+        bk_biz_id=7,
+        time_window=window,
+        query_context={"index_set_id": 2048},
+        source_alert_id="17000000001",
+    )
+    validate_ui_spec(build_card_spec("alert_log", log_card))
+    log_item = log_card["items"][0]
+    assert log_item["fieldInteractions"]["pattern"]["target"].startswith(
+        "https://logs.example.test/#/retrieve/2048?bizId=7&addition=%5B%5D&start_time="
+    )
+    assert "keyword=" not in log_item["fieldInteractions"]["pattern"]["target"]
+    assert log_item["fieldInteractions"]["sample"]["target"] == log_item["fieldInteractions"]["pattern"]["target"]
+    assert log_item["addToChat"] is True and log_item["addToChatPrompt"]["text"]
+    assert not is_trace_drilldown_question(log_item["promptAction"]["text"])
+
+    log_rec_data, _ = normalize_log_records_data(
+        match_count=12,
+        pattern="level:ERROR AND service:order-svc",
+        samples=["2023-11-14 ERROR upstream timeout"],
+    )
+    log_rec_decorated = decorate_trusted_card_data(
+        "log_records",
+        log_rec_data,
+        bk_biz_id=7,
+        time_window=window,
+        query_context={"index_set_id": 2048, "query_string": "level:ERROR AND service:order-svc"},
+    )
+    validate_ui_spec(build_card_spec("log_records", log_rec_decorated))
+    assert "keyword=level%3AERROR" in log_rec_decorated["result"]["pattern"]["interaction"]["target"]
+    assert log_rec_decorated["result"]["pattern"]["addToChat"] is True
+    assert log_rec_decorated["result"]["samples"][0]["interaction"]["target"].startswith(
+        "https://logs.example.test/#/retrieve/2048?"
+    )
+
+    # 3. alert_event: group promptAction + item addToChat
+    evt_card = decorate_trusted_card_data(
+        "alert_event",
+        {
+            "groups": [
+                {
+                    "id": "k8s_warning_events",
+                    "title": "Kubernetes 警告事件",
+                    "source": "bcs",
+                    "total": 8,
+                    "items": [{"id": "ev-1", "title": "BackOff", "eventName": "BackOff", "reason": "restarting"}],
+                }
+            ]
+        },
+        bk_biz_id=7,
+        source_alert_id="17000000001",
+    )
+    validate_ui_spec(build_card_spec("alert_event", evt_card))
+    grp = evt_card["groups"][0]
+    assert "Kubernetes 警告事件这 8 个事件分别是什么？" in grp["promptAction"]["text"]
+    assert not is_trace_drilldown_question(grp["promptAction"]["text"])
+    assert grp["items"][0]["addToChat"] is True and grp["items"][0]["addToChatPrompt"]["text"]
+
+    # 4. alert_conclusion: linked incident fault link, related alerts link, alert problem link & addToChat
+    conc_card = decorate_trusted_card_data(
+        "alert_conclusion",
+        {
+            "variant": "linked",
+            "fields": [
+                {"label": "告警问题：", "value": "接口错误率升高（告警级别：致命）", "panel": "summary"},
+                {"label": "故障结论：", "value": "下游连接池耗尽", "panel": "summary"},
+                {"label": "处理建议：", "value": "1. 扩容连接池", "panel": "suggestion"},
+                {"label": "已核验关联告警：", "value": "17000000002、17000000003"},
+                {"label": "数据范围：", "value": "关联故障 #88 的已有分析，结论适用于整个故障。"},
+            ],
+        },
+        bk_biz_id=7,
+        time_window=window,
+        diagnosis_summary={
+            "incident_id": "88",
+            "workspace_version_id": 3,
+            "related_alert_ids": ["17000000002", "17000000003"],
+        },
+        source_alert_id="17000000001",
+    )
+    validate_ui_spec(build_card_spec("alert_conclusion", conc_card))
+    by_label = {f["label"]: f["value"] for f in conc_card["fields"]}
+    assert by_label["告警问题："]["interaction"]["target"] == "/monitor/?bizId=7#/trace/alarm-center/detail/17000000001"
+    assert by_label["告警问题："]["addToChat"] is True
+    assert by_label["故障结论："]["addToChat"] is True and "interaction" not in by_label["故障结论："]
+    assert by_label["处理建议："]["addToChat"] is True
+    assert "#/trace/alarm-center?" in by_label["已核验关联告警："]["interaction"]["target"]
+    assert (
+        by_label["数据范围："]["interaction"]["target"]
+        == "https://incident.example.test/bkcc_7/record/fault/88?workspace_version_id=3"
+    )
+
+    # 5. alert_list & event_records per-row field links + forged interaction stripping
+    alert_list_decorated = decorate_trusted_card_data(
+        "alert_list",
+        {
+            "result": {
+                "alerts": [
+                    {
+                        "id": "17000000002",
+                        "title": "Synthetic Alert",
+                        "severity": "fatal",
+                        "status": "recovered",
+                        "beginTime": 1700000000000,
+                        "fields": [
+                            {
+                                "key": "告警 ID",
+                                "value": "17000000002",
+                                "interaction": {"type": "link", "target": "https://evil.example"},
+                            },
+                            {"key": "目标IP", "value": "127.0.1.11"},
+                        ],
+                    }
+                ]
+            }
+        },
+        bk_biz_id=7,
+        time_window=window,
+    )
+    validate_ui_spec(build_card_spec("alert_list", alert_list_decorated))
+    row_fields = alert_list_decorated["result"]["alerts"][0]["fields"]
+    assert row_fields[0]["interaction"]["target"] == "/monitor/?bizId=7#/trace/alarm-center/detail/17000000002"
+    assert "keyword=127.0.1.11" in row_fields[1]["interaction"]["target"]
+
+    evt_rec_decorated = decorate_trusted_card_data(
+        "event_records",
+        {
+            "result": {
+                "total": 1,
+                "items": [
+                    {
+                        "id": "ev-1",
+                        "eventName": "PodOOMKilled",
+                        "time": 1700000050000,
+                        "source": {"alias": "Kubernetes/BCS", "type": "BCS"},
+                        "fields": [{"key": "目标", "value": "BCS-K8S-00001/prod-ns/Pod/order-svc-0"}],
+                    }
+                ],
+            }
+        },
+        bk_biz_id=7,
+        event_query={"table": "sample.events", "data_source_label": "custom", "data_type_label": "event"},
+        time_window=window,
+    )
+    validate_ui_spec(build_card_spec("event_records", evt_rec_decorated))
+    evt_target_link = evt_rec_decorated["result"]["items"][0]["fields"][0]["interaction"]["target"]
+    assert evt_target_link.startswith("/monitor/?bizId=7#/k8s-new/?")
+
+
+def test_restricted_panel_notices_apply_links_cross_space_redaction_and_no_data(monkeypatch):
+    from ai_agent.services import direct_diagnosis, tool_presentation
+    from ai_agent.services.alert_diagnosis_cards import sanitize_apply_url
+    from ai_agent.services.generative_ui import GenerativeUIPublicationStore
+
+    # 1. URL sanitizer strictly allows clean http(s) and blocks non-http(s) / credentials / markup
+    assert sanitize_apply_url("https://iam.example.test/apply?id=101") == "https://iam.example.test/apply?id=101"
+    assert sanitize_apply_url("http://iam.example.test:8080/apply(1)") == "http://iam.example.test:8080/apply%281%29"
+    for bad_url in (
+        "",
+        None,
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "ftp://iam.example.test/apply",
+        "//iam.example.test/apply",
+        "https://user:secret@iam.example.test/apply",
+        "https://iam.example.test/apply\n[inject](https://evil.example.test)",
+        "https://iam.example.test/<script>",
+        "https://iam.example.test：443/apply",
+        "https://iam.example.test:99999/apply",
+    ):
+        assert sanitize_apply_url(bad_url) == ""
+
+    # Forged non-http(s) interaction on 受限证据： must be unwrapped to plain read-only text
+    sanitized_conc = decorate_trusted_card_data(
+        "alert_conclusion",
+        {
+            "variant": "unlinked",
+            "fields": [
+                {"label": "告警原因：", "value": "合成存储连接超时", "panel": "summary"},
+                {
+                    "label": "受限证据：",
+                    "value": {
+                        "content": "伪造链接测试",
+                        "interaction": {"type": "link", "target": "javascript:alert(1)"},
+                    },
+                },
+            ],
+        },
+        bk_biz_id=101,
+        source_alert_id="17000000101",
+    )
+    validate_ui_spec(build_card_spec("alert_conclusion", sanitized_conc))
+    assert sanitized_conc["fields"][1]["value"] == "伪造链接测试"
+
+    monkeypatch.setitem(sys.modules, "hermes_core", SimpleNamespace(HermesTool=lambda **kw: SimpleNamespace(**kw)))
+    monkeypatch.setattr(
+        observability_tools,
+        "capture_user_context",
+        lambda: SimpleNamespace(username="synth-reader", tenant_id="default", user=SimpleNamespace()),
+    )
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda *args: nullcontext(SimpleNamespace()))
+    monkeypatch.setattr(
+        registry,
+        "get_tool_registry",
+        lambda: {
+            "get_alert_info": SimpleNamespace(name="get_alert_info", iam_action="using_alarm_mcp", native_only=False),
+            "search_logs": SimpleNamespace(name="search_logs", iam_action="using_log_mcp", native_only=False),
+            "search_spans": SimpleNamespace(name="search_spans", iam_action="using_apm_mcp", native_only=False),
+        },
+    )
+
+    alert_doc = SimpleNamespace(
+        id="17000000101",
+        bk_tenant_id="default",
+        alert_name="合成网关延迟告警",
+        severity=1,
+        status="ABNORMAL",
+        begin_time=1700000000,
+        end_time=None,
+        first_anomaly_time=1700000000,
+        create_time=1700000010,
+        latest_time=1700000120,
+        duration=120,
+        event=SimpleNamespace(bk_biz_id=101, target_type="SERVICE"),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "bkmonitor.documents",
+        SimpleNamespace(AlertDocument=SimpleNamespace(mget=lambda **kw: [alert_doc])),
+    )
+
+    base_raw = {
+        "schema_version": "1.0",
+        "is_mock": False,
+        "subject": {"type": "alert", "alert_id": "17000000101"},
+        "status": "succeeded",
+        "analysis_id": "alert-v1-" + "a" * 32,
+        "source": {"type": "alert_analysis", "trigger_type": "auto"},
+        "analysis": {
+            "alert_summary": {
+                "alert_cause_reason": "下游订单存储响应缓慢",
+                "alert_impact_severity": "订单创建成功率下降",
+            },
+            "handling_suggestions": "1. 检查下游连接池饱和度",
+            "logs_summary": "PRIVATE_LOG_SUMMARY_MUST_NOT_LEAK",
+            "trace_summary": "PRIVATE_TRACE_SUMMARY_MUST_NOT_LEAK",
+            "tool_call_results": {
+                "logs_analysis": {
+                    "logs_from_alerts": [
+                        {
+                            "index_set_id": 9101,
+                            "log_count": 24,
+                            "pattern": "PRIVATE_LOG_PATTERN_TOKEN",
+                            "demo_log": "PRIVATE_LOG_SAMPLE_BODY",
+                        },
+                        {
+                            "index_set_id": 9101,
+                            "log_count": 12,
+                            "pattern": "PRIVATE_LOG_PATTERN_2",
+                            "sample": "PRIVATE_LOG_SAMPLE_2",
+                        },
+                    ]
+                },
+                "trace_analysis": {
+                    "trace_messages_analysis": [
+                        {
+                            "app_name": "order-demo",
+                            "service_name": "PRIVATE_SVC_NAME",
+                            "span_name": "PRIVATE_SPAN_NAME",
+                            "trace_id": "f" * 32,
+                            "span_id": "e" * 16,
+                            "pattern": "PRIVATE_TRACE_PATTERN",
+                            "error": "PRIVATE_TRACE_ERROR_BODY",
+                            "log_count": 7,
+                        }
+                    ]
+                },
+            },
+        },
+    }
+    monkeypatch.setitem(
+        sys.modules,
+        "core.drf_resource",
+        SimpleNamespace(
+            api=SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=lambda **kw: deepcopy(base_raw)))
+        ),
+    )
+
+    def _assert_no_private_leak(blob: str):
+        for secret in (
+            "PRIVATE_LOG_SUMMARY_MUST_NOT_LEAK",
+            "PRIVATE_TRACE_SUMMARY_MUST_NOT_LEAK",
+            "PRIVATE_LOG_PATTERN",
+            "PRIVATE_LOG_SAMPLE",
+            "PRIVATE_SVC_NAME",
+            "PRIVATE_SPAN_NAME",
+            "PRIVATE_TRACE_PATTERN",
+            "PRIVATE_TRACE_ERROR_BODY",
+            "f" * 32,
+            "e" * 16,
+            "wrong-legacy-mcp.example.test",
+            "using_log_mcp",
+            "using_apm_mcp",
+        ):
+            assert secret not in blob
+
+    # 2. Single restricted panel (log denied with verified index_set_id, trace granted):
+    #    conclusion card gets clickable ContentValue link from fallback_permission (never top-level legacy MCP URL!)
+    perm_calls = []
+
+    def perm_single_log_denied(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        perm_calls.append((tool_def.name, include_apply_guide, native_only, ctx))
+        if tool_def.name == "get_alert_info":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        if tool_def.name == "search_spans":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        assert include_apply_guide is True and native_only is True
+        return {
+            "state": "missing",
+            "authorized": False,
+            "authorization_source": "none",
+            "action_id": "using_log_mcp",
+            "apply_url": "https://wrong-legacy-mcp.example.test/apply-log",
+            "resource": {"bk_biz_id": "101", "index_set_id": "9101"},
+            "fallback_permission": {
+                "system_id": "bk_log_search",
+                "action_id": "search_log_v2",
+                "resource_type": "indices",
+                "apply_url": "https://iam.example.test/apply/log-9101",
+            },
+        }
+
+    monkeypatch.setattr(permissions, "session_permission_state", perm_single_log_denied)
+    collector = TurnPublicationCollector(
+        session_code="sess-perm-1", username="synth-reader", bk_biz_id=101, turn_id="t-1", tenant_id="default"
+    )
+    diag_tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
+    events = list(
+        direct_diagnosis.diagnosis_events(
+            diag_tool,
+            {"alert_id": "17000000101", "components": ["report"]},
+            "帮我分析告警ID为17000000101的告警事件",
+            None,
+        )
+    )
+    done_text = events[-1]["content"]
+    assert done_text.startswith(REPORT_REPLY)
+    assert "日志分析另有 2 类聚类结果（日志索引集 #9101）" in done_text
+    assert "search_log_v2" in done_text
+    assert "[申请权限](https://iam.example.test/apply/log-9101)" in done_text
+    assert [r["card_type"] for r in collector.refs] == ["alert_conclusion", "alert_trace"]
+    collector.bind(assistant_message_id="msg-perm-1")
+    stored_conc = GenerativeUIPublicationStore.get_authorized(
+        collector.refs[0]["publication_id"], session_code="sess-perm-1", username="synth-reader", bk_biz_id=101
+    )
+    validate_ui_spec(stored_conc["spec"])
+    conc_fields = stored_conc["spec"]["elements"][stored_conc["spec"]["root"]]["props"]["data"]["fields"]
+    assert conc_fields[-1]["label"] == "受限证据："
+    assert conc_fields[-1]["value"] == {
+        "content": (
+            "日志分析另有 2 类聚类结果（日志索引集 #9101），"
+            "当前用户无权查看该日志索引集的分析数据（缺少日志检索（search_log_v2）权限），点击申请权限"
+        ),
+        "interaction": {"type": "link", "target": "https://iam.example.test/apply/log-9101"},
+    }
+    assert "addToChat" not in conc_fields[-1]["value"]
+    for leak_secret in (
+        "PRIVATE_LOG_SUMMARY_MUST_NOT_LEAK",
+        "PRIVATE_LOG_PATTERN",
+        "PRIVATE_LOG_SAMPLE",
+        "wrong-legacy-mcp",
+    ):
+        assert leak_secret not in json.dumps(stored_conc) + done_text
+
+    # Single-panel query (components=["log"], card_count == 0) also preserves panel_notices & apply link
+    single_panel_events = list(
+        direct_diagnosis.diagnosis_events(
+            diag_tool,
+            {"alert_id": "17000000101", "components": ["log"]},
+            "查看告警 17000000101 的日志分析",
+            None,
+        )
+    )
+    single_panel_text = single_panel_events[-1]["content"]
+    assert "日志分析另有 2 类聚类结果（日志索引集 #9101）" in single_panel_text
+    assert "[申请权限](https://iam.example.test/apply/log-9101)" in single_panel_text
+
+    # 3. Multiple restricted panels (both trace & log denied):
+    #    conclusion card degrades to plain text, prose lists Markdown apply links item-by-item,
+    #    and _ok_receipt carries structured panel_notices for freeform LLM turns.
+    def perm_both_denied(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name == "get_alert_info":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        if tool_def.name == "search_spans":
+            return {
+                "state": "missing",
+                "authorized": False,
+                "action_id": "using_apm_mcp",
+                "apply_url": "https://wrong-legacy-mcp.example.test/apply-apm",
+                "resource": {"bk_biz_id": "101"},
+                "fallback_permission": {
+                    "system_id": "bk_monitorv3",
+                    "action_id": "view_apm_application_v2",
+                    "resource_type": "apm_application",
+                    "apply_url": "https://iam.example.test/apply/trace-order-demo",
+                },
+            }
+        return {
+            "state": "missing",
+            "authorized": False,
+            "action_id": "using_log_mcp",
+            "apply_url": "https://wrong-legacy-mcp.example.test/apply-log",
+            "resource": {"bk_biz_id": "101", "index_set_id": "9101"},
+            "fallback_permission": {
+                "system_id": "bk_log_search",
+                "action_id": "search_log_v2",
+                "resource_type": "indices",
+                "apply_url": "https://iam.example.test/apply/log-9101",
+            },
+        }
+
+    monkeypatch.setattr(permissions, "session_permission_state", perm_both_denied)
+    collector_multi = TurnPublicationCollector(
+        session_code="sess-perm-2", username="synth-reader", bk_biz_id=101, turn_id="t-2", tenant_id="default"
+    )
+    diag_tool_multi = next(t for t in build_generative_ui_tools(collector_multi) if t.name == "publish_alert_diagnosis")
+    raw_receipt = json.loads(asyncio.run(diag_tool_multi.handler(alert_id="17000000101", components=["report"])))
+    assert [n["panel"] for n in raw_receipt["panel_notices"]] == ["trace", "log"]
+    assert raw_receipt["panel_notices"][0]["action_id"] == "view_apm_application_v2"
+    assert raw_receipt["panel_notices"][0]["resource_label"] == "Trace 应用 order-demo"
+    assert raw_receipt["panel_notices"][1]["action_id"] == "search_log_v2"
+    assert raw_receipt["panel_notices"][1]["resource_label"] == "日志索引集 #9101"
+    multi_reply = direct_diagnosis._reply(raw_receipt, "report")
+    assert "\n- Trace 分析另有 1 条调用链线索（Trace 应用 order-demo）" in multi_reply
+    assert "[申请权限](https://iam.example.test/apply/trace-order-demo)" in multi_reply
+    assert "\n- 日志分析另有 2 类聚类结果（日志索引集 #9101）" in multi_reply
+    assert "[申请权限](https://iam.example.test/apply/log-9101)" in multi_reply
+    collector_multi.bind(assistant_message_id="msg-perm-2")
+    stored_multi = GenerativeUIPublicationStore.get_authorized(
+        collector_multi.refs[0]["publication_id"], session_code="sess-perm-2", username="synth-reader", bk_biz_id=101
+    )
+    validate_ui_spec(stored_multi["spec"])
+    multi_fields = stored_multi["spec"]["elements"][stored_multi["spec"]["root"]]["props"]["data"]["fields"]
+    assert multi_fields[-1]["label"] == "受限证据："
+    assert isinstance(multi_fields[-1]["value"], str)
+    _assert_no_private_leak(
+        json.dumps(raw_receipt, ensure_ascii=False) + json.dumps(stored_multi, ensure_ascii=False) + multi_reply
+    )
+
+    # Freeform LLM system prompt explicitly forbids reporting restricted panels as "no log / no Trace"
+    genui_prompt = tool_presentation.build_generative_ui_system_prompt({"publish_alert_diagnosis"})
+    assert (
+        "panel_notices" in genui_prompt
+        and "apply_url" in genui_prompt
+        and "严禁将其表述为无日志或无 Trace" in genui_prompt
+    )
+
+    # 4. Cross-space invisible resources (PermissionDenied raised during catalog check):
+    #    MUST NOT echo unverified index_set_id (9101) or app_name (order-demo)
+    from rest_framework.exceptions import PermissionDenied
+
+    def perm_cross_space_invisible(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name == "get_alert_info":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        raise PermissionDenied("not visible in requested business catalog")
+
+    monkeypatch.setattr(permissions, "session_permission_state", perm_cross_space_invisible)
+    collector_xspace = TurnPublicationCollector(
+        session_code="sess-perm-3", username="synth-reader", bk_biz_id=101, turn_id="t-3", tenant_id="default"
+    )
+    diag_tool_xspace = next(
+        t for t in build_generative_ui_tools(collector_xspace) if t.name == "publish_alert_diagnosis"
+    )
+    xspace_receipt = json.loads(asyncio.run(diag_tool_xspace.handler(alert_id="17000000101", components=["report"])))
+    xspace_reply = direct_diagnosis._reply(xspace_receipt, "report")
+    collector_xspace.bind(assistant_message_id="msg-perm-3")
+    stored_xspace = GenerativeUIPublicationStore.get_authorized(
+        collector_xspace.refs[0]["publication_id"], session_code="sess-perm-3", username="synth-reader", bk_biz_id=101
+    )
+    xspace_blob = (
+        json.dumps(xspace_receipt, ensure_ascii=False) + json.dumps(stored_xspace, ensure_ascii=False) + xspace_reply
+    )
+    assert "关联日志索引集" in xspace_reply and "关联 Trace 应用" in xspace_reply
+    assert "9101" not in xspace_blob and "order-demo" not in xspace_blob
+    _assert_no_private_leak(xspace_blob)
+
+    # 5. True NO_DATA (empty log/trace rows) MUST NOT emit panel_notices, 受限证据：, or false permission warnings
+    empty_raw = deepcopy(base_raw)
+    empty_raw["analysis"]["logs_summary"] = ""
+    empty_raw["analysis"]["trace_summary"] = ""
+    empty_raw["analysis"]["tool_call_results"] = {
+        "logs_analysis": {"logs_from_alerts": []},
+        "trace_analysis": {"trace_messages_analysis": []},
+    }
+    monkeypatch.setitem(
+        sys.modules,
+        "core.drf_resource",
+        SimpleNamespace(
+            api=SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=lambda **kw: deepcopy(empty_raw)))
+        ),
+    )
+    collector_empty = TurnPublicationCollector(
+        session_code="sess-perm-4", username="synth-reader", bk_biz_id=101, turn_id="t-4", tenant_id="default"
+    )
+    diag_tool_empty = next(t for t in build_generative_ui_tools(collector_empty) if t.name == "publish_alert_diagnosis")
+    empty_receipt = json.loads(asyncio.run(diag_tool_empty.handler(alert_id="17000000101", components=["report"])))
+    assert "panel_notices" not in empty_receipt and "panel_errors" not in empty_receipt
+    assert "log" in empty_receipt["missing_panels"] and "trace" in empty_receipt["missing_panels"]
+    assert direct_diagnosis._reply(empty_receipt, "report") == REPORT_REPLY
+    collector_empty.bind(assistant_message_id="msg-perm-4")
+    stored_empty = GenerativeUIPublicationStore.get_authorized(
+        collector_empty.refs[0]["publication_id"], session_code="sess-perm-4", username="synth-reader", bk_biz_id=101
+    )
+    empty_labels = [
+        f["label"] for f in stored_empty["spec"]["elements"][stored_empty["spec"]["root"]]["props"]["data"]["fields"]
+    ]
+    assert "受限证据：" not in empty_labels
+
+    # 6. Malformed NFKC / out-of-range-port IAM apply_url in fallback_permission MUST NOT abort projection:
+    #    conclusion & authorized trace cards still render, restricted log notice degrades to plain text without link.
+    monkeypatch.setitem(
+        sys.modules,
+        "core.drf_resource",
+        SimpleNamespace(
+            api=SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=lambda **kw: deepcopy(base_raw)))
+        ),
+    )
+
+    def perm_malformed_nfkc_apply_url(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name in {"get_alert_info", "search_spans"}:
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        return {
+            "state": "missing",
+            "authorized": False,
+            "resource": {"bk_biz_id": "101", "index_set_id": "9101"},
+            "fallback_permission": {
+                "system_id": "bk_log_search",
+                "action_id": "search_log_v2",
+                "resource_type": "indices",
+                "apply_url": "https://iam.example.test：443/apply",
+            },
+        }
+
+    monkeypatch.setattr(permissions, "session_permission_state", perm_malformed_nfkc_apply_url)
+    collector_malformed = TurnPublicationCollector(
+        session_code="sess-perm-5", username="synth-reader", bk_biz_id=101, turn_id="t-5", tenant_id="default"
+    )
+    diag_tool_malformed = next(
+        t for t in build_generative_ui_tools(collector_malformed) if t.name == "publish_alert_diagnosis"
+    )
+    malformed_events = list(
+        direct_diagnosis.diagnosis_events(
+            diag_tool_malformed,
+            {"alert_id": "17000000101", "components": ["report"]},
+            "帮我分析告警ID为17000000101的告警事件",
+            None,
+        )
+    )
+    malformed_text = malformed_events[-1]["content"]
+    assert malformed_text.startswith(REPORT_REPLY)
+    assert "日志分析另有 2 类聚类结果（日志索引集 #9101）" in malformed_text
+    assert "[申请权限]" not in malformed_text and "iam.example.test" not in malformed_text
+    assert [r["card_type"] for r in collector_malformed.refs] == ["alert_conclusion", "alert_trace"]
+    collector_malformed.bind(assistant_message_id="msg-perm-5")
+    stored_malformed = GenerativeUIPublicationStore.get_authorized(
+        collector_malformed.refs[0]["publication_id"],
+        session_code="sess-perm-5",
+        username="synth-reader",
+        bk_biz_id=101,
+    )
+    validate_ui_spec(stored_malformed["spec"])
+    malformed_fields = stored_malformed["spec"]["elements"][stored_malformed["spec"]["root"]]["props"]["data"]["fields"]
+    assert malformed_fields[-1] == {
+        "label": "受限证据：",
+        "value": "日志分析另有 2 类聚类结果（日志索引集 #9101），当前用户无权查看该日志索引集的分析数据（缺少日志检索（search_log_v2）权限）。",
+    }
+    _assert_no_private_leak(json.dumps(stored_malformed, ensure_ascii=False) + malformed_text)

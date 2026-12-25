@@ -159,6 +159,8 @@ export default defineComponent({
     const isTextarea = computed(() => {
       return checkedItem.value?.name === '*' || [EFieldType.all, EFieldType.text].includes(checkedItem.value?.type);
     });
+    /** 是否为全文检索（key 为 `*`）；清空、字数限制等仅对全文项生效 */
+    const isFullText = computed(() => checkedItem.value?.name === '*');
     /* 是否为 textWithMethods 类型（文本输入框，带有方法选择） */
     const isTextareaWithMethods = computed(() => {
       return checkedItem.value?.type === EFieldType.textWithMethods;
@@ -221,26 +223,26 @@ export default defineComponent({
               }
             }
           } else {
-            /* 新增条件：autoFocus 模式不预选字段，改为聚焦字段搜索框 */
-            if (props.fieldSearchAutoFocus) {
+            /* 无回填值时统一预选第一个字段，保证左侧高亮与右侧操作区一致渲染 */
+            if (props.fields?.[0]) {
+              handleCheck(
+                props.fields[0],
+                '',
+                [],
+                {
+                  isWildcard: false,
+                  groupRelation: '',
+                },
+                /* 聚焦主输入框唤起时焦点保持不动；其余入口沿用聚焦检索值输入框的默认行为 */
+                !props.suppressSearchFieldFocus && !props.fieldSearchAutoFocus
+              );
+            }
+            if (props.fieldSearchAutoFocus && !props.suppressSearchFieldFocus) {
+              /* 点击「添加条件」唤起：额外聚焦字段搜索框 */
               // 需要等待popover 动画执行完毕 300ms
               setTimeout(() => {
                 searchInputRef.value?.focus();
               }, 300);
-            } else {
-              /* 否则沿用默认行为：自动选中第一个字段 */
-              if (props.fields?.[0]) {
-                handleCheck(
-                  props.fields[0],
-                  '',
-                  [],
-                  {
-                    isWildcard: false,
-                    groupRelation: '',
-                  },
-                  true
-                );
-              }
             }
           }
         } else {
@@ -609,6 +611,11 @@ export default defineComponent({
       handleSearchChange();
     }
 
+    /** 清空全文检索的输入内容 */
+    function handleClearFullText() {
+      queryString.value = '';
+    }
+
     function handleMethodChange(value) {
       if (noValueMethods.value.includes(value)) {
         values.value = [];
@@ -647,6 +654,7 @@ export default defineComponent({
       isScopeInputKey,
       isTextarea,
       isTextareaWithMethods,
+      isFullText,
       numberInputValue,
       cascadeSelectorValue,
       isCascade,
@@ -662,6 +670,7 @@ export default defineComponent({
       handleCancel,
       defaultOptions,
       handleClearSearch,
+      handleClearFullText,
       handleMethodChange,
       handleNumberInputChange,
       handleCascadeSelectorChange,
@@ -677,13 +686,29 @@ export default defineComponent({
             key={'all'}
             class='form-item'
           >
-            <div class='form-item-label mt-16'>{this.t('检索内容')}</div>
+            <div class='form-item-label mt-16'>
+              <span class='left'>{this.t('检索内容')}</span>
+              {this.isFullText && (
+                <span class='right'>
+                  <Button
+                    class='clear-full-text-btn'
+                    disabled={!this.queryString}
+                    text
+                    onClick={this.handleClearFullText}
+                  >
+                    {this.t('清空')}
+                  </Button>
+                </span>
+              )}
+            </div>
             <div class='form-item-content mt-8'>
               <Input
                 ref={'allInput'}
                 v-model={this.queryString}
+                maxlength={this.isFullText ? this.fullTextMaxlength : undefined}
                 placeholder={this.t('请输入')}
                 rows={15}
+                showWordLimit={this.isFullText && !!this.fullTextMaxlength}
                 type={'textarea'}
                 onKeydown={this.handleTextAreaKeydown}
               />
@@ -896,7 +921,13 @@ export default defineComponent({
                         }}
                         class='option-icon'
                       >
-                        <span class={[fieldTypeMap[item.type]?.icon || fieldTypeMap.other.icon, 'option-icon-icon']} />
+                        {item.name === '*' ? (
+                          <span class='option-icon-xing'>*</span>
+                        ) : (
+                          <span
+                            class={[fieldTypeMap[item.type]?.icon || fieldTypeMap.other.icon, 'option-icon-icon']}
+                          />
+                        )}
                       </span>
                       <span
                         class='option-name-title'
@@ -904,7 +935,7 @@ export default defineComponent({
                       >
                         {title}
                       </span>
-                      {!!subtitleStr && (
+                      {!!subtitleStr && item.name !== '*' && (
                         <span
                           class='option-name-subtitle'
                           v-overflow-tips

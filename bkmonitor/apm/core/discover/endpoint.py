@@ -8,6 +8,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from typing import Any
+
 from opentelemetry.semconv.resource import ResourceAttributes
 from opentelemetry.semconv.trace import SpanAttributes
 
@@ -28,6 +30,9 @@ class EndpointDiscover(CachedDiscoverMixin, DiscoverBase):
     MAX_COUNT = 100000
     ENDPOINT_ID_SPLIT = ":"
     model = Endpoint
+    SPAN_FIELDS: tuple[str, ...] = tuple(
+        OtlpKey.get_attributes_key(key) for key in TraceDataSource.SERVICE_CATEGORY_KIND
+    )
 
     @classmethod
     def _get_cache_type(cls) -> str:
@@ -73,20 +78,16 @@ class EndpointDiscover(CachedDiscoverMixin, DiscoverBase):
         Endpoint name according to endpoint_key in discover rule
         """
         rules, other_rule = self.get_rules()
-
-        need_update_instances = list()
-        need_create_instances = set()
+        found_keys: set[tuple[Any, ...]] = set()
 
         for span in origin_data:
-            found_keys = []
-
             # Step1: 找普通接口
             match_rule = self.get_match_rule(span, rules, other_rule)
             endpoint_name = extract_field_value(match_rule.endpoint_key, span)
             service_name = extract_field_value((OtlpKey.RESOURCE, ResourceAttributes.SERVICE_NAME), span)
             category_kind_key, category_kind_value = TraceDataSource.get_category_kind(span[OtlpKey.ATTRIBUTES])
             span_kind = span.get(OtlpKey.KIND)
-            found_keys.append(
+            found_keys.add(
                 (
                     endpoint_name,
                     service_name,
@@ -104,7 +105,7 @@ class EndpointDiscover(CachedDiscoverMixin, DiscoverBase):
                     match_rule.category_id,
                     span,
                 )
-                found_keys.append(
+                found_keys.add(
                     (
                         endpoint_name,
                         peer_service_topo_key,
@@ -115,11 +116,10 @@ class EndpointDiscover(CachedDiscoverMixin, DiscoverBase):
                     )
                 )
 
-            for k in found_keys:
-                if k in remain_data:
-                    need_update_instances.append(remain_data[k])
-                else:
-                    need_create_instances.add(k)
+        need_create_instances: set[tuple[Any, ...]] = found_keys.difference(remain_data)
+        need_update_instances: list[EndpointInstanceData] = [
+            remain_data[key] for key in found_keys if key in remain_data
+        ]
 
         created_instances = [
             Endpoint(

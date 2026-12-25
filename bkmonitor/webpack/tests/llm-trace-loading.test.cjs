@@ -6,8 +6,7 @@ const ts = require('typescript');
 const vue = require('../src/trace/node_modules/vue');
 const root = path.resolve(__dirname, '../src/trace/pages/main');
 
-global.window = { i18n: { t: value => value } };
-global.localStorage = {
+const localStorageStore = {
   values: new Map(),
   getItem(key) {
     return this.values.get(key) ?? null;
@@ -16,6 +15,18 @@ global.localStorage = {
     this.values.set(key, value);
   },
 };
+global.localStorage = localStorageStore;
+// hook 通过 window.location.search 判断 AIDev 嵌入、通过 window.localStorage 读取偏好，夹具需同时提供。
+global.window = {
+  i18n: { t: value => value },
+  location: { search: '' },
+  localStorage: localStorageStore,
+  setTimeout,
+  clearTimeout,
+};
+
+/** 控制 isAidevEmbed 返回值，供 AIDev 默认勾选用例切换 */
+let aidevEmbed = false;
 
 function deferred() {
   let resolve;
@@ -44,6 +55,7 @@ function sourceLoader(listFlows = () => Promise.resolve({ traces: [] }), instrum
       if (id === 'vue') return vue;
       if (id === 'vue-i18n') return { useI18n: () => ({ t: value => value }) };
       if (id === '@vueuse/core') return { get: vue.unref };
+      if (id === 'monitor-common/utils/global-feature-map') return { isAidevEmbed: () => aidevEmbed };
       if (id === 'monitor-api/modules/llm_web') return { listFlows };
       if (id === 'monitor-api/cancel')
         return {
@@ -664,6 +676,102 @@ test('session overview keeps cached current flow and loads related Trace preview
   assert.equal(related.rows[0].io.input[0].text, 'related input');
   assert.equal(related.flowLoading, false);
   stop();
+});
+
+for (const remembered of [true, false]) {
+  const scenario = remembered ? 'initial discovery' : 'switching while IO is pending';
+  test(`session restores current Span previews after ${scenario}`, async t => {
+    localStorage.setItem('TRACE_DETAIL_LLM_SESSION_TIMELINE', String(remembered));
+    const { result, requests, stop } = createObservation();
+    t.after(() => {
+      stop();
+      localStorage.values.clear();
+    });
+    requests.find(r => !r.params.include_input_output).resolve(flowResponse());
+    await flush();
+    if (!remembered) {
+      result.handleSessionChange(true);
+      await flush();
+    }
+
+    const session = requests.filter(r => r.params.group_id === 'conversation-a');
+    const overview = {
+      traces: [
+        { trace_id: 'earlier', start_time: 1, flow: [] },
+        { trace_id: 'trace-a', start_time: 2, flow: [] },
+      ],
+    };
+    const beforeDetails = requests.length;
+    // 两种入口分别覆盖会话预览和轻量概览先返回的顺序。
+    const preview = session.find(r => r.params.include_input_output);
+    const light = session.find(r => !r.params.include_input_output);
+    for (const request of remembered ? [preview, light] : [light, preview]) {
+      request.resolve(overview);
+      await flush();
+    }
+
+    const current = requests.slice(beforeDetails).filter(r => r.params.group_id === 'trace-a');
+    assert.equal(current.length, 1);
+    assert.equal(current[0].params.group_field, 'trace_id');
+    assert.equal(current[0].params.include_input_output, true);
+    assert.equal(current[0].params.input_output_preview, true);
+    const row = () => result.traceBlocks.value[1].rows[0];
+    assert.equal(row().ioLoading, true);
+    current[0].resolve(flowResponse('trace-a', 'current'));
+    await flush();
+    const earlier = requests.find(r => r.params.group_id === 'earlier' && r.params.include_input_output);
+    earlier.resolve(flowResponse('earlier', 'other'));
+    await flush();
+    assert.equal(row().ioLoading, false);
+    assert.equal(row().io.input[0].text, 'current');
+    assert.equal(row().io.output[0].text, 'answer');
+  });
+}
+
+test('aidev embed defaults to session timeline and refetches by conversation once the id resolves', async () => {
+  aidevEmbed = true;
+  localStorage.values.clear();
+  const { result, requests, stop } = createObservation();
+  // AIDev 嵌入下默认勾选：首屏会话 ID 未回填，本次仅按 trace 探测，不发起 I/O 预览
+  assert.equal(result.showSession.value, true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].params.group_field, 'trace_id');
+  requests[0].resolve(flowResponse());
+  await flush();
+  // 会话 ID 回填后按会话维度重拉：overview + I/O 预览，且不再停留在 trace 维度
+  assert.equal(result.conversationId.value, 'conversation-a');
+  assert.equal(requests.length, 3);
+  assert.ok(requests.some(r => !r.params.include_input_output && r.params.group_field === 'attributes.gen_ai.conversation.id'));
+  // AIDev 恒为默认勾选，手动切换不写入偏好，避免污染普通入口
+  result.handleSessionChange(false);
+  assert.equal(localStorage.getItem('TRACE_DETAIL_LLM_SESSION_TIMELINE'), null);
+  stop();
+  aidevEmbed = false;
+});
+
+test('ordinary entry stays unchecked by default, probes then reloads when preference is true, and remembers toggles', async () => {
+  aidevEmbed = false;
+  localStorage.values.clear();
+  const plain = createObservation();
+  // 普通入口缺省不勾选：首屏按 trace 维度拉 overview + I/O 预览
+  assert.equal(plain.result.showSession.value, false);
+  assert.equal(plain.requests.length, 2);
+  plain.result.handleSessionChange(true);
+  assert.equal(localStorage.getItem('TRACE_DETAIL_LLM_SESSION_TIMELINE'), 'true');
+  plain.result.handleSessionChange(false);
+  assert.equal(localStorage.getItem('TRACE_DETAIL_LLM_SESSION_TIMELINE'), 'false');
+  plain.stop();
+
+  // 命中偏好为 true：先按 trace 探测，会话 ID 回填后再按会话维度重拉
+  localStorage.setItem('TRACE_DETAIL_LLM_SESSION_TIMELINE', 'true');
+  const remembered = createObservation();
+  assert.equal(remembered.result.showSession.value, true);
+  assert.equal(remembered.requests.length, 1);
+  remembered.requests[0].resolve(flowResponse());
+  await flush();
+  assert.equal(remembered.result.conversationId.value, 'conversation-a');
+  assert.equal(remembered.requests.length, 3);
+  remembered.stop();
 });
 
 test('a late Span detail response does not rewrite the currently selected Span', async () => {

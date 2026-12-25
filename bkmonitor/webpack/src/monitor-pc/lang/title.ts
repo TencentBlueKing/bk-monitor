@@ -92,9 +92,6 @@ export default {
     'It is detected that only 1 is currently configured Operator nodes, in order to more comprehensively reflect the access quality of users in different network environments, it is recommended that you access more other types of network operator nodes for more comprehensive coverage. ',
   '创建一个私有或云拨测节点，用于探测服务的质量与可用性':
     'Create a private or cloud dial test node to detect the quality and availability of services',
-  AI小鲸发现当前有: 'AI assistant found ',
-  '主机智能异常检测发现最近{0}{1}台主机异常':
-    'Host intelligent anomaly detection found {0} abnormal hosts in the recent {1}.',
   监控资源概览: 'Monitoring Resource Overview',
   基于告警事件进行屏蔽: 'Mute by Alarms',
   基于策略进行屏蔽: 'Mute by Rules',
@@ -128,7 +125,6 @@ export default {
   小时数据量: 'Hour data volume',
   集群状态: 'Cluster status',
   索引状态: 'Index status',
-  '主机智能异常检测发现{0}个主机异常': 'Host intelligent exception detection found {0} host exceptions',
   '上传 Profiling': 'Upload Profiling',
   '持续 Profiling': 'Continuous profiling',
   有数据应用: 'Has data applied',

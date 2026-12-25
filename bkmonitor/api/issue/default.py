@@ -111,3 +111,24 @@ class RegenerateTitleResource(IssueAPIResource):
 
     action = "/app/issue/regenerate_title/"
     method = "POST"
+
+
+class CreateFromAlertResource(IssueAPIResource):
+    """从告警人工新建 Issue"""
+
+    action = "/app/issue/create_from_alert/"
+    method = "POST"
+
+
+class UpdateDeadlineResource(IssueAPIResource):
+    """修改 Issue 预期解决时间"""
+
+    action = "/app/issue/update_deadline/"
+    method = "POST"
+
+
+class EvaluateShieldCoverageResource(IssueAPIResource):
+    """评估告警在当前业务内的真实屏蔽覆盖状态"""
+
+    action = "/app/issue/evaluate_shield_coverage/"
+    method = "POST"

@@ -89,6 +89,10 @@ from apps.log_databus.handlers.collector_scenario import CollectorScenario
 from apps.log_databus.handlers.collector_scenario.custom_define import get_custom
 from apps.log_databus.handlers.etl_storage import EtlStorage
 from apps.log_databus.handlers.itsm import CollectorWriteRecovery, ItsmHandler, collector_write_transaction
+from apps.log_databus.handlers.namespace_display import (
+    NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH,
+    build_namespace_description,
+)
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.nodeman_v3.mode import resolve_nodeman_v3_collector_ids, should_use_nodeman_v3
 from apps.log_databus.models import (
@@ -132,8 +136,6 @@ from apps.utils.time_handler import format_user_time_zone
 from bkm_space.utils import bk_biz_id_to_space_uid
 
 COLLECTOR_RE = re.compile(r".*\d{6,8}$")
-NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH = 100
-NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH = 256
 
 
 def serialize_collector_update(method=None, *, lock_initial=False):
@@ -1180,9 +1182,12 @@ class CollectorHandler:
 
         time_zone = get_local_param("time_zone")
 
-        index_set_ids = list(set([item.get("index_set_id") for item in data if item.get("index_set_id", None)]))
-        index_set_objs = LogIndexSet.origin_objects.filter(index_set_id__in=index_set_ids)
-        index_set_obj_dict = {obj.index_set_id: obj for obj in index_set_objs}
+        index_set_ids = {item["index_set_id"] for item in data if item.get("index_set_id")}
+        active_index_set_ids = set(
+            LogIndexSet.origin_objects.filter(index_set_id__in=index_set_ids, is_active=True)
+            .order_by()
+            .values_list("index_set_id", flat=True)
+        )
 
         abnormal_index_set_ids = set(
             LogIndexSetData.objects.filter(
@@ -1213,45 +1218,39 @@ class CollectorHandler:
             _data["category_name"] = GlobalCategoriesEnum.get_display(_data["category_id"])
             _data["custom_name"] = CustomTypeEnum.get_choice_label(_data["custom_type"])
 
-            # 时间处理
-            _data["created_at"] = (
-                arrow.get(_data["created_at"])
-                .replace(tzinfo=settings.TIME_ZONE)
-                .to(time_zone)
-                .strftime(settings.BKDATA_DATETIME_FORMAT)
-            )
-            _data["updated_at"] = (
-                arrow.get(_data["updated_at"])
-                .replace(tzinfo=settings.TIME_ZONE)
-                .to(time_zone)
-                .strftime(settings.BKDATA_DATETIME_FORMAT)
-            )
+            # ORM 的时间已带时区，旧接口传入的无时区字符串仍按服务端时区解释。
+            for field in ("created_at", "updated_at"):
+                value = _data[field]
+                if not isinstance(value, datetime.datetime) or value.tzinfo is None:
+                    value = arrow.get(value).replace(tzinfo=settings.TIME_ZONE)
+                _data[field] = format_user_time_zone(value, time_zone)
 
             # 是否可以检索
-            if _data.get("index_set_id"):
-                index_set_obj = index_set_obj_dict.get(_data["index_set_id"])
-
-                if index_set_obj and index_set_obj.is_active:
-                    _data["is_search"] = _data["index_set_id"] not in abnormal_index_set_ids
-                else:
-                    _data["is_search"] = False
-            else:
-                _data["is_search"] = False
+            index_set_id = _data.get("index_set_id")
+            _data["is_search"] = index_set_id in active_index_set_ids and index_set_id not in abnormal_index_set_ids
 
         return data
+
+    @staticmethod
+    def load_collector_tag_ids(data: list[dict]):
+        """只读取尚未加载的标签，保证采集项的筛选和展示使用同一份标签列表。"""
+        missing_ids = {item["index_set_id"] for item in data if "tag_ids" not in item and item.get("index_set_id")}
+        if not missing_ids:
+            return
+        tag_ids_by_index = dict(
+            LogIndexSet.origin_objects.filter(index_set_id__in=missing_ids)
+            .order_by()
+            .values_list("index_set_id", "tag_ids")
+        )
+        for item in data:
+            if "tag_ids" not in item and item.get("index_set_id"):
+                item["tag_ids"] = tag_ids_by_index.get(int(item["index_set_id"]), [])
 
     @classmethod
     def add_tags_info(cls, data):
         """添加标签信息"""
-        index_set_ids = [data_info.get("index_set_id") for data_info in data if data_info.get("index_set_id")]
-        index_set_objs = LogIndexSet.origin_objects.filter(index_set_id__in=index_set_ids)
-
-        tag_ids_mapping = dict()
-        tag_ids_all = list()
-
-        for obj in index_set_objs:
-            tag_ids_mapping[obj.index_set_id] = obj.tag_ids
-            tag_ids_all.extend(obj.tag_ids)
+        cls.load_collector_tag_ids(data)
+        tag_ids_all = {tag_id for item in data for tag_id in item.get("tag_ids") or []}
 
         # 查询出所有的tag信息（排除场景化检索路由标签，仅后端使用，不暴露给前端）
         index_set_tag_objs = IndexSetTag.objects.filter(tag_id__in=tag_ids_all).exclude(tag_type=TAG_TYPE_SCENE)
@@ -1264,18 +1263,9 @@ class CollectorHandler:
             for obj in index_set_tag_objs
         }
 
-        for data_info in data:
-            index_set_id = data_info.get("index_set_id", None)
-            if not index_set_id:
-                data_info["tags"] = list()
-                continue
-            tag_ids = tag_ids_mapping.get(int(index_set_id), [])
-            if not tag_ids:
-                data_info["tags"] = list()
-                continue
-            data_info["tags"] = [
-                index_set_tag_mapping.get(int(tag_id)) for tag_id in tag_ids if index_set_tag_mapping.get(int(tag_id))
-            ]
+        for item in data:
+            tag_ids = item.pop("tag_ids", None) or []
+            item["tags"] = [index_set_tag_mapping[int(t)] for t in tag_ids if int(t) in index_set_tag_mapping]
 
         return data
 
@@ -1451,14 +1441,7 @@ class CollectorHandler:
         suffix = f"，采集项 ID：{self.data.collector_config_id}"
         if self.data.index_set_id is not None:
             suffix += f"，索引集 ID：{self.data.index_set_id}"
-        budget = max(0, NAMESPACE_DATA_SOURCE_DESCRIPTION_MAX_LENGTH - len(prefix) - len(suffix))
-        display_name = name[:budget]
-        remaining = budget - len(display_name)
-        # 括号段至少需要「（」、1 个字符的英文名和「）」，放不下时整段省略
-        bracket = ""
-        if name and name_en and remaining >= 3:
-            bracket = f"（{name_en[: remaining - 2]}）"
-        params["description"] = f"{prefix}{display_name}{bracket}{suffix}"
+        params["description"] = build_namespace_description(name, name_en, prefix, suffix)
         return params
 
     def _namespace_data_id(self):
@@ -1621,11 +1604,17 @@ class CollectorHandler:
         return return_data
 
     def get_subscription_status_by_list(
-        self, collector_id_list: list, *, no_request: bool = False, bk_tenant_id: str | None = None
+        self,
+        collector_id_list: list,
+        *,
+        no_request: bool = False,
+        bk_tenant_id: str | None = None,
+        include_is_active: bool = False,
     ) -> list:
         """
         批量获取采集项订阅状态
         :param  [list] collector_id_list: 采集项ID列表
+        :param include_is_active: 仅列表筛选时附带当前启停状态，保持原状态接口的返回字段不变。
         :return: [dict]
         """
         return_data = list()
@@ -1649,7 +1638,7 @@ class CollectorHandler:
             )
             collector_list = [obj for obj in collector_list if obj.collector_config_id not in v3_collector_ids]
             if not collector_list:
-                return self._clean_terminated(return_data)
+                return self._clean_terminated(return_data, include_is_active=include_is_active)
 
         for collector_obj in collector_list:
             return_data, subscription_id_list, subscription_collector_map = self._pre_get_subscription_status_by_list(
@@ -1683,7 +1672,7 @@ class CollectorHandler:
 
         # 如果没有订阅ID，则直接返回
         if not subscription_id_list:
-            return self._clean_terminated(return_data)
+            return self._clean_terminated(return_data, include_is_active=include_is_active)
 
         # 接口查询到的数据进行处理
         subscription_status_data, subscription_id_list = self.format_subscription_status(
@@ -1708,20 +1697,32 @@ class CollectorHandler:
             )
 
         # 若采集项已停用，则采集状态修改为“已停用”
-        return self._clean_terminated(return_data)
+        return self._clean_terminated(return_data, include_is_active=include_is_active)
 
     @staticmethod
-    def _clean_terminated(data: list):
-        for _data in data:
-            # RUNNING状态
-            if _data["status"] == CollectStatus.RUNNING:
-                continue
+    def _clean_terminated(data: list, *, include_is_active: bool = False):
+        if not data:
+            return data
 
-            _collector_config = CollectorConfig.objects.get(collector_config_id=_data["collector_id"])
-            if not _collector_config.is_active:
-                _data["status"] = CollectStatus.TERMINATED
-                _data["status_name"] = RunStatus.TERMINATED
-        return data
+        # 订阅查询期间可能启停或删除采集项，统一读取仍存在的采集项，避免逐条回查。
+        active_by_id = dict(
+            CollectorConfig.objects.filter(collector_config_id__in={item["collector_id"] for item in data}).values_list(
+                "collector_config_id", "is_active"
+            )
+        )
+        result = []
+        for item in data:
+            collector_id = item["collector_id"]
+            if collector_id not in active_by_id:
+                continue
+            is_active = active_by_id[collector_id]
+            if include_is_active:
+                item["is_active"] = is_active
+            if not is_active and item["status"] != CollectStatus.RUNNING:
+                item["status"] = CollectStatus.TERMINATED
+                item["status_name"] = RunStatus.TERMINATED
+            result.append(item)
+        return result
 
     @staticmethod
     def format_subscription_status(status_result, subscription_id_list, subscription_collector_map):

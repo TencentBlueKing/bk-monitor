@@ -28,8 +28,8 @@ importers:
         specifier: 0.0.4
         version: 0.0.4
       '@blueking/ip-selector-vue3':
-        specifier: 0.0.14
-        version: 0.0.14(js-cookie@3.0.5)(lodash@4.17.21)(tippy.js@6.3.7)(vue@3.5.47(typescript@5.9.3))
+        specifier: 0.0.17
+        version: 0.0.17(js-cookie@3.0.5)(lodash@4.17.21)(tippy.js@6.3.7)(vue@3.5.47(typescript@5.9.3))
       '@blueking/log-web':
         specifier: 0.0.19
         version: 0.0.19(@babel/core@7.29.17)(@blueking/bkui-library@0.0.0-beta.5)(@types/node@26.6.11)(@vue/compiler-sfc@3.5.44)(babel-helper-vue-jsx-merge-props@2.0.3)(esbuild@0.25.12)(eslint@10.16.0(jiti@2.7.0))(file-loader@6.2.0(webpack@5.113.0))(loader-utils@2.0.4)(lodash@4.17.21)(postcss@8.5.32)(sass@1.109.0)(typescript@5.9.3)(webpack@5.113.0)
@@ -42,12 +42,12 @@ importers:
       '@blueking/notice-component':
         specifier: 2.0.8
         version: 2.0.8(dompurify@3.5.1)
-      '@blueking/open-telemetry':
-        specifier: ^0.0.31
-        version: 0.0.31
       '@blueking/platform-config':
         specifier: 1.0.6
         version: 1.0.6
+      '@blueking/rum-web':
+        specifier: 0.1.11
+        version: 0.1.11
       '@codemirror/autocomplete':
         specifier: ^6.18.6
         version: 6.20.4
@@ -918,8 +918,8 @@ packages:
       '@blueking/bkui-library': ^0.0.0-beta.4
       vue: ^3
 
-  '@blueking/ip-selector-vue3@0.0.14':
-    resolution: {integrity: sha512-+XItYCEag9lCXSwtSiKb/RKUqERWtTZ+Lksf4QhmHivgrGFC5xSIBpHMbO+owqxpP4wLmpIJ80SYPHl2lwIeGw==}
+  '@blueking/ip-selector-vue3@0.0.17':
+    resolution: {integrity: sha512-wyg7X3minMlxoTEUOvZoTca4XUoCkaN6slNvi1jN9FmePEg7qDI1fIh9V19DiBwW9zEjzziF9NlE1Z4QE0WUhQ==}
     engines: {node: '>= 14.7.0', npm: '>= 6.0.0'}
     peerDependencies:
       js-cookie: ^3.0.5
@@ -953,14 +953,19 @@ packages:
     peerDependencies:
       dompurify: ^3.4.7
 
-  '@blueking/open-telemetry@0.0.31':
-    resolution: {integrity: sha512-cY/VWibBrjJbdzwbamwTEMEQ7lD1BhsMp3R9dL6sBn5vA7Y/oOMK+gurg/GhsIzTkHQ7lSmMfdGg5UdVnfgVRA==}
-
   '@blueking/platform-config@1.0.2':
     resolution: {integrity: sha512-ai4x5Ru0gcucSuxpE9gha7S/lIsU0RsGchrHRPUrbbR8OujzC1X6KmUcRoJDZ4m3gghAUvWQFArkheL+o41v0Q==}
 
   '@blueking/platform-config@1.0.6':
     resolution: {integrity: sha512-7vyhQZVyWFpy/D1hfhYJbcx9izneJp+NFD51MFjQ0ppRviMA1sgx33sutvGogFXe1Nj0re/u3OSSYbSJVMX5NQ==}
+
+  '@blueking/rum-web@0.1.11':
+    resolution: {integrity: sha512-nMuleAwtIjP7jDucOL/izqPgvs1rAJDuMtbdfsQByVCGRKwpKgbWaO4mBhLCcYIl2156I0bSNy1dDWyaxzs9eA==}
+    peerDependencies:
+      react: ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      react:
+        optional: true
 
   '@blueking/user-selector@1.0.12':
     resolution: {integrity: sha512-BjRNCjv3u2Y/MT04CoUkDOTvzBW0yXKRl6lukmC2EI80QRHfMaf1RGtX2Pdo+HXm7yuFfx5MqBTVPiN6YSD9Ew==}
@@ -7800,9 +7805,6 @@ packages:
     resolution: {integrity: sha512-QW95TCTaHmsYfHDybGMwO5IJIM93I/6vTRk+daHTWFPhwh+C8Cg7j7XyKrwrj8Ib6vYXe0ocYNrmzY4xAAN6ug==}
     engines: {node: '>= 14'}
 
-  web-vitals@5.3.0:
-    resolution: {integrity: sha512-q6LWsLatGYZp5VGBIOvbTj6JBV2nOmC8KvWztXBmwJcfFAzhwKwbOxhUH306XY3CcaZDUlSmSuNPBsCn0bFu+g==}
-
   web-worker@1.5.0:
     resolution: {integrity: sha512-RiMReJrTAiA+mBjGONMnjVDP2u3p9R1vkcGz6gDIrOMT3oGuYwX2WRMYI9ipkphSuE5XKEhydbhNEJh4NY9mlw==}
 
@@ -9032,7 +9034,7 @@ snapshots:
       '@blueking/bkui-library': 0.0.0-beta.6
       vue: 2.7.16
 
-  '@blueking/ip-selector-vue3@0.0.14(js-cookie@3.0.5)(lodash@4.17.21)(tippy.js@6.3.7)(vue@3.5.47(typescript@5.9.3))':
+  '@blueking/ip-selector-vue3@0.0.17(js-cookie@3.0.5)(lodash@4.17.21)(tippy.js@6.3.7)(vue@3.5.47(typescript@5.9.3))':
     dependencies:
       js-cookie: 3.0.5
       lodash: 4.17.21
@@ -9227,7 +9229,15 @@ snapshots:
     dependencies:
       dompurify: 3.5.1
 
-  '@blueking/open-telemetry@0.0.31':
+  '@blueking/platform-config@1.0.2':
+    dependencies:
+      xss: 1.0.17
+
+  '@blueking/platform-config@1.0.6':
+    dependencies:
+      xss: 1.0.17
+
+  '@blueking/rum-web@0.1.11':
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/context-zone': 2.7.1(@opentelemetry/api@1.10.0)
@@ -9238,17 +9248,8 @@ snapshots:
       '@opentelemetry/sdk-trace-base': 2.12.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace-web': 2.12.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/semantic-conventions': 1.45.0
-      web-vitals: 5.3.0
     transitivePeerDependencies:
       - supports-color
-
-  '@blueking/platform-config@1.0.2':
-    dependencies:
-      xss: 1.0.17
-
-  '@blueking/platform-config@1.0.6':
-    dependencies:
-      xss: 1.0.17
 
   '@blueking/user-selector@1.0.12':
     dependencies:
@@ -16616,8 +16617,6 @@ snapshots:
       minimalistic-assert: 1.0.1
 
   web-streams-polyfill@4.0.0-beta.3: {}
-
-  web-vitals@5.3.0: {}
 
   web-worker@1.5.0: {}
 

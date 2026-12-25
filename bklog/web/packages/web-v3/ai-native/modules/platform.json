@@ -3,7 +3,7 @@
   "id": "platform",
   "purpose": "请求、持久化、语言、监控与兼容边界",
   "root": "src/platform",
-  "files": 88,
+  "files": 89,
   "entryPoints": [
     "platform/http/index.js",
     "platform/http/types/index.ts",
@@ -41,13 +41,18 @@
     "shared"
   ],
   "tests": [
+    "tests/entry-bundle-compat.test.mjs",
+    "tests/indexeddb-diagnostic.test.mjs",
     "tests/translation.test.mjs",
     "tests/loading-contract.test.mjs",
     "tests/info-box.test.mjs",
     "tests/native-sdk-vue.test.mjs",
     "tests/date-picker-island.test.mjs",
     "tests/http-lifecycle.test.mjs",
-    "tests/paraglide-catalog.test.mjs"
+    "tests/paraglide-catalog.test.mjs",
+    "tests/permission-handling.test.mjs",
+    "tests/retrieval-permission.test.mjs",
+    "tests/fetch-permission.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",
   "acceptance": "NEEDS_REVIEW",

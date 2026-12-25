@@ -197,6 +197,7 @@
 
 <script>
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import { allocateOverlayZIndex } from '@/shared/global/overlay';
   import { assertValidForm } from '@/shared/ui/form/validate';
   import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
@@ -294,6 +295,13 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
       };
     },
     mounted() {
+      this.changeDetector = createChangeDetector(() => ({
+        ...this.formData,
+        signature_enable: this.fingerSwitch,
+        predefined_varibles: this.$refs.ruleTableRef.ruleArrToBase64(),
+        regex_rule_type: this.$refs.ruleTableRef.getRuleType(),
+        regex_template_id: this.$refs.ruleTableRef.getTemplateID(),
+      }));
       this.initList();
     },
     methods: {
@@ -341,6 +349,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
           // 当前回填的字段如果在聚类字段列表里找不到则赋值为空需要用户重新赋值
           const isHaveFieldsItem = this.clusterField.find(item => item.id === res.data.clustering_fields);
           if (!isHaveFieldsItem) this.formData.clustering_fields = '';
+          if (isInit) this.$nextTick(() => this.changeDetector.captureBaseline());
         } catch (e) {
           console.warn(e);
         } finally {
@@ -395,7 +404,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
         }
       },
       getIsChangeRule() {
-        return this.$refs.ruleTableRef.ruleArrToBase64() !== this.defaultVaribles;
+        return this.globalLoading || this.changeDetector?.hasChanges() !== false;
       },
       async handleSubmit() {
         const isRulePass = await this.$refs.filterRuleRef.handleCheckRuleValidate();

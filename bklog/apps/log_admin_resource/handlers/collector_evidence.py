@@ -14,7 +14,11 @@ from apps.log_admin_resource.handlers.inspection import (
     require_biz_in_request_tenant,
     sanitize_json,
 )
-from apps.log_admin_resource.handlers.platform_source import query_platform_source
+from apps.log_admin_resource.handlers.platform_source import (
+    BK_CLOUD_ID_SCHEMA,
+    normalize_cloud_id,
+    query_platform_source,
+)
 from apps.log_admin_resource.response_schema import diagnostic_schema, object_schema, probe_schema
 from apps.log_databus.handlers.collector.host import HostCollectorHandler
 from apps.utils.local import get_request_tenant_id
@@ -202,6 +206,9 @@ def _platform_result_to_probe(result, started=None):
 
 def _resolve_host_input(params):
     ip = params.get("ip")
+    bk_cloud_id = params.get("bk_cloud_id")
+    if bk_cloud_id is not None:
+        bk_cloud_id = normalize_cloud_id(bk_cloud_id)
     has_direct = params.get("bk_host_id") is not None or params.get("bk_biz_id") is not None
     if has_direct:
         if ip not in (None, ""):
@@ -209,9 +216,6 @@ def _resolve_host_input(params):
         bk_host_id = _positive_int(params.get("bk_host_id"), "bk_host_id")
         bk_biz_id = _positive_int(params.get("bk_biz_id"), "bk_biz_id")
         require_biz_in_request_tenant(bk_biz_id)
-        bk_cloud_id = None
-        if params.get("bk_cloud_id") is not None:
-            bk_cloud_id = _nonnegative_int(params["bk_cloud_id"], "bk_cloud_id")
         host = {
             "bk_host_id": bk_host_id,
             "bk_biz_id": bk_biz_id,
@@ -225,8 +229,8 @@ def _resolve_host_input(params):
     if not isinstance(ip, str) or not ip.strip():
         raise ValidationError("ip or bk_host_id with bk_biz_id is required")
     resolve_params = {"ip": ip.strip()}
-    if params.get("bk_cloud_id") is not None:
-        resolve_params["bk_cloud_id"] = _nonnegative_int(params["bk_cloud_id"], "bk_cloud_id")
+    if bk_cloud_id is not None:
+        resolve_params["bk_cloud_id"] = bk_cloud_id
     started = time.monotonic()
     try:
         cmdb_result = query_platform_source(
@@ -471,7 +475,11 @@ FUNCTIONS = {
             "type": "object",
             "properties": {
                 "ip": {"type": "string", "minLength": 1, "maxLength": 64},
-                "bk_cloud_id": {"type": "integer", "minimum": 0},
+                "bk_cloud_id": {
+                    **BK_CLOUD_ID_SCHEMA,
+                    "description": BK_CLOUD_ID_SCHEMA["description"]
+                    + "按主机 ID 查询时仅透传该值，不通过 CMDB 核对管控区归属。",
+                },
                 "bk_host_id": {"type": "integer", "minimum": 1},
                 "bk_biz_id": {"type": "integer", "minimum": 1},
                 "problem_env": {"type": "string", "minLength": 1, "maxLength": 64},

@@ -2773,6 +2773,24 @@ class IssueDetailResource(Resource):
         if not redirected_from:
             self._fill_split_info(display_id, bk_biz_id, result)
 
+        # 注入告警跟进与期限提醒扩展信息（向后兼容增量字段）
+        from bkmonitor.issue_followup.reminder import is_issue_overdue, serialize_reminder_schedule
+        from bkmonitor.models.issue import IssueReminderSchedule
+        from constants.issue import IssueFollowUpConstant
+
+        result["followup_api_version"] = IssueFollowUpConstant.FOLLOWUP_API_VERSION
+        sched = None
+        try:
+            sched = IssueReminderSchedule.objects.filter(bk_biz_id=bk_biz_id, issue_id=display_id).first()
+        except Exception:
+            logger.warning("[issue-followup] load reminder schedule failed (fail-open, issue_id=%s)", display_id)
+        if sched is not None:
+            result["expected_resolve_time"] = (
+                int(sched.expected_resolve_time.timestamp()) if sched.expected_resolve_time is not None else None
+            )
+        result["is_overdue"] = is_issue_overdue(result.get("status"), result.get("expected_resolve_time"))
+        result["reminder"] = serialize_reminder_schedule(sched)
+
         return result
 
     @staticmethod
@@ -2852,10 +2870,12 @@ class IssueDetailResource(Resource):
             else:
                 start_time = int(issue.create_time) - _FALLBACK_BUFFER
             end_time = int(time.time())
+            from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
+
             search = (
                 AlertDocument.search(start_time=start_time, end_time=end_time)
                 .filter("term", **{"event.bk_biz_id": issue.bk_biz_id})
-                .filter("terms", issue_id=query_issue_ids)
+                .filter(build_issue_alert_es_query(query_issue_ids))
                 .sort({"create_time": {"order": "desc"}})
                 .params(size=1)
                 .source(["event.description"])
@@ -2880,11 +2900,17 @@ class IssueAlertDateHistogramResultResource(Resource):
         interval = validated_request_data.pop("interval", "auto")
         group_by = validated_request_data.pop("group_by", None)
         bucket_size = validated_request_data.pop("bucket_size", 100)
+        issue_scope_map = validated_request_data.pop("issue_scope_map", None)
         start_time = validated_request_data.get("start_time")
         end_time = validated_request_data.get("end_time")
 
         handler = AlertQueryHandler(**validated_request_data)
-        results = handler.date_histogram(interval=interval, group_by=group_by, bucket_size=bucket_size)
+        results = handler.date_histogram(
+            interval=interval,
+            group_by=group_by,
+            bucket_size=bucket_size,
+            issue_scope_map=issue_scope_map,
+        )
 
         if not results:
             return {"default_time_series": {"start_time": start_time, "end_time": end_time, "interval": interval}}
@@ -3787,15 +3813,21 @@ class IssueLogContentResource(Resource):
 
         matched_issue_ids = list(issue_meta)
 
-        # 3. 查询每个 issue 最新告警（top_hits 聚合，按 begin_time 降序取最新一条）
+        # 3. 查询每个 issue 最新告警（同时覆盖单值 issue_id 与多值 issue_ids）
+        from bkmonitor.issue_followup.alert_relation import build_issue_alert_es_query
+
         start_time = min(
             issue_meta[issue_id]["first_alert_time"] or IssueDocument.parse_timestamp_by_id(issue_id)
             for issue_id in matched_issue_ids
         )
         search_object = AlertDocument.search(start_time=start_time, end_time=int(time.time())).filter(
-            "terms", issue_id=matched_issue_ids
+            build_issue_alert_es_query(matched_issue_ids)
         )
-        issue_agg = search_object.aggs.bucket("issues", "terms", field="issue_id", size=len(matched_issue_ids))
+        issue_agg = search_object.aggs.bucket(
+            "issues",
+            "filters",
+            filters={iid: build_issue_alert_es_query([iid]).to_dict() for iid in matched_issue_ids},
+        )
         issue_agg.metric(
             "latest_alert",
             "top_hits",
@@ -3809,10 +3841,19 @@ class IssueLogContentResource(Resource):
             logger.exception("IssueLogContentResource AlertDocument query failed")
             return log_contents
 
-        # 4. 构建 issue_id -> AlertDocument 映射（直接从 top_hits _source 构造）
+        # 4. 构建 issue_id -> AlertDocument 映射（兼容 filters 聚合 dict/AttrDict 桶与旧单测 list 桶）
+        from elasticsearch_dsl.utils import AttrDict
+
         issue_alert_map: dict[str, AlertDocument] = {}
-        for issue_bucket in alert_data.aggs.issues.buckets:
-            if not hasattr(issue_bucket, "latest_alert") or not issue_bucket.latest_alert:
+        raw_buckets = getattr(getattr(alert_data.aggs, "issues", None), "buckets", None)
+        if isinstance(raw_buckets, dict | AttrDict):
+            bucket_items = [(k, raw_buckets[k]) for k in raw_buckets]
+        elif raw_buckets:
+            bucket_items = [(getattr(b, "key", None), b) for b in raw_buckets]
+        else:
+            bucket_items = []
+        for bucket_key, issue_bucket in bucket_items:
+            if not bucket_key or not hasattr(issue_bucket, "latest_alert") or not issue_bucket.latest_alert:
                 continue
             hits = issue_bucket.latest_alert.hits
             if not hits or not hits.hits:
@@ -3820,11 +3861,11 @@ class IssueLogContentResource(Resource):
             hit = hits.hits[0]
             source = hit.to_dict().get("_source", {})
             try:
-                issue_alert_map[issue_bucket.key] = AlertDocument(**source)
+                issue_alert_map[bucket_key] = AlertDocument(**source)
             except Exception:
                 logger.warning(
                     "IssueLogContentResource: failed to construct AlertDocument, issue_id=%s",
-                    issue_bucket.key,
+                    bucket_key,
                 )
 
         if not issue_alert_map:
@@ -5655,3 +5696,14 @@ def tapd_user_oauth_callback(request):
 
     # 6) 302 重定向到 success_url（含 # 的前端地址）
     return HttpResponseRedirect(success_url)
+
+
+# 导出告警跟进与期限提醒 Resource，供 core.drf_resource.resource.issue 自动注册
+from fta_web.issue.followup_resources import (  # noqa: E402, F401
+    AlertIssuesResource,
+    CreateIssueFromAlertResource,
+    CreateIssueShieldsResource,
+    LinkAlertToIssueResource,
+    ListIssueShieldsResource,
+    UpdateIssueDeadlineResource,
+)

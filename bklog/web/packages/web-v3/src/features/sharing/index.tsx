@@ -29,7 +29,9 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
 
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 import { ServicesInstance } from '@/platform/services';
+import PermissionNotice from '@/shared/ui/common/permission-notice.vue';
 
 import { defineComponent, onMounted, ref } from 'vue';
 
@@ -46,6 +48,7 @@ export default defineComponent({
     const route = useRoute();
     const store = useApplicationStore();
     const errorMessage = ref('正在解析地址, 请稍候 ...');
+    const permissionFailure = ref<PermissionFailure>();
 
     const linkId = route.params.linkId as string;
 
@@ -56,7 +59,11 @@ export default defineComponent({
 
     const getLinkParams = () => {
       errorMessage.value = '正在解析地址, 请稍候 ...';
-      ServicesInstance.retrieve.getShareParams({ query: { token: linkId } }, { catchIsShowMessage: false })
+      permissionFailure.value = undefined;
+      ServicesInstance.retrieve.getShareParams(
+        { query: { token: linkId } },
+        { catchIsShowMessage: false, permissionMode: 'local' },
+      )
         .then(resp => {
           if (resp.result) {
             const data = resp.data.data;
@@ -73,10 +80,12 @@ export default defineComponent({
             return;
           }
 
+          permissionFailure.value = parsePermissionFailure(resp);
           errorMessage.value = resp.message || '获取分享链接参数失败，请稍后重试！';
         })
         .catch(err => {
-          errorMessage.value = err.message || err || '获取分享链接参数失败，请稍后重试！';
+          permissionFailure.value = parsePermissionFailure(err);
+          errorMessage.value = err?.message || err || '获取分享链接参数失败，请稍后重试！';
         });
     };
 
@@ -86,7 +95,9 @@ export default defineComponent({
 
     return () => (
       <div class='analysis-animation-container'>
-        <log-illustrated-exception
+        {permissionFailure.value ? (
+          <PermissionNotice failure={permissionFailure.value} onRetry={getLinkParams} />
+        ) : <log-illustrated-exception
           style={{
             marginTop: '10%',
             position: 'absolute',
@@ -98,7 +109,7 @@ export default defineComponent({
           type='search-empty'
         >
           {errorMessage.value}
-        </log-illustrated-exception>
+        </log-illustrated-exception>}
       </div>
     );
   },

@@ -106,7 +106,6 @@ class ResourceQueryHelper:
             "bk_province_name",
             "bk_state",
             "bk_state_name",
-            "bk_supplier_account",
         ]
 
         query_params: dict[str, int | dict | list[int]] = {

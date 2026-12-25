@@ -25,7 +25,7 @@ from core.drf_resource.exceptions import CustomException
 from core.drf_resource.routers import ResourceRouter
 from kernel_api.resource import unified_mcp, uptime_check_mcp
 from kernel_api.unified_mcp import dispatcher
-from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, load_tool_registry
+from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, load_tool_registry, resolve_readonly_tool
 from kernel_api.views.v4 import unified_mcp as unified_views
 from kernel_api.views.v4 import uptime_check_mcp as mcp_views
 
@@ -212,7 +212,11 @@ def test_run_test_keeps_credentials_out_of_error_response(authenticated, mocker,
 
     with pytest.raises(CustomException) as raised:
         uptime_check_mcp.RunUptimeCheckTestResource().request(
-            bk_biz_id=task.bk_biz_id, protocol=task.protocol.value, config=task.config, node_id_list=[node.id]
+            bk_biz_id=task.bk_biz_id,
+            protocol=task.protocol.value,
+            config=task.config,
+            node_id_list=[node.id],
+            confirm=True,
         )
 
     assert "Connection timeout: https://example.test/health" in str(raised.value)
@@ -251,6 +255,9 @@ def test_uptime_check_mcp_contracts_routes_and_dual_permissions():
         assert tool.category == "uptime_check"
         assert tool.iam_action == EDIT_ACTION
         assert tool.native_permission["action_id"] == "manage_synthetic_v2"
+        assert tool.risk == "mutation"
+        assert tool.requires_confirmation and tool.forwards_confirmation
+        assert "confirm" in tool.input_schema["required"]
         assert tool.backend_method == method
         assert tool.backend_path == f"/api/v4/uptime_check_mcp/{endpoint}/"
         assert tool_name in dispatcher.TOOL_EXECUTORS
@@ -339,6 +346,23 @@ def test_write_tools_require_confirm_true(authenticated):
         uptime_check_mcp.ApplyUptimeCheckTaskResource().request(bk_biz_id="2", task_id=101, confirm=False)
 
 
+@pytest.mark.parametrize("extra", [{}, {"confirm": False}, {"confirm": "true"}, {"confirm": 1}])
+def test_probe_requires_explicit_confirmation_before_dispatch(authenticated, mocker, extra):
+    request, _ = authenticated
+    request.mcp_permission_source = "legacy"
+    args = {"bk_biz_id": "2", "protocol": "ICMP", "config": {}, "node_id_list": [11], **extra}
+    probe = mocker.patch.object(uptime_check_mcp.TestTaskResource, "request")
+    with pytest.raises(ValidationError, match="confirm"):
+        uptime_check_mcp.RunUptimeCheckTestResource().request(**args)
+    probe.assert_not_called()
+
+
+def test_probe_keeps_gateway_identity_check():
+    tool = resolve_readonly_tool("POST", "/api/v4/uptime_check_mcp/run_test/")
+    assert tool.name == "run_uptime_check_test"
+    assert not tool.personal_enabled
+
+
 def test_list_nodes_filters_visibility_and_facets(authenticated, mocker):
     request, _ = authenticated
     request.mcp_permission_source = "legacy"
@@ -371,9 +395,11 @@ def test_public_node_requires_public_location_permission_and_blocks_foreign_priv
         protocol="ICMP",
         config={"period": 60, "ip_list": ["127.0.0.1"]},
         node_id_list=[12],
+        confirm=True,
     )
     assert res == "ok"
     test_mock.assert_called_once()
+    assert "confirm" not in test_mock.call_args.kwargs
     permission.return_value.is_allowed.assert_called_once_with(
         ActionEnum.USE_PUBLIC_SYNTHETIC_LOCATION, raise_exception=True
     )
@@ -389,6 +415,7 @@ def test_public_node_requires_public_location_permission_and_blocks_foreign_priv
             protocol="ICMP",
             config={"period": 60, "ip_list": ["127.0.0.1"]},
             node_id_list=[14],
+            confirm=True,
         )
 
 

@@ -100,8 +100,7 @@ interface IRumExtraSection {
 
 /**
  * 计数类卡片：传了 onClick 的卡片有值时以可点击样式呈现（主值下划线 + 手型光标），
- * 0 或缺失时退化为普通文本且不可点击；clickableWhenEmpty 用于 Action「关联计数」这类
- * 无论计数是否为 0 都需要点击定位的卡片（主值始终带下划线可点击）；
+ * 0 或缺失时退化为普通文本且不可点击；
  * keepTone 用于纯展示计数卡，保留声明的主值配色；
  * skeleton 用于关联接口较慢、需在加载期展示主值骨架条的卡片（标题保留，仅主值区占位）。
  * @param onClick 点击处理，通过 ctx.handlers 使用抽屉的交互能力
@@ -111,12 +110,12 @@ const countCard =
     config: Omit<IRumSummaryCardVM, 'key' | 'value'>,
     relatedKey: keyof IRumRelatedData,
     onClick?: (ctx: IRumCardResolveCtx) => void,
-    options?: { clickableWhenEmpty?: boolean; keepTone?: boolean; skeleton?: boolean }
+    options?: { keepTone?: boolean; skeleton?: boolean }
   ): IRumExtraCardBuilder =>
   ctx => {
     const count = Number(ctx.related[relatedKey] ?? Number.NaN);
     const hasValue = Number.isFinite(count);
-    const clickable = !!onClick && (options?.clickableWhenEmpty || (hasValue && count > 0));
+    const clickable = !!onClick && hasValue && count > 0;
     const click = clickable && onClick ? () => onClick(ctx) : undefined;
     /** 骨架态只在数据未就绪且仍加载时生效，返回后即使为空也切回占位值展示 */
     const loading = !!options?.skeleton && ctx.relatedLoading && !hasValue;
@@ -133,11 +132,11 @@ const countCard =
     };
   };
 
-/** 点击后切到「链路上下文」tab 并套用对应类别的快捷筛选 */
-const switchTraceContext =
+/** View「访问概况」计数卡点击：切到「链路上下文」tab，按卡片口径写入搜索框并高亮定位（不再走类别裁行） */
+const locateCategory =
   (category: RumTimelineFilterCategoryType): ((ctx: IRumCardResolveCtx) => void) =>
   ctx =>
-    ctx.handlers?.switchTraceContext(category);
+    ctx.handlers?.locateCategory?.(category);
 
 /** Action「关联计数」卡片：点击后切到链路上下文，按当前 Action ID 关联的指定类型 Span 高亮定位 */
 const locateRelatedCount =
@@ -302,19 +301,19 @@ export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> =
             { label: t('资源数（同 ID 记录）'), tone: RumCardToneEnum.LINK, cardCls: 'related-count-card' },
             'resourceCount',
             locateRelatedCount(RumActionRelatedSpanTypeEnum.RESOURCE),
-            { keepTone: true, clickableWhenEmpty: true }
+            { keepTone: true }
           ),
           countCard(
             { label: t('异常数（同 ID 记录）'), tone: RumCardToneEnum.DANGER, cardCls: 'related-count-card' },
             'errorCount',
             locateRelatedCount(RumActionRelatedSpanTypeEnum.ERROR),
-            { keepTone: true, clickableWhenEmpty: true }
+            { keepTone: true }
           ),
           countCard(
             { label: t('长任务数量（同 ID 记录）'), tone: RumCardToneEnum.WARNING, cardCls: 'related-count-card' },
             'longTaskCount',
             locateRelatedCount(RumActionRelatedSpanTypeEnum.LONG_TASK),
-            { keepTone: true, clickableWhenEmpty: true }
+            { keepTone: true }
           ),
         ],
       },
@@ -427,19 +426,19 @@ export const SPAN_TYPE_DETAIL_CONFIG: Record<string, IRumSpanTypeDetailConfig> =
         countCard(
           { label: t('请求'), tone: RumCardToneEnum.LINK, cardCls: 'view-card' },
           'resourceCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.REQUEST),
+          locateCategory(RumTimelineFilterCategoryEnum.REQUEST),
           { skeleton: true }
         ),
         countCard(
           { label: t('错误'), tone: RumCardToneEnum.DANGER, cardCls: 'view-card' },
           'errorCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.ERROR),
+          locateCategory(RumTimelineFilterCategoryEnum.ERROR),
           { skeleton: true }
         ),
         countCard(
           { label: t('动作'), tone: RumCardToneEnum.LINK, cardCls: 'view-card' },
           'spanCount',
-          switchTraceContext(RumTimelineFilterCategoryEnum.ACTION),
+          locateCategory(RumTimelineFilterCategoryEnum.ACTION),
           { skeleton: true }
         ),
       ],
