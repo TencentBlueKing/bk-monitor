@@ -120,6 +120,9 @@ RUM_APPLICATION_DEFAULT_METRIC = {
 RUM_APPLICATION_METRIC = "BKMONITOR_{}_{}_RUM_APPLICATION_METRIC_{}_{}"
 
 
+FULL_TEXT_KEY = "*"
+
+
 class RumQueryMode(CachedEnum):
     """RUM 查询层级模式"""
 

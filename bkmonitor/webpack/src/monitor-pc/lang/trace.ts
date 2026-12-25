@@ -190,6 +190,7 @@ export default {
   '复制 Token': 'Copy token',
   'Token:': 'Token:',
   '获取 Token 失败': 'Failed to retrieve the token',
+  '获取 Token 失败，请重试': 'Failed to retrieve the token. Please try again.',
   '编辑{0}': 'Edit {0}',
   需要应用管理权限: 'Application management permission required',
   '不同协议的数据格式和上报链路有所差异，请根据技术栈选择':
@@ -207,23 +208,25 @@ export default {
   复制提示词: 'Copy prompt',
   '将提示词粘贴到项目中已加载 bk-rum-web 的代码助手会话。':
     'Paste the prompt into a coding assistant chat with bk-rum-web loaded in your project.',
+  '提示词包含上报 Token，请仅在可信环境中使用。':
+    ' The prompt includes the reporting token. Use it only in a trusted environment.',
   '请向管理员获取 Collector 根地址，配置 transport.endpoint。':
     'Ask your administrator for the Collector root URL to set transport.endpoint.',
   '请使用 `bk-rum-web` Skill，在当前前端项目中接入蓝鲸真实用户监控（RUM）。':
     'Use the `bk-rum-web` Skill to integrate BlueKing Real User Monitoring (RUM) into this frontend project.',
-  '业务：{0}（ID：{1}）': 'Business: {0} (ID: {1})',
-  '业务 ID：{0}': 'Business ID: {0}',
   '应用名（`application.name`）：`{0}`': 'Application name (`application.name`): `{0}`',
-  '上报协议：OT': 'Reporting protocol: OT',
   '上报地址（`transport.endpoint`）：{0}': 'Reporting endpoint (`transport.endpoint`): {0}',
+  '上报 Token（`transport.token`）：`{0}`': 'Reporting token (`transport.token`): `{0}`',
   '请向管理员获取 Collector 根地址。': 'Ask your administrator for the Collector root URL.',
   接入要求: 'Integration requirements',
   '阅读 `.agents/skills/bk-rum-web/SKILL.md` 及相关参考文档，若未安装，请提醒我按指引安装并重新开启会话。':
     'Read `.agents/skills/bk-rum-web/SKILL.md` and the relevant references. If the Skill is missing, remind me to follow the installation guide and start a new chat.',
   '识别项目框架、路由和环境配置，优先复用已有的 RUM 配置，确保 SDK 仅在浏览器端初始化一次。':
     'Identify the framework, router and environment settings. Reuse existing RUM configuration where possible and initialize the SDK only once, in the browser.',
-  '从环境变量或运行时配置读取 RUM 写入 Token，缺失时提醒我配置，禁止明文写入代码。':
-    'Read the RUM write token from an environment variable or runtime configuration. If it is missing, remind me to configure it. Never hardcode the token.',
+  '将上方的上报 Token 写入环境变量或运行时配置，禁止在源码中硬编码。':
+    'Set the reporting token shown above in an environment variable or runtime configuration. Never hardcode it in source code.',
+  '从环境变量或运行时配置中读取上报 Token，缺失时提醒我补充，禁止在源码中硬编码。':
+    'Read the reporting token from an environment variable or runtime configuration. If it is missing, remind me to set it. Never hardcode it in source code.',
   '优先在测试环境接入，遵循项目现有规范，尽量减少代码改动。':
     'Start in a test environment, follow the project conventions and keep code changes to a minimum.',
   接入验证: 'Verify the integration',
@@ -612,14 +615,28 @@ export default {
   '(共 {0} {1}事件，展示 Top{2} 如下)': '({0} {1} events, showing Top {2})',
   发生时间: 'Occurrence time',
   请输入你的问题: 'Enter your question',
-  '在页面上划词，可添加至聊天继续追问...': 'Select text on the page to add it to the chat and continue asking...',
   前往配置: 'Go to configuration',
   联系管理员: 'Contact administrator',
   新会话: 'New chat',
+  '请检查指令参数「{name}」': 'Check the value of “{name}”',
+  '该指令已不可用，无法重新提交': 'This command is unavailable and cannot be resubmitted',
+  请等待本轮回复结束后再提交指令: 'Wait for the current reply to finish before submitting the command.',
+  '重发未完成，{message}': 'Resend incomplete — {message}',
+  重试并替换后续对话: 'Retry and replace later messages',
+  重试发送: 'Retry sending',
+  请求失败: 'Request failed',
+  '小鲸初始化失败，请重试': 'Failed to initialize the assistant. Please retry.',
+  重新加载小鲸: 'Reload assistant',
   历史会话: 'Chat history',
   暂无历史会话: 'No chat history',
   '暂未收到回复，可重新发送': 'No reply received yet, you can send it again',
+  '回复已中断，可重新提问': 'The reply was interrupted. You can ask again.',
+  该会话不属于当前空间: 'This conversation does not belong to the current space.',
+  '返回的会话与当前请求不一致，请重新打开': 'The returned conversation does not match the request. Please reopen it.',
+  创建会话失败: 'Unable to create the conversation.',
+  请先选择对话: 'Select a conversation first.',
   模式切换: 'Switch mode',
+  '按 {0} 退出全屏模式': 'Press {0} to exit full screen',
   侧边栏: 'Sidebar',
   悬浮: 'Floating',
   展开侧栏: 'Expand side panel',
@@ -633,8 +650,7 @@ export default {
   新增会话: 'New chat',
   当前已是新会话: 'Already a new chat',
   '正在创建会话...': 'Creating chat...',
-  缩小高度: 'Reduce height',
-  恢复默认尺寸: 'Restore default size',
+  联系蓝鲸助手: 'Contact BlueKing Assistant',
   请输入新的会话名称: 'Enter a new chat name',
   搜索会话名称: 'Search chat names',
   '3天前': '3 days ago',

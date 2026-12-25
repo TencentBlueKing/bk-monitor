@@ -39,6 +39,7 @@ import {
   RumTimelineSearchKeyEnum,
   RumTimelineSortEnum,
   TIMELINE_REQUEST_RESOURCE_TYPES,
+  TIMELINE_RESOURCE_TYPE_OPTIONS,
 } from '../constants';
 import { getSessionTimeline, getViewTimeline } from '../services';
 import {
@@ -54,6 +55,8 @@ import {
   dedupeTreeNodes,
   isTimelineError,
   sameFoldKey,
+  sortTimelineItems,
+  sortTopLevelNodes,
 } from '../utils/timeline-transform';
 
 import type {
@@ -61,6 +64,7 @@ import type {
   IRumTimelineNode,
   IRumTimelineRecord,
   IRumTimelineResponse,
+  RumTimelineSortFieldType,
   RumTimelineEllipsisType,
   RumTimelineFilterCategoryType,
   RumTimelineSearchKeyType,
@@ -68,9 +72,13 @@ import type {
 } from '../typings';
 import type { IRumTimelineBuildCtx, IRumTimelineFoldCtx } from '../utils/timeline-transform';
 import type { ISearchValue } from 'bkui-vue/lib/search-select/utils';
+import type { RumSortOrder } from '../../typings';
 
 /** 慢节点阈值：耗时超过 500ms（elapsed_time 以微秒存储） */
 const SLOW_NODE_THRESHOLD_US = 500 * 1000;
+
+/** 已登记的搜索 Key 集合；搜索项 id 命中则作为过滤 Key，未命中（自由文本）回退 Span 名称模糊匹配 */
+const RUM_SEARCH_KEY_VALUES = new Set<string>(Object.values(RumTimelineSearchKeyEnum));
 
 /** 数值字段转数字：null / undefined / 空串与非法值返回 null，用于区分缺失与 0 */
 const toFiniteNumber = (value: unknown) => {
@@ -161,6 +169,8 @@ export function useTraceContext({
   const error = shallowRef(false);
   /** 已就地展开的折叠 Tag：键为 `same:<spanId>` 或 `children:<spanId>` */
   const expandedFolds = shallowRef(new Set<string>());
+  /** 卡片事件列表的排序态：卡片 key → 排序字段与方向，空串字段表示不排序 */
+  const eventSortState = shallowRef(new Map<string, { field: RumTimelineSortFieldType; order: RumSortOrder }>());
   /**
    * 搜索框的取值（SearchSelect 模型）：按 Action ID 匹配 attributes.action.id 精确匹配，可多值（或关系）。
    */
@@ -212,11 +222,15 @@ export function useTraceContext({
       const attributes: Record<string, unknown> = record?.origin_data?.attributes ?? {};
       const actionIds = getActionRelatedIds(attributes);
       const spanType = String(attributes.span_type ?? '');
+      const resourceType = String(attributes['resource.type'] ?? '');
       const connectionId = String(attributes['websocket.connection.id'] ?? '');
       const spanName = String(record?.origin_data?.span_name ?? '').toLowerCase();
       const hit = conditions.every(condition => {
         if (condition.key === RumTimelineSearchKeyEnum.SPAN_TYPE) {
           return condition.values.includes(spanType);
+        }
+        if (condition.key === RumTimelineSearchKeyEnum.RESOURCE_TYPE) {
+          return !!resourceType && condition.values.includes(resourceType);
         }
         if (condition.key === RumTimelineSearchKeyEnum.WEBSOCKET_CONNECTION_ID) {
           return !!connectionId && condition.values.includes(connectionId);
@@ -314,23 +328,47 @@ export function useTraceContext({
     matchSpanIds: matchSpanIds.value,
   }));
 
+  /**
+   * 构造某张卡片的行上下文：处于「排序模式」的卡片取消「连续同类事件」合并，
+   * 铺开全部行参与排序；其余卡片沿用全局折叠开关。
+   */
+  function buildCardCtx(cardKey: string): IRumTimelineBuildCtx {
+    if (!eventSortState.value.has(cardKey)) return buildCtx.value;
+    return { ...buildCtx.value, collapseSameTypes: false };
+  }
+
   /** 每个可见 View 一张卡片，卡片内为该 View 的事件列表 */
   const cards = computed<IRumTimelineCardVM[]>(() =>
-    views.value.map(({ node, children }) => ({
-      key: node.span_id,
-      view: buildViewVM(node, recordMap.value, currentSpan.value, formatField),
-      items: buildTimelineItems(children, buildCtx.value),
-    }))
+    views.value.map(({ node, children }) => {
+      const sort = eventSortState.value.get(node.span_id);
+      const field = sort?.field ?? '';
+      const order = sort?.order ?? '';
+      return {
+        key: node.span_id,
+        view: buildViewVM(node, recordMap.value, currentSpan.value, formatField),
+        items: sortTimelineItems(buildTimelineItems(children, buildCardCtx(node.span_id)), field, order),
+        sortField: field,
+        sortOrder: order,
+      };
+    })
   );
 
   /**
-   * 命中项的翻页与滚动定位顺序：按事件列表的渲染顺序收集。
+   * 命中项的翻页与滚动定位顺序：按事件列表的当前展示顺序收集。
    * `views` 已按 View 开始时间排序、子事件已按类别筛选裁行，与 `buildTimelineItems` 的产出顺序一致；
+   * 处于排序模式的卡片按同一排序态重排顶层行并取消同类合并，保证「首个命中」与翻页目标即视觉上的首条 / 相邻行。
    * 收集时始终下钻折叠组，覆盖仍收起的命中行，不受 `expandedFolds` 影响，避免用户收起命中组后命中丢失。
    * 顶层 View 已在 `matchSpanIds` 中排除，不参与行级翻页。
    */
   const orderedMatchIds = computed(() =>
-    views.value.flatMap(view => collectOrderedMatchIds(view.children, foldCtx.value))
+    views.value.flatMap(view => {
+      const sort = eventSortState.value.get(view.node.span_id);
+      if (sort) {
+        const nodes = sortTopLevelNodes(view.children, sort.field, sort.order, recordMap.value);
+        return collectOrderedMatchIds(nodes, { ...foldCtx.value, collapseSameTypes: false });
+      }
+      return collectOrderedMatchIds(view.children, foldCtx.value);
+    })
   );
 
   const matchCount = computed(() => orderedMatchIds.value.length);
@@ -387,6 +425,7 @@ export function useTraceContext({
       if (key === fetchedKey) return;
       fetchedKey = key;
       expandedFolds.value = new Set();
+      eventSortState.value = new Map();
       if (!dim) {
         requestId++;
         timeline.value = null;
@@ -445,7 +484,7 @@ export function useTraceContext({
     );
   });
 
-  /** 搜索框里的可选 Key：Action ID 精确匹配、连接 ID 精确匹配、Span 类型精确匹配（附带全部 span 类型候选） */
+  /** 搜索框里的可选 Key：Action ID 精确匹配、连接 ID 精确匹配、Span 类型精确匹配（附带全部 span 类型候选）、资源类型精确匹配 */
   const searchKeyOptions = [
     {
       id: RumTimelineSearchKeyEnum.SPAN_TYPE,
@@ -460,29 +499,36 @@ export function useTraceContext({
         return acc;
       }, []),
     },
+    {
+      id: RumTimelineSearchKeyEnum.RESOURCE_TYPE,
+      name: t('资源类型'),
+      multiple: true,
+      async: false,
+      children: TIMELINE_RESOURCE_TYPE_OPTIONS.map(option => ({ id: option.id, name: option.name })),
+    },
     { id: RumTimelineSearchKeyEnum.ACTION_ID, name: 'Action ID', multiple: true, async: false },
     { id: RumTimelineSearchKeyEnum.WEBSOCKET_CONNECTION_ID, name: t('连接 ID'), multiple: true, async: false },
   ];
 
   /**
-   * 把搜索框取值拆成过滤条件：每个搜索项对应一个 Key（Action ID / Span 类型 / 连接 ID 各自成项），
+   * 把搜索框取值拆成过滤条件：每个搜索项对应一个 Key（Action ID / Span 类型 / 资源类型 / 连接 ID 各自成项），
    * 同项内多个取值为或关系，项与项之间为与关系（如关联计数写入的 Action ID + Span 类型同时命中）。
-   * Span 类型候选项的 name 是展示别名（如 Long task），匹配时取其原始 id（long_task）。
+   * Span 类型 / 资源类型候选项的展示名可能是别名（如 Long task），匹配时取其原始 id（long_task）。
    * 未选 Key 直接输入（自由文本）时按 Span 名称模糊匹配，此时候选取值缺失，回退到搜索项自身的 id / name。
    */
   function resolveSearchConditions(value: ISearchValue): IRumSearchCondition[] {
-    const key =
-      value.id === RumTimelineSearchKeyEnum.SPAN_TYPE
-        ? RumTimelineSearchKeyEnum.SPAN_TYPE
-        : value.id === RumTimelineSearchKeyEnum.WEBSOCKET_CONNECTION_ID
-          ? RumTimelineSearchKeyEnum.WEBSOCKET_CONNECTION_ID
-          : value.id === RumTimelineSearchKeyEnum.ACTION_ID
-            ? RumTimelineSearchKeyEnum.ACTION_ID
-            : RumTimelineSearchKeyEnum.SPAN_NAME;
+    const key = (
+      RUM_SEARCH_KEY_VALUES.has(value.id) ? value.id : RumTimelineSearchKeyEnum.SPAN_NAME
+    ) as RumTimelineSearchKeyType;
     const raw = value.values?.length ? value.values : [{ id: value.id, name: value.name }];
-    const terms = raw
-      .map(item => String(key === RumTimelineSearchKeyEnum.SPAN_TYPE ? item.id : (item.name ?? item.id ?? '')).trim())
-      .filter(Boolean);
+    /** Span 类型 / 资源类型按候选项 id 精确匹配，其余按 name 文本匹配 */
+    const matchByOptionId =
+      key === RumTimelineSearchKeyEnum.SPAN_TYPE || key === RumTimelineSearchKeyEnum.RESOURCE_TYPE;
+    const terms = raw.reduce<string[]>((acc, item) => {
+      const term = String(matchByOptionId ? item.id : (item.name ?? item.id ?? '')).trim();
+      if (term) acc.push(term);
+      return acc;
+    }, []);
     if (!terms.length) return [];
     return [{ key, values: terms }];
   }
@@ -621,6 +667,41 @@ export function useTraceContext({
     ]);
   };
 
+  /**
+   * @description 供 View「访问概况」计数卡（请求 / 错误 / 动作）调用：把卡片口径翻译成搜索条件写入搜索框并定位首个命中。
+   * 不再走类别胶囊的裁行过滤，统一以关键字高亮定位：
+   * - 请求：span_type=resource 且 resource.type ∈ {xhr, fetch}（与计数卡片口径一致，见 related-data 的 resourceCount）
+   * - 错误：span_type=error
+   * - 动作：span_type=action
+   * 未命中任何记录时也保留搜索条件（展示「无结果」语义），由渲染层给出空态。
+   */
+  const locateByCategory = (category: RumTimelineFilterCategoryType) => {
+    const spanTypeEntry = (type: string) => ({
+      id: RumTimelineSearchKeyEnum.SPAN_TYPE,
+      name: t('Span 类型'),
+      values: [{ id: type, name: getRumSpanTypeLabel(type) }],
+    });
+    if (category === RumTimelineFilterCategoryEnum.REQUEST) {
+      updateSearchValues([
+        spanTypeEntry('resource'),
+        {
+          id: RumTimelineSearchKeyEnum.RESOURCE_TYPE,
+          name: t('资源类型'),
+          values: Array.from(TIMELINE_REQUEST_RESOURCE_TYPES).map(type => ({ id: type, name: type.toUpperCase() })),
+        },
+      ]);
+      return;
+    }
+    const spanType =
+      category === RumTimelineFilterCategoryEnum.ERROR
+        ? 'error'
+        : category === RumTimelineFilterCategoryEnum.ACTION
+          ? 'action'
+          : '';
+    if (!spanType) return;
+    updateSearchValues([spanTypeEntry(spanType)]);
+  };
+
   /** 切换折叠 Tag 的展开 / 收起：同类折叠与 Action 关联折叠各自独立 */
   const handleToggleFold = (spanId: string, kind: 'children' | 'same') => {
     const key = kind === 'same' ? sameFoldKey(spanId) : childrenFoldKey(spanId);
@@ -631,6 +712,25 @@ export function useTraceContext({
       next.add(key);
     }
     expandedFolds.value = next;
+  };
+
+  /**
+   * 设置某张卡片的事件列表排序态：排序时取消「连续同类事件」合并、铺开全部行参与排序；
+   * 取消排序（字段或方向为空）后移出集合，恢复合并与折叠交互。行序与命中定位顺序由 `cards` / `orderedMatchIds` 统一按此态推导。
+   */
+  const setEventSorting = (cardKey: string, field: RumTimelineSortFieldType, order: RumSortOrder) => {
+    const next = new Map(eventSortState.value);
+    if (field && order) {
+      next.set(cardKey, { field, order });
+    } else {
+      next.delete(cardKey);
+    }
+    eventSortState.value = next;
+  };
+
+  /** 清空全部卡片的排序态：抽屉关闭等场景下让事件列表恢复「连续同类事件」合并 */
+  const clearEventSorting = () => {
+    if (eventSortState.value.size) eventSortState.value = new Map();
   };
 
   return {
@@ -656,6 +756,10 @@ export function useTraceContext({
     /** 当前定位到的命中项 span_id，命中行高亮据此区分「当前命中」 */
     activeMatchSpanId,
     handleToggleFold,
+    /** 设置某张卡片的事件列表排序态：排序时取消「连续同类事件」合并，取消后恢复 */
+    setEventSorting,
+    /** 清空全部卡片的排序态，让事件列表恢复「连续同类事件」合并 */
+    clearEventSorting,
     /** 定位当前：铺开当前 Span 所在的折叠组，使其行可见 */
     expandCurrentFolds,
     /** 更新搜索取值（SearchSelect 双向绑定） */
@@ -669,6 +773,8 @@ export function useTraceContext({
     locateByActionSpanType,
     /** WebSocket「查看连接记录」：按连接 ID + Websocket 类型写入搜索条件并定位首个命中 */
     locateByConnectionId,
+    /** View「访问概况」计数卡（请求 / 错误 / 动作）：按卡片口径写入搜索条件并定位首个命中 */
+    locateByCategory,
     /** DOM 更新后同步当前时间轴滚动容器中的 Trace 行标记。 */
     observeRows,
   };

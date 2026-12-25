@@ -108,6 +108,7 @@ class TestBKDataAdoption(TestCase):
         )
 
         self.table_id = BaseIndexSetHandler.get_rt_id(1, "old_result")
+        self.route_biz_id = 2
         self.routes = {
             self.table_id: {
                 "table_id": self.table_id,
@@ -136,7 +137,7 @@ class TestBKDataAdoption(TestCase):
                             "is_enable": True,
                             "is_deleted": False,
                             "bk_tenant_id": "tenant",
-                            "bk_biz_id": 2,
+                            "bk_biz_id": self.route_biz_id,
                         },
                         "storage_configs": {
                             "elasticsearch": {
@@ -467,7 +468,7 @@ class TestBKDataAdoption(TestCase):
         self.assertEqual(QuixClusteringOperationRunner(op).run(), POLL_INTERVAL_SECONDS)
         self.api.apply_datalink.assert_called_once()
 
-    def clean_link(self):
+    def clean_link(self, output_namespace="sample", source_namespace="input"):
         name = "bklog_index_set_1_clustering"
         self.adopt = replace(
             self.adopt,
@@ -499,7 +500,7 @@ class TestBKDataAdoption(TestCase):
             )
             self.resources[kind, identity["namespace"], identity["name"]] = resource
 
-        source = ref("DataId", "raw", "input")
+        source = ref("DataId", "raw", source_namespace)
         sink = ref("LogClusteringSink", name)
         self.bus["spec"].update(
             sources=[source], sinks=[sink], consumerGroup=name + "_source", transforms=[{"kind": "Clean"}]
@@ -511,8 +512,8 @@ class TestBKDataAdoption(TestCase):
         clustering["result"]["mode"] = "append_clustered_only"
         for suffix, key in (("clustered", "result"), ("pattern", "pattern_store")):
             rn = f"bklog_index_set_1_{suffix}"
-            table = ref("ResultTable", rn)
-            es = ref("ElasticSearchBinding", rn)
+            table = ref("ResultTable", rn, output_namespace)
+            es = ref("ElasticSearchBinding", rn, output_namespace)
             clustering[key].update(result_table=table, es_binding=es)
             register("resulttables", {"spec": {"bizId": 4, "predefiendResultTableId": f"4_{rn}"}}, table)
             register("elasticsearchbindings", {"spec": {"data": table, "write_alias": {"Fixed": f"4_{rn}"}}}, es)
@@ -596,6 +597,139 @@ class TestBKDataAdoption(TestCase):
             ):
                 self.adopt.stage(revision)
         self.transfer.bulk_create_or_update_log_router.assert_not_called()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_clean_link_allows_outputs_in_source_namespace(self):
+        self.clean_link(output_namespace="input")
+        self.activate()
+        self.adopt.rollback()
+        self.assertFalse(LogClusteringRuntime.objects.exists())
+
+        self.transfer.reset_mock()
+        runtime = self.activate()
+        op = self.handler.update({"clustering_fields": "message"})
+        runner = QuixClusteringOperationRunner(op)
+        self.assertEqual(runner.run(), POLL_INTERVAL_SECONDS)
+        expected = deepcopy(self.sink)
+        expected.pop("status")
+        expected["spec"]["clustering"]["binding"]["input_mapping"]["log"] = "message"
+        self.assertEqual(self.api.apply_datalink.call_args.args[0]["config"], [expected])
+        self.sink["spec"] = expected["spec"]
+        self.assertIsNone(runner.run())
+        runtime.refresh_from_db()
+        self.assertEqual(runtime.active_config["result_mode"], "append_clustered_only")
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_clean_link_allows_outputs_in_business_namespace_when_source_in_sink_namespace(self):
+        self.clean_link(output_namespace="biz_ns", source_namespace="sample")
+        self.activate()
+        self.adopt.rollback()
+        self.assertFalse(LogClusteringRuntime.objects.exists())
+
+        self.transfer.reset_mock()
+        runtime = self.activate()
+        op = self.handler.update({"clustering_fields": "message"})
+        runner = QuixClusteringOperationRunner(op)
+        self.assertEqual(runner.run(), POLL_INTERVAL_SECONDS)
+        expected = deepcopy(self.sink)
+        expected.pop("status")
+        expected["spec"]["clustering"]["binding"]["input_mapping"]["log"] = "message"
+        self.assertEqual(self.api.apply_datalink.call_args.args[0]["config"], [expected])
+        self.sink["spec"] = expected["spec"]
+        self.assertIsNone(runner.run())
+        runtime.refresh_from_db()
+        self.assertEqual(runtime.active_config["result_mode"], "append_clustered_only")
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_clean_link_rejects_invalid_output_namespaces(self):
+        self.clean_link(output_namespace="biz_ns")
+        for invalid in ("", None):
+            with (
+                self.subTest(invalid=invalid),
+                patch.dict(self.sink["spec"]["clustering"]["result"]["result_table"], {"namespace": invalid}),
+                self.assertRaises(QuixClusteringParamsInvalidException),
+            ):
+                self.adopt.preview()
+
+        self.clean_link(output_namespace="input")
+        revision = self.adopt.preview()["revision"]
+        pattern = "bklog_index_set_1_pattern"
+        es = self.resources["elasticsearchbindings", "input", pattern]
+        for target, changes in (
+            (self.sink["spec"]["clustering"]["pattern_store"]["result_table"], {"namespace": "sample"}),
+            (self.sink["spec"]["clustering"]["pattern_store"]["es_binding"], {"namespace": "sample"}),
+            (es["spec"]["data"], {"namespace": "sample"}),
+        ):
+            with (
+                self.subTest(changes=changes),
+                patch.dict(target, changes),
+                self.assertRaises(QuixClusteringParamsInvalidException),
+            ):
+                self.adopt.stage(revision)
+        # 即使 pattern 侧两项同时指向 sink 所在命名空间，也禁止与 clustered 跨命名空间混用。
+        sample_table = deepcopy(self.resources["resulttables", "input", pattern])
+        sample_table["metadata"]["namespace"] = "sample"
+        sample_es = deepcopy(es)
+        sample_es["metadata"]["namespace"] = "sample"
+        sample_es["spec"]["data"]["namespace"] = "sample"
+        self.resources["resulttables", "sample", pattern] = sample_table
+        self.resources["elasticsearchbindings", "sample", pattern] = sample_es
+        with (
+            patch.dict(self.sink["spec"]["clustering"]["pattern_store"]["result_table"], {"namespace": "sample"}),
+            patch.dict(self.sink["spec"]["clustering"]["pattern_store"]["es_binding"], {"namespace": "sample"}),
+            self.assertRaises(QuixClusteringParamsInvalidException),
+        ):
+            self.adopt.stage(revision)
+
+    def test_adoption_allows_empty_legacy_signature_pattern_rt(self):
+        for legacy_pattern_rt in ("", None):
+            with self.subTest(legacy_pattern_rt=legacy_pattern_rt):
+                self.transfer.reset_mock()
+                self.config.signature_pattern_rt = legacy_pattern_rt
+                self.config.save(update_fields=["signature_pattern_rt"])
+                self.activate()
+                self.adopt.rollback()
+                self.assertFalse(LogClusteringRuntime.objects.exists())
+
+        self.config.signature_pattern_rt = "patterns"
+        self.config.save(update_fields=["signature_pattern_rt"])
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            self.adopt.preview()
+
+        self.config.signature_pattern_rt = ""
+        self.config.clustered_rt = "result"
+        self.config.save(update_fields=["signature_pattern_rt", "clustered_rt"])
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            self.adopt.preview()
+
+    def test_adoption_uses_space_biz_id_for_routes_and_samples(self):
+        for space_uid, expected_biz_id, config_biz_id in (
+            ("bkcc__99", 99, 100),
+            ("bkci__demo-space", -200, 101),
+        ):
+            with self.subTest(space_uid=space_uid):
+                self.transfer.reset_mock()
+                self.raw.reset_mock()
+                self.index.space_uid = space_uid
+                self.index.save(update_fields=["space_uid"])
+                self.config.bk_biz_id = config_biz_id
+                self.config.save(update_fields=["bk_biz_id"])
+                self.route_biz_id = expected_biz_id
+                with patch(MODULE + "adoption.space_uid_to_bk_biz_id", return_value=expected_biz_id):
+                    self.activate()
+                    self.assertTrue(
+                        all(call.args[0]["bk_biz_id"] == expected_biz_id for call in self.raw.call_args_list)
+                    )
+                    DataFlowHandler.sync_clustered_route(1, raise_exception=True)
+                    self.adopt.rollback()
+                    self.assertFalse(LogClusteringRuntime.objects.exists())
+                    DataFlowHandler.sync_clustered_route(1, raise_exception=True)
+
+        with (
+            patch(MODULE + "adoption.space_uid_to_bk_biz_id", return_value=0),
+            self.assertRaises(QuixClusteringParamsInvalidException),
+        ):
+            self.adopt.preview()
 
     def test_explicit_default_reference_cannot_cross_tenants(self):
         self.bus["spec"]["sinks"][0]["tenant"] = "default"

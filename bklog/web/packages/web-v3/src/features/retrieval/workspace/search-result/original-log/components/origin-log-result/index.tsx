@@ -1,16 +1,22 @@
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
  * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ *
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
  * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
  * ---------------------------------------------------
  * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
  * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
  * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
  * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
  * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
  * the Software.
+ *
  * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
  * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
  * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
@@ -19,32 +25,6 @@
  */
 
 import { renderLogTableSkeleton } from '@/shared/ui/loading/list-skeleton';
-/*
- * Tencent is pleased to support the open source community by making
- * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
- *
- * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
- *
- * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
- *
- * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
- *
- * ---------------------------------------------------
- * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
- * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
- * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
- * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
- * the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
- * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
- * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
- * IN THE SOFTWARE.
- */
-
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { defineComponent, ref, watch, computed, onMounted, onBeforeUnmount } from 'vue';
 
@@ -58,7 +38,9 @@ import RetrieveHelper from '@/features/retrieval/retrieve-helper';
 import { buildHighlightHtml, parseResultMarkedText } from '@/features/retrieval/core/page-highlight';
 import { parsePermissionFailure } from '@/platform/http/permission';
 import { permissionDescription, presentPermission } from '@/shared/lib/permission-actions';
-import { relatedLogSearchRowCacheService, retrieveRowCacheService, retrieveSearchWorkerService } from '@/platform/persistence/index';
+import { relatedLogSearchRowCacheService, retrieveRowCacheService, retrieveSearchWorkerService, storageHealthService } from '@/platform/persistence/index';
+import { isIndexedDBUnavailableMessage, type IndexedDBFailure } from '@/platform/persistence/utils/indexeddb-diagnostic';
+import IndexeddbTroubleshooting from '@/features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue';
 import type { SearchStreamProgress } from '@/platform/persistence/services/retrieve-search-worker.service.ts';
 import type { RetrieveRowRenderMeta } from '@/platform/persistence/utils/retrieve-render-meta';
 import { normalizeSearchTotal } from '@/platform/persistence/utils/normalize-search-total';
@@ -105,6 +87,7 @@ export default defineComponent({
     const listLoading = ref(false);
     const isCollapsed = ref(false);
     const exceptionMsg = ref('');
+    const indexedDBFailure = ref<IndexedDBFailure>();
 
     const fieldsMap = computed(() =>
       store.rawFieldList.reduce((dataMap: { [x: string]: any; }, item: { field_name: string|number; }) => {
@@ -161,8 +144,9 @@ export default defineComponent({
       },
     );
 
-    const setExceptionMsg = (message = '') => {
+    const setExceptionMsg = (message = '', failure?: IndexedDBFailure) => {
       exceptionMsg.value = message || '';
+      indexedDBFailure.value = failure;
     };
 
     const isRequestCanceled = (error: any) =>
@@ -198,13 +182,13 @@ export default defineComponent({
     };
 
     /** 将尚未展示的 rowKeys 增量读入 UI（仅追加未缓存 key） */
-    const appendLocalRenderEntries = async (rowKeys: string[], isCurrent: () => boolean) => {
+    const appendLocalRenderEntries = async (rowKeys: string[], isCurrent: () => boolean, allowPending = false) => {
       if (!rowKeys.length) return 0;
       const existing = new Set(cachedRowKeys.value);
       const nextKeys = rowKeys.filter(key => !existing.has(key));
       if (!nextKeys.length) return 0;
-      const entries = await relatedLogSearchRowCacheService.getRenderEntries(nextKeys);
-      if (!isCurrent()) return 0;
+      const entries = await relatedLogSearchRowCacheService.getRenderEntries(nextKeys, { allowPending });
+      if (!isCurrent() || indexedDBFailure.value) return 0;
       // progress 和最终响应可能并发等待读取同一批行。
       if (existing.size !== cachedRowKeys.value.length) {
         for (const key of cachedRowKeys.value) existing.add(key);
@@ -212,13 +196,13 @@ export default defineComponent({
       const rows: any[] = [];
       const metas: (RetrieveRowRenderMeta | undefined)[] = [];
       const keys: string[] = [];
-      nextKeys.forEach((key, index) => {
+      for (const [index, key] of nextKeys.entries()) {
         const entry = entries[index];
-        if (!entry?.row || existing.has(key)) return;
+        if (!entry?.row || existing.has(key)) break;
         keys.push(key);
         rows.push(entry.row);
         metas.push(entry.renderMeta);
-      });
+      }
       if (!rows.length) return 0;
       logList.value.push(...rows);
       renderMetaList.value.push(...metas);
@@ -231,27 +215,24 @@ export default defineComponent({
      * - replace：progress/finish 的 rowKeys 为本次 writer 全量 keys（从 0 递增）
      * - append：Worker writer 仅返回本页新增 keys
      */
-    const syncLocalRenderList = async (rowKeys: string[], mode: 'replace' | 'append', isCurrent: () => boolean) => {
+    const syncLocalRenderList = async (
+      rowKeys: string[],
+      mode: 'replace' | 'append',
+      isCurrent: () => boolean,
+      allowPending = false,
+    ) => {
       if (mode === 'append') {
-        const added = await appendLocalRenderEntries(rowKeys, isCurrent);
-        if (!isCurrent()) return;
+        const added = await appendLocalRenderEntries(rowKeys, isCurrent, allowPending);
+        if (!isCurrent() || indexedDBFailure.value) return;
         localStoredRowCount += added;
         return;
       }
 
       const nextKeys = rowKeys.slice(appliedStreamRowCount);
-      const added = await appendLocalRenderEntries(nextKeys, isCurrent);
-      if (!isCurrent()) return;
+      const added = await appendLocalRenderEntries(nextKeys, isCurrent, allowPending);
+      if (!isCurrent() || indexedDBFailure.value) return;
       appliedStreamRowCount += added;
       localStoredRowCount = Math.max(localStoredRowCount, appliedStreamRowCount);
-
-      if (appliedStreamRowCount < rowKeys.length) {
-        const missingKeys = rowKeys.slice(appliedStreamRowCount);
-        const filled = await appendLocalRenderEntries(missingKeys, isCurrent);
-        if (!isCurrent()) return;
-        appliedStreamRowCount += filled;
-        localStoredRowCount = Math.max(localStoredRowCount, appliedStreamRowCount);
-      }
     };
 
     const requestLogList = async (isManualSearch = true) => {
@@ -266,6 +247,9 @@ export default defineComponent({
       });
 
       listLoading.value = true;
+      const previousLength = logList.value.length;
+      const previousTotal = total;
+      indexedDBFailure.value = undefined;
       if (!isStorageAppend) {
         setExceptionMsg('');
         appliedStreamRowCount = 0;
@@ -330,14 +314,17 @@ export default defineComponent({
         }
 
         if (progress.stage === 'row' && progress.rowKeys?.length) {
-          await syncLocalRenderList(progress.rowKeys, syncMode, canApplyRows);
-          if (!canApplyRows()) return;
+          await syncLocalRenderList(progress.rowKeys, syncMode, canApplyRows, true);
+          if (!canApplyRows() || indexedDBFailure.value) return;
           if (isManualSearch && logList.value.length > 0 && choosedIndex.value < 0) {
             handleChooseRow(0, logList.value[0]);
           }
         }
       };
 
+      // 进度与最终结果共享行游标；串行读，避免同一批行被重复追加或失败后迟到回填。
+      let progressTask = Promise.resolve();
+      let progressError: unknown;
       try {
         const workerResult = await retrieveSearchWorkerService.searchStream({
           baseURL: baseUrl,
@@ -350,7 +337,9 @@ export default defineComponent({
             activeLocalSearchRequestId = requestId;
           },
           onProgress: progress => {
-            void handleProgress(progress);
+            progressTask = progressTask
+              .then(() => progressError ? undefined : handleProgress(progress))
+              .catch(error => { progressError = error; });
           },
           queryKey: requestQueryKey,
           // 物理隔离表：禁止写入主检索 retrieveRows
@@ -359,6 +348,7 @@ export default defineComponent({
           startSeq: requestStartSeq,
           writeMode,
         });
+        await progressTask;
 
         if (!isCurrentRequest()) {
           // 过期请求：仅清理本次独立 query（分页复用中的 key 不删）
@@ -372,8 +362,9 @@ export default defineComponent({
         const { data, result, message, rowKeys } = workerResult;
 
         if (result) {
-          await syncLocalRenderList(rowKeys, syncMode, canApplyRows);
-          if (!canApplyRows()) return;
+          if (progressError) throw progressError;
+          await syncLocalRenderList(rowKeys, syncMode, canApplyRows, false);
+          if (!canApplyRows() || indexedDBFailure.value) return;
           begin += size;
           total = normalizeSearchTotal(data?.total) || total;
           localStoredRowCount = resolveLocalStoredRowCountAfterResult({
@@ -417,7 +408,17 @@ export default defineComponent({
           localStoredRowCount = 0;
           total = 0;
         }
-        setExceptionMsg(error?.message || t('检索失败'));
+        if (error?.indexedDBFailure && uiMode === 'append' && previousLength) {
+          // 首次从主检索种子行加载更多时，Worker 写入模式也是 replace，按实际展示行判断。
+          logList.value = logList.value.slice(0, previousLength);
+          renderMetaList.value = renderMetaList.value.slice(0, previousLength);
+          cachedRowKeys.value = cachedRowKeys.value.slice(0, previousLength);
+          localStoredRowCount = requestStartSeq;
+          appliedStreamRowCount = requestStartSeq;
+          total = previousTotal;
+          storageHealthService.notifyCompatibilityIssue();
+        }
+        setExceptionMsg(error?.message || t('检索失败'), error?.indexedDBFailure);
       } finally {
         finished = true;
         if (activeLocalSearchRequestId === thisRequestId) {
@@ -651,7 +652,7 @@ export default defineComponent({
     };
 
     const handleScrollContent = debounce((e: any) => {
-      if (logList.value.length === total) {
+      if (indexedDBFailure.value || listLoading.value || logList.value.length === total) {
         return;
       }
 
@@ -765,20 +766,24 @@ export default defineComponent({
         // 设置外部数据：优先读 IndexedDB 渲染行（含检索高亮 overlay），避免初次丢失 mark
         const outerLogResult = store.indexSetQueryResult;
         total = outerLogResult.total;
-        setExceptionMsg(outerLogResult.is_error ? outerLogResult.exception_msg || '' : '');
+        setExceptionMsg(outerLogResult.is_error ? outerLogResult.exception_msg || '' : '', outerLogResult.indexedDBFailure);
         const rowKeys = outerLogResult.row_keys ?? [];
-        cachedRowKeys.value = [...rowKeys];
+        if (outerLogResult.is_error && isIndexedDBUnavailableMessage(exceptionMsg.value)) return;
         if (rowKeys.length) {
-          const cachedEntries = await retrieveRowCacheService.getRenderEntries(rowKeys);
-          const renderRows = cachedEntries.map(entry => entry?.row).filter((item): item is NonNullable<typeof item> => Boolean(item));
-          if (renderRows.length === rowKeys.length) {
-            logList.value = renderRows;
+          const seq = requestSeq;
+          try {
+            const cachedEntries = await retrieveRowCacheService.getRenderEntries(rowKeys);
+            if (isUnmounted || seq !== requestSeq) return;
+            cachedRowKeys.value = [...rowKeys];
+            logList.value = cachedEntries.map(entry => entry!.row);
             renderMetaList.value = cachedEntries.map(entry => entry?.renderMeta);
-          } else {
-            // 渲染行不完整时回退原始行，避免列表空白
-            const cachedRows = await retrieveRowCacheService.getRows(rowKeys);
-            logList.value = cachedRows.length === rowKeys.length ? cachedRows : (outerLogResult.list ?? []).slice();
-            renderMetaList.value = logList.value.map(() => undefined);
+          } catch (error: any) {
+            if (isUnmounted || seq !== requestSeq) return;
+            cachedRowKeys.value = [];
+            logList.value = [];
+            renderMetaList.value = [];
+            setExceptionMsg(error?.message || t('检索失败'), error?.indexedDBFailure);
+            return;
           }
         } else {
           cachedRowKeys.value = [];
@@ -896,14 +901,22 @@ export default defineComponent({
                     </td>
                   </tr>
                 ))}
-              {!listLoading.value && !logList.value.length && (
+              {!listLoading.value && (!logList.value.length || indexedDBFailure.value) && (
                 <tr>
                   <td colspan={3} style='padding: 0; border-bottom: none;'>
-                    <div class='bklog-table-empty-region'>
-                      <log-illustrated-exception scene='part' type={exceptionMsg.value ? '500' : 'empty'}>
-                        <span>{exceptionMsg.value || t('检索结果为空')}</span>
-                      </log-illustrated-exception>
-                    </div>
+                    {isIndexedDBUnavailableMessage(exceptionMsg.value) ? (
+                      <IndexeddbTroubleshooting
+                        message={exceptionMsg.value}
+                        failure={indexedDBFailure.value}
+                        onRetry={() => logList.value.length ? requestLogList(false) : handleSearch(requestOtherparams.search_mode || 'ui')}
+                      />
+                    ) : (
+                      <div class='bklog-table-empty-region'>
+                        <log-illustrated-exception scene='part' type={exceptionMsg.value ? '500' : 'empty'}>
+                          <span>{exceptionMsg.value || t('检索结果为空')}</span>
+                        </log-illustrated-exception>
+                      </div>
+                    )}
                   </td>
                 </tr>
               )}

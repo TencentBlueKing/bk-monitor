@@ -23,7 +23,7 @@ from django.utils.translation import gettext as _
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.incident import IncidentDocument, incident_extra_info
 from bkmonitor.aiops.incident.delivery import dispatch_once, digest
-from bkmonitor.aiops.incident.ownership import normalize_host_owners
+from bkmonitor.aiops.incident.ownership import HOST_OWNER_PREFIX, normalize_host_owners
 from bkmonitor.utils.send import IncidentSender
 from constants.action import NoticeWay
 from constants.alert import EventStatus
@@ -31,6 +31,7 @@ from constants.incident import (
     ASSIGNEE_SOURCE_KEY,
     BKFARA_NOTICE_SOURCE,
     CMDB_HOST_ASSIGNEE_SOURCE,
+    HOST_OWNER_DIRECT_NOTICE_KEY,
     IncidentLevel,
     IncidentOperationType,
     IncidentStatus,
@@ -469,6 +470,16 @@ class IncidentNoticeHelper:
             receivers.update(cls._get_alert_owners(incident))
         return sorted({str(receiver) for receiver in receivers if receiver})
 
+    @staticmethod
+    def _host_notice_owners(incident: IncidentDocument) -> set[str]:
+        extra_info = incident_extra_info(incident) if hasattr(incident, "extra_info") else {}
+        if (
+            extra_info.get(NOTICE_SOURCE_KEY) == BKFARA_NOTICE_SOURCE
+            and extra_info.get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE
+        ):
+            return set(normalize_host_owners(list(incident.assignees or [])))
+        return set()
+
     @classmethod
     def _get_configured_notice_targets(
         cls, incident: IncidentDocument, notice_config: dict | None = None
@@ -476,18 +487,18 @@ class IncidentNoticeHelper:
         notice_config = notice_config if isinstance(notice_config, dict) else {}
         module_config = notice_config.get("module") or {}
         targets = []
+        owners = cls._host_notice_owners(incident)
         for channel_key, channel_config in module_config.items():
             notice_way = cls.NOTICE_CHANNEL_MAPPING.get(channel_key)
             if not notice_way or not isinstance(channel_config, dict) or not channel_config.get("is_select"):
                 continue
             receivers = cls._resolve_config_receivers(incident, channel_config)
-            extra_info = incident_extra_info(incident) if hasattr(incident, "extra_info") else {}
-            if (
-                extra_info.get(NOTICE_SOURCE_KEY) == BKFARA_NOTICE_SOURCE
-                and extra_info.get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE
-                and notice_way in {NoticeWay.QY_WEIXIN, NoticeWay.MAIL, NoticeWay.SMS, NoticeWay.VOICE}
-            ):
-                receivers = sorted(set(receivers) | set(normalize_host_owners(list(incident.assignees or []))))
+            if owners and notice_way in {NoticeWay.QY_WEIXIN, NoticeWay.MAIL, NoticeWay.SMS, NoticeWay.VOICE}:
+                # Resolve groups first: incident-owner and explicit recipients can both contain CMDB owners.
+                if notice_config.get(HOST_OWNER_DIRECT_NOTICE_KEY) is True:
+                    receivers = sorted(set(receivers) | owners)
+                else:
+                    receivers = [receiver for receiver in receivers if receiver.strip() not in owners]
             if receivers:
                 targets.append(
                     {
@@ -616,6 +627,12 @@ class IncidentNoticeHelper:
                 all_results[NoticeWay.WX_BOT] = wxwork_bot_result
 
         # 2. 发送个人通知（企业微信、邮件、短信等）
+        if user_ids and not (
+            isinstance(notice_config, dict) and notice_config.get(HOST_OWNER_DIRECT_NOTICE_KEY) is True
+        ):
+            # Legacy callers can supply fallback users even when all configured targets were filtered.
+            owners = cls._host_notice_owners(incident)
+            user_ids = [user for user in user_ids if str(user).strip() not in owners]
         if user_ids:
             sender_way = cls._personal_im_channel()
             if sender_way:
@@ -746,7 +763,11 @@ class IncidentNoticeHelper:
                 title_template = "notice/incident/mail_title.jinja"
                 content_template = "notice/incident/mail_content.jinja"
             elif notice_way == NoticeWay.SMS:
-                # 短信使用纯文本模板
+                # SMS omits the diagnosis. Keep only the final CMDB mapping line.
+                if cls._host_notice_owners(incident):
+                    last_line = (context.get("incident_reason") or "").rstrip().rsplit("\n", 1)[-1]
+                    if last_line.startswith(HOST_OWNER_PREFIX):
+                        context["host_owner_annotation"] = last_line
                 title_template = "notice/incident/sms_title.jinja"
                 content_template = "notice/incident/sms_content.jinja"
             else:

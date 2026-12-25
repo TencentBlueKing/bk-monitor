@@ -519,6 +519,11 @@ export const RETRIEVAL_FILTER_PROPS = {
     type: Boolean,
     default: false,
   },
+  // 全文检索项（key 为 `*`）输入的最大字数，仅由需要限制的调用方传入，未传入时不限制
+  fullTextMaxlength: {
+    type: Number,
+    default: undefined,
+  },
 };
 export const RETRIEVAL_FILTER_EMITS = {
   favorite: (_isEdit: boolean) => true,
@@ -600,6 +605,11 @@ export const UI_SELECTOR_PROPS = {
     type: Boolean,
     default: false,
   },
+  // 全文检索项（key 为 `*`）输入的最大字数，仅由需要限制的调用方传入，未传入时不限制
+  fullTextMaxlength: {
+    type: Number,
+    default: undefined,
+  },
 };
 export const UI_SELECTOR_EMITS = {
   change: (_v: IFilterItem[]) => true,
@@ -646,6 +656,16 @@ export const UI_SELECTOR_OPTIONS_PROPS = {
   fieldSearchAutoFocus: {
     type: Boolean,
     default: false,
+  },
+  // 聚焦主输入框唤起面板时禁止自动聚焦内部字段搜索框（既不聚焦搜索框，也不预选第一个字段）
+  suppressSearchFieldFocus: {
+    type: Boolean,
+    default: false,
+  },
+  // 全文检索项（key 为 `*`）输入的最大字数，仅由需要限制的调用方传入，未传入时不限制
+  fullTextMaxlength: {
+    type: Number,
+    default: undefined,
   },
 };
 export const UI_SELECTOR_OPTIONS_EMITS = {

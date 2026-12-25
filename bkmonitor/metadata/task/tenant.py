@@ -12,6 +12,7 @@ from metadata.task.bkbase import sync_bkbase_cluster_info
 from metadata.task.constants import BKBASE_V4_KIND_STORAGE_CONFIGS
 from metadata.task.sync_space import sync_bkcc_space
 from metadata.task.tasks import (
+    create_single_tenant_heartbeat_datalink,
     create_single_tenant_system_datalink,
     create_single_tenant_system_event_datalink,
     create_single_tenant_system_proc_datalink,
@@ -214,3 +215,4 @@ def init_tenant(bk_tenant_id: str):
         create_single_tenant_system_datalink()
         create_single_tenant_system_proc_datalink()
         create_single_tenant_system_event_datalink()
+        create_single_tenant_heartbeat_datalink()

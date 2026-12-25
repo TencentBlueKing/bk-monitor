@@ -23,7 +23,16 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { computed, defineComponent, shallowRef, useTemplateRef, watchEffect } from 'vue';
+import {
+  computed,
+  defineComponent,
+  onBeforeUnmount,
+  shallowRef,
+  Teleport,
+  useTemplateRef,
+  watch,
+  watchEffect,
+} from 'vue';
 import type { PropType } from 'vue';
 
 import { useI18n } from 'vue-i18n';
@@ -128,6 +137,13 @@ export default defineComponent({
     /** hover 标题时展示 hover-info 卡片，无 hover 数据的元素不加事件 */
     const { hoverBindings, hoverData } = useHoverInfo();
 
+    /**
+     * 鼠标悬停刻度：记录光标的视口 x 与图表竖向范围（视口 top / height），
+     * 移出轨道或落在左侧列时为 null。用视口坐标是因为悬停层 teleport 到 body，
+     * 避免被外层 .section-body.is-bordered 的 overflow: hidden 裁掉气泡。
+     */
+    const hoverTick = shallowRef<null | { height: number; text: string; top: number; x: number }>(null);
+
     /** complex（View）风格开关：与请求时序共用表格结构，仅容器与表头样式不同 */
     const isComplex = computed(() => props.data?.behavior === 'complex');
 
@@ -224,11 +240,7 @@ export default defineComponent({
              * 左缘吸附时左缘定位为「时间线 - anchorInset」（可在轨道起点左侧），
              * 三角相对气泡左缘偏移 anchorInset 后重新落回时间线，整体收在气泡底边直线段内
              */
-            arrowOffset: anchorRight
-              ? 0
-              : anchorLeft
-                ? anchorInset
-                : Math.max(center - (left ?? 0), 0),
+            arrowOffset: anchorRight ? 0 : anchorLeft ? anchorInset : Math.max(center - (left ?? 0), 0),
             anchorRight,
             /** 组内最底部标签指向自身竖线，上方标签不画箭头 */
             hasArrow: index === sorted.length - 1,
@@ -258,6 +270,65 @@ export default defineComponent({
         });
       }
       return ticks;
+    });
+
+    const bodyRef = useTemplateRef<HTMLDivElement>('waterfallBody');
+    /** 最近一次指针视口坐标：滚动 / 缩放时据此在指针不动的情况下重算刻度 */
+    const lastPointer = { x: 0, y: 0 };
+
+    /**
+     * 由指针视口坐标换算悬停刻度：横向按轨道换算百分比与累计时间，竖向取图表主体范围；
+     * 指针落在轨道外的左侧名称 / 耗时列，或已纵向移出图表主体时隐藏。
+     */
+    const updateHoverTick = (clientX: number, clientY: number) => {
+      const trackRect = axisTrackRef.value?.getBoundingClientRect();
+      const bodyRect = bodyRef.value?.getBoundingClientRect();
+      if (!trackRect?.width || !bodyRect) {
+        hoverTick.value = null;
+        return;
+      }
+      const percent = ((clientX - trackRect.left) / trackRect.width) * 100;
+      if (percent < 0 || percent > 100 || clientY < bodyRect.top || clientY > bodyRect.bottom) {
+        hoverTick.value = null;
+        return;
+      }
+      const unit = props.data?.unit || 'us';
+      const time = (percent / 100) * (Number(props.data?.durationTotal) || 0);
+      hoverTick.value = {
+        x: clientX,
+        top: bodyRect.top,
+        height: bodyRect.height,
+        text: time === 0 ? '0' : formatDuration(time, '', 2, unit).replace(/ /g, ''),
+      };
+    };
+
+    const handleTrackMove = (event: MouseEvent) => {
+      lastPointer.x = event.clientX;
+      lastPointer.y = event.clientY;
+      updateHoverTick(event.clientX, event.clientY);
+    };
+
+    /**
+     * 悬停期间监听滚动与窗口缩放：详情内容滚动不会触发 mouseleave，光标不动时视口坐标的浮层会与图表错位，
+     * 因此用最近一次指针位置重算；指针已随滚动离开图表主体时 updateHoverTick 会隐藏刻度。
+     * 用捕获阶段监听 document 的 scroll 以覆盖详情卡片等任意内层滚动容器。
+     */
+    const handleViewportChange = () => {
+      if (!hoverTick.value) return;
+      updateHoverTick(lastPointer.x, lastPointer.y);
+    };
+    watch(hoverTick, tick => {
+      if (tick) {
+        document.addEventListener('scroll', handleViewportChange, true);
+        window.addEventListener('resize', handleViewportChange);
+      } else {
+        document.removeEventListener('scroll', handleViewportChange, true);
+        window.removeEventListener('resize', handleViewportChange);
+      }
+    });
+    onBeforeUnmount(() => {
+      document.removeEventListener('scroll', handleViewportChange, true);
+      window.removeEventListener('resize', handleViewportChange);
     });
 
     /** 顶部标签行：TTFB / FCP / LCP 等时间点的胶囊标签，分组紧贴时间线，重叠时叠放、hover 提到最上层 */
@@ -339,6 +410,27 @@ export default defineComponent({
         </div>
       ) : null;
 
+    /**
+     * 悬停刻度层：贯穿全图的虚线随光标左右移动，顶部气泡展示光标处累计时间，移出轨道时整层不渲染。
+     * teleport 到 body 并用视口坐标 fixed 定位，避免被外层 overflow: hidden 的卡片裁掉气泡。
+     */
+    const renderHoverTick = () =>
+      hoverTick.value ? (
+        <Teleport to='body'>
+          <div
+            style={{
+              left: `${hoverTick.value.x}px`,
+              top: `${hoverTick.value.top}px`,
+              height: `${hoverTick.value.height}px`,
+            }}
+            class='waterfall-hover'
+          >
+            <span class='hover-line' />
+            <span class='hover-tooltip'>{hoverTick.value.text}</span>
+          </div>
+        </Teleport>
+      ) : null;
+
     /** 单行阶段：左侧阶段名与耗时定宽，右侧轨道按百分比放色块 */
     const renderRow = (row: IRumWaterfallRowVM) => (
       <div
@@ -407,7 +499,12 @@ export default defineComponent({
       return (
         <div class='rum-waterfall-card'>
           {renderTags()}
-          <div class='waterfall-body'>
+          <div
+            ref='waterfallBody'
+            class='waterfall-body'
+            onMousemove={handleTrackMove}
+            onMouseleave={() => (hoverTick.value = null)}
+          >
             {renderHead()}
             <div class='rum-waterfall-wrap'>
               {data.groups.map(group => (
@@ -428,6 +525,7 @@ export default defineComponent({
               ))}
             </div>
             {renderLines()}
+            {renderHoverTick()}
           </div>
 
           {data.milestones?.length > 0 && (

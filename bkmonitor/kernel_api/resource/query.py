@@ -91,7 +91,6 @@ class QueryEsResource(Resource):
 
         data = GetEsDataResource().request(
             index_name=validated_request_data["table_id"],
-            doc_type="_doc",
             query_body=validated_request_data["query_body"],
             datasource_info=data_source_info,
             **extra,
@@ -133,7 +132,6 @@ class QueryEsResource(Resource):
     ) -> dict[str, Any]:
         return GetEsDataResource().request(
             index_name=f"v2_{index_prefix.replace('.', '_')}",
-            doc_type="_doc",
             query_body=query_body,
             datasource_info={
                 "domain_name": cluster.domain_name,

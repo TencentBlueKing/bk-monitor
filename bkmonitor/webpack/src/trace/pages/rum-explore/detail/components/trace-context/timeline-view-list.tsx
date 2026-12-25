@@ -32,10 +32,11 @@ import { useI18n } from 'vue-i18n';
 import { RumTimelineEllipsisEnum, RumTimelineSortEnum } from '../../constants';
 import TraceContextPanel from './trace-context-panel';
 
-import type { IRumTraceInfo } from '../../../typings';
+import type { IRumTraceInfo, RumSortOrder } from '../../../typings';
 import type {
   IRumTimelineCardVM,
   IRumTimelineSpanVM,
+  RumTimelineSortFieldType,
   IRumTimelineViewVM,
   RumTimelineEllipsisType,
   RumTimelineSortType,
@@ -116,6 +117,8 @@ export default defineComponent({
   },
   emits: {
     fold: (_spanId: string, _kind: 'children' | 'same') => true,
+    /** 事件列表排序态变化：把卡片 key 与当前列 / 方向回传数据层，由其统一维护展示顺序与命中定位 */
+    sortChange: (_cardKey: string, _field: RumTimelineSortFieldType, _order: RumSortOrder) => true,
     spanClick: (_span: IRumTimelineSpanVM) => true,
     traceClick: (_trace: IRumTraceInfo) => true,
     viewClick: (_view: IRumTimelineViewVM) => true,
@@ -342,9 +345,12 @@ export default defineComponent({
               items={card.items}
               loading={props.loading}
               locateActive={props.locateActive}
+              sortField={card.sortField}
+              sortOrder={card.sortOrder}
               spanType={props.spanType}
               view={card.view}
               onFold={(spanId, kind) => emit('fold', spanId, kind)}
+              onSortChange={(field, order) => emit('sortChange', card.key, field, order)}
               onSpanClick={span => emit('spanClick', span)}
               onToggleExpand={() => handleToggle(card.key)}
               onTraceClick={trace => emit('traceClick', trace)}

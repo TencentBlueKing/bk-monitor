@@ -678,6 +678,56 @@ test('session overview keeps cached current flow and loads related Trace preview
   stop();
 });
 
+for (const remembered of [true, false]) {
+  const scenario = remembered ? 'initial discovery' : 'switching while IO is pending';
+  test(`session restores current Span previews after ${scenario}`, async t => {
+    localStorage.setItem('TRACE_DETAIL_LLM_SESSION_TIMELINE', String(remembered));
+    const { result, requests, stop } = createObservation();
+    t.after(() => {
+      stop();
+      localStorage.values.clear();
+    });
+    requests.find(r => !r.params.include_input_output).resolve(flowResponse());
+    await flush();
+    if (!remembered) {
+      result.handleSessionChange(true);
+      await flush();
+    }
+
+    const session = requests.filter(r => r.params.group_id === 'conversation-a');
+    const overview = {
+      traces: [
+        { trace_id: 'earlier', start_time: 1, flow: [] },
+        { trace_id: 'trace-a', start_time: 2, flow: [] },
+      ],
+    };
+    const beforeDetails = requests.length;
+    // 两种入口分别覆盖会话预览和轻量概览先返回的顺序。
+    const preview = session.find(r => r.params.include_input_output);
+    const light = session.find(r => !r.params.include_input_output);
+    for (const request of remembered ? [preview, light] : [light, preview]) {
+      request.resolve(overview);
+      await flush();
+    }
+
+    const current = requests.slice(beforeDetails).filter(r => r.params.group_id === 'trace-a');
+    assert.equal(current.length, 1);
+    assert.equal(current[0].params.group_field, 'trace_id');
+    assert.equal(current[0].params.include_input_output, true);
+    assert.equal(current[0].params.input_output_preview, true);
+    const row = () => result.traceBlocks.value[1].rows[0];
+    assert.equal(row().ioLoading, true);
+    current[0].resolve(flowResponse('trace-a', 'current'));
+    await flush();
+    const earlier = requests.find(r => r.params.group_id === 'earlier' && r.params.include_input_output);
+    earlier.resolve(flowResponse('earlier', 'other'));
+    await flush();
+    assert.equal(row().ioLoading, false);
+    assert.equal(row().io.input[0].text, 'current');
+    assert.equal(row().io.output[0].text, 'answer');
+  });
+}
+
 test('aidev embed defaults to session timeline and refetches by conversation once the id resolves', async () => {
   aidevEmbed = true;
   localStorage.values.clear();

@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Vue from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -102,7 +103,7 @@ test('unused public TDesign components remain tree-shakeable while lazy imports 
 });
 
 const rumModule = sdk => loadTypeScript(new URL('../src/platform/observability/open-telemetry.ts', import.meta.url), {
-  '@blueking/open-telemetry': sdk,
+  '@blueking/rum-web': sdk,
 });
 const withWindow = async (value, run) => {
   const previous = globalThis.window;
@@ -115,21 +116,23 @@ const withWindow = async (value, run) => {
 
 test('disabled and Monitor RUM do not load or construct the optional SDK', async () => {
   for (const state of [
+    undefined,
+    { BKLOG_RUM_ENABLED: 'false', BKLOG_RUM_ENDPOINT: 'https://synthetic.invalid' },
     { BKLOG_RUM: { enabled: false, endpoint: 'https://synthetic.invalid' } },
     { BKLOG_RUM: { enabled: true, endpoint: '' } },
+    { BKLOG_RUM: { enabled: true, endpoint: ' /v1/rum/ ' } },
     { __IS_MONITOR_COMPONENT__: true, BKLOG_RUM: { enabled: true, endpoint: 'https://synthetic.invalid' } },
   ]) await withWindow(state, async () => {
-    const sdk = { get BkOpenTelemetry() { throw Error('SDK must stay unloaded'); } };
+    const sdk = { get BkRumWeb() { throw Error('SDK must stay unloaded'); } };
     assert.equal(await rumModule(sdk).initOpenTelemetry(), undefined);
   });
 });
 
-test('enabled RUM initializes once, retains privacy and request configuration, and retries failed imports', async () => {
-  await withWindow({ BKLOG_RUM: { enabled: true, endpoint: 'https://synthetic.invalid', token: 'synthetic-only' },
-    location: { href: 'https://app.invalid/#/retrieve/1', origin: 'https://app.invalid' } }, async () => {
-    let loads = 0, constructions = 0, options;
-    class FakeSdk { constructor(value) { constructions++; options = value; } }
-    const sdk = { get BkOpenTelemetry() { loads++; if (loads === 1) throw Error('synthetic import failure'); return FakeSdk; } };
+test('enabled RUM initializes once and retries failed imports', async () => {
+  await withWindow({ BKLOG_RUM: { enabled: true, endpoint: 'https://synthetic.invalid' } }, async () => {
+    let loads = 0, constructions = 0;
+    class FakeSdk { constructor() { constructions++; } }
+    const sdk = { get BkRumWeb() { loads++; if (loads === 1) throw Error('synthetic import failure'); return FakeSdk; } };
     const rum = rumModule(sdk);
     await assert.rejects(rum.initOpenTelemetry(), /synthetic import failure/);
     const [first, second] = await Promise.all([rum.initOpenTelemetry(), rum.initOpenTelemetry()]);
@@ -137,12 +140,124 @@ test('enabled RUM initializes once, retains privacy and request configuration, a
     assert.equal(await rum.initOpenTelemetry(), first);
     assert.equal(constructions, 1);
     assert.equal(loads, 2);
+  });
+});
+
+test('the installed RUM SDK normalizes the endpoint and applies privacy and request hooks', async () => {
+  const { BkRumWeb, resolveConfig } = await import('@blueking/rum-web');
+  await withWindow({ BKLOG_RUM_ENABLED: 'true', BKLOG_RUM_ENDPOINT: ' https://synthetic.invalid/v1/rum/ ',
+    BKLOG_RUM_TOKEN: 'synthetic-only', VERSION: 'test',
+    location: { href: 'https://app.invalid/#/retrieve/1', origin: 'https://app.invalid' } }, async () => {
+    let options;
+    const rum = rumModule({ BkRumWeb: class { constructor(value) { options = value; } } });
+    await rum.initOpenTelemetry();
     assert.equal(options.transport.endpoint, 'https://synthetic.invalid');
     assert.equal(options.transport.token, 'synthetic-only');
-    assert.equal(options.privacy.redactUrl('https://app.invalid/?token=synthetic'), 'https://app.invalid/?token=***');
+    assert.deepEqual(options.application, { name: 'bk-log', environment: process.env.NODE_ENV, version: 'test' });
+    const config = resolveConfig(options);
+    assert.equal(config.transport.endpoint, 'https://synthetic.invalid/v1/rum');
+    assert.equal(config.view.tracking, 'auto');
+    assert.equal(config.hooks.getViewUrlTemplate('/#!/retrieve/1?foo=bar'), '/retrieve/:id');
+    assert.equal(config.hooks.getViewUrlTemplate('/#/share/synthetic'), '/share/:linkId');
+    assert.equal(config.hooks.getRequestUrlTemplate('/api/share/synthetic/?foo=bar'), '/api/share/:linkId/');
+    for (const path of ['/api/share/create_or_update_token/', '/api/share/get_share_params/']) {
+      assert.equal(options.tracking.request.getUrlTemplate(path), undefined);
+      assert.equal(config.hooks.getRequestUrlTemplate(path), path);
+    }
+    assert.equal(config.hooks.getRequestUrlTemplate('/api/1'), '/api/:id');
+    assert.equal(config.hooks.redactUrl('https://a:b@app.invalid/share/synthetic/1?token=synthetic#abc'), 'https://app.invalid/share/***/:id');
+    assert.equal(config.hooks.redactUrl('/api/abcdef0123456789/?foo=bar'), 'https://app.invalid/api/:id/');
+    assert.equal(config.hooks.redactUrl('http://['), '');
+    const attributes = Object.freeze({ 'error.message': 'x?token=a&bk_ticket=b', 'exception.stacktrace': 'y?access_token=c z', count: 1 });
+    const cleaned = config.hooks.redactAttributes(attributes);
+    assert.deepEqual(cleaned, { 'error.message': 'x?token=***&bk_ticket=***', 'exception.stacktrace': 'y?access_token=*** z', count: 1 });
+    assert.deepEqual(config.hooks.redactAttributes(cleaned), cleaned);
     assert.equal(options.tracking.request.allowedTracingUrls[0]('https://app.invalid/api'), true);
+    assert.equal(options.tracking.request.allowedTracingUrls[0]('/api'), true);
     assert.equal(options.tracking.request.allowedTracingUrls[0]('https://other.invalid/api'), false);
-    assert.equal(options.tracking.blankScreen.rootSelector, '#app');
+    assert.equal(options.tracking.request.allowedTracingUrls[0]('http://['), false);
+    assert.deepEqual(options.tracking.request.excludedUrls, ['log_extract/tasks/polling/']);
+    assert.deepEqual(options.tracking.view.excludedActivityUrls, ['log_extract/tasks/polling/', '/notice/announcements']);
+    assert.equal(options.tracking.blankScreen.rootSelector, '.log-search-container');
+    assert.deepEqual(options.tracking.blankScreen.ignoreSelectors, ['.bklog-bootstrap-loading', '.skeleton-table']);
+    assert.equal(options.tracking.longTask, true);
+    const offline = new BkRumWeb({ ...options, enabled: false, autoStart: false });
+    assert.equal(offline.isViewActive(), false);
+    await offline.shutdown();
+  });
+});
+
+test('unmount or disabling RUM during the import cannot resurrect a stale instance', async () => {
+  await withWindow({ BKLOG_RUM: { enabled: true, endpoint: 'https://synthetic.invalid' } }, async () => {
+    let constructions = 0;
+    const rum = rumModule({ BkRumWeb: class { constructor() { constructions++; } } });
+    const disabled = rum.initOpenTelemetry();
+    window.BKLOG_RUM.enabled = false;
+    assert.equal(await disabled, undefined);
+    window.BKLOG_RUM.enabled = true;
+    const stale = rum.initOpenTelemetry();
+    const shutdown = rum.shutdownOpenTelemetry();
+    const current = rum.initOpenTelemetry();
+    await shutdown;
+    assert.equal(await stale, undefined);
+    assert.equal(await current, rum.bkOTInstance);
+    assert.equal(constructions, 1);
+  });
+});
+
+test('Vue 3 RUM uses Router 4 templates without navigation and restores the app error handler on unmount', async () => {
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/', redirect: () => ({ name: 'retrieve' }) },
+    { path: '/retrieve/:indexId?', name: 'retrieve', component: {} },
+    { path: '/share/:linkId?', component: {} },
+    { path: '/:pathMatch(.*)*', component: {} },
+  ] });
+  const location = { href: 'https://app.invalid/', origin: 'https://app.invalid' };
+  await withWindow({ location, BKLOG_RUM: { enabled: true, endpoint: 'https://synthetic.invalid' } }, async () => {
+    const reports = [], handled = [], users = [];
+    let sampled = true, active = true, stopped = 0;
+    const rum = rumModule({ BkRumWeb: class {
+      isSampled() { return sampled; }
+      isViewActive() { return active; }
+      reportError(...args) { reports.push(args); throw Error('synthetic failure'); }
+      setUser(user) { users.push(user); throw Error('synthetic failure'); }
+      async shutdown() { stopped++; throw Error('synthetic failure'); }
+    } });
+    await rum.initOpenTelemetry();
+    rum.setRumUser({ id: 'synthetic', name: 'ignored' });
+    assert.deepEqual(users, [{ id: 'synthetic' }]);
+    const renderer = Vue.createRenderer({ createComment: () => ({}), insert() {}, remove() {} });
+    const error = Error('synthetic');
+    const child = { name: 'Child', mounted() { throw error; }, render: () => null };
+    const app = renderer.createApp({ name: 'Root', render: () => Vue.h(child) });
+    const previous = (...args) => handled.push(args);
+    app.config.errorHandler = previous;
+    rum.attachRumApp(app, router);
+    rum.attachRumApp(app, router);
+    assert.equal(rum.getUrlTemplate('/'), '/retrieve/:indexId?');
+    assert.equal(rum.getUrlTemplate('/#/retrieve/1'), '/retrieve/:indexId?');
+    assert.equal(rum.getUrlTemplate('/share/synthetic'), '/share/:linkId?');
+    assert.equal(rum.getUrlTemplate('/unknown/1'), '/unknown/:id');
+    assert.equal(router.currentRoute.value.matched.length, 0);
+    app.mount({});
+    assert.equal(handled.length, 1);
+    assert.equal(handled[0][0], error);
+    assert.deepEqual(reports, [[error, {
+      attributes: { 'error.framework': 'vue', 'vue.info': handled[0][2] },
+      componentStack: '<Child> <- <Root>',
+    }]]);
+    sampled = false;
+    app.config.errorHandler(error, null, 'render');
+    sampled = true;
+    active = false;
+    app.config.errorHandler(error, null, 'render');
+    assert.equal(handled.length, 3);
+    assert.equal(reports.length, 1);
+    app.unmount();
+    assert.equal(stopped, 1);
+    assert.equal(app.config.errorHandler, previous);
+    assert.equal(rum.bkOTInstance, undefined);
+    assert.equal(rum.getUrlTemplate('/retrieve/1'), '/retrieve/:id');
   });
 });
 
@@ -152,15 +267,14 @@ test('bootstrap waits for enabled instrumentation before APIs, while SDK failure
   const block = source.slice(source.indexOf('const startApplication ='), source.indexOf("if (process.env.NODE_ENV === 'development') {\n  ServicesInstance.meta.getEnvConstant()"));
   let ready;
   const pending = new Promise(resolve => { ready = resolve; }), events = [];
-  const fixture = new Function('initOpenTelemetry', 'mountedVueInstance', 'console', 'let rumInstance;\n' + block + '\nreturn { start: startApplication, instance: () => rumInstance };');
-  const app = fixture(() => pending, () => events.push(['api', app.instance()]), { warn() {} });
-  const run = app.start();
+  const fixture = new Function('initOpenTelemetry', 'mountedVueInstance', 'console', block + '\nreturn startApplication;');
+  const start = fixture(() => pending.then(() => events.push('sdk')), () => events.push('api'), { warn() {} });
+  const run = start();
   assert.deepEqual(events, []);
-  const sdk = { synthetic: true };
-  ready(sdk); await run;
-  assert.deepEqual(events, [['api', sdk]]);
+  ready(); await run;
+  assert.deepEqual(events, ['sdk', 'api']);
   let mounted = 0, warned = 0;
   const failure = fixture(async () => { throw Error('synthetic network failure'); }, () => mounted++, { warn: () => warned++ });
-  await failure.start();
+  await failure();
   assert.equal(mounted, 1); assert.equal(warned, 1);
 });

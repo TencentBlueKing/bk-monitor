@@ -46,7 +46,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # and needs no extra build arguments, secrets, or pipeline changes.
 ARG pypi_index_url=https://pypi.org/simple/
 ARG AI_AGENT_HERMES_ENABLED=false
-ARG AI_AGENT_HERMES_PACKAGES="bkai-hermes-core[generative-ui]==0.8.2 bkai-otel-hermes==1.3.0"
+ARG AI_AGENT_HERMES_PACKAGES="bkai-hermes-core[generative-ui]==0.8.5 bkai-otel-hermes==1.3.0"
 ARG AI_AGENT_PIP_EXTRA_INDEX_URL=""
 RUN --mount=type=bind,source=bkmonitor/pyproject.toml,target=/run/monitor-pyproject.toml \
     --mount=type=bind,source=bkmonitor/scripts,target=/run/monitor-scripts \

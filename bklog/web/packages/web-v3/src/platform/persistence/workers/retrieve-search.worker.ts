@@ -1,13 +1,30 @@
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
  */
+
 import JSONBigNumber from 'json-bignumber';
 
 import { parsePermissionFailure } from '@/platform/http/permission';
 import type { RetrieveRowStoreName } from '../core/db';
 import { getRetrieveRowRepository } from '../repositories/retrieve-row.repository.ts';
 import { cloneSearchMeta } from '../utils/clone-search-value';
+import { diagnoseIndexedDB, IndexedDBSearchError } from '../utils/indexeddb-diagnostic';
 import {
   isNDJSONContentType,
   isSearchJsonEnvelope,
@@ -69,8 +86,18 @@ const postProgress = (id: string, stage: string, extra: Record<string, any> = {}
   postMessageSafe({ id, ok: true, progress: true, stage, ...extra });
 };
 
+function throwWriteFailure(error: unknown): never {
+  const failure = diagnoseIndexedDB(error, 'worker-write');
+  if (failure.category !== 'unknown' || failure.errorName || categorizeIngestError(error) === 'indexeddb') {
+    throw new IndexedDBSearchError(failure);
+  }
+  // 字段转换、序列化等程序错误不能当成浏览器不兼容。
+  throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { stage: 'write' });
+}
+
 const postFailure = (id: string, error: any, stage: RetrieveSearchIngestStage, context: Record<string, any> = {}) => {
-  const errorCategory = categorizeIngestError(error);
+  const failure = error instanceof IndexedDBSearchError ? error.indexedDBFailure : undefined;
+  const errorCategory = failure ? 'indexeddb' : categorizeIngestError(error);
   const message = error?.message || String(error);
   // logRetrieveSearchIngest('error', `worker search failed at ${stage}: ${message}`, {
   //   ...context,
@@ -81,7 +108,8 @@ const postFailure = (id: string, error: any, stage: RetrieveSearchIngestStage, c
   postMessageSafe({
     id,
     ok: false,
-    error: `[${stage}] ${message}`,
+    error: failure ? message : `[${stage}] ${message}`,
+    indexedDBFailure: failure,
     errorCategory,
     stage,
     ...context,
@@ -134,18 +162,12 @@ const ingestJsonEnvelopeRows = async (
 
   const writeStartedAt = Date.now();
   const rowRepository = resolveRowRepository(message);
-  const rowKeys =
-    message.writeMode === 'append'
-      ? await rowRepository.appendRows(message.queryKey!, originRows, message.startSeq || 0, {
-          fieldMetadata: message.fieldMetadata || {},
-          fieldNames: message.fieldNames || [],
-          renderRows,
-        })
-      : await rowRepository.replaceRows(message.queryKey!, originRows, message.startSeq || 0, {
-          fieldMetadata: message.fieldMetadata || {},
-          fieldNames: message.fieldNames || [],
-          renderRows,
-        });
+  const write = message.writeMode === 'append' ? 'appendRows' : 'replaceRows';
+  const rowKeys = await rowRepository[write](message.queryKey!, originRows, message.startSeq || 0, {
+    fieldMetadata: message.fieldMetadata || {},
+    fieldNames: message.fieldNames || [],
+    renderRows,
+  }).catch(throwWriteFailure);
   timings.write = Date.now() - writeStartedAt;
 
   const meta = { ...data };
@@ -221,7 +243,7 @@ const ingestNDJSONStream = async (
       const { event: _event, ...meta } = event;
       metaPayload = meta;
       const failed = meta.result === false || !!parsePermissionFailure(meta);
-      if (!failed) await writer.init();
+      if (!failed) await writer.init().catch(throwWriteFailure);
       postProgress(message.id, 'meta', {
         meta: cloneSearchMeta(metaPayload),
         queryKey: message.queryKey,
@@ -239,7 +261,11 @@ const ingestNDJSONStream = async (
       if (!Number.isFinite(pageIndex) || !originRow) {
         continue;
       }
-      await writer.appendRow(pageIndex, originRow, renderRow);
+      try {
+        await writer.appendRow(pageIndex, originRow, renderRow);
+      } catch (error) {
+        throwWriteFailure(error);
+      }
       rowCount += 1;
       // 首行尽快反馈用于列宽布局；后续批次由 onFlush 推进逐步渲染。
       if (rowCount === 1) {
@@ -255,7 +281,7 @@ const ingestNDJSONStream = async (
 
   timings.stream = Date.now() - streamStartedAt;
   const writeStartedAt = Date.now();
-  const rowKeys = await writer.finish();
+  const rowKeys = await writer.finish().catch(throwWriteFailure);
   timings.write = Date.now() - writeStartedAt;
 
   return {
@@ -349,7 +375,7 @@ const runSearchStream = async (message: SearchStreamMessage) => {
     //   writeMode: message.writeMode,
     // });
   } catch (error) {
-    if ((error as Error)?.name === 'AbortError') {
+    if (abortController.signal.aborted || (error as Error)?.name === 'AbortError') {
       postFailure(message.id, new Error('Search request canceled'), 'fetch', {
         durationMs: Date.now() - startedAt,
         queryKey: message.queryKey,
@@ -357,7 +383,7 @@ const runSearchStream = async (message: SearchStreamMessage) => {
       });
       return;
     }
-    const stage = (error as { stage?: RetrieveSearchIngestStage })?.stage || 'fetch';
+    const stage = error instanceof IndexedDBSearchError ? 'write' : (error as { stage?: RetrieveSearchIngestStage })?.stage || 'fetch';
     postFailure(message.id, error, stage, {
       durationMs: Date.now() - startedAt,
       queryKey: message.queryKey,

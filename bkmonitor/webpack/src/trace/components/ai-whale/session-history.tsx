@@ -51,7 +51,7 @@ interface TimeBucket {
 }
 
 /** 与 ai-blueking 一致：按创建时间分到今天、昨天、3 天前、5 天前、1 周前、更早 */
-const groupSessions = (sessions: ISession[], t: (key: string) => string): TimeBucket[] => {
+export const groupSessions = (sessions: ISession[], t: (key: string) => string, timezone?: string): TimeBucket[] => {
   const buckets: Record<TimeBucketKey, TimeBucket> = {
     today: { key: 'today', label: t('今天'), sessions: [] },
     yesterday: { key: 'yesterday', label: t('昨天'), sessions: [] },
@@ -60,24 +60,21 @@ const groupSessions = (sessions: ISession[], t: (key: string) => string): TimeBu
     '1week': { key: '1week', label: t('1周前'), sessions: [] },
     before: { key: 'before', label: t('更早'), sessions: [] },
   };
-  const today = new Date();
-  const daysAgo = (days: number) => {
-    const date = new Date(today);
-    date.setDate(today.getDate() - days);
-    return date;
+  // 比较同一时区的日历日期，跨夏令时的昨天也应只差一天。
+  const formatter = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: 'numeric', day: 'numeric' });
+  const calendarDay = (date: Date) => {
+    if (!Number.isFinite(date.getTime())) return NaN;
+    const parts = Object.fromEntries(formatter.formatToParts(date).map(part => [part.type, part.value]));
+    return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day)) / 86400000;
   };
-  const yesterday = daysAgo(1);
-  const days3Ago = daysAgo(3);
-  const days5Ago = daysAgo(5);
-  const week1Ago = daysAgo(7);
+  const today = calendarDay(new Date());
   for (const session of sessions) {
-    const date = new Date(session.createdAt || '');
-    const day = date.toDateString();
-    if (day === today.toDateString()) buckets.today.sessions.push(session);
-    else if (day === yesterday.toDateString()) buckets.yesterday.sessions.push(session);
-    else if (date >= days3Ago) buckets['3days'].sessions.push(session);
-    else if (date >= days5Ago) buckets['5days'].sessions.push(session);
-    else if (date >= week1Ago) buckets['1week'].sessions.push(session);
+    const age = today - calendarDay(new Date(session.createdAt || ''));
+    if (age <= 0) buckets.today.sessions.push(session);
+    else if (age === 1) buckets.yesterday.sessions.push(session);
+    else if (age <= 3) buckets['3days'].sessions.push(session);
+    else if (age <= 5) buckets['5days'].sessions.push(session);
+    else if (age <= 7) buckets['1week'].sessions.push(session);
     else buckets.before.sessions.push(session);
   }
   const time = (session: ISession) => new Date(session.createdAt || 0).getTime();
@@ -90,6 +87,7 @@ const groupSessions = (sessions: ISession[], t: (key: string) => string): TimeBu
 export default defineComponent({
   name: 'AiWhaleSessionHistory',
   props: {
+    timezone: String,
     sessions: {
       type: Array as PropType<ISession[]>,
       default: () => [],
@@ -181,7 +179,8 @@ export default defineComponent({
     const keyword = this.searchKey.trim().toLowerCase();
     const groups = groupSessions(
       this.sessions.filter(session => (session.sessionName || '').toLowerCase().includes(keyword)),
-      this.t
+      this.t,
+      this.timezone
     );
 
     const renderItem = (session: ISession) => {

@@ -4,7 +4,6 @@ import { Button, Tab, Tag } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import { useIntegrationCheck } from '../../hooks/use-integration-check';
-import { queryAppToken } from '../../rum-app-config/services/app-config';
 import RumLoadStatus from '../rum-load-status';
 import AiAccess from './ai-access';
 import { copyAccessText } from './copy';
@@ -38,19 +37,17 @@ export default defineComponent({
     // 检测结果跟随当前应用，切换接入方式时保留。
     const check = useIntegrationCheck(props);
     const manualGuide = computed(() => getOtGuide(props.app.app_name, check.access.data.value));
-    const canCopy = computed(() => props.app.permission?.manage_rum_application_v2 !== false);
+    const canCopy = check.canCopyToken;
     const copying = shallowRef(false);
     const controller = new AbortController();
     onScopeDispose(() => controller.abort());
 
-    // 仅用户主动复制时查询，凭证不进入响应式状态或提示词。
     async function copyToken() {
       if (copying.value || !canCopy.value) return;
       copying.value = true;
       try {
-        const { app_name, bk_biz_id } = props.app;
-        const value = await queryAppToken({ app_name, bk_biz_id }, { signal: controller.signal, needMessage: false });
-        if (!controller.signal.aborted && canCopy.value) copyAccessText(value);
+        const value = await check.getToken(controller.signal);
+        if (value !== undefined) copyAccessText(value);
       } finally {
         copying.value = false;
       }
@@ -137,7 +134,7 @@ export default defineComponent({
           </div>
         )}
         <AiAccess
-          v-show={active === 'ai'}
+          active={active === 'ai'}
           check={this.check}
           onFinish={() => this.$emit('finish')}
         />

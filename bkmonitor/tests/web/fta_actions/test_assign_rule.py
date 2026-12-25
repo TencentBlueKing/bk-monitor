@@ -253,7 +253,7 @@ class TestAssignRuleResource(TestCase):
                 "strategy_id": 1,
                 "status": EventStatus.ABNORMAL,
                 "end_time": None,
-                "create_time": 1617504052,
+                "create_time": 1617504112,
                 "begin_time": 1617504052,
                 "first_anomaly_time": 1617504052,
                 "latest_time": 1617504052,
@@ -300,6 +300,7 @@ class TestAssignRuleResource(TestCase):
         self.assertEqual(data[0]["rules"][0]["is_changed"], True)
         response_alert = data[0]["rules"][0]["alerts"][0]
         self.assertEqual(response_alert["id"], alert.id)
+        self.assertEqual(response_alert["time"], 1617504052)
         self.assertEqual(response_alert["origin_severity"], alert.severity)
         self.assertEqual(response_alert["severity"], 2)
         self.assertNotIn("id", data[0]["rules"][0])
@@ -351,6 +352,7 @@ class TestAssignRuleResource(TestCase):
         for preview in low["rules"]:
             if preview["dispatch_config"]["ai_analysis"]:
                 self.assertEqual(preview["alerts"], [])
+                self.assertEqual(preview["suppressed_alerts"][0]["time"], 1617504052)
                 self.assertEqual(
                     preview["suppressed_alerts"][0]["suppressed_actions"], {"ai_analysis": "higher_priority_same_type"}
                 )
@@ -374,9 +376,12 @@ class TestAssignRuleResource(TestCase):
             "notice": {"options": {"assign_mode": ["only_notice"]}},
         }
         noise = {**ai_rule, "dispatch_config": {"noise": True, "noise_scopes": ["dispatch", "ai"]}}
+        # 旧告警缺少发生时间时，与历史命中一样展示建档时间。
+        alert.begin_time = None
         with mock.patch("fta_web.assign.resources.AlertQueryHandler.search_raw", return_value=([alert], 1)):
             high, low = match_r.request({**req_data, "rules": [noise]})
         hit = high["rules"][0]["alerts"][0]
+        self.assertEqual(hit["time"], 1617504112)
         self.assertEqual(hit["noise_scopes"], ["ai"])
         self.assertEqual(hit["suppressed_noise_scopes"], {"dispatch": "strategy_only_notice"})
         self.assertEqual(hit["dispatch_result"]["noise_scopes"], ["ai"])

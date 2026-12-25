@@ -132,7 +132,6 @@ export default {
   '{0}秒后将自动跳转至{1}': 'After {0} seconds, it will automatically jump to {1}',
   在下方自定义添加或: 'Customize Adding Below or',
   基于数据源提供默认的数据可视化: 'Provides default data visualization based on data source',
-  '如有其他问题,可选择:': 'If you have other questions, you can choose:',
   带字段全文检索更高效: 'Full-text search with fields is more efficient',
   '磁盘空间使用率超80%': 'Disk space utilization rate > 80%',
   '应用内存使用率超80%': 'Application memory usage > 80%',
