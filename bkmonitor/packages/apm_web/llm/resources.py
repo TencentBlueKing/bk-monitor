@@ -438,38 +438,26 @@ class ListSessionMessagesResource(Resource):
         trace_id = serializers.CharField(required=False)
         span_id = serializers.CharField(required=False)
         model_span_id = serializers.CharField(required=False)
-        start_time = serializers.IntegerField(required=False)
-        end_time = serializers.IntegerField(required=False)
-        offset = serializers.IntegerField(min_value=0, default=0)
-        limit = serializers.IntegerField(min_value=1, max_value=30, default=20)
 
         def validate(self, attrs):
             required = {"session": ("session_id",), "process": ("trace_id",), "tool": ("trace_id", "span_id")}
             for field in required[attrs["mode"]]:
                 if field not in attrs:
                     raise serializers.ValidationError({field: "该字段必填"})
-            start, end = attrs.get("start_time"), attrs.get("end_time")
-            if (start is None) != (end is None) or (start is not None and start > end):
-                raise serializers.ValidationError("start_time 和 end_time 需同时传入，且开始时间不能晚于结束时间")
             return attrs
 
     @staticmethod
-    def _session(query: LLMQuery, entity_set: EntitySet, products: set[str], params: dict[str, Any]) -> dict[str, Any]:
-        limit = params["limit"]
-        session_id = params["session_id"]
-        session_filter = Q(*(Q(**{f"{key}__eq": [session_id]}) for key in message_fields.SESSION_KEYS), _connector=Q.OR)
-        ids = query.query_group_list(
-            params.get("start_time"),
-            params.get("end_time"),
-            OtlpKey.TRACE_ID,
-            params["offset"],
-            limit + 1,
-            extra_filter=session_filter,
-            order_by=("end_time desc", "trace_id asc"),
+    def _session(query: LLMQuery, entity_set: EntitySet, products: set[str], session_id: str) -> dict[str, Any]:
+        records = query.query_group_trace_list(
+            group_field="attributes.gen_ai.conversation.id",
+            group_ids=[session_id],
+            possible_group_fields=message_fields.SESSION_KEYS,
         )
-        trace_ids = ids[:limit]
+        if len(records) >= query.QUERY_MAX_LIMIT:
+            raise serializers.ValidationError("会话达到单次查询上限，无法还原完整问答")
+        trace_ids = list(dict.fromkeys(row["trace_id"] for row in records if row.get("trace_id")))
         if not trace_ids:
-            return {"mode": "session", "messages": [], "links": [], "has_more": False}
+            return {"mode": "session", "messages": [], "links": []}
 
         def preview(ids: list[str], *, model: bool = False, output: bool = False) -> list[dict[str, Any]]:
             rows = query.query_trace_preview(
@@ -492,10 +480,7 @@ class ListSessionMessagesResource(Resource):
         def in_session(span: dict[str, Any]) -> bool:
             return span["attributes"].get("gen_ai.conversation.id") in (None, "", session_id)
 
-        result = messages.build_session(
-            trace_ids, [s for s in first if in_session(s)], [s for s in last if in_session(s)]
-        )
-        return {**result, "has_more": len(ids) > limit}
+        return messages.build_session([s for s in first if in_session(s)], [s for s in last if in_session(s)])
 
     @staticmethod
     def _tool(query: LLMQuery, entity_set: EntitySet, products: set[str], params: dict[str, Any]) -> dict[str, Any]:
@@ -555,8 +540,6 @@ class ListSessionMessagesResource(Resource):
         params = validated_request_data
         mode, biz_id, app_name = params["mode"], params["bk_biz_id"], params["app_name"]
         empty = {"mode": mode, "messages": [], "links": []}
-        if mode == "session":
-            empty["has_more"] = False
         if not (0 in settings.LLM_BIZ_LIST or biz_id in settings.LLM_BIZ_LIST):
             return empty
         entity_set = EntitySet(bk_biz_id=biz_id, app_name=app_name)
@@ -566,7 +549,7 @@ class ListSessionMessagesResource(Resource):
         application = Application.objects.get(bk_biz_id=biz_id, app_name=app_name)
         query = get_query(application.build_data_sources())
         if mode == "session":
-            return self._session(query, entity_set, products, params)
+            return self._session(query, entity_set, products, params["session_id"])
         if mode == "tool":
             return self._tool(query, entity_set, products, params)
         return self._process(query, entity_set, params["trace_id"])

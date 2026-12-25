@@ -139,7 +139,6 @@ class LLMQuery(SpanQuery):
         filters: list[types.Filter] | None = None,
         query_string: str | None = None,
         extra_filter: Q | None = None,
-        order_by: Sequence[str] = (),
     ) -> list[Any]:
         builders = self.build_queries(filters, query_string)
         # 空分组会占用 collapse 的分页名额，必须在分页前排除缺失值和空字符串。
@@ -150,7 +149,7 @@ class LLMQuery(SpanQuery):
             query.filter(group_filter)
             .distinct(group_field)
             .values(group_field)
-            .order_by(*(order_by or (f"{self.DEFAULT_TIME_FIELD} desc",)))
+            .order_by(f"{self.DEFAULT_TIME_FIELD} desc")
             for query in builders
         ]
         records = self._query_list(queries, start_time, end_time, offset, limit)

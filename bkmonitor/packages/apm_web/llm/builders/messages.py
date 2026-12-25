@@ -67,16 +67,14 @@ def needs_model_answer(span: Span) -> bool:
     )
 
 
-def build_session(trace_ids: list[str], first: list[Span], last: list[Span]) -> dict[str, Any]:
+def build_session(first: list[Span], last: list[Span]) -> dict[str, Any]:
     """每轮只取当前用户的问题和真正的终答。系统提示、历史回复与工具请求不能作为问答。"""
     starts = {span["trace_id"]: span for span in first}
     ends = {span["trace_id"]: span for span in last}
     messages: list[dict[str, Any]] = []
     links: list[dict[str, Any]] = []
-    for trace_id in reversed(trace_ids):
-        if trace_id not in starts:
-            continue
-        start = starts[trace_id]
+    for start in sorted(starts.values(), key=lambda span: (span["start_time"], span["trace_id"])):
+        trace_id = start["trace_id"]
         end = (
             ends.get(trace_id, start) if start.get("span_type") == SpanType.LLM or needs_model_answer(start) else start
         )

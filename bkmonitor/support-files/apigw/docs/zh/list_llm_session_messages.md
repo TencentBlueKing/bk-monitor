@@ -17,10 +17,6 @@
 | app_name | string | 全部 | 是 | APM 应用名称 |
 | mode | string | 全部 | 是 | `session` 查询问答，`process` 展开执行过程，`tool` 查看工具详情 |
 | session_id | string | `session` | 是 | 会话 ID |
-| offset | int | `session` | 否 | 跳过的轮数，默认 `0`，最小为 `0` |
-| limit | int | `session` | 否 | 每页轮数，每轮对应一条 Trace。默认 `20`，范围为 `1～30` |
-| start_time | int | `session` | 否 | 开始时间，秒级 Unix 时间戳，与 `end_time` 同时传入 |
-| end_time | int | `session` | 否 | 结束时间，秒级 Unix 时间戳，不能早于 `start_time` |
 | trace_id | string | `process`、`tool` | 是 | 本轮的 Trace ID，取自上一步响应的 `links[].trace_id` |
 | span_id | string | `tool` | 是 | 工具执行的 Span ID，取自 `process` 响应的 `links[].tool_span_id` |
 | model_span_id | string | `tool` | 否 | 取自同一条 `links` 记录的 `span_id`，用于从发起模型的输出中补齐工具名称或参数 |
@@ -29,7 +25,7 @@
 
 #### 打开会话（session）
 
-**先取最近一页问答。** 示例查询会话 `session-1`，使用默认分页参数。
+**一次获取会话问答。** 传入会话 ID，查询应用数据保留期内的所有轮次。
 
 ```json
 {
@@ -55,7 +51,9 @@
 
 #### 查看工具详情（tool）
 
-**仅在用户点击待加载的工具时请求详情。** 示例中，模型 `model-1` 发起调用，工具 `tool-1` 执行调用。
+**用工具的 `span_id` 查询详情。** 示例中，模型 `model-1` 发起调用，工具 `tool-1` 执行调用。
+
+`model_span_id` 可选。仅当工具记录有调用 ID 且缺少名称或参数时，接口才会查询指定模型的输出，按调用 ID 匹配并补齐缺失字段。
 
 ```json
 {
@@ -89,7 +87,6 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | data.mode | string | 本次请求的模式 |
 | data.messages | list | 按展示顺序排列的小鲸消息 |
 | data.links | list | 消息与 Trace、Span 的关联记录 |
-| data.has_more | bool | 是否还有更早的轮次，仅 `session` 返回 |
 
 业务未开启 LLM 观测、应用没有 LLM 服务或查不到消息时，`messages` 和 `links` 均为空列表。
 
@@ -154,10 +151,9 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 
 #### 会话问答（session）
 
-**按 `trace_id` 将问题和最终回复归到同一轮。** 示例中的两条消息都属于 `t1`。缺少问题或回复时，只展示实际返回的消息。
+**每条 Trace 对应一轮问答，按轮次开始时间从早到晚排列。** 示例中的问题和最终回复都属于 `t1`。缺少问题或回复时，只展示实际返回的消息。
 
-- **首屏顺序**　接口选取最近的轮次，页内按时间从早到晚排列。
-- **加载更早记录**　当 `has_more=true` 时，将 `offset` 增加 `limit`，把下一页插到列表开头。即使本页消息为空，也以 `has_more` 为准。
+会话查询达到单次查询上限（10,000 条 Trace）时，接口返回错误，避免展示不完整的会话。
 
 ```json
 {
@@ -197,8 +193,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
         "span_id": "agent-1",
         "status": "complete"
       }
-    ],
-    "has_more": false
+    ]
   }
 }
 ```

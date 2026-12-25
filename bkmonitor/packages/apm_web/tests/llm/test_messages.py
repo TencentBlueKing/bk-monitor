@@ -28,8 +28,8 @@ def build_process(rows, entity_set):
     return messages.build_process(rows, adapt_messages(rows, entity_set))
 
 
-def build_session(ids, first, last, entity_set):
-    return messages.build_session(ids, adapt_messages(first, entity_set), adapt_messages(last, entity_set))
+def build_session(first, last, entity_set):
+    return messages.build_session(adapt_messages(first, entity_set), adapt_messages(last, entity_set))
 
 
 def build_tool(rows, entity_set):
@@ -68,10 +68,10 @@ def test_session_orders_turns_and_skips_history_and_unfinished_answers():
         **{INPUT: [*history, text_message("user", "q")], OUTPUT: [text_message("assistant", "a")]},
     )
     second = model("next", "")
-    second["trace_id"] = "next"
+    second.update(trace_id="next", start_time=4000, end_time=6500)
     second["attributes"][INPUT] = [text_message("user", "q2"), text_message("tool", "result")]
 
-    data = build_session(["next", "trace"], [second, first], [], DEFAULT)
+    data = build_session([second, first], [], DEFAULT)
     assert [(m["role"], m["content"]) for m in data["messages"]] == [("user", "q"), ("assistant", "a"), ("user", "q2")]
     assert [link["trace_id"] for link in data["links"]] == ["trace", "trace", "next"]
 
@@ -159,12 +159,12 @@ def test_aidev_legacy_agent_uses_the_model_output():
     chat = span("model", "chat_model.generate", "root")
     chat["attributes"] = {"llm.output": [{"type": "ai", "content": "a"}]}
 
-    data = build_session(["trace"], [agent], [chat], topology)
+    data = build_session([agent], [chat], topology)
     assert [m["content"] for m in data["messages"]] == ["q", "a"]
     assert build_process([agent, chat], topology)["messages"] == []
 
     agent["attributes"]["agent.session.output"] = "summary"
-    assert build_session(["trace"], [agent], [chat], topology)["messages"][-1]["content"] == "summary"
+    assert build_session([agent], [chat], topology)["messages"][-1]["content"] == "summary"
     assert build_process([agent, chat], topology)["messages"][0]["content"] == "a"
 
 
@@ -193,9 +193,6 @@ REQUEST = {"bk_biz_id": 2, "app_name": "demo"}
         {"mode": "process"},
         {"mode": "tool", "span_id": "s"},
         {"mode": "tool", "trace_id": "t"},
-        {"mode": "session", "session_id": "s", "start_time": 3},
-        {"mode": "session", "session_id": "s", "start_time": 3, "end_time": 2},
-        {"mode": "session", "session_id": "s", "limit": 31},
     ],
 )
 def test_mode_parameters(params):
@@ -217,15 +214,64 @@ def query(settings, request):
         yield get.return_value
 
 
-def test_first_page_fetches_only_one_agent_per_turn_and_checks_session(query):
+def test_session_request_only_needs_an_application_and_session_id():
+    params = {**REQUEST, "mode": "session", "session_id": "s"}
+    serializer = ListSessionMessagesResource.RequestSerializer(data=params)
+    assert serializer.is_valid()
+    assert serializer.validated_data == params
+
+
+def test_session_returns_all_turns_in_start_order_without_loading_process(query):
+    agents = []
+    for i in range(60):
+        agent = span(
+            f"agent-{i}",
+            "invoke_agent",
+            **{INPUT: [text_message("user", f"q{i}")], OUTPUT: [text_message("assistant", f"a{i}")]},
+        )
+        agent.update(trace_id=f"trace-{i}", start_time=i * 5000, end_time=i * 5000 + 2500)
+        agents.append(agent)
+
+    ids = [agent["trace_id"] for agent in reversed(agents)]
+    query.query_group_trace_list.return_value = [{"trace_id": tid} for tid in [*ids, ids[0]]]
+    query.query_trace_preview.return_value = agents[1::2] + agents[::2]
+    data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
+    assert set(data) == {"mode", "messages", "links"}
+    assert [m["content"] for m in data["messages"]] == [value for i in range(60) for value in (f"q{i}", f"a{i}")]
+    assert [link["trace_id"] for link in data["links"][::2]] == [a["trace_id"] for a in agents]
+    query.query_group_trace_list.assert_called_once()
+    query.query_trace_preview.assert_called_once()
+    assert query.query_trace_preview.call_args.args == (ids,)
+    query.query_by_group_ids.assert_not_called()
+
+
+def test_empty_session_skips_previews(query):
+    query.query_group_trace_list.return_value = []
+    assert ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"}) == {
+        "mode": "session",
+        "messages": [],
+        "links": [],
+    }
+    query.query_trace_preview.assert_not_called()
+
+
+def test_session_does_not_return_partial_turns_at_query_cap(query):
+    query.QUERY_MAX_LIMIT = 2
+    query.query_group_trace_list.return_value = [{"trace_id": "one"}, {"trace_id": "two"}]
+    with pytest.raises(serializers.ValidationError, match="会话达到单次查询上限"):
+        ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
+    query.query_trace_preview.assert_not_called()
+
+
+def test_session_fetches_only_one_agent_per_turn_and_checks_session(query):
     question = [text_message("user", "question")]
-    query.query_group_list.return_value = ["trace", "older"]
+    query.query_group_trace_list.return_value = [{"trace_id": "trace"}]
     agent = span("main", "invoke_agent", **{INPUT: question, "gen_ai.conversation.id": "s"})
     query.query_trace_preview.return_value = [agent]
-    params = {**REQUEST, "mode": "session", "session_id": "s", "limit": 1}
+    params = {**REQUEST, "mode": "session", "session_id": "s"}
     data = ListSessionMessagesResource().request(params)
-    assert data["has_more"] and data["links"][0]["status"] == "stop"
-    assert query.query_group_list.call_args.args[-1] == 2
+    assert data["links"][0]["status"] == "stop"
+    assert query.query_group_trace_list.call_args.kwargs["group_ids"] == ["s"]
     query.query_trace_preview.assert_called_once()
     assert query.query_trace_preview.call_args.args == (["trace"],)
     options = query.query_trace_preview.call_args.kwargs
@@ -281,7 +327,7 @@ def test_legacy_empty_output_fetches_only_latest_model_output(query):
     agent = span("root", "agent.execution")
     agent["attributes"] = {"agent.session.input": "q", "agent.session.output": "[]"}
     latest = model("last", "root", {"type": "text", "content": "answer"})
-    query.query_group_list.return_value = ["trace"]
+    query.query_group_trace_list.return_value = [{"trace_id": "trace"}]
     query.query_trace_preview.side_effect = [[agent], [latest]]
     data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
     assert [m["content"] for m in data["messages"]] == ["q", "answer"]
@@ -458,12 +504,12 @@ def test_product_message_round_trip_after_query_projection(query, request):
         }.intersection(fields)
         return _project(rows, fields)
 
-    query.query_group_list.return_value = ["trace"]
+    query.query_group_trace_list.return_value = [{"trace_id": "trace"}]
     query.query_trace_preview.side_effect = preview
     query.query_by_group_ids.side_effect = fetch
     read = ListSessionMessagesResource().request
     session = read({**REQUEST, "mode": "session", "session_id": "s"})
-    keys = {c["key"] for c in q_to_conditions(query.query_group_list.call_args.kwargs["extra_filter"])}
+    keys = query.query_group_trace_list.call_args.kwargs["possible_group_fields"]
     assert any(f"attributes.{key}" in keys for key in root["attributes"] if root["attributes"][key] == "s")
     assert [m["content"] for m in session["messages"]] == ["q", "a"]
     query.query_trace_preview.assert_called_once()
