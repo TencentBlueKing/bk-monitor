@@ -206,7 +206,7 @@ def list_monitor_llms(
     fuzzy: str = "",
     supports: str = "",
 ) -> list[dict[str, Any]]:
-    from hermes_core.whale import list_available_llms
+    from hermes_core.whale import DEFAULT_TOKENLINK_DIRECT_MODELS, list_available_llms
 
     direct_specs = direct_model_specs()
     fallback_model = configured_direct_default_model()
@@ -222,7 +222,7 @@ def list_monitor_llms(
             except Exception:
                 fallback_model = ""
 
-    return list_available_llms(
+    items = list_available_llms(
         interface.api_client,
         username=username,
         tenant_id=current_request_tenant_id(),
@@ -233,6 +233,17 @@ def list_monitor_llms(
         fallback_model=fallback_model,
         prefer_aidev=True,
     )
+
+    # SDK 追加的直连模型没有图标。只复用本次可见列表中同系列的图标，保留模型自己的配置。
+    direct_codes = DEFAULT_TOKENLINK_DIRECT_MODELS.intersection(spec.llm_code for spec in direct_specs)
+    if direct_codes:
+        family = [item for item in items if item["llm_code"] in DEFAULT_TOKENLINK_DIRECT_MODELS]
+        icon = next((item["icon"] for item in family if (item.get("icon") or "").strip()), None)
+        if icon:
+            for item in family:
+                if item["llm_code"] in direct_codes and not (item.get("icon") or "").strip():
+                    item["icon"] = icon
+    return items
 
 
 def fork_monitor_session(
