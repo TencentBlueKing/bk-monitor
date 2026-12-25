@@ -243,6 +243,16 @@ def list_monitor_llms(
 
 
 _WHALE_CONTEXT_REF_RE = re.compile(r"(#whale-context=)([0-9a-f]{32})(\.[0-9]{1,2})\b")
+_BUILTIN_FIELDS = ("message_id", "tool_calls", "tool_call_id", "additional_kwargs", "error", "type", "duration")
+
+
+def _fork_write_property(row: Mapping[str, Any]) -> dict:
+    """平台读历史时将 builtin_property 展开到顶层，更新时却会整体替换 property。"""
+    prop = deepcopy(row["property"]) if isinstance(row.get("property"), dict) else {}
+    builtin = {key: deepcopy(row[key]) for key in _BUILTIN_FIELDS if key in row}
+    if builtin:
+        prop["builtin_property"] = {**builtin, **(prop.get("builtin_property") or {})}
+    return prop
 
 
 def _record_assistant_msg_id(row: Mapping[str, Any]) -> str:
@@ -517,11 +527,7 @@ def fork_monitor_session(
                                 "id": row["id"],
                                 "role": role,
                                 "content": new_content,
-                                **(
-                                    {"property": deepcopy(row["property"])}
-                                    if isinstance(row.get("property"), dict)
-                                    else {}
-                                ),
+                                "property": _fork_write_property(row),
                                 **({"status": row["status"]} if row.get("status") else {}),
                             }
                         )
@@ -574,7 +580,7 @@ def fork_monitor_session(
                         changed = True
 
             if changed:
-                updated_prop = {**prop, "extra": updated_extra}
+                updated_prop = {**_fork_write_property(row), "extra": updated_extra}
                 updates.append(
                     {
                         "id": row["id"],

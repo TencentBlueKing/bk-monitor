@@ -637,13 +637,26 @@ def build_card_spec(
 
 
 def compute_spec_digest(
-    card_type: str, spec: dict, *, source_alert_id: str = "", query_context: dict | None = None
+    card_type: str,
+    spec: dict,
+    *,
+    source_alert_id: str = "",
+    query_context: dict | None = None,
+    restore_dimension_scores: bool = False,
 ) -> str:
     """Deterministic content digest ignoring random blockId for same-turn idempotent dedup."""
     normalized = deepcopy(spec)
     root_el = (normalized.get("elements") or {}).get(normalized.get("root"))
     if isinstance(root_el, dict) and isinstance(root_el.get("props"), dict):
         root_el["props"].pop("blockId", None)
+        # 维度投影写入浮点分数，JSON 列可能把 1.0 读成 1。仅对可无损还原的分数重算原摘要。
+        if restore_dimension_scores and card_type == "alert_dimension":
+            data = root_el["props"].get("data")
+            items = data.get("items") if isinstance(data, dict) else None
+            for item in items if isinstance(items, list) else ():
+                score = item.get("score") if isinstance(item, dict) else None
+                if type(score) is int and abs(score) < 2**53:
+                    item["score"] = float(score)
     record = {"card_type": card_type, "source_alert_id": str(source_alert_id or ""), "spec": normalized}
     if query_context:
         record["query_context"] = query_context
@@ -1288,6 +1301,14 @@ class GenerativeUIPublicationStore:
             source_alert_id=source_alert_id,
             query_context=query_context,
         )
+        if stored_digest and expected_digest != stored_digest and card_type == "alert_dimension":
+            expected_digest = compute_spec_digest(
+                card_type,
+                spec,
+                source_alert_id=source_alert_id,
+                query_context=query_context,
+                restore_dimension_scores=True,
+            )
         if not stored_digest or expected_digest != stored_digest:
             return None
         try:
