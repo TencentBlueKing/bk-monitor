@@ -473,14 +473,13 @@
               </TPopup>
             </div>
           </template>
-        <template #table-settings><bk-table-setting-content
-            v-en-style="'width: 500px'"
+        <template #table-settings>
+          <TableColumnSetting
             :fields="columnSetting.fields"
             :selected="columnSetting.selectedFields"
-            :size="columnSetting.size"
-            @setting-change="handleSettingChange"
-          >
-          </bk-table-setting-content></template>
+            @change="handleSettingChange"
+          />
+        </template>
         <template #empty>
           <div class="bklog-table-empty-region">
             <empty-status
@@ -540,6 +539,7 @@ import { ServicesInstance } from '@/platform/services';
   import CollectionReportView from '../../components/collection-report-view/index';
   import ControlledHeaderFilter from '@/shared/ui/table/controlled-header-filter';
   import issuedSlider from '@/features/collection/access/issued-slider.vue';
+  import TableColumnSetting from '@/features/client-logs/management/components/table-column-setting';
 
   export default {
     setup() {
@@ -554,6 +554,7 @@ import { ServicesInstance } from '@/platform/services';
       EmptyStatus,
       IndexSetLabelSelect,
       issuedSlider,
+      TableColumnSetting,
     },
     data() {
       const settingFields = [
