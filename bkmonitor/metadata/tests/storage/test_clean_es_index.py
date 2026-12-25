@@ -58,6 +58,7 @@ def mock_es_clients():
 
     client_3 = MagicMock()
     client_3.indices.get_alias.return_value = {
+        "2_bklog_rt_create_20241120_0": {"aliases": {}},
         "v2_2_bklog_rt_create_20241130_0": {
             "aliases": {
                 "2_bklog_rt_create_20241201_read": {},  # 过期别名
@@ -167,7 +168,7 @@ def test_clean_index_v2(mock_get_client, es_storage, create_or_delete_records, m
     # 验证没有【未过期别名】的索引被正常删除
     mock_es_clients[1].indices.delete.assert_any_call(index="v2_2_bklog_rt_create_20241120_0")
     mock_es_clients[2].indices.delete.assert_any_call(index="v2_2_bklog_rt_create_20241115_0")
-    mock_es_clients[3].indices.delete.assert_any_call(index="v2_2_bklog_rt_create_20241130_0")
+    mock_es_clients[3].indices.delete.assert_called_once_with(index="v2_2_bklog_rt_create_20241130_0")
 
     # 验证 StorageClusterRecord 的 is_deleted 更新逻辑
     # Cluster 1 仍有未过期的索引，因此 is_deleted 应为 False

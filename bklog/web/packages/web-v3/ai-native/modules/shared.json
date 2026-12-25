@@ -48,6 +48,7 @@
     "tests/business-control-audit.test.mjs",
     "tests/collection-create-ui-native.test.mjs",
     "tests/overlay-registry.test.mjs",
+    "tests/result-settings-viewport.test.mjs",
     "tests/sidebar-diff.test.mjs",
     "tests/theme-contract-native.test.mjs",
     "tests/worker-message.test.mjs"

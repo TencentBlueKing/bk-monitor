@@ -60,6 +60,7 @@ import UseSegmentPropInstance from './use-segment-pop';
 
 import type { Ref } from 'vue';
 import type { PrimitiveMarkMap } from '@/features/retrieval/core/marked-json';
+import type { ResultRenderQueue } from './result-render-settings';
 
 export type FormatterConfig = {
   target: Ref<HTMLElement | null>;
@@ -68,6 +69,7 @@ export type FormatterConfig = {
   field: any;
   onSegmentClick: (_args: any) => void;
   onSegmentRenderUpdate?: () => void;
+  renderQueue?: ResultRenderQueue;
   options?: Record<string, any>;
   precomputedSegments?: PrecomputedSegments;
 };
@@ -136,7 +138,6 @@ const SEGMENT_VIRTUAL_TARGET_ATTRS = [
 export default class UseJsonFormatter {
   editor?: JsonView;
   config: FormatterConfig;
-  setValuePromise: Promise<any>;
   localDepth: number;
   getSegmentContent: typeof UseSegmentPropInstance.getSegmentContent;
   keyRef: any;
@@ -144,14 +145,13 @@ export default class UseJsonFormatter {
 
   constructor(cfg: FormatterConfig) {
     this.config = cfg;
-    this.setValuePromise = Promise.resolve(true);
     this.localDepth = 1;
     this.keyRef = {};
     this.segmentTaskId = 0;
     this.getSegmentContent = UseSegmentPropInstance.getSegmentContent.bind(UseSegmentPropInstance);
   }
 
-  update(cfg: { target: Ref<HTMLElement|null,HTMLElement|null>|Ref<HTMLElement,HTMLElement>; fields: any[]; jsonValue: any; onSegmentClick: any; onSegmentRenderUpdate: any; field: any; precomputedSegments: Record<string,any[]>|PrecomputedSegments|undefined; options: Record<string,any>|{ enableLeafTruncate: boolean; parsedFromJsonString: boolean; resolveFieldDisplayName: ((_fieldName: string) => string)|undefined; segmentResolveText: (string|(() => string))|undefined; primitiveMarks: PrimitiveMarkMap|undefined; }|undefined; }) {
+  update(cfg: FormatterConfig) {
     this.config = cfg;
   }
 
@@ -791,11 +791,26 @@ export default class UseJsonFormatter {
       : val.replace(new RegExp(`(${Object.keys(map).join('|')})`, 'g'), match => map[match]);
   }
 
-  getSplitList(field: any, content: any, options: { usePrecomputedSegments?: boolean } = {}) {
+  // 检索路径可能回退到父对象或去掉数组下标。逐段核对，避免每个叶子都拼接一次完整父对象。
+  private matchesLeaf(segments: PrecomputedSegments[string], text: string) {
+    if (/<mark\b/i.test(text)) return false;
+    let offset = 0;
+    for (const { text: part } of segments) {
+      if (!part || !text.startsWith(part, offset)) return false;
+      offset += part.length;
+    }
+    return offset === text.length;
+  }
+
+  getSplitList(field: any, content: any, options: { usePrecomputedSegments?: boolean; leaf?: boolean } = {}) {
     const fieldName = typeof field === 'string' ? field : field?.field_name;
     const usePrecomputedSegments = options.usePrecomputedSegments ?? true;
     const precomputedSegments = fieldName ? this.config.precomputedSegments?.[fieldName] : undefined;
-    if (usePrecomputedSegments && Array.isArray(precomputedSegments)) {
+    if (
+      usePrecomputedSegments &&
+      Array.isArray(precomputedSegments) &&
+      (!options.leaf || this.matchesLeaf(precomputedSegments, String(content)))
+    ) {
       return precomputedSegments;
     }
 
@@ -951,6 +966,7 @@ export default class UseJsonFormatter {
   }
 
   initStringAsValue(text?: string, appendText?: SegmentAppendText) {
+    if (this.editor) this.destroy();
     let root = this.getTargetRoot() as HTMLElement;
     if (root) {
       if (root.classList.contains('field-value')) {
@@ -1042,7 +1058,9 @@ export default class UseJsonFormatter {
         targetElement.removeAttribute('data-json-text-value');
       }
 
-      if (targetElement.hasAttribute('data-with-intersection')) {
+      // 表格在同一任务内填满首批分词，清空和写回之间没有绘制，不必逐字段强制布局。
+      const preserveHeight = !this.config.renderQueue && targetElement.hasAttribute('data-with-intersection');
+      if (preserveHeight) {
         targetElement.style.setProperty('min-height', [targetElement.offsetHeight, 'px'].join(''));
       }
 
@@ -1093,9 +1111,9 @@ export default class UseJsonFormatter {
         targetElement.firstChild?.appendChild(appendElement);
       }
 
-      requestAnimationFrame(() => {
-        targetElement.style.removeProperty('min-height');
-      });
+      if (preserveHeight) {
+        requestAnimationFrame(() => targetElement.style.removeProperty('min-height'));
+      }
     }
   }
 
@@ -1129,6 +1147,8 @@ export default class UseJsonFormatter {
 
   initEditor(depth: number) {
     const targetRoot = this.getTargetRoot();
+    if (this.editor && this.editor.targetEl === targetRoot) return true;
+    this.editor?.destroy();
     if (!targetRoot) {
       this.editor = undefined;
       return false;
@@ -1138,6 +1158,8 @@ export default class UseJsonFormatter {
     this.editor = new JsonView(targetRoot, {
       onNodeExpand: this.handleExpandNode.bind(this),
       depth,
+      queue: this.config.renderQueue,
+      onRender: this.config.onSegmentRenderUpdate,
       field: this.config.field,
       parsedFromJsonString: !!this.config.options?.parsedFromJsonString,
       resolveFieldDisplayName: this.config.options?.resolveFieldDisplayName,
@@ -1204,6 +1226,7 @@ export default class UseJsonFormatter {
     const isParsedFromJsonStringLeaf =
       !!this.config.options?.parsedFromJsonString || rootNode.closest('[data-json-string-parsed="true"]') !== null;
     const vlaues = this.getSplitList(leafField, renderText, {
+      leaf: true,
       usePrecomputedSegments: !isTruncatable && !isParsedFromJsonStringLeaf,
     });
     if (taskId !== this.segmentTaskId || !rootNode.isConnected) return;
@@ -1217,17 +1240,24 @@ export default class UseJsonFormatter {
     }
 
     const segmentPageRanges = buildSegmentPageHighlightRanges(vlaues);
-    const { setListItem, removeScrollEvent } = setScrollLoadCell(vlaues, rootNode, segmentContent, (item, index) =>
-      this.getChildItem(item, segmentPageRanges[index]),
-    );
-    removeScrollEvent();
-
     // 「更多/收起」必须与分词渲染解耦：setListItem 在词元一次填满时可能不回调 next
     if (isTruncatable) {
       this.appendLeafMoreAction(rootNode, fullText, isExpanded);
     }
 
-    setListItem(600, this.config.onSegmentRenderUpdate);
+    const pageSize = 600;
+    if (this.config.renderQueue && vlaues.length <= pageSize) {
+      // 词元一次填满时只需重测单元格，不为每个叶子注册续载测量和滚动事件。
+      const fragment = document.createDocumentFragment();
+      vlaues.forEach((item, index) => fragment.append(this.getChildItem(item, segmentPageRanges[index])));
+      segmentContent.append(fragment);
+      this.config.onSegmentRenderUpdate?.();
+      return;
+    }
+    const { setListItem } = setScrollLoadCell(vlaues, rootNode, segmentContent, (item, index) =>
+      this.getChildItem(item, segmentPageRanges[index]),
+    );
+    setListItem(pageSize, this.config.onSegmentRenderUpdate);
   }
 
   appendLeafMoreAction(rootNode: HTMLElement, fullText: string, isExpanded: boolean) {
@@ -1277,39 +1307,23 @@ export default class UseJsonFormatter {
 
     this.editor.options.parsedFromJsonString = !!this.config.options?.parsedFromJsonString;
     this.editor.options.primitiveMarks = this.config.options?.primitiveMarks;
+    this.editor.options.field = this.config.field;
+    this.editor.options.resolveFieldDisplayName = this.config.options?.resolveFieldDisplayName;
   }
 
-  setValue(depth: number) {
-    this.setValuePromise = new Promise<boolean>((resolve, reject) => {
-      try {
-        this.segmentTaskId += 1;
-        if (!this.editor && !this.initEditor(depth)) {
-          resolve(false);
-          return;
-        }
-
-        this.syncEditorOptions();
-        this.editor?.setValue(this.config.jsonValue);
-        this.setNodeExpand([depth]);
-        this.localDepth = depth;
-        resolve(true);
-      } catch (e) {
-        reject(e);
-      }
-    });
-
-    return this.setValuePromise;
+  async setValue(depth: number) {
+    this.segmentTaskId += 1;
+    if (!this.initEditor(depth)) return false;
+    this.syncEditorOptions();
+    this.editor?.setValue(this.config.jsonValue, depth);
+    this.localDepth = depth;
+    return true;
   }
 
   setExpand(depth: number) {
-    this.setValuePromise
-      ?.then(() => {
-        if (!this.editor && !this.initEditor(depth)) return;
-
-        this.setNodeExpand([depth]);
-        this.localDepth = depth;
-      })
-      .catch(() => undefined);
+    if (!this.editor) return;
+    this.setNodeExpand([depth]);
+    this.localDepth = depth;
   }
 
   destroy() {

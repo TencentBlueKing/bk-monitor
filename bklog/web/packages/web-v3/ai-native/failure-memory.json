@@ -3,6 +3,25 @@
   "description": "结构化失败记忆库。每条记录必须来自已确认的缺陷（源码/文档/浏览器证据），禁止记录推测。ruleId 供 migration-engine 规则与 context-pack 检索引用。",
   "records": [
     {
+      "id": "FM-RETRIEVAL-JSON-SCROLL-PAINT",
+      "status": "RESOLVED",
+      "ruleId": "performance/measure-visible-content-before-expensive-detail",
+      "symptom": "大表格多层 JSON 快滚、反向回滚时整行短暂空白或先显示原文；即使解析命中缓存，滚动启停仍可能卡顿。",
+      "rootCause": "行和单元格双重 content-visibility:auto 使行进入视口后内层仍可能跳过绘制。分词插入触发含祖先 :has() 与通用 div/span 后代的全局表单规则，放大样式重算；悬浮操作栏状态又触发整表更新。离屏回收时逐格交替写 DOM 和读 Selection.isCollapsed 会触发同步布局。只优化 JSON.parse 或增加缓冲无法覆盖这些成本。",
+      "fixPattern": "同一滚动轨迹分别测冷进入、热回滚和停滚。先保证可见内容，再补装饰：近屏仅预绘横向可见列，整表共享帧预算，可见行优先、反向立即重排，快滚暂缓分词。解析缓存与展示节点分离，远行保留高度和预览，保护焦点、选区与手动展开。分离布局读写，隔离高频交互的响应式依赖，缩小已证实的样式失效范围。不要全局关闭跳过绘制或机械照搬缓冲参数。",
+      "scope": ["features/retrieval", "shared/composables", "shared/global", "shared/styles/theme"],
+      "tags": ["performance", "retrieval", "JSON", "scroll", "白屏", "长帧", "content-visibility", "Recalculate Style", "Vue", "DOM"],
+      "regressionTest": "tests/result-settings-viewport.test.mjs 覆盖队列抢占、回收、嵌套解析复用和复制。浏览器同条件分别报告整行可见内容缺失、JSON 树和分词就绪、最长帧、重复解析及连续分页的复杂行数；DOM 可见性不能代替像素证据。回归高亮、展开收起、横滚行高、关闭解析和共享表单错误态。不要只看 P95 或把首次预览计为完整树。",
+      "evidence": [
+        "23371725e7 → f5b9553147：热回滚仍可跳过内层绘制；单节点插入和选择器隔离对照确认跨模块样式失效。",
+        "src/features/retrieval/workbench/search-result-panel/log-result/use-result-settings-viewport.ts",
+        "src/features/retrieval/workbench/search-result-panel/log-result/log-rows.tsx",
+        "src/shared/global/json-formatter.vue",
+        "src/shared/global/json-view/index.ts",
+        "src/shared/styles/theme/components/forms.scss"
+      ]
+    },
+    {
       "id": "FM-RUNTIME-INJECTED-BOOLEAN",
       "status": "RESOLVED",
       "ruleId": "runtime/read-injected-boolean-flags",

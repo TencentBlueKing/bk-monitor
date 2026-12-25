@@ -232,7 +232,7 @@ export default defineComponent({
       ),
     });
 
-    /** 检索条件字段：具体 span 类型视角下，该类型的展示字段按声明顺序前置 */
+    /** 检索条件字段：全文检索固定置顶，具体 span 类型视角下该类型的展示字段按声明顺序紧随其后 */
     const retrievalFields = computed(() => {
       const priorityDisplay = isSpanSpecialPerspective.value
         ? (viewConfigCtx.viewConfig.value.span_type_display_fields?.[store.spanType] ?? [])
@@ -245,7 +245,12 @@ export default defineComponent({
       }
       const priorityFields = fields.filter(field => priorityMap.has(field.name));
       priorityFields.sort((a, b) => (priorityMap.get(a.name) ?? 0) - (priorityMap.get(b.name) ?? 0));
-      return [...priorityFields, ...fields.filter(field => !priorityMap.has(field.name))];
+      /** 全文项（key 为 `*`）不参与展示字段前置，始终排在最前面 */
+      return [
+        ...fields.filter(field => field.name === '*'),
+        ...priorityFields,
+        ...fields.filter(field => !priorityMap.has(field.name) && field.name !== '*'),
+      ];
     });
 
     /**
@@ -988,6 +993,7 @@ export default defineComponent({
                 fields={this.retrievalFields}
                 /* UI 模式添加条件时不预选字段，直接聚焦到字段搜索框 */
                 fieldSearchAutoFocus={true}
+                fullTextMaxlength={100}
                 filterMode={queryCtx.filterMode.value}
                 getValueFn={this.getFieldValues}
                 handleGetUserConfig={this.getResidentConfigCustom as IHandleGetUserConfig}

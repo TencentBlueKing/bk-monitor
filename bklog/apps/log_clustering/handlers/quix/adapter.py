@@ -143,6 +143,10 @@ def build_binding(runtime: LogClusteringRuntime, clustering_config: dict, max_me
     return binding
 
 
+def bkdata_pattern_label(index_set_id):
+    return f"bklog_index_set_{index_set_id}_v4_pattern"
+
+
 def clustering_table_id(runtime: LogClusteringRuntime, suffix: str) -> str:
     database = runtime.table_id.split(".", 1)[0]
     return f"{database}.index_set_{runtime.index_set_id}_{suffix}"

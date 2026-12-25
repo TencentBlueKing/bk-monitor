@@ -8,7 +8,7 @@
     display: flex;
     gap: 12px;
     align-items: flex-start;
-    padding: 20px 40px;
+    padding: 16px 40px;
     background: #f2f6fc;
   }
 
@@ -66,9 +66,10 @@
   /* Tab 栏，结构与 .rum-detail-tabs 对应 */
   .skeleton-tabs {
     display: flex;
+    flex: none;
     gap: 8px;
     align-items: flex-end;
-    height: 40px;
+    height: 42px;
     padding: 0 40px;
     background: #f2f6fc;
   }
@@ -76,8 +77,8 @@
   .skeleton-tab {
     width: 124px;
     height: 100%;
-    background: #e4e9f2;
-    border-radius: 8px 8px 0 0;
+    background: #e6ebf5;
+    border-radius: 6px 6px 0 0;
 
     &:nth-of-type(2) {
       width: 138px;

@@ -656,8 +656,8 @@ export default {
   展开更多: 'Expand more',
   新对话: 'New conversation',
   追问: 'Ask a follow-up question',
-  '该 Action 关联 {count} 个事件，其中 {error} 条失败请求':
-    'This Action is associated with {count} events, of which {error} failed requests',
+  '该 Action 关联 {count} 个事件，其中 {error} 条异常事件':
+    'This Action is associated with {count} events, of which {error} failed',
   '该 Action 关联 {count} 个事件': 'This Action is associated with {count} events',
   '另外 {count} 条同类事件': 'Additionally, {count} similar events',
   '另外 {count} 条同类事件，其中 {error} 条错误': 'Additionally, {count} similar events, of which {error} failed',
@@ -697,6 +697,7 @@ export default {
     'You can search by Key, or enter directly without selecting Key to fuzzy match',
   活跃: 'Active',
   'Span 类型': 'Span type',
+  资源类型: 'Resource type',
   排序方式: 'Sort by',
   '按 action.id 关联，不代表因果关系': 'Associated by action.id, does not imply causal relationship',
   查看连接记录: 'View connection record',
@@ -717,4 +718,5 @@ export default {
   访问页面数: 'Number of accessed pages',
   操作数: 'Number of operations',
   请求失败数: 'Number of failed requests',
+  'View 排序方式': 'View sort by',
 };

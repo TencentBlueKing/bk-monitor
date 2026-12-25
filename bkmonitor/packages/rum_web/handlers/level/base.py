@@ -29,10 +29,10 @@ from bkmonitor.utils.thread_backend import ThreadPool
 from constants.apm import OperatorGroupRelation
 from constants.otel_query import EnabledStatisticsDimension, FieldTypeEnum, OperatorEnum, StatisticsProperty
 from core.drf_resource import resource
-from rum_web.constants import RUM_SEARCH_PAGE_GROUPS, RumQueryMode
+from rum_web.constants import FULL_TEXT_KEY, RUM_SEARCH_PAGE_GROUPS, RumQueryMode
 from rum_web.handlers.builder.span import BUILDERS, build as build_span_detail
 from rum_web.handlers.builder.span.base import SpanBuilder
-from rum_web.handlers.query.base import BaseRumQuery, equal_filter
+from rum_web.handlers.query.base import BaseRumQuery, equal_filter, full_text_expression
 from rum_web.handlers.query.fallback import BaseFallbackRumQuery
 from rum_web.handlers.query.session import SessionQuery
 from semconv.constants import FieldDisplayType, FieldUnit
@@ -583,6 +583,10 @@ class BaseRumLevelHandler:
     ) -> str:
         expressions: list[str] = []
         for f in filters:
+            if f["key"] == FULL_TEXT_KEY:
+                if f["value"]:
+                    expressions.append(full_text_expression(f["value"]))
+                continue
             if f["key"] in self.query.virtual_fields:
                 expressions.append(self._virtual_query_string(self.query._build_filters([f])))
                 continue

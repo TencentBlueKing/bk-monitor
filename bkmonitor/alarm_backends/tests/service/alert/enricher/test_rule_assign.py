@@ -22,6 +22,8 @@ def make_alert(shield_end_close=False):
 
 
 def configure_assignment(manager_class):
+    manager_class.return_value.overrides_notice = False
+    manager_class.return_value.assign_mode = ["by_rule"]
     manager = manager_class.return_value.match_manager
     manager.matched_rule_info = {"severity": 1, "additional_tags": [{"key": "team", "value": "assigned"}]}
     manager.matched_group_info = {"group_id": 1}
@@ -65,7 +67,14 @@ def test_mixed_batch_keeps_ordinary_assignment(manager_class):
     ordinary.update_severity_source.assert_called_once_with("rule")
     ordinary.update_extra_info.assert_has_calls(
         [
-            call("dispatch_evaluation", {"status": "matched", "evaluated_at": ANY}),
+            call(
+                "dispatch_evaluation",
+                {
+                    "status": "matched",
+                    "evaluated_at": ANY,
+                    "notification": {"source": "none", "user_groups": [], "follow_groups": []},
+                },
+            ),
             call("matched_rule_info", manager.matched_rule_info),
         ]
     )
@@ -86,7 +95,10 @@ def test_records_observed_dispatch_status(manager_class, clock, status):
         manager.matched_rule_info = {"severity": 0, "additional_tags": []}
     AssignInfoEnricher([alert]).enrich_alert(alert)
     expected_time = None if status == "not_executed" else 1700000000
-    alert.update_extra_info.assert_any_call("dispatch_evaluation", {"status": status, "evaluated_at": expected_time})
+    expected = {"status": status, "evaluated_at": expected_time}
+    if status == "unmatched":
+        expected["notification"] = {"source": "none", "user_groups": [], "follow_groups": []}
+    alert.update_extra_info.assert_any_call("dispatch_evaluation", expected)
     alert.add_log.assert_not_called()
 
 

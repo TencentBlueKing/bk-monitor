@@ -387,8 +387,6 @@ def manage_strategy_config(params: dict[str, Any]) -> dict[str, Any]:
     authorize_strategy_business(params)
 
     def prepare_config(config):
-        if config.get("edit_allowed") is False:
-            raise CustomException(message="该策略不允许编辑")
         if "config" in params:
             _merge_config_patch(config, params["config"])
         if "items" in params:

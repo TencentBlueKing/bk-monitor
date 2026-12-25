@@ -211,9 +211,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [bk_biz_id, ip_list, path, is_search_child, time_range]
+              required: [bk_biz_id, ip_list, path, is_search_child, time_range, confirm]
               properties:
                 bk_biz_id: {type: integer, description: Business ID. 业务ID。}
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Only after explicit user confirmation, set body_param.confirm to true alongside bk_biz_id. For direct HTTP, set confirm in the JSON body. 仅在用户明确确认本次操作后，将 body_param.confirm 设为布尔值 true，与 bk_biz_id 同级。直接调用 HTTP 接口时在 JSON 请求体中传 confirm。
                 ip_list:
                   type: array
                   minItems: 1
@@ -276,9 +280,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [bk_biz_id, file_path, filter_type, filter_content]
+              required: [bk_biz_id, file_path, filter_type, filter_content, confirm]
               properties:
                 bk_biz_id: {type: integer, description: Business ID. 业务ID。}
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Only after explicit user confirmation, set body_param.confirm to true alongside bk_biz_id. For direct HTTP, set confirm in the JSON body. 仅在用户明确确认本次操作后，将 body_param.confirm 设为布尔值 true，与 bk_biz_id 同级。直接调用 HTTP 接口时在 JSON 请求体中传 confirm。
                 target_node_type:
                   type: string
                   enum: [INSTANCE, TOPO, SERVICE_TEMPLATE]
@@ -457,9 +465,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [bk_biz_id, task_id]
+              required: [bk_biz_id, task_id, confirm]
               properties:
                 bk_biz_id: {type: integer, description: Business ID. 业务ID。}
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Only after explicit user confirmation, set body_param.confirm to true alongside bk_biz_id. For direct HTTP, set confirm in the JSON body. 仅在用户明确确认本次操作后，将 body_param.confirm 设为布尔值 true，与 bk_biz_id 同级。直接调用 HTTP 接口时在 JSON 请求体中传 confirm。
                 task_id: {type: integer, description: Log extraction task ID. 日志提取任务ID。}
       x-bk-apigateway-resource:
         isPublic: false

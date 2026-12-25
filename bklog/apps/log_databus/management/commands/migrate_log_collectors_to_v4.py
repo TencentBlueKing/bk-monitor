@@ -211,11 +211,16 @@ def migrate_one(collector_id, bk_tenant_id, bk_biz_id, apply, state):
             handler = transfer.TransferEtlHandler(collector_config_id=collector_id)
             if apply and not prepare_only and not collector.enable_v4:
                 CollectorConfig.objects.filter(pk=collector_id).update(enable_v4=True)
-            handler.data.enable_v4 = True
 
-            # 4.9.0-beta.17 走 delay。较新的 4.9 支持显式同步，保留本地对账逻辑。
+            # 自定义上报会在锁内重新读取采集项。预览和停用项预置只能为本次载荷启用 V4。
+            parameters = signature(handler.patch_update).parameters
             save_options = {}
-            if "sync_result_table" in signature(handler.patch_update).parameters:
+            if "prepare_v4" in parameters:
+                save_options["prepare_v4"] = True
+            else:
+                handler.data.enable_v4 = True
+            # 兼容仍使用 delay 的旧版处理器。
+            if "sync_result_table" in parameters:
                 save_options["sync_result_table"] = True
 
             try:

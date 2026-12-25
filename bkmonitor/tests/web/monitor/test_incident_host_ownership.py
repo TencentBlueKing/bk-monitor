@@ -12,6 +12,7 @@ from constants.incident import (
     ASSIGNEE_SOURCE_KEY,
     BKFARA_NOTICE_SOURCE,
     CMDB_HOST_ASSIGNEE_SOURCE,
+    HOST_OWNER_DIRECT_NOTICE_KEY,
     HOST_OWNERSHIP_EVENT_ID_KEY,
     HOST_OWNERSHIP_REVISION_KEY,
     IncidentOperationType,
@@ -199,16 +200,45 @@ class TestHostOwnershipNotice(SimpleTestCase):
         targets = IncidentNoticeHelper._get_configured_notice_targets(
             incident,
             {
+                HOST_OWNER_DIRECT_NOTICE_KEY: True,
                 "module": {
                     "im": {"is_select": True, "receivers": ["configured-user"]},
                     "email": {"is_select": False, "users": ["disabled-user"]},
                     "group_robot": {"is_select": True, "chat_ids": ["chat-1"]},
-                }
+                },
             },
         )
         self.assertEqual(targets[0]["receivers"], ["configured-user", "host-owner"])
         self.assertEqual(targets[1]["receivers"], ["chat-1"])
         self.assertEqual(len(targets), 2)
+
+    def test_host_direct_notice_requires_explicit_opt_in_after_group_expansion(self):
+        incident = SimpleNamespace(
+            assignees=["owner", "backup"],
+            extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE, ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE},
+        )
+        for flag in ({}, {HOST_OWNER_DIRECT_NOTICE_KEY: False}, {HOST_OWNER_DIRECT_NOTICE_KEY: "true"}):
+            with self.subTest(flag=flag):
+                channels = {
+                    key: {"is_select": True, "users": ["owner", "other"], "groups": ["incident-owner"]}
+                    for key in ("im", "sms", "email", "voice_call")
+                }
+                channels["group_robot"] = {"is_select": True, "chat_ids": ["chat"]}
+                targets = IncidentNoticeHelper._get_configured_notice_targets(incident, {**flag, "module": channels})
+                self.assertEqual([target["receivers"] for target in targets], [["other"]] * 4 + [["chat"]])
+                self.assertEqual(incident.assignees, ["owner", "backup"])
+
+    def test_legacy_owner_only_notice_skips_delivery(self):
+        incident = SimpleNamespace(
+            assignees=["owner"],
+            extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE, ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE},
+        )
+        config = {"module": {"im": {"is_select": True, "receivers": ["owner"]}}}
+        with patch.object(IncidentNoticeHelper, "_personal_im_channel") as channel:
+            self.assertEqual(
+                IncidentNoticeHelper.send_incident_notice(incident, notice_config=config, user_ids=["owner"]), {}
+            )
+            channel.assert_not_called()
 
     def test_unmarked_incident_does_not_add_new_recipients(self):
         incident = SimpleNamespace(assignees=["host-owner"], extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE})
@@ -629,6 +659,121 @@ class TestNoticeContentSafety(SimpleTestCase):
 
 
 class TestNoticeDeliveryRouting(SimpleTestCase):
+    def test_personal_im_uses_rtx_but_keeps_logical_receipt_and_result_channel(self):
+        incident = SimpleNamespace(
+            incident_id=1,
+            assignees=["owner"],
+            extra_info={
+                NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE,
+                ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE,
+            },
+        )
+        config = {HOST_OWNER_DIRECT_NOTICE_KEY: True, "module": {"im": {"is_select": True, "users": []}}}
+        with (
+            patch("bkmonitor.aiops.incident.notice.api") as api,
+            patch.object(IncidentNoticeHelper, "get_incident_context", return_value={"incident_reason": "*test*"}),
+            patch("bkmonitor.aiops.incident.notice.IncidentSender") as sender,
+            patch(
+                "bkmonitor.aiops.incident.notice.dispatch_once", side_effect=lambda key, way, user, send: send()
+            ) as receipt,
+            override_settings(MD_SUPPORTED_NOTICE_WAYS=["rtx"]),
+        ):
+            api.cmsi.get_msg_type.return_value = [{"type": "rtx", "is_active": True}]
+            sender.return_value.send.return_value = {"owner": {"result": True}}
+            result = IncidentNoticeHelper.send_incident_notice(
+                incident, notice_config=config, notice_event_key="event", operation_type=IncidentOperationType.CREATE
+            )
+        self.assertEqual(receipt.call_args.args[1:3], (NoticeWay.QY_WEIXIN, "owner"))
+        self.assertEqual(result, {NoticeWay.QY_WEIXIN: {"owner": {"result": True}}})
+        sender.return_value.send.assert_called_once_with(notice_way="rtx", notice_receivers=["owner"])
+        self.assertEqual(sender.call_args.kwargs["context"]["incident_reason"], r"\*test\*")
+
+    def test_default_personal_im_keeps_failed_receipt_without_retrying_another_channel(self):
+        with (
+            patch("bkmonitor.aiops.incident.notice.api") as api,
+            patch.object(IncidentNoticeHelper, "get_incident_context", return_value={}),
+            patch("bkmonitor.aiops.incident.notice.IncidentSender") as sender,
+            patch("bkmonitor.aiops.incident.notice.logger") as logger,
+        ):
+            api.cmsi.get_msg_type.return_value = [{"type": "rtx", "is_active": True}]
+            sender.return_value.send.return_value = {"owner": {"result": False}}
+            result = IncidentNoticeHelper.send_incident_notice(SimpleNamespace(incident_id=1), user_ids=["owner"])
+        sender.return_value.send.assert_called_once_with(notice_way="rtx", notice_receivers=["owner"])
+        self.assertEqual(result, {NoticeWay.QY_WEIXIN: {"owner": {"result": False}}})
+        logger.info.assert_not_called()
+        logger.warning.assert_called_once()
+
+    def test_im_channel_discovery_preserves_logical_key_and_skips_disabled_channels(self):
+        for channels, expected in (
+            ([{"type": "qy_weixin", "is_active": True}], "qy_weixin"),
+            ([{"type": "rtx", "enabled": "false"}, {"type": "qy_weixin", "enabled": True}], "qy_weixin"),
+            ([{"type": "qy_weixin"}, {"type": "rtx"}], "rtx"),
+            ([{"type": "rtx", "is_active": False}], None),
+            ([], None),
+        ):
+            with (
+                self.subTest(channels=channels),
+                patch("bkmonitor.aiops.incident.notice.api") as api,
+                patch.object(IncidentNoticeHelper, "_send_personal_notice") as send,
+            ):
+                api.cmsi.get_msg_type.return_value = channels
+                result = IncidentNoticeHelper.send_incident_notice(SimpleNamespace(incident_id=1), user_ids=["owner"])
+                if expected:
+                    self.assertEqual(send.call_args.kwargs["notice_way"], expected)
+                    self.assertEqual(list(result), [NoticeWay.QY_WEIXIN])
+                else:
+                    send.assert_not_called()
+                    self.assertEqual(result, {})
+
+    def test_im_discovery_failure_uses_original_channel_once(self):
+        with (
+            patch("bkmonitor.aiops.incident.notice.api") as api,
+            patch.object(IncidentNoticeHelper, "_send_personal_notice") as send,
+        ):
+            api.cmsi.get_msg_type.side_effect = TimeoutError
+            IncidentNoticeHelper.send_incident_notice(SimpleNamespace(incident_id=1), user_ids=["owner"])
+        send.assert_called_once()
+        self.assertEqual(send.call_args.kwargs["notice_way"], NoticeWay.QY_WEIXIN)
+
+    def test_batch_voice_counts_joint_receipt_without_changing_result(self):
+        for success in (True, False):
+            with (
+                self.subTest(success=success),
+                patch.object(IncidentNoticeHelper, "get_incident_context", return_value={}),
+                patch("bkmonitor.aiops.incident.notice.IncidentSender") as sender,
+                patch("bkmonitor.aiops.incident.notice.logger") as logger,
+            ):
+                response = {"first,second": {"result": success}}
+                sender.return_value.send.return_value = response
+                result = IncidentNoticeHelper._send_personal_notice(
+                    SimpleNamespace(incident_id=1), ["first", "second"], NoticeWay.VOICE
+                )
+                self.assertIs(result, response)
+                log = logger.info if success else logger.warning
+                self.assertEqual(log.call_args.args[-2:], (2 if success else 0, 2))
+
+    def test_personal_notice_does_not_log_success_for_incomplete_or_failed_receipts(self):
+        for outcome in ({"result": False}, {}, None):
+            with (
+                self.subTest(outcome=outcome),
+                patch.object(IncidentNoticeHelper, "get_incident_context", return_value={}),
+                patch("bkmonitor.aiops.incident.notice.IncidentSender") as sender,
+                patch("bkmonitor.aiops.incident.notice.logger") as logger,
+            ):
+                response = {"first": {"result": True}}
+                if outcome is not None:
+                    response["second"] = outcome
+                sender.return_value.send.return_value = response
+                result = IncidentNoticeHelper._send_personal_notice(
+                    SimpleNamespace(incident_id=1), ["first", "second"], NoticeWay.MAIL
+                )
+                sender.return_value.send.assert_called_once_with(
+                    notice_way=NoticeWay.MAIL, notice_receivers=["first", "second"]
+                )
+                self.assertIs(result, response)
+                logger.info.assert_not_called()
+                logger.warning.assert_called_once()
+
     def test_queue_acknowledges_completed_sync_without_sleep_or_notification_requeue(self):
         from unittest.mock import Mock
 
@@ -730,3 +875,35 @@ class TestOwnershipRevocationOrder(SimpleTestCase):
                 AccessIncidentProcess.remember_host_ownership_event(event, incident)
                 self.assertEqual(incident.extra_info[HOST_OWNERSHIP_REVISION_KEY], 5)
                 self.assertEqual(incident.extra_info[HOST_OWNERSHIP_EVENT_ID_KEY], "current")
+
+
+class TestHostReasonEdit(SimpleTestCase):
+    def test_only_unchanged_bkfara_host_annotation_is_restored_on_close(self):
+        from monitor_web.incident.resources import EditIncidentResource
+
+        original = "timeout\n主机负责人：192.0.2.1（user1）"
+        display = "timeout\n主机：192.0.2.1（user1）"
+        changed_mapping = "updated\n主机：192.0.2.1（user2）"
+        resource = EditIncidentResource()
+        for source, submitted, expected in (
+            (BKFARA_NOTICE_SOURCE, display, original),
+            (BKFARA_NOTICE_SOURCE, "updated\r\n主机：192.0.2.1（user1）", "updated\r\n主机负责人：192.0.2.1（user1）"),
+            (BKFARA_NOTICE_SOURCE, changed_mapping, changed_mapping),
+            (BKFARA_NOTICE_SOURCE, None, None),
+            (BKFARA_NOTICE_SOURCE, "updated", "updated"),
+            (BKFARA_NOTICE_SOURCE, "", ""),
+            ("other", display, display),
+        ):
+            incident = SimpleNamespace(extra_info={NOTICE_SOURCE_KEY: source})
+            with (
+                self.subTest(source=source, submitted=submitted),
+                patch.object(resource, "get_incident_document", return_value=incident),
+                patch.object(resource, "get_remote_incident_api") as remote,
+                patch.object(resource, "update_incident_document") as update,
+            ):
+                remote.return_value.get_incident_detail.return_value = {"incident_reason": original}
+                remote.return_value.update_incident_detail.return_value = {"updated_at": 1}
+                resource.perform_request({"id": 1, "incident_id": 1, "status": "closed", "incident_reason": submitted})
+                sent = remote.return_value.update_incident_detail.call_args.kwargs
+                self.assertEqual(sent["incident_reason"], expected)
+                self.assertEqual(update.call_args.args[0]["incident_reason"], expected)

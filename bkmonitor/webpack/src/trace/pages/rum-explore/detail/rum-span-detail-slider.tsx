@@ -272,6 +272,13 @@ export default defineComponent({
         traceContext.filterCategory.value = category;
         traceContext.updateSearchValues([]);
       },
+      /** View「访问概况」计数卡（请求 / 错误 / 动作）：切到链路上下文，按卡片口径写入搜索框并高亮定位（不再走类别裁行） */
+      locateCategory: category => {
+        activeTab.value = RumDetailTabEnum.TRACE_CONTEXT;
+        /** 清空类别筛查避免与搜索条件互相收紧，统一以关键字高亮定位 */
+        traceContext.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
+        traceContext.locateByCategory(category);
+      },
       /** WebSocket「查看连接记录」：切到链路上下文 Tab，按连接 ID + Websocket 类型写入搜索条件并定位首个命中 */
       locateConnectionRecords: connectionId => {
         activeTab.value = RumDetailTabEnum.TRACE_CONTEXT;
@@ -341,6 +348,30 @@ export default defineComponent({
         row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
     };
+
+    /**
+     * 「定位当前」按钮出现即自动定位：目标 Span 进入时间轴、按钮由隐藏切为显示时无需手动点击，
+     * 直接复用按钮的定位逻辑滚动到该行；只在按钮出现的那一次触发，避免重复滚动。
+     */
+    watch(
+      canLocateCurrent,
+      visible => {
+        /**
+         * 已有搜索条件、已定位到命中项，或套用了类别筛选（View 计数卡 / Long Task「关联交互」跳转）时跳过：
+         * 前者由命中行定位接管，避免与目标命中行的滚动互相竞争；
+         * 后者由类别筛选自行铺开全部可见折叠组，自动定位的 expandCurrentFolds 会把它覆盖收起。
+         */
+        if (
+          visible &&
+          !timeline.value.activeMatchSpanId.value &&
+          !timeline.value.searchValues.value.length &&
+          timeline.value.filterCategory.value === RumTimelineFilterCategoryEnum.ALL
+        ) {
+          handleLocateCurrent();
+        }
+      },
+      { flush: 'post' }
+    );
 
     /**
      * 命中行顶部吸顶的 View 头部 / 子 tab / 事件表头会遮挡滚动区上缘，
@@ -483,16 +514,21 @@ export default defineComponent({
         activeTraceInfo.value = null;
         /** 切换记录时原始数据视图回到常规详情 */
         showOriginData.value = false;
-        /** 嵌套抽屉被替换成另一个 Span 时，与首次打开一致展示基础信息 */
-        if (props.nested) activeTab.value = RumDetailTabEnum.BASIC;
+        /** 嵌套抽屉被替换成另一个 Span 时，与首次打开一致展示默认 Tab（会话层级为时间轴） */
+        if (props.nested) {
+          activeTab.value = isSession.value ? RumDetailTabEnum.TRACE_CONTEXT : RumDetailTabEnum.BASIC;
+        }
       }
     );
 
-    /** 抽屉关闭后重置交互态：tab、原始数据块内搜索关键字与时间轴的筛选，避免下次打开残留；嵌套抽屉复用本组件同样生效 */
+    /** 抽屉打开时按层级决定默认 tab（会话层级为时间轴）；关闭后重置交互态，避免下次打开残留；嵌套抽屉复用本组件同样生效 */
     watch(
       () => props.isShow,
       show => {
-        if (show) return;
+        if (show) {
+          activeTab.value = isSession.value ? RumDetailTabEnum.TRACE_CONTEXT : RumDetailTabEnum.BASIC;
+          return;
+        }
         activeTab.value = RumDetailTabEnum.BASIC;
         keywords.value = {};
         traceContext.updateSearchValues([]);
@@ -503,6 +539,9 @@ export default defineComponent({
         sessionTimeline.filterCategory.value = RumTimelineFilterCategoryEnum.ALL;
         sessionTimeline.collapseSameTypes.value = true;
         sessionTimeline.collapseActionChildren.value = true;
+        /** 清空两套时间轴的「排序模式」卡片，下次打开恢复「连续同类事件」合并 */
+        traceContext.clearEventSorting();
+        sessionTimeline.clearEventSorting();
         locateSignal.value = 0;
         locateActive.value = false;
         errorStackLocateSignal.value = 0;
@@ -691,49 +730,64 @@ export default defineComponent({
       );
     }
 
+    /** 标题区：渲染在滚动卡片内顶部，随内容一起滚出视野 */
+    function renderHeader() {
+      return (
+        <DetailHeader
+          data={headerVM.value}
+          onCopy={() => copyText(JSON.stringify(originData.value, null, 2))}
+          onItemClick={(key, value) => emit('conditionAdd', key, value)}
+        />
+      );
+    }
+
     function renderBasicInfo() {
       /** 会话层级无关联 Trace 提示；「会话概况」区块由接口 key_info 下发，其余 span 区块按类型渲染 */
       return (
         <div class='rum-detail-card'>
-          {!isSession.value && isXhrOrFetch.value && traceInfo.value ? (
-            <Alert
-              class='related-trace-alert'
-              v-slots={{
-                title: () => (
-                  <div class='related-trace-alert-content'>
-                    <span>{t('已有关联 Trace：')}</span>
-                    <span>{originData.value.links?.[0]?.trace_id || '--'}</span>
-                    <i
-                      class='icon-monitor icon-mc-copy copy-icon'
-                      v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
-                      onClick={handleCopyTraceId}
-                    />
-                    <Button
-                      class='jump-btn'
-                      theme='primary'
-                      text
-                      onClick={handleJumpTrace}
-                    >
-                      {t('查看 Trace 详情')}
-                      <i class='icon-monitor icon-fenxiang' />
-                    </Button>
-                  </div>
-                ),
+          {renderHeader()}
+          {renderTabs()}
+          <div class='rum-detail-basic-content'>
+            {!isSession.value && isXhrOrFetch.value && traceInfo.value ? (
+              <Alert
+                class='related-trace-alert'
+                v-slots={{
+                  title: () => (
+                    <div class='related-trace-alert-content'>
+                      <span>{t('已有关联 Trace：')}</span>
+                      <span>{originData.value.links?.[0]?.trace_id || '--'}</span>
+                      <i
+                        class='icon-monitor icon-mc-copy copy-icon'
+                        v-bk-tooltips={{ content: t('复制'), placement: 'bottom' }}
+                        onClick={handleCopyTraceId}
+                      />
+                      <Button
+                        class='jump-btn'
+                        theme='primary'
+                        text
+                        onClick={handleJumpTrace}
+                      >
+                        {t('查看 Trace 详情')}
+                        <i class='icon-monitor icon-fenxiang' />
+                      </Button>
+                    </div>
+                  ),
+                }}
+                theme='info'
+              />
+            ) : null}
+            <DetailSections sections={sectionVMs.value} />
+            <OriginDataPanel
+              blocks={blocks.value}
+              keywords={keywords.value}
+              locateSignal={errorStackLocateSignal.value}
+              onConditionAdd={(key, value) => emit('conditionAdd', key, value)}
+              onCopy={copyText}
+              onUpdate:keyword={(blockKey, value) => {
+                keywords.value = { ...keywords.value, [blockKey]: value };
               }}
-              theme='info'
             />
-          ) : null}
-          <DetailSections sections={sectionVMs.value} />
-          <OriginDataPanel
-            blocks={blocks.value}
-            keywords={keywords.value}
-            locateSignal={errorStackLocateSignal.value}
-            onConditionAdd={(key, value) => emit('conditionAdd', key, value)}
-            onCopy={copyText}
-            onUpdate:keyword={(blockKey, value) => {
-              keywords.value = { ...keywords.value, [blockKey]: value };
-            }}
-          />
+          </div>
         </div>
       );
     }
@@ -749,6 +803,8 @@ export default defineComponent({
             ref={setTraceContextScrollRef}
             class='rum-detail-card'
           >
+            {renderHeader()}
+            {renderTabs()}
             <TimelineFilterBar
               onUpdate:filterBarRef={el => {
                 timelineFilterBarRef.value = el;
@@ -800,6 +856,7 @@ export default defineComponent({
               sort={ctx.sortOrder.value}
               spanType={isSession.value ? RumModeEnum.SESSION : spanType.value}
               onFold={ctx.handleToggleFold}
+              onSortChange={(cardKey, field, order) => ctx.setEventSorting(cardKey, field, order)}
               onSpanClick={handleTimelineSpanClick}
               onTraceClick={handleTimelineTraceClick}
               onViewClick={handleTimelineViewClick}
@@ -853,17 +910,7 @@ export default defineComponent({
           </div>
         );
       }
-      return (
-        <>
-          <DetailHeader
-            data={headerVM.value}
-            onCopy={() => copyText(JSON.stringify(originData.value, null, 2))}
-            onItemClick={(key, value) => emit('conditionAdd', key, value)}
-          />
-          {renderTabs()}
-          {activeTab.value === RumDetailTabEnum.TRACE_CONTEXT ? renderTimeline() : renderBasicInfo()}
-        </>
-      );
+      return activeTab.value === RumDetailTabEnum.TRACE_CONTEXT ? renderTimeline() : renderBasicInfo();
     }
 
     /** 链路上下文打开的嵌套抽屉，嵌套抽屉自身不再渲染下一层 */

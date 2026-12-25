@@ -36,6 +36,7 @@ class PlatformSourceHandlerTest(SimpleTestCase):
         validate_params(described, schema, "response")
         self.assertEqual([item["id"] for item in discovered["result"]["operations"]], ["resolve_host"])
         self.assertEqual(described["result"]["params_schema"]["required"], ["ip"])
+        validate_params({"ip": "127.0.0.1", "bk_cloud_id": -1}, described["result"]["params_schema"])
         self.assertEqual(described["result"]["safety_level"], "read")
         self.assertEqual(described["result"]["projection"]["mode"], "field_allowlist_and_recursive_redaction")
         self.assertEqual(described["result"]["limits"]["timeout_seconds"], 10)
@@ -804,17 +805,42 @@ class PlatformSourceHandlerTest(SimpleTestCase):
     def test_resolve_host_adds_exact_cloud_filter(self, mock_api):
         mock_api.return_value = {"count": 0, "info": []}
 
-        query_platform_source(
-            {
-                "mode": "invoke",
-                "domain": "cmdb",
-                "operation": "resolve_host",
-                "params": {"ip": "127.0.0.1", "bk_cloud_id": 0},
-            }
-        )
+        for cloud_id in (-1, "-1", 0, 3, 90000001):
+            with self.subTest(cloud_id=cloud_id):
+                result = query_platform_source(
+                    {
+                        "mode": "invoke",
+                        "domain": "cmdb",
+                        "operation": "resolve_host",
+                        "params": {"ip": "127.0.0.1", "bk_cloud_id": cloud_id},
+                    }
+                )
+                self.assertEqual(result["result"]["resolution_status"], "not_found")
+                host_filter = mock_api.call_args.kwargs["params"]["host_property_filter"]
+                self.assertEqual(host_filter["condition"], "AND")
+                self.assertEqual(
+                    host_filter["rules"],
+                    [
+                        {"field": "bk_host_innerip", "operator": "equal", "value": "127.0.0.1"},
+                        {"field": "bk_cloud_id", "operator": "equal", "value": int(cloud_id)},
+                    ],
+                )
 
-        rules = mock_api.call_args.kwargs["params"]["host_property_filter"]["rules"]
-        self.assertEqual(rules[-1], {"field": "bk_cloud_id", "operator": "equal", "value": 0})
+    @patch("apps.log_admin_resource.handlers.platform_source.CCApi.list_hosts_without_biz")
+    def test_resolve_host_rejects_invalid_cloud_before_cmdb(self, mock_api):
+        for cloud_id in (-2, -1.5, 0.5, True, False):
+            with self.subTest(cloud_id=cloud_id):
+                with self.assertRaises(PlatformSourceError) as raised:
+                    query_platform_source(
+                        {
+                            "mode": "invoke",
+                            "domain": "cmdb",
+                            "operation": "resolve_host",
+                            "params": {"ip": "127.0.0.1", "bk_cloud_id": cloud_id},
+                        }
+                    )
+                self.assertEqual(raised.exception.code, "INVALID_ARGUMENT")
+        mock_api.assert_not_called()
 
     @patch("apps.log_admin_resource.handlers.platform_source.get_request_tenant_id", return_value="tenant-a")
     @patch("apps.log_admin_resource.handlers.platform_source.CCApi.list_hosts_without_biz")

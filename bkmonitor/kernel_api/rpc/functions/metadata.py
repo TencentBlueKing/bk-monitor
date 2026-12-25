@@ -931,7 +931,7 @@ def _build_es_index_check(es_storage: models.ESStorage) -> dict[str, Any]:
         result["index_version"] = index_version
 
         if index_version:
-            index_pattern = es_storage.search_format_v2() if index_version == "v2" else es_storage.search_format_v1()
+            index_pattern = es_storage.search_format_v2()
             alias_info = es_storage.es_client.indices.get(index=index_pattern)
         else:
             alias_info = {}
@@ -966,7 +966,6 @@ def _build_es_index_check(es_storage: models.ESStorage) -> dict[str, Any]:
         latest_index_name = es_storage.make_index_name(
             current_index_info["datetime_object"],
             current_index_info["index"],
-            current_index_info["index_version"],
         )
         result["current_index"] = {
             "index_name": latest_index_name,
@@ -990,6 +989,13 @@ def _build_es_index_check(es_storage: models.ESStorage) -> dict[str, Any]:
     expected_read_alias = f"{es_storage.index_name}_{current_time_str}_read"
     write_alias_check = _query_alias_binding(es_storage, expected_write_alias, latest_index_name)
     read_alias_check = _query_alias_binding(es_storage, expected_read_alias, latest_index_name)
+    # 轮转时间比数据时间早进入下一周期，数据此刻写的别名可能是上一周期的，单独检查
+    writing_time_str = es_storage.write_now.strftime(es_storage.date_format)
+    writing_alias_check = write_alias_check
+    if writing_time_str != current_time_str:
+        writing_alias_check = _query_alias_binding(
+            es_storage, f"write_{writing_time_str}_{es_storage.index_name}", latest_index_name
+        )
 
     should_rotate = False
     try:
@@ -1006,6 +1012,11 @@ def _build_es_index_check(es_storage: models.ESStorage) -> dict[str, Any]:
         abnormal_reasons.append("当前时间片写别名不存在")
     elif not write_alias_check["points_to_latest_index"]:
         abnormal_reasons.append("当前时间片写别名未指向最新索引")
+    if writing_time_str != current_time_str:
+        if not writing_alias_check["exists"]:
+            abnormal_reasons.append("数据正在写入的写别名不存在")
+        elif not writing_alias_check["points_to_latest_index"]:
+            abnormal_reasons.append("数据正在写入的写别名未指向最新索引")
     if not read_alias_check["exists"]:
         abnormal_reasons.append("当前时间片读别名不存在")
     elif not read_alias_check["points_to_latest_index"]:
@@ -1021,6 +1032,7 @@ def _build_es_index_check(es_storage: models.ESStorage) -> dict[str, Any]:
         "should_rotate": should_rotate,
         "expected_write_alias": write_alias_check,
         "expected_read_alias": read_alias_check,
+        "writing_alias": writing_alias_check,
     }
     return result
 

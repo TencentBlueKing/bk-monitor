@@ -1898,7 +1898,7 @@ def test_seal_unattested_followups_batches_with_real_aidev_interface(monkeypatch
     assert api.update_chat_session_content.call_count == 3
 
 
-def test_incident_linked_card_rechecks_view_incident_in_mcp_replay(monkeypatch, interface):
+def test_incident_linked_card_rechecks_view_business_in_mcp_replay(monkeypatch, interface):
     from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, TurnPublicationCollector
 
     incident_check = Mock()
@@ -1940,6 +1940,316 @@ def test_incident_linked_card_rechecks_view_incident_in_mcp_replay(monkeypatch, 
     incident_check.assert_called_once_with(ACTOR, 7)
 
     incident_check.reset_mock()
-    incident_check.side_effect = PermissionDenied("no view_incident")
+    incident_check.side_effect = PermissionDenied("no view_business_v2")
     denied = sessions.get_whale_session(ACTOR, session_code=CODE, interface=interface)
     assert denied["partial"] and "关联故障提示" not in str(denied) and denied["artifacts"] == []
+
+
+def test_authorize_incident_view_uses_view_business_and_encodes_v3_v4(monkeypatch):
+    from contextlib import nullcontext
+
+    from ai_whale.mcp.identity import AuthorizationUnavailable, authorize_incident_view
+    from bkmonitor.iam import ActionEnum, Permission
+    from bkmonitor.iam.backends.v3.codec import MonitorV3Codec
+    from bkmonitor.iam.backends.v3.provider import V3PermissionProvider
+    from bkmonitor.iam.backends.v4.codec import MonitorV4Codec
+    from bkmonitor.iam.backends.v4.provider import V4PermissionProvider
+    from bkmonitor.iam import definitions
+    from iam import Resource
+    from iam_engine.core.config import AuthMode
+    from kernel_api.unified_mcp import permissions as unified_permissions
+
+    spy = Mock(return_value=ActionEnum.VIEW_BUSINESS.id)
+    monkeypatch.setattr(observability_tools, "inprocess_request_scope", lambda *_a: nullcontext("scoped-req"))
+    monkeypatch.setattr(unified_permissions, "ensure_session_monitor_business_permission", spy)
+
+    authorize_incident_view(ACTOR, 7)
+    spy.assert_called_once_with("scoped-req", 7, ("view_business_v2",))
+
+    spy.side_effect = PermissionDenied("denied")
+    with pytest.raises(PermissionDenied):
+        authorize_incident_view(ACTOR, 7)
+
+    spy.side_effect = RuntimeError("iam down")
+    with pytest.raises(AuthorizationUnavailable):
+        authorize_incident_view(ACTOR, 7)
+
+    # Verify ensure_session_monitor_business_permission encodes ActionEnum.VIEW_BUSINESS.id properly for V3 & V4.
+    monkeypatch.undo()
+    monkeypatch.setattr(unified_permissions, "_validate_business_scope", lambda _user, _biz_id: None)
+    monkeypatch.setattr(
+        unified_permissions,
+        "_business_resource",
+        lambda biz_id: Resource(settings.BK_IAM_SYSTEM_ID, "space", str(biz_id), {"name": str(biz_id)}),
+    )
+    req = SimpleNamespace(user=ACTOR.user)
+
+    # V3 mode: view_business_v2 -> decode -> view_business -> V3 encode -> view_business_v2
+    v3_client = SimpleNamespace(
+        make_resource=lambda rt, rid, ancestors=(), attribute=None: Resource(
+            settings.BK_IAM_SYSTEM_ID, rt, rid, attribute or {}
+        ),
+        make_request=Mock(side_effect=lambda subject_id, action_id, resources: (subject_id, action_id, resources)),
+        is_allowed_with_cache=Mock(return_value=True),
+        is_allowed=Mock(return_value=True),
+    )
+    v3_provider = V3PermissionProvider(
+        v3_client,
+        settings.BK_IAM_SYSTEM_ID,
+        codec=MonitorV3Codec(),
+        schema=definitions,
+        tenant_id=ACTOR.tenant_id,
+        username=ACTOR.username,
+    )
+    v3_perm = Permission(ACTOR.username, bk_tenant_id=ACTOR.tenant_id)
+    v3_perm.skip_check = False
+    v3_perm.mode_provider = SimpleNamespace(get_mode=lambda resources=(): AuthMode.V3)
+    v3_perm._providers = {"v3": v3_provider}
+    monkeypatch.setattr(unified_permissions, "_monitor_permission", lambda _user: v3_perm)
+
+    assert (
+        unified_permissions.ensure_session_monitor_business_permission(req, 7, (ActionEnum.VIEW_BUSINESS.id,))
+        == "view_business_v2"
+    )
+    assert v3_client.make_request.call_args.args[1] == "view_business_v2"
+    v3_client.is_allowed_with_cache.assert_called_once()
+
+    # V4 mode: view_business_v2 -> decode -> view_business -> V4 encode -> view_business
+    v4_client = SimpleNamespace(direct_auth=Mock(return_value=True))
+    v4_provider = V4PermissionProvider(
+        v4_client,
+        codec=MonitorV4Codec(),
+        schema=definitions,
+        system_id=settings.BK_IAM_SYSTEM_ID,
+        tenant_id=ACTOR.tenant_id,
+        username=ACTOR.username,
+    )
+    v4_perm = Permission(ACTOR.username, bk_tenant_id=ACTOR.tenant_id)
+    v4_perm.skip_check = False
+    v4_perm.mode_provider = SimpleNamespace(get_mode=lambda resources=(): AuthMode.V4)
+    v4_perm._providers = {"v4": v4_provider}
+    monkeypatch.setattr(unified_permissions, "_monitor_permission", lambda _user: v4_perm)
+
+    assert (
+        unified_permissions.ensure_session_monitor_business_permission(req, 7, (ActionEnum.VIEW_BUSINESS.id,))
+        == "view_business_v2"
+    )
+    assert v4_client.direct_auth.call_args.kwargs["action_id"] == "view_business"
+
+
+def test_search_event_log_total_origin_processor_and_mcp_replay_permissions(monkeypatch, interface):
+    from ai_agent.services.alert_diagnosis_cards import (
+        CardNormalizationError,
+        extract_observability_from_evidence,
+    )
+    from ai_agent.services.card_interactions import decorate_trusted_card_data
+    from kernel_api.resource import event as event_resource
+    from monitor_web.data_explorer.event import resources as explorer_resources
+    from monitor_web.data_explorer.event.core.processors.origin import OriginEventProcessor
+
+    # 1. EventTotalResource handles 0-hit empty queryset cleanly without relying on IndexError fault tolerance.
+    class _EmptyQS:
+        def expression(self, *_a):
+            return self
+
+        def time_agg(self, *_a):
+            return self
+
+        def instant(self):
+            return self
+
+        def limit(self, *_a):
+            return self
+
+        def add_query(self, *_a):
+            return self
+
+        def __iter__(self):
+            return iter([])
+
+    monkeypatch.setattr(explorer_resources, "get_qs_from_req_data", lambda _d: _EmptyQS())
+    monkeypatch.setattr(
+        explorer_resources,
+        "get_q_from_query_config",
+        lambda _c: SimpleNamespace(alias=lambda *_a: SimpleNamespace(metric=lambda **_k: object())),
+    )
+    assert explorer_resources.EventTotalResource().perform_request({"query_configs": [{}]}) == {"total": 0}
+
+    # 2. Real OriginEventProcessor output -> SearchEventLogResource (normal & APM, plus error/offset degradation).
+    processed = OriginEventProcessor().process(
+        [
+            {
+                "_meta": {"__doc_id": "synth-doc-1", "__data_label": "k8s_event", "_time_": 1700000120000},
+                "time": 1700000120000,
+                "event_name": "SyntheticRestart",
+                "target": "cluster-a/ns-a/Pod/pod-1",
+                "event": {"content": "synthetic restart"},
+                "dimensions": {"type": "Warning"},
+            }
+        ]
+    )
+    monkeypatch.setattr(
+        event_resource.EventLogsResource,
+        "request",
+        lambda _self, params: {"list": processed, "query_config": params},
+    )
+    monkeypatch.setattr(
+        event_resource.APMEventLogsResource,
+        "request",
+        lambda _self, params: {
+            "list": processed,
+            "query_config": {**params, "query_configs": [{"mutated_by_apm": True}]},
+        },
+    )
+    monkeypatch.setattr(event_resource.EventTotalResource, "validate_request_data", lambda _self, p: p)
+
+    seen_apm_total_configs = []
+
+    def validate_apm_total(_self, p):
+        seen_apm_total_configs.append(p["query_configs"])
+        return p
+
+    monkeypatch.setattr(event_resource.APMEventTotalResource, "validate_request_data", validate_apm_total)
+    monkeypatch.setattr(event_resource.EventTotalResource, "perform_request", lambda _self, _p: {"total": 14})
+
+    base_req = {
+        "bk_biz_id": 7,
+        "data_source_label": "custom",
+        "data_type_label": "event",
+        "table": "sample.events",
+        "query_string": "SyntheticRestart",
+        "start_time": "1700000000",
+        "end_time": "1700003600",
+        "limit": 20,
+        "offset": 0,
+        "sort": [],
+        "app_name": "",
+        "service_name": "",
+    }
+    normal_res = event_resource.SearchEventLogResource().perform_request(base_req)
+    assert normal_res["total"] == 14
+
+    apm_req = {**base_req, "table": "builtin", "app_name": "demo-app", "service_name": "order-svc"}
+    apm_res = event_resource.SearchEventLogResource().perform_request(apm_req)
+    assert apm_res["total"] == 14
+    assert seen_apm_total_configs == [
+        [
+            {
+                "data_source_label": "custom",
+                "data_type_label": "event",
+                "table": "builtin",
+                "query_string": "SyntheticRestart",
+            }
+        ]
+    ]
+
+    # Timeout/error in EventTotalResource degrades total to None instead of fake 0; inconsistent offset also degrades.
+    monkeypatch.setattr(event_resource.EventTotalResource, "perform_request", lambda _self, _p: {"total": 2})
+    assert event_resource.SearchEventLogResource().perform_request({**base_req, "offset": 5})["total"] is None
+
+    monkeypatch.setattr(
+        event_resource.EventTotalResource,
+        "perform_request",
+        Mock(side_effect=TimeoutError("unify-query timeout")),
+    )
+    failed_res = event_resource.SearchEventLogResource().perform_request(base_req)
+    assert failed_res["total"] is None
+    with pytest.raises(CardNormalizationError, match="未返回事件总数"):
+        extract_observability_from_evidence(
+            "event_records", {"tool_name": "search_event_log", "ref_id": "r-err", "data": failed_res}
+        )
+
+    # 3. Project real OriginEventProcessor output into 0.1.4 card and verify Whale MCP replay authorization.
+    collector = generative_ui.TurnPublicationCollector(
+        session_code=CODE, username=ACTOR.username, bk_biz_id=7, tenant_id=ACTOR.tenant_id, turn_id="evt-turn"
+    )
+    apm_card_data, _ = extract_observability_from_evidence(
+        "event_records", {"tool_name": "search_event_log", "ref_id": "r-apm", "data": apm_res}
+    )
+    apm_card_data = decorate_trusted_card_data(
+        "event_records",
+        apm_card_data,
+        bk_biz_id=7,
+        event_query=apm_req,
+        time_window={"start_time": 1700000000, "end_time": 1700003600},
+    )
+    norm_card_data, _ = extract_observability_from_evidence(
+        "event_records", {"tool_name": "search_event_log", "ref_id": "r-norm", "data": normal_res}
+    )
+    norm_card_data = decorate_trusted_card_data(
+        "event_records",
+        norm_card_data,
+        bk_biz_id=7,
+        event_query=base_req,
+        time_window={"start_time": 1700000000, "end_time": 1700003600},
+    )
+    apm_pub = collector.publish(
+        "event_records",
+        apm_card_data,
+        title="APM 事件",
+        query_context={
+            "source_tool": "search_event_log",
+            "bk_biz_id": 7,
+            "table": "builtin",
+            "data_source_label": "custom",
+            "data_type_label": "event",
+            "app_name": "demo-app",
+            "service_name": "order-svc",
+        },
+    )
+    norm_pub = collector.publish(
+        "event_records",
+        norm_card_data,
+        title="普通事件",
+        query_context={
+            "source_tool": "search_event_log",
+            "bk_biz_id": 7,
+            "table": "sample.events",
+            "data_source_label": "custom",
+            "data_type_label": "event",
+        },
+    )
+    collector.bind(assistant_message_id="msg-evt-replay")
+    artifacts = generative_ui.GenerativeUIPublicationStore.list_authorized_for_mcp(
+        [apm_pub, norm_pub],
+        tenant_id=ACTOR.tenant_id,
+        session_code=CODE,
+        username=ACTOR.username,
+        bk_biz_id=7,
+        include_resource_context=True,
+    )
+
+    apm_granted = True
+    normal_granted = False
+
+    def auth_tool(_actor, _biz, tool_name, *, resource_context=None):
+        ctx = resource_context or {}
+        if (
+            tool_name == "search_event_log"
+            and ctx.get("app_name") == "demo-app"
+            and ctx.get("service_name") == "order-svc"
+        ):
+            if apm_granted:
+                return
+            raise PermissionDenied("apm revoked")
+        if tool_name == "search_event_log" and ctx.get("table") == "sample.events" and not ctx.get("app_name"):
+            if normal_granted:
+                return
+            raise PermissionDenied("table denied")
+        if tool_name == "list_events":
+            return
+        raise PermissionDenied(f"unexpected {tool_name} {ctx}")
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", auth_tool)
+
+    # User with ONLY APM app grant (no space explore_metric_v2): APM card allowed, normal table card denied.
+    checker1 = sessions._artifact_access_checker(ACTOR, 7)
+    assert checker1(artifacts[0]) is True
+    assert checker1(artifacts[1]) is False
+
+    # User with space explore_metric_v2 (`list_events` allowed) but revoked `demo-app` APM grant: APM card denied!
+    apm_granted = False
+    normal_granted = True
+    checker2 = sessions._artifact_access_checker(ACTOR, 7)
+    assert checker2(artifacts[0]) is False
+    assert checker2(artifacts[1]) is True

@@ -25,7 +25,7 @@
  */
 import { defineComponent, onBeforeUnmount, onMounted, provide, type PropType, ref, shallowRef } from 'vue';
 
-import { resultRenderSettingsKey } from '@/shared/composables/result-render-settings';
+import { resultRenderQueueKey, resultRenderSettingsKey } from '@/shared/composables/result-render-settings';
 
 import type { ResultSettingsViewport } from './use-result-settings-viewport';
 
@@ -50,6 +50,8 @@ export default defineComponent({
     provide('isRowIntersecting', isRowIntersecting);
 
     const settings = shallowRef(props.settingsViewport.settings.value);
+    const queue = props.settingsViewport.createQueue();
+    provide(resultRenderQueueKey, queue);
     provide(resultRenderSettingsKey, settings);
 
     let unregister: (() => void) | undefined;
@@ -59,7 +61,7 @@ export default defineComponent({
         settings.value = snapshot;
         // This is a first-render latch, not the current visibility of the row.
         isRowIntersecting.value = true;
-      });
+      }, queue);
     });
     onBeforeUnmount(() => unregister?.());
 

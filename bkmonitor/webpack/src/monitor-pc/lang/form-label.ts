@@ -1393,7 +1393,6 @@ export default {
   导入历史: 'Import History',
   时序数据: 'Time series data',
   历史搜索: 'Search History',
-  返回概览: 'Return',
   默认方案: 'Default solution',
   关闭对象: 'Close object',
   迁移指引: 'Migration guide',
@@ -1766,7 +1765,6 @@ export default {
   自定义输入: 'Custom Input',
 
   // 告警
-  异常指标数: 'Abnormal metrics',
   异常维度值: 'Unusual dimension value',
   异常维度值占比: 'Abnormal dimension Proportion',
   告警中的主机: 'Host in Alarm',

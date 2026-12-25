@@ -8,7 +8,6 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
-import json
 import logging
 import random
 from datetime import datetime, timedelta
@@ -265,7 +264,7 @@ class ActionProcessor(BaseActionProcessor):
                     "result": False,
                     "failure_type": FailureType.SYSTEM_ABORT,
                     "message": _(
-                        "语音告警告被通知套餐（{}）防御收敛，防御原因：相同通知人在两分钟内同维度告警只能接收一次电话告警"
+                        "相同电话接收人列表在两分钟内仅允许发起一次电话通知，本次通知已被通知动作（{}）防御收敛"
                     ).format(collect_action_id),
                 }
             }
@@ -365,30 +364,10 @@ class ActionProcessor(BaseActionProcessor):
         """
         if notice_way != NoticeWay.VOICE:
             return True, None
-        try:
-            common_dimensions = json.dumps(
-                [
-                    "{}_{}".format(d["key"], d["value"])
-                    for d in self.context["alert"].common_dimensions
-                    if d.get("value")
-                ]
-            )
-        except AttributeError as error:
-            logger.error("Get common_dimension of alert[{}] error: %s", self.context["alert"], str(error))
-            common_dimensions = ""
 
-        labels = {
-            "signal": self.action.signal,
-            "notice_way": NoticeWay.VOICE,
-            "bk_biz_id": self.action.bk_biz_id,
-            "level": self.action.alert_level,
-            "dimension_hash": common_dimensions,
-            "strategy_id": self.action.strategy_id,
-        }
+        # 不传 strategy_id，统一路由到当前集群的默认节点，让相同拨号列表跨策略收敛。
         client = NOTICE_VOICE_COLLECT_KEY.client
-
-        labels["receiver"] = self.notice_receivers
-        collect_key = NOTICE_VOICE_COLLECT_KEY.get_key(**labels)
+        collect_key = NOTICE_VOICE_COLLECT_KEY.get_key(receiver=self.notice_receivers)
 
         if client.set(collect_key, self.action.es_action_id, ex=NOTICE_VOICE_COLLECT_KEY.ttl, nx=True):
             return True, None

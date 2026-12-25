@@ -14,7 +14,6 @@ import logging
 import time
 from typing import List
 
-from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.utils.functional import cached_property
 
@@ -24,6 +23,7 @@ from alarm_backends.service.access.data.processor import AccessDataProcess, Data
 from alarm_backends.service.detect import DataPoint
 from alarm_backends.service.detect.process import DetectProcess
 from api.unify_query.query_user import backend_query_batch
+from bkmonitor.strategy.double_check import get_double_check_sum_strategy_ids
 
 logger = logging.getLogger("access.data")
 
@@ -74,10 +74,11 @@ class DebugDetectProcess(DetectProcess):
         if not data_points:
             print("[skip]double check: no anomaly_points")
             return
-        if int(self.strategy.id) not in settings.DOUBLE_CHECK_SUM_STRATEGY_IDS:
+        double_check_strategy_ids = get_double_check_sum_strategy_ids()
+        if int(self.strategy.id) not in double_check_strategy_ids:
             print(
                 f"[skip]double check: strategy({self.strategy.id}) "
-                f"not in grayscale list({settings.DOUBLE_CHECK_SUM_STRATEGY_IDS})"
+                f"not in grayscale list({double_check_strategy_ids})"
             )
             return
         self.double_check(item)

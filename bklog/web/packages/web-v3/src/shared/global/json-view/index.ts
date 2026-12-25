@@ -36,11 +36,17 @@ import {
   type PrimitiveMarkMap,
 } from '@/features/retrieval/core/marked-json';
 import JSONBig from 'json-bigint';
+import type { ResultRenderQueue } from '../../composables/result-render-settings';
 
 /** 单个节点一次性铺开的子项上限，超出部分点击「展开更多」按需渲染 */
 const CHILD_RENDER_LIMIT = 500;
 /** 单批渲染任务的时间预算，避免深层 JSON 长任务阻塞滚动 */
 const RENDER_TIME_BUDGET = 8;
+// 同一个同步批次的所有递归层共享额度，避免每层各自铺开几十个子树。
+const ROWS_PER_TASK = 24;
+// 短叶子合批以减少行队列轮转；长叶子不占满整表 4ms 时间片。
+const LEAVES_PER_TASK = 8;
+const LEAF_BUDGET_MS = 1;
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -62,6 +68,8 @@ export type JsonViewConfig = {
   segmentRegStr?: string;
   field?: any;
   segmentRender?: (_value: string, _rootNode: HTMLElement) => void;
+  queue?: ResultRenderQueue;
+  onRender?: () => void;
   batchSize?: number;
   initialBatchSize?: number;
   /** 根值是否由 JSON String 解析得到；此时叶子筛选必须作用于外层字段 */
@@ -89,17 +97,22 @@ export default class JsonView {
   >;
   JSONBigInstance: ReturnType<typeof JSONBig>;
   renderTaskId: number;
-  renderQueue: Array<() => void>;
+  private renderQueue: Array<(() => void) | undefined>;
+  private pendingChunks?: Set<() => void>;
+  private renderCursor = 0;
+  private remainingRows = ROWS_PER_TASK;
+  private nestedValues?: Map<string, ReturnType<typeof parseMarkedJson>>;
+  private manuallyChanged = false;
   renderQueueHandle: number;
   activeDepth: number;
   /** 含嵌套 JSON String 解析结果的标量命中映射 */
   primitiveMarks: PrimitiveMarkMap;
 
-  rootElClick?: (..._args: unknown[]) => void;
+  rootElClick?: (event: MouseEvent) => void;
   targetElClickHandler?: EventListener;
   targetElMouseUpHandler?: EventListener;
   constructor(target: HTMLElement, options: JsonViewConfig) {
-    this.options = { depth: 1, isExpand: false, ...options };
+    this.options = { depth: 1, ...options };
     this.targetEl = target;
     this.jsonNodeMap = new WeakMap();
     this.JSONBigInstance = JSONBig({ useNativeBigInt: true });
@@ -147,17 +160,28 @@ export default class JsonView {
     return Number.isFinite(value) && value > 0 ? value : fallback;
   }
 
-  /**
-   * 渲染任务统一进实例级队列并按时间片冲刷。
-   * 深层 JSON 的叶子数量可达数千，逐个 setTimeout 会产生同等数量的宏任务，
-   * 每个任务都要重新进入样式计算，滚动时表现为持续掉帧。
-   */
+  // 表格按树轮转，每次只补一批结构；快滚时可见行仍能补齐，缓冲行只建首批。
+  private flushStructure = () => {
+    const chunks = this.pendingChunks;
+    const next = chunks?.values().next().value;
+    if (!chunks || !next) return;
+    chunks.delete(next);
+    this.remainingRows = ROWS_PER_TASK;
+    next();
+    if (chunks.size) this.options.queue?.addStructure(this.flushStructure);
+  };
+
+  // 叶子分词独立排队，非表格调用方沿用原来的定时器和时间片。
   private scheduleRender(callback: () => void) {
     this.renderQueue.push(callback);
-    this.ensureRenderQueueFlush();
+    if (this.renderQueue.length === this.renderCursor + 1) this.ensureRenderQueueFlush();
   }
 
   private ensureRenderQueueFlush() {
+    if (this.options.queue) {
+      this.options.queue.addDetail(this.flushRenderQueue);
+      return;
+    }
     if (this.renderQueueHandle) {
       return;
     }
@@ -168,29 +192,35 @@ export default class JsonView {
     }, 0);
   }
 
-  private flushRenderQueue() {
+  private flushRenderQueue = () => {
+    if (this.options.queue?.deferIfSelected(this.targetEl, this.flushRenderQueue)) return;
     const taskId = this.renderTaskId;
-    const startTime = now();
-
-    while (this.renderQueue.length) {
-      if (taskId !== this.renderTaskId) {
-        this.renderQueue.length = 0;
-        return;
-      }
-
-      this.renderQueue.shift()?.();
-
-      if (now() - startTime >= RENDER_TIME_BUDGET) {
-        break;
-      }
+    const deadline = now() + (this.options.queue ? LEAF_BUDGET_MS : RENDER_TIME_BUDGET);
+    const end = this.options.queue ? this.renderCursor + LEAVES_PER_TASK : Infinity;
+    while (this.renderCursor < this.renderQueue.length) {
+      this.remainingRows = ROWS_PER_TASK;
+      const task = this.renderQueue[this.renderCursor];
+      // 离开视口可能长时间暂停，不让已经执行过的闭包继续持有节点或原始值。
+      this.renderQueue[this.renderCursor] = undefined;
+      task?.();
+      if (taskId !== this.renderTaskId) return;
+      this.renderCursor++;
+      if (this.renderCursor >= end || now() >= deadline) break;
     }
 
-    if (this.renderQueue.length) {
+    if (this.renderCursor < this.renderQueue.length) {
       this.ensureRenderQueueFlush();
+    } else {
+      this.renderQueue.length = 0;
+      this.renderCursor = 0;
     }
-  }
+  };
 
   private clearScheduledRender() {
+    this.options.queue?.delete(this.flushRenderQueue);
+    this.options.queue?.delete(this.flushStructure);
+    this.pendingChunks?.clear();
+    this.renderCursor = 0;
     this.renderQueue.length = 0;
     if (this.renderQueueHandle) {
       window.clearTimeout(this.renderQueueHandle);
@@ -272,6 +302,7 @@ export default class JsonView {
       e.stopPropagation();
       e.preventDefault();
       RetrieveHelper.jsonFormatter.setIsExpandNodeClick(true);
+      this.manuallyChanged = true;
       button.remove();
       onExpand();
     });
@@ -281,35 +312,57 @@ export default class JsonView {
 
   private appendObjectRowsInChunks(
     container: HTMLElement,
-    entries: Array<[number | string, any]>,
+    target: unknown[] | Record<string, unknown>,
     context: JsonNodeContext,
     taskId: number,
   ) {
+    // 大数组不为尚未展开的部分构造 [index, value] 元组。
+    const keys = Array.isArray(target) ? undefined : Object.keys(target);
+    const length = Array.isArray(target) ? target.length : keys!.length;
     let startIndex = 0;
-    let renderLimit = Math.min(entries.length, CHILD_RENDER_LIMIT);
+    let renderLimit = Math.min(length, CHILD_RENDER_LIMIT);
+    const appendNext = () => appendChunk(this.getBatchSize());
 
     const appendChunk = (size: number) => {
       if (taskId !== this.renderTaskId) return;
 
       const fragment = document.createDocumentFragment();
       const endIndex = Math.min(startIndex + size, renderLimit);
-      for (let index = startIndex; index < endIndex; index += 1) {
-        const [key, value] = entries[index];
+      while (startIndex < endIndex && (!this.options.queue || this.remainingRows > 0)) {
+        if (this.options.queue) this.remainingRows--;
+        const key = keys?.[startIndex] ?? startIndex;
+        const value = Array.isArray(target) ? target[startIndex] : target[key];
+        startIndex++;
         fragment.append(this.createObjectRow(key, value, context));
       }
 
-      startIndex = endIndex;
       container.append(fragment);
+      if (this.options.queue) this.options.onRender?.();
 
       if (startIndex < renderLimit) {
-        this.scheduleRender(() => appendChunk(this.getBatchSize()));
+        if (!this.options.queue) {
+          this.scheduleRender(appendNext);
+          return;
+        }
+        if (!container.hasAttribute('aria-busy')) {
+          container.setAttribute('aria-busy', 'true');
+          container.setAttribute('data-loading-label', window.$t('加载中...'));
+        }
+        this.pendingChunks ??= new Set();
+        this.pendingChunks.add(appendNext);
+        if (this.pendingChunks.size === 1) this.options.queue.addStructure(this.flushStructure);
         return;
       }
+      if (container.hasAttribute('aria-busy')) {
+        container.removeAttribute('aria-busy');
+        container.removeAttribute('data-loading-label');
+      }
 
-      if (startIndex < entries.length) {
+      if (startIndex < length) {
         container.append(
-          this.createMoreRowsButton(entries.length - startIndex, () => {
-            renderLimit = Math.min(entries.length, startIndex + CHILD_RENDER_LIMIT);
+          this.createMoreRowsButton(length - startIndex, () => {
+            renderLimit = Math.min(length, startIndex + CHILD_RENDER_LIMIT);
+            this.remainingRows = ROWS_PER_TASK;
             appendChunk(this.getBatchSize(true));
           }),
         );
@@ -319,21 +372,17 @@ export default class JsonView {
     appendChunk(this.getBatchSize(true));
   }
 
-  private createObjectChildNode(target: any[]|null, context: JsonNodeContext) {
+  private createObjectChildNode(target: unknown[] | Record<string, unknown>, context: JsonNodeContext) {
     const node = document.createElement('div');
     node.classList.add('bklog-json-view-child');
     node.classList.add('bklog-json-view-object');
 
-    const entries: Array<[number | string, any]> = Array.isArray(target)
-      ? target.map((item, index) => [index, item])
-      : Object.keys(target ?? {}).map(key => [key, target[key]]);
-
-    this.appendObjectRowsInChunks(node, entries, context, this.renderTaskId);
+    this.appendObjectRowsInChunks(node, target, context, this.renderTaskId);
 
     return node;
   }
 
-  private createObjectNode(target: null, context: JsonNodeContext) {
+  private createObjectNode(target: unknown[] | Record<string, unknown>, context: JsonNodeContext) {
     const node = document.createElement('div');
     node.classList.add('bklog-json-view-object');
     const isExpand = context.depth <= this.activeDepth;
@@ -393,7 +442,14 @@ export default class JsonView {
     // Nested fields that were initially collapsed. Children remain lazily rendered.
     if (isMarkedJsonLike(target)) {
       // 嵌套 JSON String 同样可能带检索高亮：保留 <mark>，跨结构命中由 parseMarkedJson 收敛
-      const parsed = parseMarkedJson(target, text => this.JSONBigInstance.parse(text));
+      let parsed = this.nestedValues?.get(target);
+      if (!parsed) {
+        parsed = parseMarkedJson(target, text => this.JSONBigInstance.parse(text));
+        if (this.options.queue) {
+          this.nestedValues ??= new Map();
+          this.nestedValues.set(target, parsed);
+        }
+      }
       if (parsed.isJson) {
         formatTarget = parsed.value;
         jsonStringFieldPath = parentPath || this.getRootFieldPath();
@@ -420,9 +476,11 @@ export default class JsonView {
           : applyPrimitiveMarkText(plainLeafText, this.primitiveMarks.get(nodePath));
       if (isPrimitiveLeaf && plainLeafText !== '' && typeof this.options.segmentRender === 'function') {
         const taskId = this.renderTaskId;
+        // 分词可能被推迟到下一帧，先显示纯文本，不能把高亮协议作为 HTML 插入。
+        if (this.options.queue) node.textContent = parseResultMarkedText(leafText).plainText.slice(0, 1000);
         this.scheduleRender(() => {
           if (taskId === this.renderTaskId && node.isConnected) {
-            this.options.segmentRender(leafText, node);
+            this.options.segmentRender?.(leafText, node);
           }
         });
       } else {
@@ -436,6 +494,7 @@ export default class JsonView {
 
   private setJsonViewSchema(value: any) {
     this.activeDepth = Number(this.options.depth ?? 1);
+    this.remainingRows = ROWS_PER_TASK;
     this.renderTaskId += 1;
     this.clearScheduledRender();
     this.targetEl.innerHTML = '';
@@ -455,7 +514,7 @@ export default class JsonView {
     let childNode = jsonNode.querySelector('.bklog-json-view-child');
     if (isExpand && !childNode) {
       const leafNode = jsonNode.closest('.bklog-json-view-node');
-      const depth = Number(leafNode.getAttribute('data-depth') ?? 1);
+      const depth = Number(leafNode?.getAttribute('data-depth') ?? 1);
       const nodeMeta = this.jsonNodeMap.get(jsonNode);
       const parentPath =
         nodeMeta?.context?.parentPath ?? leafNode?.getAttribute('data-search-field-name') ?? this.getRootFieldPath();
@@ -471,26 +530,30 @@ export default class JsonView {
     const collapseClassName = isExpand ? 'is-collapse' : 'is-expand';
     const expandClassName = isExpand ? 'is-expand' : 'is-collapse';
 
-    childNode.classList.remove(collapseClassName);
-    childNode.classList.add(expandClassName);
+    childNode?.classList.remove(collapseClassName);
+    childNode?.classList.add(expandClassName);
 
     const targetNode = jsonNode.querySelector('.bklog-json-view-icon-expand');
-    targetNode.classList.remove(collapseClassName);
-    targetNode.classList.add(expandClassName);
+    targetNode?.classList.remove(collapseClassName);
+    targetNode?.classList.add(expandClassName);
   };
 
-  private handleTargetElementClick(e: { target: HTMLElement; }) {
+  private handleTargetElementClick(e: MouseEvent) {
     const targetNode = e.target as HTMLElement;
     if (
       targetNode.classList.contains('bklog-json-view-icon-expand') ||
       targetNode.classList.contains('bklog-json-view-icon-text')
     ) {
       const storeNode = targetNode.closest('.bklog-json-view-object') as HTMLElement;
-      if (this.jsonNodeMap.get(storeNode)) {
+      const meta = this.jsonNodeMap.get(storeNode);
+      if (meta) {
+        this.manuallyChanged = true;
         RetrieveHelper.jsonFormatter.setIsExpandNodeClick(true);
-        const { isExpand, target } = this.jsonNodeMap.get(storeNode) ?? {};
-        this.jsonNodeMap.get(storeNode).isExpand = !isExpand;
+        const { isExpand, target } = meta;
+        meta.isExpand = !isExpand;
+        this.remainingRows = ROWS_PER_TASK;
         this.setNodeExpand(storeNode, !isExpand, target);
+        this.options.onRender?.();
         this.options.onNodeExpand?.({
           isExpand: !isExpand,
           node: target,
@@ -505,7 +568,7 @@ export default class JsonView {
 
       if (this.jsonNodeMap.has(storeNode)) {
         const { target } = this.jsonNodeMap.get(storeNode) ?? {};
-        copyMessage(JSON.stringify(target) || '', window.$t?.('复制成功'));
+        copyMessage(this.JSONBigInstance.stringify(target) || '', window.$t?.('复制成功'));
       }
     }
 
@@ -521,9 +584,21 @@ export default class JsonView {
     e.stopPropagation();
   }
 
-  public setValue(val: any) {
+  public setValue(val: any, depth = this.options.depth) {
+    if (this.options.jsonValue !== val) this.nestedValues = undefined;
+    this.manuallyChanged = false;
+    this.options.depth = depth;
     this.options.jsonValue = val;
     this.setJsonViewSchema(val);
+  }
+
+  /** 离屏只释放展示节点和未执行的闭包，保留已解析的数据及根事件。 */
+  public releaseNodes() {
+    if (this.manuallyChanged || this.targetEl.querySelector('[data-leaf-expanded="1"]')) return false;
+    this.renderTaskId++;
+    this.clearScheduledRender();
+    this.targetEl.replaceChildren();
+    return true;
   }
 
   public initClickEvent(fn?: (event: MouseEvent) => void) {
@@ -544,6 +619,7 @@ export default class JsonView {
   public expand(depth: number) {
     const targetDepth = Math.max(0, Number(depth) || 0);
     this.activeDepth = targetDepth;
+    this.remainingRows = ROWS_PER_TASK;
 
     const updateElementExpandState = (element: Element, isNextExpand: boolean) => {
       const objectElement = element.children[0] as HTMLElement;
@@ -556,21 +632,11 @@ export default class JsonView {
       nodeMeta.isExpand = isNextExpand;
     };
 
-    // querySelectorAll returns a static collection. Query depth by depth so that
-    // Nested children created by the previous expansion are handled in this pass.
-    for (let currentDepth = 1; currentDepth <= targetDepth; currentDepth += 1) {
-      const selector = `[data-depth="${currentDepth}"]`;
-      for (const element of this.targetEl.querySelectorAll(selector)) {
-        updateElementExpandState(element, true);
-      }
-    }
-
-    // Collapse already rendered nodes that exceed the new depth.
+    // 新建子树已经按 activeDepth 初始化，只有此前已存在的节点需要同步。
     for (const element of this.targetEl.querySelectorAll('[data-depth]')) {
-      if (Number(element.getAttribute('data-depth')) > targetDepth) {
-        updateElementExpandState(element, false);
-      }
+      updateElementExpandState(element, Number(element.getAttribute('data-depth')) <= targetDepth);
     }
+    this.options.onRender?.();
   }
 
   public destroy() {
@@ -578,14 +644,14 @@ export default class JsonView {
     this.clearScheduledRender();
     if (this.targetEl.querySelector('.bklog-json-view-node')) {
       this.targetEl.innerHTML = '';
-      if (this.targetElClickHandler) {
-        this.targetEl.removeEventListener('click', this.targetElClickHandler);
-        this.targetElClickHandler = undefined;
-      }
-      if (this.targetElMouseUpHandler) {
-        this.targetEl.removeEventListener('mouseup', this.targetElMouseUpHandler);
-        this.targetElMouseUpHandler = undefined;
-      }
+    }
+    if (this.targetElClickHandler) {
+      this.targetEl.removeEventListener('click', this.targetElClickHandler);
+      this.targetElClickHandler = undefined;
+    }
+    if (this.targetElMouseUpHandler) {
+      this.targetEl.removeEventListener('mouseup', this.targetElMouseUpHandler);
+      this.targetElMouseUpHandler = undefined;
     }
   }
 }

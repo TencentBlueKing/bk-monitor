@@ -1,3 +1,5 @@
+@use 'monitor-static/styles/skeleton-theme' as skeleton;
+
 @mixin ellipsis() {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -438,6 +440,52 @@
       &.active {
         color: #3a84ff;
         background-color: #f5f7fa;
+      }
+    }
+
+    .space-list-skeleton-item {
+      pointer-events: none;
+      cursor: default;
+
+      .space-name {
+        margin-right: 8px;
+      }
+
+      &:hover,
+      &.highlight {
+        background: transparent;
+
+        .space-tags {
+          display: flex;
+        }
+      }
+    }
+
+    .space-skeleton-block {
+      display: inline-block;
+      flex-shrink: 0;
+      max-width: 100%;
+      height: 12px;
+
+      @include skeleton.surface;
+
+      &.checkbox {
+        width: 14px;
+        height: 14px;
+        margin-right: 0;
+        background: transparent;
+        border: 1px solid skeleton.$color;
+        border-radius: 2px;
+        animation: none;
+      }
+
+      &.name {
+        height: 12px;
+      }
+
+      &.tag {
+        width: 48px;
+        height: 22px;
       }
     }
   }

@@ -46,7 +46,11 @@ class ESIndex:
     def _query_all_index(self, es_obj: models.ESStorage) -> dict:
         try:
             es_client = es_obj.get_client()
-            return es_client.indices.get(f"{es_obj.index_name}*")
+            return {
+                name: detail
+                for name, detail in es_client.indices.get(es_obj.search_format_v2()).items()
+                if es_obj.index_re_v2.fullmatch(name)
+            }
         except Exception as e:
             logger.error("query all index error, %s", e)
             return {}
@@ -104,10 +108,6 @@ def serialize_es_runtime_value(value: Any) -> Any:
     if isinstance(value, Decimal):
         return str(value)
     return value
-
-
-def _runtime_index_stats_expression(es_storage: models.ESStorage, index_version: str | None) -> str:
-    return es_storage.search_format_v1() if index_version == "v1" else es_storage.search_format_v2()
 
 
 def _parse_runtime_int(value: Any) -> int | None:
@@ -330,14 +330,14 @@ def _resolve_index_query(
             "expression": expression,
         }
 
-    expression = _runtime_index_stats_expression(es_storage, index_version)
+    expression = es_storage.search_format_v2()
     return {
         "mode": "managed",
         "need_create_index": True,
         "source": "generated_table_pattern",
         "expression": expression,
         "index_version": index_version or None,
-        "candidates": [es_storage.search_format_v2(), es_storage.search_format_v1()],
+        "candidates": [expression],
     }
 
 
@@ -357,7 +357,7 @@ def _filter_runtime_index_names(
 ) -> list[str]:
     if index_query["mode"] != "managed" or not index_query.get("index_version"):
         return sorted(str(index_name) for index_name in stats_map)
-    index_re = es_storage.index_re_v1 if index_query["index_version"] == "v1" else es_storage.index_re_v2
+    index_re = es_storage.index_re_v2
     return sorted(str(index_name) for index_name in stats_map if index_re.match(str(index_name)))
 
 
@@ -393,7 +393,6 @@ def _build_indices_overview(
 def _parse_managed_alias(es_storage: models.ESStorage, alias_name: str) -> tuple[str, str] | None:
     for alias_type, alias_re in (
         ("write", es_storage.write_alias_re),
-        ("write", es_storage.old_write_alias_re),
         ("read", es_storage.read_alias_re),
     ):
         matched = alias_re.fullmatch(alias_name)

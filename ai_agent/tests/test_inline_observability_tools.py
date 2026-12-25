@@ -1562,7 +1562,13 @@ def test_filtered_spans_and_mcp_summary_use_same_status_rules(query_session):
     assert "failed" not in str(filtered)
 
 
-def test_strategy_scope_and_metric_stat_reach_the_model_and_card(query_session):
+def test_strategy_scope_and_metric_stat_reach_the_model_and_card(query_session, monkeypatch):
+    from importlib.util import find_spec
+
+    from ai_agent.tests.test_generative_ui import _install_fake_hermes
+
+    if find_spec("hermes_core") is None:
+        _install_fake_hermes(monkeypatch)
     _, _, dispatch = query_session
     store = TurnEvidenceStore(session_code="turn", username="sample", bk_biz_id=7)
     tools = obs.build_inline_observability_tools(bk_biz_id=7, evidence_store=store, request=_fake_request())
@@ -1578,6 +1584,10 @@ def test_strategy_scope_and_metric_stat_reach_the_model_and_card(query_session):
         time_range={"lookback": 3, "unit": "minutes"},
     )
     assert store.get(result["result_ref"])["data"] == result["data"]
+    other = TurnEvidenceStore(session_code="turn", username="sample", bk_biz_id=7)
+    other.record("search_alarm_strategies", {})
+    other.record("execute_range_query", {})
+    assert other.get(result["result_ref"]) is None
     assert result["data"]["series"][0]["stat"]["last"] == [t, 5]
 
 

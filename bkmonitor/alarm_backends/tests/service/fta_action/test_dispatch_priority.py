@@ -10,7 +10,7 @@ specific language governing permissions and limitations under the License.
 
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 from fakeredis import FakeRedis
@@ -208,6 +208,7 @@ def test_new_alert_freezes_suppressed_config_without_adding_it_to_runtime_snapsh
         "group_id": 10,
         "group_name": "10",
         "priority": 10,
+        "matched_at": ANY,
         "action_types": [],
         "suppressed_actions": {"ai_analysis": "noise_won"},
     }
@@ -222,6 +223,109 @@ def test_new_alert_freezes_suppressed_config_without_adding_it_to_runtime_snapsh
     assert not reloaded.logs
     updated_cache.get.assert_not_called()
     assert cache.mget.call_count == 4
+
+
+def test_reserved_tags_alone_do_not_claim_an_attribute_decision(monkeypatch):
+    cache_rules(monkeypatch, [[rule(1, 100, action("notice"), additional_tags=[{"key": "is_noise", "value": "true"}])]])
+    manager = BackendAssignMatchManager(alert(), cmdb_attrs={}, record_history=True)
+    manager.run_match()
+    assert "attributes_selected" not in manager.matched_rule_info["matched_rules"][0]
+    assert manager.matched_rule_info["additional_tags"] == []
+
+
+def test_group_match_time_belongs_to_first_hit_in_this_alert_only(monkeypatch):
+    tiers = [
+        [
+            rule(1, 100, action("notice"), alert_severity=1),
+            rule(2, 100, action("noise"), assign_group_id=101),
+            rule(3, 100, action("notice")),
+        ],
+        [rule(4, 90, action("ai_analysis", user_groups=[7]), alert_severity=3)],
+    ]
+    cache_rules(monkeypatch, tiers)
+    clock = Mock(side_effect=[1001, 1002, 1003, 2001, 2002, 2003])
+    monkeypatch.setattr("bkmonitor.action.alert_assign.time", SimpleNamespace(time=clock))
+    for base in (1000, 2000):
+        manager = BackendAssignMatchManager(alert(), cmdb_attrs={}, record_history=True)
+        manager.run_match()
+        info = manager.matched_rule_info
+        first, noise, same_group, lower = info["matched_rules"]
+        assert first["matched_at"] == same_group["matched_at"] == base + 1
+        assert noise["matched_at"] == base + 2
+        assert noise["noise_scopes"] == ["ai"]
+        assert noise["suppressed_noise_scopes"] == {"dispatch": "ordinary_at_same_priority"}
+        assert lower["matched_at"] == base + 3
+        assert lower["suppressed_actions"] == {"ai_analysis": "noise_won"}
+        assert first["attributes_selected"] is True
+        assert lower["attributes_selected"] is False
+        assert all("matched_at" not in snap for snap in info["rule_snaps"].values())
+    runtime = BackendAssignMatchManager(alert(), cmdb_attrs={})
+    runtime.run_match()
+    for manager in (runtime, run_preview(tiers, explain=True)):
+        assert all("matched_at" not in row for row in manager.matched_rule_info["matched_rules"])
+
+
+@pytest.mark.parametrize(
+    ("mode", "groups", "rules", "expected"),
+    [
+        (["by_rule"], [9], [], ("none", [], [])),
+        (None, [9], [], ("strategy", [9], [])),
+        (None, [], [], ("strategy", [], [])),
+        (None, None, [], None),
+        (["only_notice"], [9], [rule(1, 10, action("noise"))], ("strategy", [9], [])),
+        (["by_rule", "only_notice"], [9], [], ("strategy", [9], [])),
+        (["by_rule", "only_notice"], [9], [rule(1, 10, action("ai_analysis"))], ("strategy", [9], [])),
+        (["by_rule", "only_notice"], [9], [rule(1, 10, action("noise", noise_scopes=["ai"]))], ("strategy", [9], [])),
+        (["by_rule", "only_notice"], [9], [rule(1, 10, action("noise"))], ("suppressed", [], [])),
+        (["by_rule", "only_notice"], [9], [rule(1, 10, action("itsm", action_id=4))], ("dispatch", [], [])),
+        (["by_rule", "only_notice"], [9], [rule(1, 10)], ("dispatch", [], [])),
+        (
+            ["by_rule", "only_notice"],
+            [9],
+            [rule(1, 10, action("notice"), user_type="follower", user_groups=[8])],
+            ("dispatch", [], [8]),
+        ),
+        (
+            ["by_rule", "only_notice"],
+            [9],
+            [rule(1, 10, action("notice"), user_groups=[7, 7]), rule(2, 10, action("noise"))],
+            ("dispatch", [7], []),
+        ),
+    ],
+)
+def test_new_alert_records_ordinary_notice_source(monkeypatch, mode, groups, rules, expected):
+    cache_rules(monkeypatch, [rules] if rules else [])
+    monkeypatch.setattr("alarm_backends.service.fta_action.tasks.alert_assign.get_backend_cmdb_attrs", lambda _: {})
+    monkeypatch.setattr("alarm_backends.service.fta_action.tasks.alert_assign.AlertAssignee", Mock())
+    monkeypatch.setattr(AlertAssigneeManager, "get_origin_notice_users", lambda _: [])
+    notice = {"options": {"assign_mode": mode}}
+    if groups is not None:
+        notice["user_groups"] = groups
+    alarm = Alert(
+        {
+            "id": "example",
+            "severity": 2,
+            "begin_time": 10,
+            "create_time": 10,
+            "latest_time": 10,
+            "first_anomaly_time": 10,
+            "event": {"bk_biz_id": 2, "metric": [], "tags": []},
+            "extra_info": {"strategy": {"id": 1, "scenario": "os", "notice": notice}},
+        }
+    )
+    alarm._is_new = True
+    AssignInfoEnricher([alarm]).enrich_alert(alarm)
+    stored = alarm.to_document(include_all_fields=False).to_dict()
+    evaluation = stored["extra_info"]["dispatch_evaluation"]
+    assert evaluation["status"] == ("matched" if rules else "unmatched")
+    if expected is None:
+        assert "notification" not in evaluation
+    else:
+        source, main, followers = expected
+        assert evaluation["notification"] == {"source": source, "user_groups": main, "follow_groups": followers}
+    reloaded = Alert(stored)
+    AssignInfoEnricher([reloaded]).enrich()
+    assert reloaded.get_extra_info("dispatch_evaluation") == evaluation
 
 
 def test_history_read_failure_preserves_winning_noise_and_marks_partial_history(monkeypatch):

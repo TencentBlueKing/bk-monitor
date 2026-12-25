@@ -18,6 +18,7 @@ NOTICE_SOURCE_KEY = "notice_source"
 BKFARA_NOTICE_SOURCE = "bkfara"
 ASSIGNEE_SOURCE_KEY = "assignee_source"
 CMDB_HOST_ASSIGNEE_SOURCE = "cmdb_host"
+HOST_OWNER_DIRECT_NOTICE_KEY = "host_owner_direct_notice"
 HOST_OWNERSHIP_EVENT_ID_KEY = "host_ownership_event_id"
 HOST_OWNERSHIP_REVISION_KEY = "host_ownership_revision"
 

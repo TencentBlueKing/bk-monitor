@@ -50,7 +50,7 @@ from apps.log_databus.exceptions import (
     HotColdCheckException,
 )
 from apps.log_databus.handlers.collector_scenario import CollectorScenario
-from apps.log_databus.models import CollectorConfig, CollectorPlugin
+from apps.log_databus.models import CollectorConfig, CollectorPlugin, CollectorStartRecovery
 from apps.log_databus.utils.es_config import get_es_config, is_version_less_than
 from apps.log_databus.utils.storage_config import build_storage_retention_config, get_storage_retention
 from apps.log_search.constants import (
@@ -71,6 +71,8 @@ class EtlStorage:
     """
     清洗入库
     """
+
+    ETL_REVISION_OPTION = "bklog_etl_revision"
 
     # 子类需重载
     etl_config = None
@@ -95,6 +97,19 @@ class EtlStorage:
             return etl_storage()
         except ImportError as error:
             raise NotImplementedError(f"{etl_config} not implement, error: {error}")
+
+    @classmethod
+    def read_bound_result_table(cls, instance):
+        """只从原表读取自定义上报配置。读取失败不能退回建表或套用缓存。"""
+        table = TransferApi.get_result_table_uncached({"table_id": instance.table_id}) or {}
+        if (
+            table.get("table_id") != instance.table_id
+            or table.get("bk_data_id") is None
+            or str(table["bk_data_id"]) != str(instance.bk_data_id)
+            or not isinstance(table.get("option"), dict)
+        ):
+            raise ValidationError(_("无法确认已有结果表的归属或清洗配置，请刷新后重试"))
+        return table
 
     @classmethod
     def get_etl_config(cls, result_table_config, default="bk_log_text"):
@@ -1385,6 +1400,10 @@ class EtlStorage:
         resave_v4_source=None,
         *,
         sync_result_table=False,
+        etl_revision=None,
+        approved_ticket_sn=None,
+        before_write=None,
+        current_table=None,
     ):
         """
         创建或更新结果表
@@ -1471,8 +1490,6 @@ class EtlStorage:
             "label": instance.category_id,
             "option": {},
             "field_list": [],
-            "warm_phase_days": 0,
-            "warm_phase_settings": {},
         }
         if labels is not None:
             params["labels"] = labels
@@ -1498,20 +1515,54 @@ class EtlStorage:
         # 增加冷热集群配置参数
         params = self._deal_hot_warm_config(allocation_min_days, hot_warm_config, params)
 
+        previous_revision = None
         # 聚类重存使用本次回读的字段与清洗配置，metadata 持锁校验同一版本。
         if resave_v4_source is not None:
             current_result_table_config = resave_v4_source["result_table"]
             table_id = current_result_table_config["table_id"]
             if not table_id or table_id != instance.table_id or table_id != params["table_id"]:
                 raise ValidationError(_("原结果表不存在或已变更"))
+        elif before_write and instance.table_id:
+            # 已有关联的自定义上报只能修改原表。读失败时不能退回建表，也不能用缓存推断写前版本。
+            table_id = params["table_id"] = instance.table_id
+            current_result_table_config = current_table or self.read_bound_result_table(instance)
+            previous_revision = current_result_table_config["option"].get(self.ETL_REVISION_OPTION)
         else:
             table_id = ""
             current_result_table_config = {}
+            # 首次建表可能已在远端成功、本地回滚。重试必须读取本次生效的表，不能用旧缓存。
+            initial_write = bool(etl_revision) and not instance.table_id
+            read_table = TransferApi.get_result_table_uncached if initial_write else TransferApi.get_result_table
             try:
-                current_result_table_config = TransferApi.get_result_table({"table_id": params["table_id"]})
+                current_result_table_config = read_table({"table_id": params["table_id"]})
                 table_id = current_result_table_config.get("table_id")
             except ApiResultError:
                 pass
+            if initial_write and current_result_table_config:
+                options = current_result_table_config.get("option")
+                if (
+                    table_id != params["table_id"].lower()
+                    or current_result_table_config.get("bk_data_id") is None
+                    or str(current_result_table_config["bk_data_id"]) != str(instance.bk_data_id)
+                    or not isinstance(options, dict)
+                    or current_result_table_config.get("is_enable") is None
+                ):
+                    raise ValidationError(_("无法确认已有结果表的归属或清洗配置，请刷新后重试"))
+                previous_revision = options.get(self.ETL_REVISION_OPTION)
+                if not current_result_table_config["is_enable"]:
+                    # 只允许复用本采集项因工单替换而补停的同一版本，和新规则一起同步启用。
+                    stopped = CollectorStartRecovery.unbound_tables(instance, table_id)
+                    if (
+                        not approved_ticket_sn
+                        or approved_ticket_sn != instance.itsm_ticket_sn
+                        or not previous_revision
+                        or not stopped.filter(payload__etl_revision=previous_revision).exists()
+                    ):
+                        raise ValidationError(_("已有结果表已停用，请核对采集项状态"))
+                    params["is_enable"] = True
+                # 本地 V4 开关随事务回滚时，按远端版本重新生成本次请求的清洗规则。
+                if options.get("enable_log_v4_data_link", bool(options.get("log_v4_data_link"))):
+                    instance.enable_v4 = True
 
         if not table_id and (
             storage_cluster_type == DORIS_CLUSTER_TYPE
@@ -1519,7 +1570,9 @@ class EtlStorage:
         ):
             if hasattr(instance, "enable_v4"):
                 instance.enable_v4 = True
-                instance.save()
+                # 带版本的首次建表由 TransferEtlHandler 统一保存，避免提前提交 V4 和分片配置。
+                if not etl_revision:
+                    instance.save()
 
         # 获取清洗配置
         collector_scenario = CollectorScenario.get_instance(collector_scenario_id=instance.collector_scenario_id)
@@ -1619,6 +1672,18 @@ class EtlStorage:
         if "time_option" in params and "es_doc_values" in params["time_option"]:
             del params["time_option"]["es_doc_values"]
 
+        # 版本与结果表一起提交，区分同一集群上先后成功的两次写入。
+        if etl_revision:
+            params["option"][self.ETL_REVISION_OPTION] = etl_revision
+
+        # 创建与修改都可能在响应超时后才提交。建表时 metadata 会将完整表名转为小写。
+        if before_write:
+            before_write(
+                table_id or params["table_id"].lower(),
+                is_nanos,
+                {"creating": not table_id, "previous_revision": previous_revision},
+            )
+
         # 兼容插件与采集项
         if not table_id:
             # 创建结果表
@@ -1630,7 +1695,8 @@ class EtlStorage:
             from apps.log_databus.tasks.collector import modify_result_table, modify_result_table_sync
 
             if resave_v4_source is None:
-                if sync_result_table:
+                # 首次本地关联时远端可能已建表。带版本的恢复任务只对应已同步提交的结果表。
+                if sync_result_table or etl_revision:
                     modify_result_table_sync(params)
                 else:
                     modify_result_table.delay(params)
@@ -1640,17 +1706,22 @@ class EtlStorage:
                     "revision": resave_v4_source["source_revision"],
                 }
                 modify_result_table_sync(params)
-                if not instance.enable_v4:
-                    instance.enable_v4 = True
-                    instance.save(update_fields=["enable_v4"])
+
+        # 带版本的提交由 TransferEtlHandler 在可对账的范围内落库，包括首次保存 table_id。
+        changed_fields = []
+        if resave_v4_source is not None and not instance.enable_v4:
+            instance.enable_v4 = True
+            changed_fields.append("enable_v4")
+        if hasattr(instance, "is_nanos") and instance.is_nanos != is_nanos:
+            instance.is_nanos = is_nanos
+            changed_fields.append("is_nanos")
 
         if not instance.table_id:
             instance.table_id = table_id
-            instance.save()
-
-        if hasattr(instance, "is_nanos") and instance.is_nanos != is_nanos:
-            instance.is_nanos = is_nanos
-            instance.save(update_fields=["is_nanos"])
+            if not etl_revision:
+                instance.save()
+        elif changed_fields and not etl_revision:
+            instance.save(update_fields=changed_fields)
 
         return {"table_id": instance.table_id, "params": params}
 
@@ -1741,7 +1812,10 @@ class EtlStorage:
         fields_dict = fields_dict or {}
 
         # 存储配置 && 清洗配置
-        collector_config = {"etl_params": result_table_config.get("option", {})}
+        # 对账版本仅供内部核对，不属于可编辑的清洗参数。保留原始结果表选项。
+        etl_params = (result_table_config.get("option") or {}).copy()
+        etl_params.pop(cls.ETL_REVISION_OPTION, None)
+        collector_config = {"etl_params": etl_params}
         if result_table_storage:
             collector_config["storage_cluster_id"] = result_table_storage["cluster_config"]["cluster_id"]
             collector_config["storage_cluster_name"] = result_table_storage["cluster_config"].get("cluster_name", "")
@@ -2008,8 +2082,10 @@ class EtlStorage:
 
     @classmethod
     def _deal_hot_warm_config(cls, allocation_min_days: int, hot_warm_config: dict, params: dict) -> dict:
-        # 是否启用冷热集群
         if not allocation_min_days:
+            # 更新请求只将 default_storage_config 转为 external_storage。ES 必须显式清除旧分层规则。
+            if allocation_min_days == 0 and params.get("default_storage") == STORAGE_CLUSTER_TYPE:
+                params["default_storage_config"].update(warm_phase_days=0, warm_phase_settings={})
             return params
 
         if not hot_warm_config or not hot_warm_config.get("is_enabled"):

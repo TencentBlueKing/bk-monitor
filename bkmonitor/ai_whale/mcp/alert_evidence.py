@@ -358,7 +358,12 @@ _PROMQL_LABEL = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(=~|!~|!=|=)[ \
 _PROMQL_QUOTED = r"""(?:"(?:[^"\\\r\n]|\\.)*"|(?<!\w)'(?:[^'\\\r\n]|\\.)*')"""
 _PROMQL_ARGUMENT = re.compile(rf"(?:{_PROMQL_QUOTED}|`[^`\r\n]*`)")
 _PROMQL_REGEX_TOKEN = re.compile(r"\||\[[\w^.:+ -]+\]|\{[0-9]+(?:,[0-9]*)?\}")
-_PROMQL_LABEL_CALL = r"(?:label_replace|label_join|sort_by_label(?:_desc)?)[ \t]*\("
+_PROMQL_LABEL_NAME = r"(?:label_replace|label_join|sort_by_label(?:_desc)?)"
+_PROMQL_LABEL_CALL = rf"{_PROMQL_LABEL_NAME}[ \t]*\("
+_PROMQL_LABEL_START = re.compile(rf"(?<![A-Za-z0-9_]){_PROMQL_LABEL_NAME}(?=[ \t\r\n]*\()")
+_PROMQL_CALL_TOKEN = re.compile(
+    rf"""(?P<quoted>{_PROMQL_ARGUMENT.pattern})|(?P<newline>(?:#[^\r\n]*)?[\r\n][ \t\r\n]*)|[()#'"`]"""
+)
 _PROMQL_ARGUMENTS = re.compile(
     rf"(?P<arguments>,[ \t]*{_PROMQL_ARGUMENT.pattern}(?:[ \t]*,[ \t]*{_PROMQL_ARGUMENT.pattern})*)(?=[ \t]*\))"
 )
@@ -493,6 +498,55 @@ def _suggestion_line(parts: list[str], has_query: bool) -> str:
     return line
 
 
+def _multiline_label_call(text: str, start: int) -> tuple[str, int] | None:
+    """Fold only layout whitespace in a complete call. A line comment ends at its newline."""
+    depth = 0
+    parts = []
+    pos = start
+    for token in _PROMQL_CALL_TOKEN.finditer(text, start, start + MAX_JSON_DECODE_LEN):
+        if token["quoted"]:
+            continue
+        if token["newline"]:
+            parts.append(text[pos : token.start()])
+            pos = token.end()
+        elif token[0] == "(":
+            depth += 1
+        elif token[0] == ")":
+            depth -= 1
+            if depth:
+                continue
+            if not parts:
+                return None
+            # Never join unrelated instructions just because their parentheses balance.
+            try:
+                promql_parser.parse(text[start : token.end()])
+            except ValueError:
+                return None
+            parts.append(text[pos : token.end()])
+            return " ".join(parts), token.end()
+        else:
+            return None  # Unclosed quote or comment.
+    return None
+
+
+def _join_multiline_label_calls(text: str) -> str:
+    """Keep function arguments together for the normal selector, window and redaction checks."""
+    if "\n" not in text and "\r" not in text:
+        return text
+    parts = []
+    pos = 0
+    for match in _PROMQL_LABEL_START.finditer(text):
+        if match.start() < pos:
+            continue
+        if not (call := _multiline_label_call(text, match.start())):
+            continue
+        parts.append(text[pos : match.start()])
+        folded, pos = call
+        parts.append(folded)
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def _next_suggestion_boundary(text: str, pos: int, calls: list[bool]) -> re.Match[str] | None:
     """Protect quoted arguments only in the enclosing PromQL label function, never in prose lists."""
     for marker in _SUGGESTION_BOUNDARY.finditer(text, pos):
@@ -514,7 +568,7 @@ def _suggestion_lines(text: str) -> list[str]:
     """Sanitize prose and JSON separately from PromQL, including multiline JSON."""
     if len(text) > MAX_JSON_DECODE_LEN and _DESCRIPTION_CONTAINER.search(text):
         return []
-    text = ROUTE_PARAMETER.sub(r":\1", text) + "\n"
+    text = _join_multiline_label_calls(ROUTE_PARAMETER.sub(r":\1", text)) + "\n"
     lines = []
     parts = []
     has_query = False
@@ -756,6 +810,8 @@ def _project_diagnosis(
                     continue
                 label = _sanitize_evidence_text(field.get("label"), max_length=40).rstrip("：: ")
                 raw_val = field.get("value")
+                if isinstance(raw_val, dict):
+                    raw_val = raw_val.get("content")
                 if not isinstance(raw_val, str) or not raw_val.strip():
                     continue
                 if label in _SOURCE_LABELS:

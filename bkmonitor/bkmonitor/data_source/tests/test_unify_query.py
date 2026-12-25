@@ -828,6 +828,39 @@ class TestQueryRawResource:
         assert clear_serializer.validated_data["clear_cache"] is True
 
 
+class TestTimeAggregationRange:
+    @pytest.fixture
+    def queryset(self):
+        metric = QueryConfigBuilder((DataTypeLabel.LOG, DataSourceLabel.BK_RUM)).interval(60).metric("event", "count")
+        return UnifyQuerySet().add_query(metric.table("events_a")).add_query(metric.table("events_b"))
+
+    def test_exact_range_applies_to_all_queries(self, queryset):
+        qs = queryset.time_agg(exact_range=True).time_align(True).limit(10)
+        _, params = qs.query.get_compiler().as_sql()
+        assert params["is_time_align"] is False
+        assert QueryHelper._get_query_func(params) == QueryHelper._query_reference
+        assert [config["time_alignment"] for config in params["query_configs"]] == [False, False]
+        assert qs.config["time_alignment"] is False
+        assert qs.config["query_method"] == "query_reference"
+        assert "time_alignment" not in queryset.config["query_configs"][0]
+
+    @pytest.mark.parametrize("align", [True, False])
+    def test_time_align_alone_keeps_default_aggregation(self, queryset, align):
+        qs = queryset.time_align(align).time_agg()
+        _, params = qs.query.get_compiler().as_sql()
+        assert params["is_time_align"] is align
+        assert QueryHelper._get_query_func(params) == QueryHelper._query_data
+        assert all("time_alignment" not in config for config in params["query_configs"])
+        assert "query_method" not in qs.config
+
+    def test_disabling_time_aggregation_restores_range_settings(self, queryset):
+        qs = queryset.time_agg(exact_range=True).time_agg(False)
+        _, params = qs.query.get_compiler().as_sql()
+        assert params["is_time_align"] is True
+        assert all("time_alignment" not in config for config in params["query_configs"])
+        assert QueryHelper._get_query_func(params) == QueryHelper._query_reference
+
+
 class TestUnifyQuerySetScroll:
     def test_is_scroll_self_manages_cache_and_clear_cache_across_iterations(self, mocker, mock_query_metrics):
         mocker.patch("bkmonitor.data_source.unify_query.query.bk_biz_id_to_bk_tenant_id", return_value="system")

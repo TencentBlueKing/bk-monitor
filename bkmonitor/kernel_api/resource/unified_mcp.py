@@ -170,6 +170,7 @@ class LookupToolResource(Resource):
         capability = serializers.ChoiceField(required=False, choices=CAPABILITIES)
         bk_biz_id = serializers.IntegerField(required=False)
         available_only = serializers.BooleanField(required=False, default=True)
+        for_cli = serializers.BooleanField(required=False, default=False)
         page = serializers.IntegerField(required=False, default=1, min_value=1)
         page_size = serializers.IntegerField(required=False, default=50, min_value=1, max_value=100)
 
@@ -183,6 +184,17 @@ class LookupToolResource(Resource):
         )
         if validated_request_data.get("tool_name") and not tools:
             raise ValidationError({"tool_name": "Unknown tool name; exact matching is required."})
+
+        if validated_request_data.get("for_cli"):
+            from kernel_api.unified_mcp.config import config_tool
+
+            # Replace only reviewed changes. An MCP grant alone cannot make a configuration command available.
+            tools = [
+                resolved
+                for tool in tools
+                if (resolved := tool if tool.risk == "query" and tool.personal_enabled else config_tool(tool))
+                is not None
+            ]
 
         # Step 2: 批量查询旧权限；原生工具由 permission_state 单独计算。
         legacy_actions = {
@@ -238,6 +250,7 @@ class LookupToolSchemaResource(Resource):
 
     class RequestSerializer(serializers.Serializer):
         tool_name = serializers.CharField(required=True, allow_blank=False)
+        for_config = serializers.BooleanField(required=False, default=False)
 
     def perform_request(self, validated_request_data):
         registry = get_tool_registry()
@@ -245,6 +258,12 @@ class LookupToolSchemaResource(Resource):
             tool = registry.get(validated_request_data["tool_name"])
         except KeyError as exc:
             raise ValidationError({"tool_name": str(exc)}) from exc
+        if validated_request_data.get("for_config"):
+            from kernel_api.unified_mcp.config import config_tool
+
+            tool = config_tool(tool)
+            if not tool:
+                raise ValidationError("Unsupported user configuration operation.")
         return tool.schema_payload(registry.catalog_version)
 
 
@@ -317,6 +336,7 @@ class LookupPermissionsResource(Resource):
         category = serializers.ChoiceField(required=False, choices=CATEGORIES)
         tool_name = serializers.CharField(required=False, allow_blank=False)
         include_apply_guide = serializers.BooleanField(required=False, default=True)
+        for_config = serializers.BooleanField(required=False, default=False)
         resource_context = serializers.DictField(required=False, default=dict)
 
         def validate(self, attrs):
@@ -351,6 +371,24 @@ class LookupPermissionsResource(Resource):
                 raise ValidationError({"tool_name": str(exc)}) from exc
             if category and category != tool.category:
                 raise ValidationError({"category": f"{tool_name} belongs to category {tool.category}."})
+
+        if validated_request_data.get("for_config"):
+            from kernel_api.unified_mcp.config import config_tool
+
+            target = config_tool(tool) if tool_name else None
+            if (
+                not target
+                or not validated_request_data.get("bk_biz_id")
+                or validated_request_data.get("resource_context")
+            ):
+                raise ValidationError("Configuration checks require a business and one supported configuration tool.")
+            result = _mixed_permission_scopes([target], validated_request_data, get_permission_client())
+            result["config_action"] = target.iam_action
+            if result["missing_permissions"]:
+                result["next_step"] = (
+                    result["missing_permissions"][0].get("apply_guide") or "申请对应业务的配置管理权限后重试"
+                )
+            return result
 
         selected_tools = registry.list(tool_name=tool_name, category=category)
         if selected_tools and all(item.permission_exempt for item in selected_tools):
@@ -491,6 +529,10 @@ class ExecuteToolResource(Resource):
             # Step 2: 在权限和 Resource 调用前执行完整 JSON Schema 校验；
             # 与原生权限路径一致，先把整数 bk_biz_id 转为 Schema 要求的字符串。
             normalize_biz_id_arg(tool_args)
+            if tool_name == "update_alarm_strategy":
+                from kernel_api.unified_mcp.config import project_strategy_update
+
+                tool_args = project_strategy_update(tool_args)
             errors = sorted(
                 Draft7Validator(tool.input_schema).iter_errors(tool_args),
                 key=lambda error: ".".join(str(part) for part in error.absolute_path),

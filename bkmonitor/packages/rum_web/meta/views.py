@@ -12,11 +12,12 @@ from rum_web.meta.resources import (
     CheckDuplicateAppNameResource,
     CreateApplicationResource,
     DeleteApplicationResource,
+    GetAccessInfoResource,
     GetApplicationInfoByAppNameResource,
+    GetDataHistogramResource,
     GetDataSamplingResource,
     GetDataViewConfigResource,
     GetIndicesInfoResource,
-    GetMetaConfigInfoResource,
     GetNoDataStrategyInfoResource,
     NoDataStrategyEnableResource,
     NoDataStrategyDisableResource,
@@ -43,7 +44,6 @@ class MetaInfoViewSet(ResourceViewSet):
         return [ViewBusinessPermission()]
 
     resource_routes = [
-        ResourceRoute("POST", GetMetaConfigInfoResource, endpoint="meta_config_info"),
         ResourceRoute("GET", ListEsClusterGroupsResource, endpoint="list_cluster_groups"),
     ]
 
@@ -72,6 +72,7 @@ class ApplicationViewSet(ResourceViewSet):
             ]
         if self.action in [
             "application_info_by_app_name",
+            "data_histogram",
             "data_sampling",
             "data_view_config",
             "storage_field_info",
@@ -122,6 +123,7 @@ class ApplicationViewSet(ResourceViewSet):
         ResourceRoute("POST", NoDataStrategyEnableResource, endpoint="nodata_strategy_enable"),
         ResourceRoute("POST", NoDataStrategyDisableResource, endpoint="nodata_strategy_disable"),
         ResourceRoute("POST", GetDataViewConfigResource, endpoint="data_view_config"),
+        ResourceRoute("POST", GetDataHistogramResource, endpoint="data_histogram"),
         ResourceRoute(
             "POST",
             ListApplicationResource,
@@ -137,6 +139,7 @@ class ApplicationViewSet(ResourceViewSet):
             ],
         ),
         ResourceRoute("POST", ListApplicationAsyncResource, endpoint="list_application_async"),
+        ResourceRoute("POST", GetAccessInfoResource, endpoint="access_info"),
         ResourceRoute("POST", QueryRumTokenInfoResource, endpoint="query_rum_token"),
         ResourceRoute("POST", StorageFieldInfoResource, endpoint="storage_field_info"),
     ]

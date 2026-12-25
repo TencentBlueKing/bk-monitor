@@ -99,7 +99,7 @@ const flushLayoutReads = () => {
   }
 };
 
-const scheduleLayoutRead = (task: LayoutReadTask) => {
+export const scheduleLayoutRead = (task: LayoutReadTask) => {
   layoutReadQueue.push(task);
   if (layoutReadHandle) {
     return;
@@ -220,6 +220,7 @@ export const setScrollLoadCell = <T>(
     // 唯一还需要的测量合并进共享批量读，避免每个单元格独占 2-3 次 rAF 与强制同步布局。
     if (startIndex >= wordList.length) {
       scheduleLayoutRead(() => {
+        if (!contentElement.isConnected) return;
         const appendPlaceholder = appendLastTag();
         const isOverflow = rootElement ? rootElement.offsetHeight * 1.2 <= rootElement.scrollHeight : false;
 

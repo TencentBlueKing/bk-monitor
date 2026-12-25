@@ -27,7 +27,7 @@ from alarm_backends.tests.service.nodata.mock import (
     MockStrategy,
 )
 from alarm_backends.tests.service.nodata.mock_settings import (
-    ALARM_BACKENDS_CORE_CACHE_CMDB_HOSTMANAGER_REFRESH_BY_BIZ,
+    HOST_SCENARIO_GET_HOSTS,
     ALARM_BACKENDS_CORE_DETECT_RESULT_CHECKRESULT,
     ALARM_BACKENDS_CORE_DETECT_RESULT_DIMENSIONRANGEFILTER_FILTER,
     ALARM_BACKENDS_SERVICE_NODATA_SCENARIOS_BASE_API,
@@ -274,7 +274,7 @@ class TestHostScenario(TestCase):
         )
 
     @patch(
-        ALARM_BACKENDS_CORE_CACHE_CMDB_HOSTMANAGER_REFRESH_BY_BIZ,
+        HOST_SCENARIO_GET_HOSTS,
         MagicMock(return_value=generate_mock_hosts(HOSTS_INFO)),
     )
     def test_get_target_instances__dynamic_topo(self):
@@ -287,7 +287,7 @@ class TestHostScenario(TestCase):
         )
 
     @patch(
-        ALARM_BACKENDS_CORE_CACHE_CMDB_HOSTMANAGER_REFRESH_BY_BIZ,
+        HOST_SCENARIO_GET_HOSTS,
         MagicMock(return_value=generate_mock_hosts(HOSTS_INFO)),
     )
     def test_get_target_instances__static_host(self):
@@ -324,7 +324,7 @@ class TestHostScenario(TestCase):
     @patch(ALARM_BACKENDS_CORE_DETECT_RESULT_CHECKRESULT, MockCheckResult(HISTORY_DIMENSIONS))
     @patch(ALARM_BACKENDS_CORE_DETECT_RESULT_DIMENSIONRANGEFILTER_FILTER, MagicMock(return_value=False))
     @patch(
-        ALARM_BACKENDS_CORE_CACHE_CMDB_HOSTMANAGER_REFRESH_BY_BIZ,
+        HOST_SCENARIO_GET_HOSTS,
         MagicMock(return_value=generate_mock_hosts(HOSTS_INFO)),
     )
     def test_get_target_instances_dimensions(self):

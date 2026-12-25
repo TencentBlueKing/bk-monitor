@@ -191,7 +191,7 @@
       flex-shrink: 0;
       gap: 6px;
       align-items: flex-start;
-      /* 宽度由分隔线拖拽控制（默认 240px，上限 560px），不在此处写死 */
+      /* 宽度由行内 style 控制（默认占所在行 40% 并收敛到 [200px, 560px]，拖拽后为像素值），不在此处写死 */
       padding: 3px 0;
       color: #232529;
 

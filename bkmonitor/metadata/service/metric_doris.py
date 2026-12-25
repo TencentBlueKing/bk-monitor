@@ -153,6 +153,17 @@ def declare(rt, options, *, delay=True, target_cluster_id=None):
             )
             if source_cluster != cluster.pk:
                 raise ValueError("指标明细与汇总 RT 应使用同一个 Doris 集群")
+            if option.query_table_id:
+                original = ResultTable.objects.get(
+                    bk_tenant_id=rt.bk_tenant_id, table_id=option.query_table_id, is_deleted=False
+                )
+                if (
+                    original.default_storage == "doris"
+                    or original.bk_biz_id not in (0, rt.bk_biz_id)
+                    or original.get_related_datasource().pk != ds.pk
+                    or source.get_related_datasource().pk != ds.pk
+                ):
+                    raise ValueError("查询原表与预计算链路的业务或数据源不匹配")
             layout = option.layout(MetricIngestOption.model_validate(source_options[INGEST]))
         # 切换集群使用新的 BKBase RT/Binding，历史分段才能继续按旧集群实名查询。
         layout["cluster_id"] = cluster.pk

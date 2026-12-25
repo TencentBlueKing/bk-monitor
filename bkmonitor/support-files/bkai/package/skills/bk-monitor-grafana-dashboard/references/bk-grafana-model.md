@@ -74,6 +74,6 @@
 
 ## 保存
 
-`create_dashboard` / `update_dashboard` 的 `configs` 是字典：`{ "grafana/目录/名.json": "<Grafana JSON 字符串>" }`。MCP schema 可能把该字段标成 string，实际接口要 dict。只用 `build-save` 的 `mcp_arguments`，不要手拼转义。
+`create_dashboard` / `update_dashboard` 的 `configs` 是字典：`{ "grafana/目录/名.json": "<Grafana JSON 字符串>" }`。MCP schema 可能把该字段标成 string，实际接口要 dict。用户确认后只用 `build-save --confirm` 的 `mcp_arguments`，不要手拼转义。
 
 `update_dashboard` 在 uid **或 title** 匹配时会覆盖。Skill 侧写入只认 uid，保存前必须确认。

@@ -215,25 +215,35 @@ class UptimeCheckNodeModel(models.Model):
             return None
 
         try:
-            # 通过IP查询主机
-            hosts = cmdb_api.get_host_by_ip(
+            target = cmdb_api.HostIPParams(ip=self.ip)
+            if self.plat_id is not None:
+                target["bk_cloud_id"] = self.plat_id
+            hosts = cmdb_api.get_host_by_ip(bk_tenant_id=self.bk_tenant_id, bk_biz_id=self.bk_biz_id, ips=[target])
+            if len(hosts) != 1:
+                logger.warning("拨测节点 %s 匹配到 %s 台主机，跳过回填", self.pk, len(hosts))
+                return None
+
+            host = hosts[0]
+            if not host.bk_host_id or (self.plat_id is not None and host.bk_cloud_id != self.plat_id):
+                logger.warning("拨测节点 %s 的候选主机缺少 ID 或管控区不匹配，跳过回填", self.pk)
+                return None
+
+            # CMDB 查询期间节点可能已被编辑或回填，只更新仍指向原目标的空记录。
+            target_nodes = UptimeCheckNodeModel.objects.filter(
+                pk=self.pk,
                 bk_tenant_id=self.bk_tenant_id,
                 bk_biz_id=self.bk_biz_id,
-                ips=[{"ip": self.ip, "bk_cloud_id": self.plat_id or -1}],
+                ip=self.ip,
+                plat_id=self.plat_id,
+                is_deleted=False,
             )
-
-            if hosts:
-                bk_host_id = hosts[0].bk_host_id
-                if bk_host_id:
-                    # 更新节点的 host_id
-                    UptimeCheckNodeModel.objects.filter(id=self.pk).update(bk_host_id=bk_host_id)
-                    self.bk_host_id = bk_host_id
-                    logger.info(f"拨测节点{self.name}（{self.ip}|{self.plat_id}）成功回填host_id: {bk_host_id}")
-                    return bk_host_id
-                else:
-                    logger.warning(f"拨测节点{self.name}（{self.ip}|{self.plat_id}）查询到主机但无host_id")
-            else:
-                logger.info(f"拨测节点{self.name}（{self.ip}|{self.plat_id}）回填host_id失败，不存在对应cmdb主机实例")
+            updated = target_nodes.filter(bk_host_id=self.bk_host_id).update(bk_host_id=host.bk_host_id)
+            # 并发请求已为相同目标写入相同 ID，复用其结果，不覆盖其他目标。
+            if not updated and not target_nodes.filter(bk_host_id=host.bk_host_id).exists():
+                return None
+            self.bk_host_id = host.bk_host_id
+            logger.info("拨测节点 %s 成功回填主机 ID %s", self.pk, self.bk_host_id)
+            return self.bk_host_id
         except Exception as e:
             logger.warning(
                 f"拨测节点{self.name}（{self.ip}|{self.plat_id}）回填host_id失败: {e}",

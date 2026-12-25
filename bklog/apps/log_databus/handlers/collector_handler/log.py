@@ -34,6 +34,7 @@ from apps.log_search.models import (
     Space,
     SpaceApi,
     TAG_TYPE_INNER,
+    TAG_TYPE_SCENE,
 )
 from apps.log_databus.models import CollectorConfig, ContainerCollectorConfig
 from apps.utils.local import get_local_param, get_request_tenant_id
@@ -118,51 +119,52 @@ class LogCollectorHandler:
                     "is_related_space": is_related_space,
                 }
 
-            result_list.append(
-                {
-                    "table_id": item.get("table_id", ""),
-                    "name_en": name_en,
-                    "bk_data_id": item.get("bk_data_id", ""),
-                    "name": collector_config_name if collector_config_name else index_set_name,
-                    "collector_config_id": item.get("collector_config_id", ""),
-                    "table_id_prefix": item.get("table_id_prefix", ""),
-                    "bk_data_name": bk_data_name,
-                    "updated_by": item.get("updated_by", ""),
-                    "updated_at": item.get("updated_at", ""),
-                    "created_by": item.get("created_by", ""),
-                    "created_at": item.get("created_at", ""),
-                    "custom_type": item.get("custom_type", ""),
-                    "index_set_id": item.get("index_set_id", ""),
-                    "retention": item.get("retention", ""),
-                    "is_active": item.get("is_active", ""),
-                    "collector_scenario_id": collector_scenario_id,
-                    "collector_scenario_name": CollectorScenarioEnum.get_choice_label(collector_scenario_id),
-                    "storage_cluster_id": item.get("storage_cluster_id", ""),
-                    "storage_cluster_name": item.get("storage_cluster_name", ""),
-                    "storage_display_name": item.get("storage_display_name", ""),
-                    "tags": item.get("tags", ""),
-                    "category_id": item.get("category_id", ""),
-                    "category_name": item.get("category_name", ""),
-                    # 采集项没有该字段，缺省即「不受此标记限制」；不可用空串，前端 !is_editable 会误判为不可编辑
-                    "is_editable": item.get("is_editable", True),
-                    "scenario_id": scenario_id,
-                    "scenario_name": scenario_choices.get(scenario_id, ""),
-                    "status": item.get("status", ""),
-                    "status_name": item.get("status_name", ""),
-                    "environment": item.get("environment", ""),
-                    "parent_index_sets": item.get("parent_index_sets", []),
-                    "log_access_type": log_access_type,
-                    "log_access_type_name": LogAccessTypeEnum.get_choice_label(log_access_type),
-                    "container_collector_type": item.get("container_collector_type", ""),
-                    "task_id_list": item.get("task_id_list", []),
-                    "etl_config": item.get("etl_config", ""),
-                    "collect_paths": item.get("params", {}).get("paths", []),
-                    "is_search": item.get("is_search", True),
-                    # 与 CollectorConfig.get_bk_biz_id() 同规则，供开关按业务灰度判定
-                    "toggle_biz_id": item.get("bkdata_biz_id") or item.get("bk_biz_id"),
-                    **related_space_info,
-                }
-            )
+            row = {
+                "table_id": item.get("table_id", ""),
+                "name_en": name_en,
+                "bk_data_id": item.get("bk_data_id", ""),
+                "name": collector_config_name if collector_config_name else index_set_name,
+                "collector_config_id": item.get("collector_config_id", ""),
+                "table_id_prefix": item.get("table_id_prefix", ""),
+                "bk_data_name": bk_data_name,
+                "updated_by": item.get("updated_by", ""),
+                "updated_at": item.get("updated_at", ""),
+                "created_by": item.get("created_by", ""),
+                "created_at": item.get("created_at", ""),
+                "custom_type": item.get("custom_type", ""),
+                "index_set_id": item.get("index_set_id", ""),
+                "retention": item.get("retention", ""),
+                "is_active": item.get("is_active", ""),
+                "collector_scenario_id": collector_scenario_id,
+                "collector_scenario_name": CollectorScenarioEnum.get_choice_label(collector_scenario_id),
+                "storage_cluster_id": item.get("storage_cluster_id", ""),
+                "storage_cluster_name": item.get("storage_cluster_name", ""),
+                "storage_display_name": item.get("storage_display_name", ""),
+                "tags": item.get("tags", ""),
+                "category_id": item.get("category_id", ""),
+                "category_name": item.get("category_name", ""),
+                # 采集项没有该字段，缺省即「不受此标记限制」；不可用空串，前端 !is_editable 会误判为不可编辑
+                "is_editable": item.get("is_editable", True),
+                "scenario_id": scenario_id,
+                "scenario_name": scenario_choices.get(scenario_id, ""),
+                "status": item.get("status", ""),
+                "status_name": item.get("status_name", ""),
+                "environment": item.get("environment", ""),
+                "parent_index_sets": item.get("parent_index_sets", []),
+                "log_access_type": log_access_type,
+                "log_access_type_name": LogAccessTypeEnum.get_choice_label(log_access_type),
+                "container_collector_type": item.get("container_collector_type", ""),
+                "task_id_list": item.get("task_id_list", []),
+                "etl_config": item.get("etl_config", ""),
+                "collect_paths": item.get("params", {}).get("paths", []),
+                "is_search": item.get("is_search", True),
+                # 与 CollectorConfig.get_bk_biz_id() 同规则，供开关按业务灰度判定
+                "toggle_biz_id": item.get("bkdata_biz_id") or item.get("bk_biz_id"),
+                **related_space_info,
+            }
+            if "storage_usage" in item:
+                row["storage_usage"] = item["storage_usage"]
+            result_list.append(row)
         return result_list
 
     @staticmethod
@@ -225,7 +227,7 @@ class LogCollectorHandler:
 
     @classmethod
     def _name_sort_key(cls, item: dict, descending: bool) -> tuple:
-        name = str(item.get("name") or "")
+        name = str(item.get("name") or item.get("collector_config_name") or item.get("index_set_name") or "")
         character_keys = [cls._name_character_sort_key(character, descending) for character in name]
         character_keys.append((4, 0) if descending else (-1, 0))
         return not bool(name), tuple(character_keys), cls._collector_identity_sort_key(item)
@@ -243,7 +245,7 @@ class LogCollectorHandler:
             if field in {"retention", "daily_usage", "total_usage"}:
                 normalized_value = int(value)
             else:
-                normalized_value = arrow.get(str(value)[:19], "YYYY-MM-DD HH:mm:ss").int_timestamp
+                normalized_value = arrow.get(value).int_timestamp
         except (TypeError, ValueError, arrow.parser.ParserError):
             return True, 0, cls._collector_identity_sort_key(item)
 
@@ -341,22 +343,69 @@ class LogCollectorHandler:
         return any(str(candidate).casefold() in normalized_value for candidate in candidates)
 
     @staticmethod
-    def get_collector_subscription_status(collector_id_list) -> dict[str, dict]:
-        collector_status_mappings = {}
-        result = CollectorHandler().get_subscription_status_by_list(collector_id_list)
-        for item in result:
-            collector_status_mappings[item["collector_id"]] = item
-        return collector_status_mappings
+    def get_collector_subscription_status(collector_id_list) -> dict[int, dict]:
+        result = CollectorHandler().get_subscription_status_by_list(collector_id_list, include_is_active=True)
+        return {item["collector_id"]: item for item in result}
 
     @staticmethod
-    def filter_no_data(data: list[dict]) -> list[dict]:
-        """过滤已被无数据巡检打标的索引集/采集项。"""
-        no_data_tag_id = str(IndexSetTag.get_tag_id(InnerTag.NO_DATA.value, tag_type=TAG_TYPE_INNER))
-        return [
-            item
-            for item in data
-            if no_data_tag_id not in {str(tag.get("tag_id")) for tag in item.get("tags", []) if tag}
-        ]
+    def filter_by_index_set_tags(
+        data: list[dict], excluded_tag_ids: set[int] | None, tag_ids: set[int] | None
+    ) -> list[dict]:
+        """在外部查询前过滤，独立索引集已携带 tag_ids，采集项只批量补充一次。"""
+        if not data or (excluded_tag_ids is None and tag_ids is None):
+            return data
+
+        CollectorHandler.load_collector_tag_ids(data)
+        # 先读标签关系。若首批尚未建标，巡检可能在读取第二批前首次打标，不能缓存未命中。
+        if excluded_tag_ids is not None and not excluded_tag_ids and any(item.get("tag_ids") for item in data):
+            excluded_tag_ids.update(
+                IndexSetTag.objects.filter(
+                    space_uid="", name=InnerTag.NO_DATA.value, value="", tag_type=TAG_TYPE_INNER
+                ).values_list("tag_id", flat=True)
+            )
+
+        filtered = []
+        for item in data:
+            item_tag_ids = {int(t) for t in item.get("tag_ids") or [] if t not in (None, "")}
+            if excluded_tag_ids and not excluded_tag_ids.isdisjoint(item_tag_ids):
+                continue
+            if tag_ids is not None and tag_ids.isdisjoint(item_tag_ids):
+                continue
+            filtered.append(item)
+        return filtered
+
+    def _enrich_page_items(self, page_items: list[dict], *, fill_container: bool = True) -> list[dict]:
+        """仅对当前分页结果执行外部集群、容器及标签富化，保持原排序顺序。"""
+        if not page_items:
+            return page_items
+
+        collector_indices = []
+        collector_items = []
+        index_set_indices = []
+        index_set_items = []
+        for idx, item in enumerate(page_items):
+            if item.get("collector_config_id") not in (None, ""):
+                collector_indices.append(idx)
+                collector_items.append(item)
+            else:
+                index_set_indices.append(idx)
+                index_set_items.append(item)
+
+        if collector_items:
+            collector_items = CollectorHandler.add_cluster_info(collector_items)
+            if fill_container:
+                self.fill_container_fields(collector_items)
+            collector_items = CollectorHandler.add_tags_info(collector_items)
+
+        if index_set_items:
+            index_set_items = IndexSetHandler.post_list(index_set_items)
+
+        enriched = list(page_items)
+        for idx, item in zip(collector_indices, collector_items):
+            enriched[idx] = item
+        for idx, item in zip(index_set_indices, index_set_items):
+            enriched[idx] = item
+        return enriched
 
     @staticmethod
     def get_child_index_set_ids(parent_index_set_id: int) -> list:
@@ -372,9 +421,15 @@ class LogCollectorHandler:
         """
         补充归属索引集信息
         """
+        if not data:
+            return
 
         # 查询索引集ID及其归属索引集ID
         index_set_ids = [item["index_set_id"] for item in data if item.get("index_set_id")]
+        if not index_set_ids:
+            for item in data:
+                item["parent_index_sets"] = []
+            return
         index_data = LogIndexSetData.objects.filter(
             type=IndexSetDataType.INDEX_SET.value,
             result_table_id__in=index_set_ids,
@@ -462,9 +517,13 @@ class LogCollectorHandler:
         status_list: list = None,
         log_access_type_list: list = None,
         exclude_not_completed: bool = False,
+        exclude_terminated: bool = False,
+        excluded_tag_ids: set[int] | None = None,
+        tag_ids: set[int] | None = None,
         exclude_parent_index_set_id: int = None,
         include_related_spaces: bool = False,
         collector_source: list = None,
+        defer_enrichment: bool = False,
     ) -> list[dict]:
         """
          获取采集项信息
@@ -482,6 +541,10 @@ class LogCollectorHandler:
         :param status_list: 采集状态
         :param log_access_type_list: 日志接入类型
         :param exclude_not_completed: 是否排除未完成的采集项
+        :param exclude_terminated: 仅保留启用项
+        :param excluded_tag_ids: 需要排除的标签 ID，None 表示未启用此过滤
+        :param tag_ids: 至少命中一个的可见标签 ID
+        :param defer_enrichment: 是否延迟到分页后补充集群等信息
         :param exclude_parent_index_set_id: 排除指定归属索引集下的采集项
         :param include_related_spaces: 是否包含关联空间中的采集项
         :param collector_source: 采集项来源
@@ -499,6 +562,9 @@ class LogCollectorHandler:
 
         if exclude_not_completed:
             qs = qs.filter(table_id__isnull=False)
+
+        if exclude_terminated:
+            qs = qs.filter(is_active=True)
 
         if keyword or bk_data_name_list:
             qs = qs.alias(
@@ -565,12 +631,7 @@ class LogCollectorHandler:
         if bk_data_id_list:
             qs = qs.filter(bk_data_id__in=bk_data_id_list)
 
-        collector_configs = qs.values()
-        # Todo 时区处理逻辑太混乱，add_cluster_info 里面已经有时间处理逻辑，先在这里去掉时区
-        timezone = get_local_param("time_zone")
-        for item in collector_configs:
-            item["created_at"] = arrow.get(item["created_at"]).to(timezone).format("YYYY-MM-DD HH:mm:ss")
-            item["updated_at"] = arrow.get(item["updated_at"]).to(timezone).format("YYYY-MM-DD HH:mm:ss")
+        collector_configs = list(qs.values())
 
         # 英文名带回退逻辑，无法在 DB 侧表达，与展示保持同源以免出现「列表可见但搜不到」
         if name_en_list:
@@ -582,8 +643,16 @@ class LogCollectorHandler:
                 )
             ]
 
-        collector_configs = CollectorHandler.add_cluster_info(collector_configs)
-        self.fill_container_fields(collector_configs)
+        collector_configs = self.filter_by_index_set_tags(collector_configs, excluded_tag_ids, tag_ids)
+
+        if not collector_configs:
+            return []
+
+        if not defer_enrichment:
+            collector_configs = CollectorHandler.add_cluster_info(collector_configs)
+            self.fill_container_fields(collector_configs)
+        elif log_access_type_list:
+            self.fill_container_fields(collector_configs)
 
         if log_access_type_list:
             collector_configs = self.filter_data_by_access_types(collector_configs, log_access_type_list)
@@ -604,15 +673,21 @@ class LogCollectorHandler:
         if status_list:
             collector_status_mappings = self.get_collector_subscription_status(collector_id_list)
             for item in tmp_result_list:
-                original_status = collector_status_mappings.get(item["collector_config_id"], {}).get("status", "")
-                new_status = CollectStatusEnum.get_collect_status(original_status)
+                status = collector_status_mappings.get(item["collector_config_id"])
+                if not status:
+                    continue
+                item["is_active"] = status["is_active"]
+                if exclude_terminated and not item["is_active"]:
+                    continue
+                new_status = CollectStatusEnum.get_collect_status(status["status"])
                 if new_status not in status_list:
                     continue
                 result_list.append(item)
         else:
             result_list = tmp_result_list
 
-        result_list = CollectorHandler.add_tags_info(result_list)
+        if not defer_enrichment:
+            result_list = CollectorHandler.add_tags_info(result_list)
         return result_list
 
     def get_log_index_set_info(
@@ -626,9 +701,13 @@ class LogCollectorHandler:
         updated_by_list: list = None,
         storage_display_name_list: list = None,
         log_access_type_list: list = None,
+        exclude_terminated: bool = False,
+        excluded_tag_ids: set[int] | None = None,
+        tag_ids: set[int] | None = None,
         exclude_parent_index_set_id: int = None,
         include_related_spaces: bool = False,
         collector_source: list = None,
+        defer_enrichment: bool = False,
     ) -> list[dict]:
         """
          获取索引集内容
@@ -641,6 +720,10 @@ class LogCollectorHandler:
         :param updated_by_list: 创建者
         :param storage_display_name_list: 集群名
         :param log_access_type_list: 日志接入类型
+        :param exclude_terminated: 仅保留启用项
+        :param excluded_tag_ids: 需要排除的标签 ID，None 表示未启用此过滤
+        :param tag_ids: 至少命中一个的可见标签 ID
+        :param defer_enrichment: 是否延迟到分页后补充集群等信息
         :param exclude_parent_index_set_id: 排除指定归属索引集下的索引集
         :param include_related_spaces: 是否包含关联空间中的采集项
         :param collector_source: 采集项来源
@@ -660,6 +743,9 @@ class LogCollectorHandler:
             log_index_sets = qs.filter(space_uid__in=query_space_uids)
         else:
             log_index_sets = qs.filter(space_uid=self.space_uid)
+
+        if exclude_terminated:
+            log_index_sets = log_index_sets.filter(is_active=True)
 
         if parent_index_set_id:
             index_set_id_list = self.get_child_index_set_ids(parent_index_set_id)
@@ -791,14 +877,16 @@ class LogCollectorHandler:
                     "is_active": obj.is_active,
                 }
             )
-        result_list = IndexSetHandler.post_list(result_list)
-        if storage_display_name_list:
-            result_list = list(
-                filter(
-                    lambda x: self.fuzzy_match_any(x.get("storage_display_name"), storage_display_name_list),
-                    result_list,
+        result_list = self.filter_by_index_set_tags(result_list, excluded_tag_ids, tag_ids)
+        if result_list and not defer_enrichment:
+            result_list = IndexSetHandler.post_list(result_list)
+            if storage_display_name_list:
+                result_list = list(
+                    filter(
+                        lambda x: self.fuzzy_match_any(x.get("storage_display_name"), storage_display_name_list),
+                        result_list,
+                    )
                 )
-            )
         return result_list
 
     def get_log_collectors(self, data):
@@ -850,6 +938,23 @@ class LogCollectorHandler:
             elif item["key"] == "query":
                 query_list = item["value"]
 
+        ordering = data.get("ordering") or DEFAULT_LOG_COLLECTOR_ORDERING
+        # 两批候选共用本次请求已查到的无数据标签 ID。None 表示不过滤。
+        excluded_tag_ids = set() if data.get("exclude_not_data") else None
+        tag_ids = None
+        if tag_id_list:
+            tag_ids = set(
+                IndexSetTag.objects.filter(tag_id__in=tag_id_list)
+                .exclude(tag_type=TAG_TYPE_SCENE)
+                .values_list("tag_id", flat=True)
+            )
+            if not tag_ids:
+                return {"total": 0, "list": []}
+
+        exclude_terminated = data.get("exclude_terminated", False)
+        # 仅在按集群名/全文 query 过滤或按保留期排序时，才必须在分页前执行外部集群信息富化
+        defer_enrichment = not (storage_display_name_list or query_list or ordering.removeprefix("-") == "retention")
+
         # 获取采集项信息
         collector_configs = self.get_collector_config_info(
             keyword=keyword,
@@ -866,9 +971,13 @@ class LogCollectorHandler:
             status_list=status_list,
             log_access_type_list=log_access_type_list,
             exclude_not_completed=data.get("exclude_not_completed", False),
+            exclude_terminated=exclude_terminated,
+            excluded_tag_ids=excluded_tag_ids,
+            tag_ids=tag_ids,
             exclude_parent_index_set_id=data.get("exclude_parent_index_set_id"),
             include_related_spaces=include_related_spaces,
             collector_source=collector_source,
+            defer_enrichment=defer_enrichment,
         )
 
         lists_to_check = [
@@ -892,33 +1001,45 @@ class LogCollectorHandler:
                 updated_by_list=updated_by_list,
                 storage_display_name_list=storage_display_name_list,
                 log_access_type_list=log_access_type_list,
+                exclude_terminated=exclude_terminated,
+                excluded_tag_ids=excluded_tag_ids,
+                tag_ids=tag_ids,
                 exclude_parent_index_set_id=data.get("exclude_parent_index_set_id"),
                 include_related_spaces=include_related_spaces,
                 collector_source=collector_source,
+                defer_enrichment=defer_enrichment,
             )
 
         combined_data = collector_configs + log_index_sets
-        self.fill_parent_index_sets_info(combined_data)
-        combined_data = self.fetch_log_collector_data(
-            result=combined_data, include_related_spaces=include_related_spaces
-        )
-        combined_data = self.filter_by_queries(combined_data, query_list)
-        if data.get("exclude_not_data", False):
-            combined_data = self.filter_no_data(combined_data)
-        # 按标签过滤
-        if tag_id_list:
-            combined_data = [
-                item for item in combined_data if any(tag.get("tag_id") in tag_id_list for tag in item.get("tags", []))
-            ]
-        ordering = data.get("ordering") or DEFAULT_LOG_COLLECTOR_ORDERING
-        if ordering.removeprefix("-") in {"daily_usage", "total_usage"}:
-            combined_data = self.fill_storage_usage_info(combined_data)
-        combined_data = self.sort_log_collectors(combined_data, ordering)
-        # 分页
-        paginator = Paginator(combined_data, data["pagesize"])
-        page_obj = paginator.get_page(data["page"])
-        # 获取当前页的记录，以列表形式返回
-        current_page_data = list(page_obj)
+        if defer_enrichment:
+            if ordering.removeprefix("-") in {"daily_usage", "total_usage"}:
+                combined_data = self.fill_storage_usage_info(combined_data)
+            combined_data = self.sort_log_collectors(combined_data, ordering)
+            paginator = Paginator(combined_data, data["pagesize"])
+            current_page_data = list(paginator.get_page(data["page"]))
+            current_page_data = self._enrich_page_items(
+                current_page_data,
+                fill_container=not bool(log_access_type_list),
+            )
+            self.fill_parent_index_sets_info(current_page_data)
+            current_page_data = self.fetch_log_collector_data(
+                result=current_page_data,
+                include_related_spaces=include_related_spaces,
+            )
+        else:
+            combined_data = self.fetch_log_collector_data(
+                result=combined_data,
+                include_related_spaces=include_related_spaces,
+            )
+            combined_data = self.filter_by_queries(combined_data, query_list)
+            if ordering.removeprefix("-") in {"daily_usage", "total_usage"}:
+                combined_data = self.fill_storage_usage_info(combined_data)
+            combined_data = self.sort_log_collectors(combined_data, ordering)
+            # 分页
+            paginator = Paginator(combined_data, data["pagesize"])
+            current_page_data = list(paginator.get_page(data["page"]))
+            self.fill_parent_index_sets_info(current_page_data)
+
         result = {
             "total": paginator.count,
             "list": current_page_data,
@@ -1041,8 +1162,10 @@ class LogCollectorHandler:
         index_set_ids = LogIndexSet.objects.filter(space_uid=self.space_uid, scenario_id=Scenario.BKDATA).values_list(
             "index_set_id", flat=True
         )
+        # 清除默认排序，避免 index_id 参与 DISTINCT 导致同一结果表被重复查询。
         result_tables = (
             LogIndexSetData.objects.filter(index_set_id__in=index_set_ids)
+            .order_by()
             .values_list("result_table_id", flat=True)
             .distinct()
         )

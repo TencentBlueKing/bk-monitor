@@ -30,6 +30,7 @@ from blueapps.contrib.celery_tools.periodic import periodic_task
 from celery.schedules import crontab
 from django.conf import settings
 from django.core.cache import cache
+from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.db import transaction
 
@@ -40,6 +41,7 @@ from apps.feature_toggle.plugins.constants import FEATURE_BKDATA_DATAID
 from apps.log_databus.constants import (
     CACHE_KEY_CLUSTER_INFO,
     DORIS_CLUSTER_TYPE,
+    ETLProcessorChoices,
     REGISTERED_SYSTEM_DEFAULT,
     RETRY_TIMES,
     STORAGE_CLUSTER_TYPE,
@@ -54,6 +56,7 @@ from apps.log_databus.handlers.storage import METADATA_CLUSTER_STATUS_BATCH_SIZE
 from apps.log_databus.models import (
     BcsStorageClusterConfig,
     CollectorConfig,
+    CollectorStartRecovery,
     ContainerCollectorConfig,
     StorageUsed,
 )
@@ -62,7 +65,7 @@ from apps.log_search.constants import CustomTypeEnum
 from apps.log_search.models import LogIndexSet, Space
 from apps.utils.bcs import Bcs
 from apps.utils import md5_sum
-from apps.utils.local import del_local_param, set_local_param
+from apps.utils.local import del_local_param, get_local_param, set_local_param
 from apps.utils.log import logger
 from apps.utils.task import high_priority_task
 
@@ -654,6 +657,12 @@ def update_collector_storage_config(storage_cluster_id):
                 continue
             # 后续查集群和改结果表都走这条租户，不能用应用默认租户
             set_local_param("bk_tenant_id", tenant_id)
+            if collector.is_custom_scenario and collector.etl_processor == ETLProcessorChoices.TRANSFER.value:
+                # 查询待刷新列表后采集项可能已切换集群，锁内对账后再确认归属。
+                EtlHandler.get_instance(collector.collector_config_id).patch_update(
+                    require_active=True, expected_storage_cluster_id=storage_cluster_id
+                )
+                continue
             handler = CollectorHandler.get_instance(collector.collector_config_id)
             collect_config = handler.retrieve()
             clean_stash = handler.get_clean_stash()
@@ -717,17 +726,46 @@ def modify_result_table_sync(params):
 
 
 @high_priority_task(bind=True, max_retries=3, default_retry_delay=10, ignore_result=True)
-def reconcile_collector_etl_local_state(self, collector_config_id, local_state, bk_tenant_id=None):
-    """metadata 已提交后本地状态落库失败时的可重试对账恢复任务。"""
+def reconcile_collector_etl_local_state(self, collector_config_id, local_state, bk_tenant_id=None, recovery_id=None):
+    """写入结果未知或本地落库失败时，按远端当前版本恢复。"""
+    from apps.log_databus.handlers.etl.transfer import ResultTableWritePending, TransferEtlHandler
+
+    pending = None
+    previous_tenant = get_local_param("bk_tenant_id")
     if bk_tenant_id:
         set_local_param("bk_tenant_id", bk_tenant_id)
     try:
-        etl_handler = EtlHandler.get_instance(collector_config_id)
+        if recovery_id is not None:
+            pending = CollectorStartRecovery.objects.filter(
+                pk=recovery_id,
+                collector_config_id=collector_config_id,
+                bk_tenant_id=bk_tenant_id or "",
+                action=CollectorStartRecovery.TABLE,
+            ).first()
+            if pending is None:
+                return
+            local_state = pending.payload
+        if local_state.get("initial_write") and local_state.get("itsm_ticket_sn"):
+            # 锁内读取原始采集项，已软删除时只清理未关联表。普通处理器初始化会过滤这类记录。
+            etl_handler = TransferEtlHandler()
+            etl_handler.collector_config_id = collector_config_id
+        else:
+            if pending and not CollectorConfig.objects.filter(pk=collector_config_id).exists():
+                pending.delete()
+                return
+            etl_handler = EtlHandler.get_instance(collector_config_id)
         etl_handler.reconcile_local_state(**local_state)
+        if recovery_id is not None:
+            pending.delete()
         logger.info(
             "[reconcile_collector_etl_local_state] reconciled successfully, collector_config_id->%s",
             collector_config_id,
         )
+    except ResultTableWritePending as exc:
+        if pending is None:
+            # 事务回滚后数据库暂不可用时仅有队列消息，同样要为迟到提交留出复核间隔。
+            raise self.retry(exc=exc, countdown=CollectorStartRecovery.RETRY_INTERVAL.total_seconds())
+        pending.defer_unconfirmed_write()
     except Exception as exc:  # pylint: disable=broad-except
         logger.exception(
             "[reconcile_collector_etl_local_state] reconcile failed, collector_config_id->%s, reason: %s",
@@ -736,8 +774,47 @@ def reconcile_collector_etl_local_state(self, collector_config_id, local_state, 
         )
         raise self.retry(exc=exc)
     finally:
-        if bk_tenant_id:
+        if bk_tenant_id and previous_tenant is not None:
+            set_local_param("bk_tenant_id", previous_tenant)
+        elif bk_tenant_id:
             del_local_param("bk_tenant_id")
+
+
+@periodic_task(run_every=crontab(minute="*/5"))
+def retry_collector_start_recovery():
+    """重试回滚后未完成的操作，兼容消息未投递、丢失和消费重试耗尽。"""
+    from apps.log_databus.handlers.collector.host import HostCollectorHandler
+    from apps.log_databus.handlers.etl.transfer import TransferEtlHandler
+
+    now = timezone.now()
+    due = CollectorStartRecovery.objects.filter(retry_at__lte=now).order_by("retry_at")[:100]
+    for pending in due:
+        # 多个调度进程只允许一个领取。进程中断后下一轮可以重新领取。
+        if not CollectorStartRecovery.objects.filter(pk=pending.pk, retry_at=pending.retry_at).update(
+            retry_at=now + CollectorStartRecovery.RETRY_INTERVAL
+        ):
+            continue
+        previous_tenant = get_local_param("bk_tenant_id")
+        try:
+            set_local_param("bk_tenant_id", pending.bk_tenant_id or None)
+            if pending.action == CollectorStartRecovery.SUBSCRIPTION:
+                HostCollectorHandler.stop_rolled_back_subscription(pending)
+            elif pending.action == CollectorStartRecovery.STOPPED_TABLE:
+                TransferEtlHandler.stop_superseded_table(pending)
+            elif pending.action == CollectorStartRecovery.TABLE:
+                reconcile_collector_etl_local_state.delay(
+                    collector_config_id=pending.collector_config_id,
+                    local_state=pending.payload,
+                    bk_tenant_id=pending.bk_tenant_id or None,
+                    recovery_id=pending.pk,
+                )
+        except Exception:
+            logger.exception("Failed to retry collector start recovery, id=%s", pending.pk)
+        finally:
+            if previous_tenant is None:
+                del_local_param("bk_tenant_id")
+            else:
+                set_local_param("bk_tenant_id", previous_tenant)
 
 
 def batch_upsert_storage_used(storage_used_objects):

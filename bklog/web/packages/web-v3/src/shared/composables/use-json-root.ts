@@ -66,9 +66,10 @@ type RootField = {
   };
 };
 
-export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate }) => {
+type RootOptions = Pick<UseJsonFormatter['config'], 'fields' | 'onSegmentClick' | 'onSegmentRenderUpdate' | 'renderQueue'>;
+
+export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate, renderQueue }: RootOptions) => {
   const rootFieldOperator = new Map<string, RootFieldOperator>();
-  let initEditPromise: Promise<any>;
   // json-formatter 仅在 setup 时传入 fieldList 快照；后续 Visible 增删字段必须随 rootList 同步，
   // 否则新增 Object 字段 getField 失败，分词会退化成整段 JSON。
   let fields = Array.isArray(initialFields) ? initialFields : [];
@@ -83,6 +84,7 @@ export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate }
     jsonValue: value.value,
     onSegmentClick,
     onSegmentRenderUpdate,
+    renderQueue,
     field: value.field,
     precomputedSegments: value.precomputedSegments,
     options: {
@@ -94,29 +96,6 @@ export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate }
     },
   });
 
-  const initRootOperator = (depth: number) => {
-    initEditPromise = new Promise(resolve => {
-      for (const value of rootFieldOperator.values()) {
-        if (!value.editor) {
-          value.editor = new UseJsonFormatter(buildFormatterConfig(value));
-        }
-
-        if (value.isJson && value.ref.value) {
-          value.editor?.initEditor(depth);
-        }
-
-        if (!value.isJson) {
-          value.editor?.destroy();
-          // value.editor?.initStringAsValue();
-        }
-      }
-
-      resolve(rootFieldOperator);
-    });
-
-    return initEditPromise;
-  };
-
   const renderField = (value: RootFieldOperator, depth: number) => {
     if (!value.editor) {
       value.editor = new UseJsonFormatter(buildFormatterConfig(value));
@@ -124,20 +103,11 @@ export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate }
       value.editor.update(buildFormatterConfig(value));
     }
 
-    if (value.isJson && value.ref.value) {
-      value.editor.initEditor(depth);
-      value.editor.setValue.call(value.editor, depth);
-    }
-
-    if (!value.isJson) {
+    if (value.isJson) {
+      value.editor.setValue(depth);
+    } else {
       // 优先用 stringValue 渲染（时间格式化后的展示串）；jsonValue 仍保留原始 value
       value.editor.initStringAsValue((value.stringValue ?? value.value) as string);
-    }
-  };
-
-  const setEditor = (depth: number) => {
-    for (const value of rootFieldOperator.values()) {
-      renderField(value, depth);
     }
   };
 
@@ -153,63 +123,38 @@ export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate }
 
   const destroy = () => {
     for (const value of rootFieldOperator.values()) {
-      if (value.isJson && value.ref.value) {
-        value.editor?.destroy();
-      }
-
-      if (!value.isJson) {
-        value.editor?.destroy();
-      }
+      value.editor?.destroy();
     }
+    rootFieldOperator.clear();
+  };
+
+  /** 仅用于表格的单字段单元格；原文模式的多字段和独立展开状态不在此回收。 */
+  const releaseCell = (previewLength: number) => {
+    if (rootFieldOperator.size !== 1) return false;
+    const field = rootFieldOperator.values().next().value;
+    const formatter = field?.editor;
+    const target = formatter?.getTargetRoot();
+    if (!field || !formatter || !target) return false;
+    if (formatter.editor && !formatter.editor.releaseNodes()) return false;
+    target.textContent = String(field.stringValue ?? '--').slice(0, previewLength);
+    return true;
   };
 
   const updateRootFieldOperator = (rootFieldList: RootField[], depth: number) => {
     syncFieldsFromRootList(rootFieldList);
 
-    for (const fieldItem of rootFieldList) {
-      const { name, formatter } = fieldItem;
-      if (rootFieldOperator.has(name)) {
-        Object.assign(rootFieldOperator.get(name), {
-          isJson: formatter.isJson,
-          ref: formatter.ref,
-          value: formatter.value,
-          stringValue: formatter.stringValue,
-          segmentResolveText: formatter.segmentResolveText,
-          field: formatter.field,
-          precomputedSegments: formatter.precomputedSegments,
-          enableLeafTruncate: formatter.enableLeafTruncate,
-          parsedFromJsonString: formatter.parsedFromJsonString,
-          primitiveMarks: formatter.primitiveMarks,
-          resolveFieldDisplayName: formatter.resolveFieldDisplayName,
-        });
-
-        rootFieldOperator.get(name).editor?.update(buildFormatterConfig(rootFieldOperator.get(name)));
-      } else {
-        rootFieldOperator.set(name, {
-          isJson: formatter.isJson,
-          ref: formatter.ref,
-          value: formatter.value,
-          stringValue: formatter.stringValue,
-          segmentResolveText: formatter.segmentResolveText,
-          field: formatter.field,
-          precomputedSegments: formatter.precomputedSegments,
-          enableLeafTruncate: formatter.enableLeafTruncate,
-          parsedFromJsonString: formatter.parsedFromJsonString,
-          primitiveMarks: formatter.primitiveMarks,
-          resolveFieldDisplayName: formatter.resolveFieldDisplayName,
-        });
-      }
-    }
-
-    for (const key of rootFieldOperator.keys()) {
-      if (!rootFieldList.some(f => f.name === key)) {
-        const target = rootFieldOperator.get(key).editor;
-        target?.destroy?.();
+    const names = new Set(rootFieldList.map(item => item.name));
+    for (const [key, current] of rootFieldOperator) {
+      if (!names.has(key)) {
+        current.editor?.destroy();
         rootFieldOperator.delete(key);
       }
     }
-
-    return initRootOperator(depth);
+    for (const { name, formatter } of rootFieldList) {
+      const current = { ...formatter, editor: rootFieldOperator.get(name)?.editor };
+      rootFieldOperator.set(name, current);
+      renderField(current, depth);
+    }
   };
 
   const setExpand = (depth: number) => {
@@ -223,8 +168,8 @@ export default ({ fields: initialFields, onSegmentClick, onSegmentRenderUpdate }
   return {
     updateRootFieldOperator,
     refreshRootFields,
+    releaseCell,
     setExpand,
-    setEditor,
     destroy,
   };
 };

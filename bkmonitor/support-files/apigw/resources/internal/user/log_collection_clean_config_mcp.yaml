@@ -7,7 +7,8 @@ paths:
         storage_cluster_id, retention, allocation_min_days, storage_replies and es_shards are all required
         so defaults cannot silently overwrite storage. table_id must equal get_log_collector.index_set.table_id
         and cannot be renamed. etl_params and fields are full replacements. Does not support clean templates,
-        alias_settings, view_roles, assessment or custom etl_config. 完整替换清洗、字段和存储。存储五参数必填。table_id 不能改名。不支持清洗模板。
+        alias_settings, view_roles, assessment or custom etl_config. Edit or unbind any linked cleaning template first.
+        完整替换清洗、字段和存储。存储五参数必填。table_id 不能改名。已关联清洗模板时，请修改模板或先解除关联。
       tags:
       - log_collection_mcp
       requestBody:
@@ -312,6 +313,7 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
 
   /mcp/update_log_collector_storage/:
     post:
@@ -356,3 +358,4 @@ paths:
           userVerifiedRequired: true
           appVerifiedRequired: false
           resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true

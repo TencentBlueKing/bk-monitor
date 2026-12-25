@@ -2,18 +2,68 @@
   /* 滚动卡片内容区时固定在顶部，作为该 View 区块的粘性表头；
      后续 tabs 与事件表头按它的 44px 高度依次下移吸顶。
      滚动容器 .rum-detail-card 有 24px 上内边距，用负 top 抵消，使吸附位置紧贴抽屉 tab 下缘；
-     顶部吸顶的筛选栏高度由 TimelineViewList 以 --timeline-sticky-top 注入，View 头部吸顶在其下方 */
+     详情 Tab 栏（--rum-tabs-height）与顶部吸顶的筛选栏高度（--timeline-sticky-top）依次顺延到其下方 */
   position: sticky;
-  top: calc(-24px + var(--timeline-sticky-top, 0px));
+  top: calc(-24px + var(--rum-tabs-height, 0px) + var(--timeline-sticky-top, 0px));
   z-index: 4;
-  display: flex;
+
+  /*
+   * 吸顶后卡片顶边与顶部圆角会随卡片滚出视野、被顶部筛选栏（z-index 5）盖住，
+   * 只剩卡片左右竖直边线，使 header 顶部呈直角。这里让 header 自带与卡片一致的
+   * 顶边与左右边线（下边不描边，与卡片内部无分隔线一致），并用等宽负边距使其与卡片描边完全重合：
+   * 非吸顶态两组描边叠合成一条、横向不改变内容宽度（后续吸顶偏移按此推算）；
+   * 吸顶态则露出 header 自身带圆角的完整顶部边框。描边随卡片各态同步
+   * （默认 1px #c1cde5、展开 2px #3974ff、折叠 hover #6190ff），圆角沿用卡片 6px。
+   *
+   * height: 44px 必须落在边框盒（border-box）上：吸附后卡片顶边滚出视野、负边距不再抵消描边，
+   * 此时绘制高度即 44px，与后续按 44px 顺延吸顶的 tabs / 事件表头一致；若用 content-box，
+   * 顶边框会把绘制高度撑成 45px（折叠）/ 46px（展开），压住下方的 tabs。
+   */
+  box-sizing: border-box;
+
+  /* 与事件行 / 事件表头共用同一套列网格（列宽、列间距、左右内边距一致），
+     使事件计数右缘对齐「折叠」列右缘、复制图标左缘对齐「补充信息」列左缘。
+     固定列宽取自 .rum-trace-context 上的共享变量，与事件行同源，改列宽只需改那一处。
+     行内容区左右内边距 = 时间轴容器 16 + 行 12 = 28px，这里直接取 28px。 */
+  display: grid;
   flex: 0 0 auto;
+  grid-template-columns:
+    var(--timeline-col-time, 59px) minmax(0, 1fr) var(--timeline-col-fold, 80px)
+    minmax(0, 1fr) var(--timeline-col-size, 69px) var(--timeline-col-duration, 64px);
   gap: 16px;
   align-items: center;
-  justify-content: space-between;
   height: 44px;
-  padding: 0 12px;
+  padding: 0 28px;
+  margin: -1px -1px 0;
   background: #edf1f7;
+  border: 1px solid #c1cde5;
+  border-bottom: none;
+
+  /*
+   * header 背景被自身 border-radius 裁剪，无法盖住圆角缺口内、圆弧外的直角区域，
+   * 吸顶时那里会露出卡片左右竖直边线的两小段（看起来像没圆角）。这里用两枚伪元素
+   * 以卡片白底（径向渐变：弧内透明、弧外填充）把缺口补圆，使顶部只保留 header 的圆角描边。
+   * 缺口半径与上/左/右偏移同步卡片描边宽度（默认 1px，展开态 2px）。
+   */
+  &::before,
+  &::after {
+    position: absolute;
+    top: -1px;
+    width: 6px;
+    height: 6px;
+    pointer-events: none;
+    content: '';
+    background: radial-gradient(circle at 6px 6px, transparent 6px, #fff 6px);
+  }
+
+  &::before {
+    left: -1px;
+  }
+
+  &::after {
+    right: -1px;
+    background: radial-gradient(circle at 0 6px, transparent 6px, #fff 6px);
+  }
 
   /* 整张卡片可点击展开 / 折叠 */
   &.is-collapsible {
@@ -25,9 +75,31 @@
     background: #e5edff;
   }
 
-  /* 展开态头部与整卡的蓝色描边配套，设计稿展开变体头部为 #e5edff */
+  /* 展开态头部与整卡的蓝色描边配套，设计稿展开变体头部为 #e5edff；描边同步加粗转蓝 */
   &.is-expanded {
+    margin: -2px -2px 0;
     background: #e5edff;
+    border: 2px solid #3974ff;
+    border-bottom: none;
+
+    /* 描边加粗到 2px 后，圆角缺口的偏移同步外移 1px，半径仍取卡片的 6px */
+    &::before,
+    &::after {
+      top: -2px;
+    }
+
+    &::before {
+      left: -2px;
+    }
+
+    &::after {
+      right: -2px;
+    }
+  }
+
+  /* 折叠态卡片 hover 描边转浅蓝，header 描边同步，避免盖住卡片的 hover 描边 */
+  &:not(.is-expanded):hover {
+    border-color: #6190ff;
   }
 
   /* 当前行与展开态保持设计稿的浅蓝底，不被 hover 底色覆盖 */
@@ -44,10 +116,11 @@
     }
   }
 
-  /* 左侧信息区：时间、时间轴、类型图标、标题、状态与属性 Tag、事件数 */
+  /* 左侧信息区：时间、时间轴、类型图标、标题、状态与属性 Tag。
+     跨「时间」+「事件名称」两列，与行内 col-time / col-name 对齐 */
   .view-main {
     display: flex;
-    flex: 0 1 auto;
+    grid-column: 1 / 3;
     gap: 8px;
     align-items: center;
     min-width: 0;
@@ -227,12 +300,13 @@
     }
   }
 
+  /* 事件数 / 异常数：落在「折叠」列（第 3 列）并右对齐，右缘与行内折叠列右缘一致 */
   .view-counts {
     display: inline-flex;
-    flex-shrink: 0;
+    grid-column: 3;
     gap: 1px;
     align-items: center;
-    margin-left: 8px;
+    justify-self: end;
   }
 
   /* 事件数 / 异常数数字 Tag */
@@ -283,10 +357,20 @@
     }
   }
 
+  /* 右侧区：地址 + Web Vitals。跨「补充信息」及右侧两列（第 4–6 列），
+     地址从「补充信息」列左缘起排，复制图标左缘与行内补充信息列复制图标对齐 */
+  .view-right {
+    display: flex;
+    grid-column: 4 / 7;
+    gap: 16px;
+    align-items: center;
+    min-width: 0;
+  }
+
   /* 页面地址：复制、View 详情入口 + 省略号 + 地址文本 */
   .view-url {
     display: flex;
-    flex: 0 1 250px;
+    flex: 1 1 auto;
     gap: 4px;
     align-items: center;
     min-width: 0;
@@ -336,12 +420,14 @@
     }
   }
 
-  /* Web Vitals 指标：label + 按评级着色的数值，项间竖线分隔 */
+  /* Web Vitals 指标：label + 按评级着色的数值，项间竖线分隔。
+     margin-left: auto 保证无地址时指标仍贴右缘（原 space-between 右对齐语义） */
   .view-metrics {
     display: flex;
     flex-shrink: 0;
     align-items: center;
     padding: 2px 0;
+    margin-left: auto;
     border-radius: 4px;
   }
 

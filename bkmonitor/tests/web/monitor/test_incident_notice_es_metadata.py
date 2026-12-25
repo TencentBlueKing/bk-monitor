@@ -5,7 +5,13 @@ from elasticsearch_dsl.utils import AttrDict, AttrList
 
 from bkmonitor.aiops.incident.notice import IncidentNoticeHelper
 from bkmonitor.documents.incident import IncidentDocument
-from constants.incident import ASSIGNEE_SOURCE_KEY, BKFARA_NOTICE_SOURCE, CMDB_HOST_ASSIGNEE_SOURCE, NOTICE_SOURCE_KEY
+from constants.incident import (
+    ASSIGNEE_SOURCE_KEY,
+    BKFARA_NOTICE_SOURCE,
+    CMDB_HOST_ASSIGNEE_SOURCE,
+    HOST_OWNER_DIRECT_NOTICE_KEY,
+    NOTICE_SOURCE_KEY,
+)
 
 
 class TestIncidentNoticeEsMetadata(SimpleTestCase):
@@ -20,9 +26,11 @@ class TestIncidentNoticeEsMetadata(SimpleTestCase):
         values.update(kwargs)
         return IncidentDocument(**values)
 
-    def targets(self, incident, channel="im", **kwargs):
+    def targets(self, incident, channel="im", enabled=True, **kwargs):
         config = {"is_select": True, "users": ["synthetic-direct"], **kwargs}
-        return IncidentNoticeHelper._get_configured_notice_targets(incident, {"module": {channel: config}})
+        return IncidentNoticeHelper._get_configured_notice_targets(
+            incident, {HOST_OWNER_DIRECT_NOTICE_KEY: enabled, "module": {channel: config}}
+        )
 
     def test_real_es_fields_preserve_configured_users_and_host_owners(self):
         incident = self.incident()
@@ -30,6 +38,10 @@ class TestIncidentNoticeEsMetadata(SimpleTestCase):
         self.assertIsInstance(incident.assignees, AttrList)
         for channel in ("im", "email", "sms", "voice_call"):
             with self.subTest(channel=channel):
+                suppressed = self.targets(
+                    incident, channel, enabled=False, users=["synthetic-direct", "synthetic-owner"]
+                )
+                self.assertEqual(suppressed[0]["receivers"], ["synthetic-direct"])
                 targets = self.targets(incident, channel)
                 self.assertEqual(targets[0]["receivers"], ["synthetic-direct", "synthetic-owner"])
         self.assertEqual(list(incident.assignees), ["synthetic-owner", "synthetic-owner"])

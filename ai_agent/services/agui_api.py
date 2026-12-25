@@ -400,12 +400,37 @@ def frontend_history(response, *, session_code=None, username=None, bk_biz_id=No
                     if isinstance(tc, dict) and "duration" in tc:
                         tc["duration"] = normalize_duration_ms(tc["duration"])
         result.append(merged)
-    return hydrate_history_records(
+    hydrated = hydrate_history_records(
         result,
         session_code=str(session_code or ""),
         username=str(username or ""),
         bk_biz_id=bk_biz_id,
     )
+    if session_code and username:
+        try:
+            from hermes_core.whale import refresh_history_binary_urls
+
+            from ai_agent.services.whale_capabilities import (
+                attachment_scope_key,
+                build_monitor_file_download_url,
+                get_attachment_store,
+            )
+
+            hydrated = refresh_history_binary_urls(
+                hydrated,
+                store=get_attachment_store(),
+                scope_key=attachment_scope_key(
+                    username=str(username),
+                    session_code=str(session_code),
+                    bk_biz_id=bk_biz_id,
+                ),
+                download_url_builder=lambda item: build_monitor_file_download_url(
+                    str(session_code), item.path, bk_biz_id=bk_biz_id
+                ),
+            )
+        except ImportError:
+            pass
+    return hydrated
 
 
 def _previous_turn_kept(original, filtered, previous_user):
@@ -491,6 +516,7 @@ def prepare_history(
     _, origin = manual_message(user, session_code=session_code, username=username, bk_biz_id=bk_biz_id)
     history.user_message_id = str(origin)
     if isinstance(session, dict) and isinstance(session.get("data"), dict):
+        history.session_data = session["data"]
         history.is_temporary = bool(session["data"].get("is_temporary", False))
     # 引用、指令及标签会改变完整提问。普通告警入口附带的业务和告警定位信息不影响问法。
     extra = prop.get("extra") or {}
@@ -500,7 +526,16 @@ def prepare_history(
         or not isinstance(extra, dict)
         or any(extra.get(key) for key in ("cite", "command", "shortcut", "rendered_content", "renderedContent"))
     )
-    history.user_input = user.get("content") or ""
+    raw_user_content = user.get("content")
+    if isinstance(raw_user_content, str):
+        history.user_input = raw_user_content
+    elif isinstance(raw_user_content, list):
+        from ai_agent.services.whale_capabilities import extract_plain_text
+
+        history.user_input = extract_plain_text(raw_user_content)
+        history.has_input_context = True
+    else:
+        history.user_input = ""
     if isinstance(extra, dict):
         history.alert_context = extra.get("context")
     if last is user and not history.has_input_context:

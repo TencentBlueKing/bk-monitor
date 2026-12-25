@@ -1,22 +1,28 @@
 .timeline-filter-bar {
   /*
-   * 吸顶在滚动容器 .rum-detail-card（24px 上内边距）顶部，紧贴抽屉 tab 下缘；
-   * 负 top 与外层左右 -40px + 内边距 40px 让其背景铺满卡片宽度，遮住滚动上来的卡片内容
+   * 吸顶在详情 Tab 栏（.rum-detail-tabs，同为滚动卡片 .rum-detail-card 内元素）下缘：
+   * 负 top 抵消卡片 24px 上内边距后，再顺延一个 Tab 栏高度 --rum-tabs-height，
+   * 外层左右 -40px + 内边距 40px 让其背景铺满卡片宽度，遮住滚动上来的卡片内容
    */
   position: sticky;
-  top: -24px;
+  top: calc(-24px + var(--rum-tabs-height, 0px));
 
-  /* 高于 View 头部（4）、子 tab（3）、事件表头（2）与吸顶父行（1） */
+  /* 高于 Tab 栏（6）以下的所有吸顶元素：View 头部（4）、子 tab（3）、事件表头（2）与吸顶父行（1） */
   z-index: 5;
-  padding: 16px 40px;
-  margin: -16px -40px 0;
+  padding: 16px 40px 12px;
+
+  /*
+   * 标题与详情 Tab 栏已占据卡片顶部，筛选栏不再需要抵消卡片上内边距，
+   * 仅用左右负边距铺满卡片宽度
+   */
+  margin: 0 -40px;
   background: #fff;
 
   .timeline-filter-bar-header {
     display: flex;
     gap: 6px;
     align-items: center;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
 
     .timeline-title {
       font-size: 14px;
@@ -40,6 +46,17 @@
       gap: 12px;
       align-items: center;
       margin-left: auto;
+
+      /*
+       * 省略方式胶囊与排序 / 折叠统一配色：容器 #EDF1F7 底、4px 圆角。
+       * 仅在本工具栏内覆盖，避免影响 RumEllipsisMode 在主视图的其它消费方。
+       */
+      .rum-ellipsis-mode {
+        .mode-group {
+          background: #edf1f7;
+          border-radius: 4px;
+        }
+      }
     }
   }
 
@@ -61,6 +78,15 @@
     .timeline-tool-capsule {
       display: flex;
       align-items: center;
+
+      /* 排序胶囊与类别胶囊统一配色：容器 #EDF1F7 底、4px 圆角（bkui-vue 默认 #F0F1F5 / 2px） */
+      padding: 4px;
+      background-color: #edf1f7;
+      border-radius: 4px;
+
+      .bk-radio-button {
+        border-radius: 4px;
+      }
 
       .icon-monitor {
         margin-right: 4px;

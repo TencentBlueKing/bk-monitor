@@ -39,7 +39,7 @@ from apps.log_clustering.constants import (
     ClusteringOperationTypeEnum,
 )
 from apps.log_clustering.handlers.pattern import PatternHandler
-from apps.log_clustering.handlers.quix.adapter import FILTER_OP_TO_METHOD, clustering_table_id
+from apps.log_clustering.handlers.quix.adapter import FILTER_OP_TO_METHOD, bkdata_pattern_label, clustering_table_id
 from apps.log_clustering.handlers.quix.config import pattern_full_lookup_enabled
 from apps.log_clustering.models import LogClusteringOperation, LogClusteringRuntime
 from apps.log_clustering.utils.pattern import to_placeholder_pattern
@@ -49,6 +49,7 @@ from apps.log_search.utils import get_search_request_scope
 from apps.log_unifyquery.constants import BASE_OP_MAP
 from apps.log_unifyquery.handler.base import UnifyQueryHandler
 from apps.log_unifyquery.handler.pattern import UnifyQueryPatternHandler
+from apps.utils.function import get_field_value
 from apps.utils.local import get_local_param, get_request_tenant_id
 from apps.utils.time_handler import generate_time_range
 
@@ -184,10 +185,8 @@ class QuixPatternHandler(PatternHandler):
                 hits = query._deal_query_result(query.query_ts_raw(request))["origin_log_list"]
                 samples = {}
                 for hit in hits:
-                    message = hit
-                    for key in config["input_mapping"]["log"].split("."):
-                        message = message.get(key, "") if isinstance(message, dict) else ""
-                    samples[hit.get(SIGNATURE_FIELD)] = message
+                    key = hit.get(QUIX_SIGNATURE_FIELD) or hit.get(SIGNATURE_FIELD)
+                    samples[key] = get_field_value(hit, config["input_mapping"]["log"])
                 for row in batch:
                     row["origin_log"] = samples.get(row["signature"], "")
 
@@ -270,7 +269,8 @@ class QuixPatternHandler(PatternHandler):
         return policy
 
     def _pattern_lookup_start(self):
-        if pattern_full_lookup_enabled(self._index_set_id):
+        # 独立 BKBase 表没有自采链路派生的监控表名，沿用页面窗口。
+        if not self.runtime.active_config.get("pattern_rt") and pattern_full_lookup_enabled(self._index_set_id):
             try:
                 days, warm_days = self._pattern_storage_policy()
                 if warm_days == 0:
@@ -291,7 +291,11 @@ class QuixPatternHandler(PatternHandler):
     def _signature_patterns(self, signatures):
         if not signatures:
             return []
-        label = f"{BaseIndexSetHandler.get_data_label(self._index_set_id)}_pattern"
+        label = (
+            bkdata_pattern_label(self._index_set_id)
+            if self.runtime.active_config.get("pattern_rt")
+            else f"{BaseIndexSetHandler.get_data_label(self._index_set_id)}_pattern"
+        )
         lookup_start = self._pattern_lookup_start()
         cutoff = self._reaccess_cutoff()
         if cutoff is not None and lookup_start < arrow.get(cutoff):
