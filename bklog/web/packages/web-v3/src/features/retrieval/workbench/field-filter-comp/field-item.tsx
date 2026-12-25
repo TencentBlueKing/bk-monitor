@@ -75,7 +75,9 @@ interface FieldItem {
   $t: ApplicationInjections['$t'];
 }
 
-@Component
+@Component({
+  emits: ['toggleItem'],
+})
 class FieldItem extends tsc<FieldItemProps> {
   @Prop({ type: String, default: 'visible', validator: (v) => ['visible', 'hidden'].includes(v as string) })
   type!: string;

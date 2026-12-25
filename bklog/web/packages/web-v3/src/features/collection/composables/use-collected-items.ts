@@ -219,6 +219,7 @@ export function useCollectedItems(context: () => CollectedItemsContext) {
       });
       model.isAllowedCreate = res.isAllowed;
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
       console.warn(err);
       model.isAllowedCreate = false;
     }
