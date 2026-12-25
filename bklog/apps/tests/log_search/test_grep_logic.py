@@ -489,3 +489,83 @@ class TestRouteFieldNormalization(SimpleTestCase):
                 "time_field": "event_time",
             },
         )
+
+    def test_normalize_route_fields_lowercases_sql_types_before_mapping(self):
+        fields = [
+            {"field_name": "server_ip", "field_type": "VARCHAR(64)"},
+            {"field_name": "counter", "field_type": "BIGINT"},
+            {"field_name": "plain_text", "field_type": "TEXT"},
+            {"field_name": "event_time", "field_type": "DATETIME(3)"},
+        ]
+
+        result = UnifyQueryMappingHandler.normalize_route_fields(fields)
+
+        self.assertEqual(
+            result,
+            [
+                {"field_name": "server_ip", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "counter", "field_type": "long", "es_doc_values": True},
+                {"field_name": "plain_text", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "event_time", "field_type": "date", "es_doc_values": True},
+            ],
+        )
+
+    def test_normalize_route_fields_excludes_uppercase_complex_types(self):
+        fields = [
+            {"field_name": "extra", "field_type": "VARIANT"},
+            {"field_name": "arr", "field_type": "ARRAY<INT>"},
+            {"field_name": "analyzed", "field_type": "TEXT", "is_analyzed": True},
+        ]
+
+        self.assertEqual(UnifyQueryMappingHandler.normalize_route_fields(fields), [])
+
+    def test_normalize_route_fields_keeps_second_normalization_for_complex_types(self):
+        fields = [
+            {"field_name": "decimal_field", "field_type": "decimal(10,2)"},
+            {"field_name": "largeint_field", "field_type": "largeint"},
+            {"field_name": "json_field", "field_type": "json"},
+        ]
+
+        self.assertEqual(
+            UnifyQueryMappingHandler.normalize_route_fields(fields),
+            [
+                {"field_name": "decimal_field", "field_type": "double", "es_doc_values": True},
+                {"field_name": "largeint_field", "field_type": "long", "es_doc_values": True},
+            ],
+        )
+
+    def test_normalize_route_fields_ignores_non_string_field_type(self):
+        fields = [
+            {"field_name": "invalid", "field_type": 123},
+            {"field_name": "empty", "field_type": None},
+        ]
+
+        self.assertEqual(UnifyQueryMappingHandler.normalize_route_fields(fields), [])
+
+    def test_intersect_route_fields_merges_uppercase_and_lowercase_sql_types(self):
+        first = UnifyQueryMappingHandler.normalize_route_fields(
+            [{"field_name": "serverIp", "field_type": "VARCHAR(64)"}]
+        )
+        second = UnifyQueryMappingHandler.normalize_route_fields(
+            [{"field_name": "serverIp", "field_type": "VARCHAR(128)"}]
+        )
+
+        self.assertEqual(
+            LogIndexSet._intersect_route_fields([first, second]),
+            {
+                "fields": [{"field_name": "serverIp", "field_type": "keyword", "es_doc_values": True}],
+                "time_field": "",
+            },
+        )
+
+    def test_intersect_route_fields_merges_uppercase_bigint_and_lowercase_long(self):
+        upper = UnifyQueryMappingHandler.normalize_route_fields([{"field_name": "gseIndex", "field_type": "BIGINT"}])
+        lower = UnifyQueryMappingHandler.normalize_route_fields([{"field_name": "gseIndex", "field_type": "long"}])
+
+        self.assertEqual(
+            LogIndexSet._intersect_route_fields([upper, lower]),
+            {
+                "fields": [{"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}],
+                "time_field": "",
+            },
+        )

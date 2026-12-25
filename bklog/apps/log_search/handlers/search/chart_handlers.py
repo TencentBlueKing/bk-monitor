@@ -74,13 +74,15 @@ class ChartHandler:
                 BaseSearchIndexSetException.MESSAGE.format(index_set_id=self.index_set_id)
             )
         self.is_support_sql_and_grep = LogIndexSet.is_support_sql_and_grep(self.index_set_id, self.data)
-        native_doris_map = LogIndexSet.batch_get_is_native_doris([self.index_set_id])
-        is_native_doris = native_doris_map.get(self.index_set_id, False)
+        is_manual_connect_doris = bool(self.data.support_doris and self.data.doris_table_id)
+        is_native_doris = False
+        if self.is_support_sql_and_grep and not is_manual_connect_doris:
+            native_doris_map = LogIndexSet.batch_get_is_native_doris([self.index_set_id])
+            is_native_doris = native_doris_map.get(self.index_set_id, False)
         self.grep_query_data_label = LogIndexSet.resolve_sql_query_data_label(
             self.data,
             is_native_doris=is_native_doris,
         )
-        is_manual_connect_doris = bool(self.data.support_doris and self.data.doris_table_id)
         self.pagination_order_disabled = (
             self.is_support_sql_and_grep
             and not is_manual_connect_doris

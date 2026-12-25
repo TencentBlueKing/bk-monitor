@@ -283,6 +283,12 @@ class PlatformIndexRouterSyncException(BaseIndexSetException):
     MESSAGE = _("平台级索引集 [ID:{index_set_ids}] 路由下发失败，请重试")
 
 
+class GrepRouteTargetTableNotReadyException(ValueError):
+    """Grep 路由枚举不到可确认目标表时抛出，用于与元数据查询异常区分。"""
+
+    MESSAGE = "grep route has no confirmable target tables"
+
+
 # =================================================
 # 管理-检索
 # =================================================

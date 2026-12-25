@@ -2301,8 +2301,8 @@ class BaseIndexSetHandler:
         for index_set in index_sets:
             try:
                 affected_snapshot_index_set_ids.add(index_set.index_set_id)
-                if index_set.is_group:
-                    affected_snapshot_index_set_ids.update(index_set.get_child_index_set_ids())
+                if not index_set.is_group:
+                    affected_snapshot_index_set_ids.update(index_set.get_parent_index_set_ids())
                 base_data_label = cls.get_data_label(index_set.index_set_id)
                 analysis_data_label = f"{base_data_label}_analysis"
                 # 统一处理普通路由和图表分析路由
@@ -2407,7 +2407,7 @@ class BaseIndexSetHandler:
             if failed_index_set is not None and (failed_index_set.is_platform_index or raise_exception):
                 failed_platform_index_set_ids.add(failed_index_set.index_set_id)
 
-        # 路由重建后目标表集合可能变化，清空本次处理索引集及索引组子集的旧路由字段快照。
+        # 路由重建后目标表集合可能变化，清空本次处理索引集及其归属索引组的旧路由字段快照。
         if affected_snapshot_index_set_ids:
             LogIndexSet.invalidate_grep_route_fields_snapshots(affected_snapshot_index_set_ids)
 

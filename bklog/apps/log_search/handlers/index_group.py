@@ -178,6 +178,7 @@ class IndexGroupHandler(APIModel):
         LogIndexSetData.objects.filter(
             index_set_id=self.data.index_set_id, result_table_id__in=child_index_set_ids
         ).delete()
+        LogIndexSet.invalidate_grep_route_fields_snapshots([self.data.index_set_id])
         BaseIndexSetHandler.schedule_sync_router_by_ids([self.data.index_set_id])
 
     @staticmethod

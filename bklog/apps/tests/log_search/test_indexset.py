@@ -5706,3 +5706,232 @@ class TestSyncFieldsSnapshot(TestCase):
         self.assertEqual(route_info["query_alias_settings"], info["query_alias_settings"])
         self.assertEqual(route_info["options"], info["options"])
         mock_alias_settings.assert_called_once_with(index_set.index_set_id, [alias])
+
+
+class TestReviewRouteSnapshotFixes(TestCase):
+    """路由重建、成员移除与构造阶段的快照失效行为。"""
+
+    def _build_group_and_child(self):
+        group = LogIndexSet.objects.create(
+            index_set_name="review_snapshot_group",
+            space_uid=SPACE_UID,
+            scenario_id=Scenario.ES,
+            is_group=True,
+        )
+        child = LogIndexSet.objects.create(
+            index_set_name="review_snapshot_child",
+            space_uid=SPACE_UID,
+            scenario_id=Scenario.ES,
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=group.index_set_id,
+            result_table_id=str(child.index_set_id),
+            scenario_id=Scenario.ES,
+            bk_biz_id=2,
+            type=IndexSetDataType.INDEX_SET.value,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=child.index_set_id,
+            result_table_id=f"rt_{child.index_set_id}",
+            scenario_id=Scenario.ES,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        return group, child
+
+    @staticmethod
+    def _set_route_snapshot(index_set):
+        index_set.fields_snapshot = {
+            LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY: {
+                "route_data_label": f"bklog_index_set_{index_set.index_set_id}",
+                "route_signature": index_set.get_grep_route_signature(),
+                "table_ids_hash": "review",
+                "table_count": 1,
+                "time_field": "dtEventTimeStamp",
+                "fields": [{"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}],
+            }
+        }
+        index_set.save(update_fields=["fields_snapshot"])
+
+    @staticmethod
+    def _has_route_snapshot(index_set):
+        index_set.refresh_from_db()
+        return LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY in (index_set.fields_snapshot or {})
+
+    @staticmethod
+    def _sync_router(index_set):
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ),
+            patch("apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}),
+        ):
+            BaseIndexSetHandler.sync_router(index_set)
+
+    def test_sync_router_group_rebuild_keeps_child_route_snapshot(self):
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+        self._set_route_snapshot(child)
+
+        self._sync_router(group)
+
+        self.assertFalse(self._has_route_snapshot(group))
+        self.assertTrue(self._has_route_snapshot(child))
+        self.assertIsNone(group.get_grep_route_fields_snapshot(f"bklog_index_set_{group.index_set_id}"))
+        self.assertEqual(
+            child.get_grep_route_fields_snapshot(f"bklog_index_set_{child.index_set_id}")["fields"],
+            [{"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}],
+        )
+
+    def test_sync_router_child_rebuild_invalidates_parent_route_snapshot(self):
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+        self._set_route_snapshot(child)
+
+        self._sync_router(child)
+
+        self.assertFalse(self._has_route_snapshot(group))
+        self.assertFalse(self._has_route_snapshot(child))
+        self.assertIsNone(group.get_grep_route_fields_snapshot(f"bklog_index_set_{group.index_set_id}"))
+        self.assertIsNone(child.get_grep_route_fields_snapshot(f"bklog_index_set_{child.index_set_id}"))
+
+    def test_sync_router_child_without_parent_keeps_other_snapshots(self):
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+        self._set_route_snapshot(child)
+        other = LogIndexSet.objects.create(
+            index_set_name="review_snapshot_other", space_uid=SPACE_UID, scenario_id=Scenario.ES
+        )
+        self._set_route_snapshot(other)
+
+        LogIndexSetData.objects.filter(index_set_id=group.index_set_id).delete()
+        self._sync_router(child)
+
+        self.assertFalse(self._has_route_snapshot(child))
+        self.assertIsNone(child.get_grep_route_fields_snapshot(f"bklog_index_set_{child.index_set_id}"))
+        self.assertTrue(self._has_route_snapshot(other))
+        self.assertEqual(
+            other.get_grep_route_fields_snapshot(f"bklog_index_set_{other.index_set_id}")["fields"],
+            [{"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}],
+        )
+
+    def test_remove_child_index_sets_clears_parent_snapshot_before_commit(self):
+        from apps.log_search.handlers.index_group import IndexGroupHandler
+
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ),
+            patch("apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}),
+            patch.object(
+                BaseIndexSetHandler,
+                "sync_router",
+                side_effect=AssertionError("on_commit callback should not run before commit"),
+            ),
+        ):
+            IndexGroupHandler(index_set_id=group.index_set_id).remove_child_index_sets([child.index_set_id])
+
+        group.refresh_from_db()
+        self.assertNotIn(LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, group.fields_snapshot)
+        self.assertIsNone(group.get_grep_route_fields_snapshot(f"bklog_index_set_{group.index_set_id}"))
+
+    def test_remove_child_index_sets_on_commit_callback_is_idempotent(self):
+        from apps.log_search.handlers.index_group import IndexGroupHandler
+
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+        original_bulk_update = LogIndexSet.objects.bulk_update
+
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ),
+            patch("apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}),
+            patch.object(LogIndexSet.objects, "bulk_update", wraps=original_bulk_update) as mock_bulk_update,
+            patch.object(
+                LogIndexSet,
+                "invalidate_grep_route_fields_snapshots",
+                wraps=LogIndexSet.invalidate_grep_route_fields_snapshots,
+            ) as mock_invalidate,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                IndexGroupHandler(index_set_id=group.index_set_id).remove_child_index_sets([child.index_set_id])
+
+        group.refresh_from_db()
+        self.assertNotIn(LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, group.fields_snapshot)
+        self.assertEqual(mock_bulk_update.call_count, 1)
+        self.assertEqual(mock_invalidate.call_count, 2)
+        self.assertEqual(
+            [call_item.args[0] for call_item in mock_invalidate.call_args_list],
+            [[group.index_set_id], {group.index_set_id}],
+        )
+
+    def _build_native_doris_index_set(self):
+        collector_config = CollectorConfig.objects.create(
+            table_id="591_review_native",
+            bk_biz_id=2,
+            collector_config_name="review_native",
+            collector_scenario_id="log",
+            category_id="other_rt",
+            storage_cluster_type=DORIS_CLUSTER_TYPE,
+        )
+        index_set = LogIndexSet.objects.create(
+            index_set_name="review_native",
+            space_uid=SPACE_UID,
+            scenario_id=Scenario.LOG,
+            collector_config_id=collector_config.collector_config_id,
+        )
+        collector_config.index_set_id = index_set.index_set_id
+        collector_config.save(update_fields=["index_set_id"])
+        return index_set
+
+    def test_chart_handler_skips_native_doris_batch_when_manual_doris(self):
+        index_set = LogIndexSet.objects.create(
+            index_set_name="review_manual_doris",
+            space_uid=SPACE_UID,
+            scenario_id=Scenario.ES,
+            support_doris=True,
+            doris_table_id="591_review.__doris__",
+        )
+
+        with patch(
+            "apps.log_search.models.LogIndexSet.batch_get_is_native_doris", side_effect=AssertionError("unexpected")
+        ):
+            handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        self.assertEqual(handler.grep_query_data_label, LogIndexSet.get_analysis_data_label(index_set.index_set_id))
+        self.assertIs(handler.pagination_order_disabled, False)
+
+    def test_chart_handler_skips_native_doris_batch_when_unsupported(self):
+        index_set = LogIndexSet.objects.create(
+            index_set_name="review_plain_es", space_uid=SPACE_UID, scenario_id=Scenario.ES
+        )
+
+        with patch(
+            "apps.log_search.models.LogIndexSet.batch_get_is_native_doris", side_effect=AssertionError("unexpected")
+        ):
+            handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        self.assertIs(handler.is_support_sql_and_grep, False)
+        self.assertIs(handler.pagination_order_disabled, False)
+        with self.assertRaises(IndexSetDorisQueryException):
+            handler.fetch_grep_query_data({})
+        with self.assertRaises(IndexSetDorisQueryException):
+            handler.fetch_grep_query_total({})
+
+    def test_chart_handler_keeps_native_doris_batch_for_supported_index_set(self):
+        index_set = self._build_native_doris_index_set()
+
+        with patch(
+            "apps.log_search.models.LogIndexSet.batch_get_is_native_doris",
+            return_value={index_set.index_set_id: True},
+        ) as mock_native:
+            handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        mock_native.assert_called_once_with([index_set.index_set_id])
+        self.assertEqual(handler.grep_query_data_label, f"bklog_index_set_{index_set.index_set_id}")
+        self.assertIs(handler.pagination_order_disabled, False)

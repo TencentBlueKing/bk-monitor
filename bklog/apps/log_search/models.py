@@ -96,6 +96,7 @@ from apps.log_search.exceptions import (
     CouldNotFindTemplateException,
     DefaultConfigNotAllowedDelete,
     GetAllFieldsException,
+    GrepRouteTargetTableNotReadyException,
     IndexSetNameDuplicateException,
     ScenarioNotSupportedException,
     SourceDuplicateException,
@@ -1110,7 +1111,7 @@ class LogIndexSet(SoftDeleteModel):
             self._save_grep_route_fields_snapshot(None)
         if not unique_table_ids:
             self._save_grep_route_fields_snapshot(None)
-            raise ValueError("grep route has no confirmable target tables")
+            raise GrepRouteTargetTableNotReadyException(GrepRouteTargetTableNotReadyException.MESSAGE)
         try:
             field_sets = []
             route_bk_biz_id = space_uid_to_bk_biz_id(self.space_uid)

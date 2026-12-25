@@ -537,9 +537,11 @@ class UnifyQueryMappingHandler:
             if not field_name:
                 continue
             normalized_field = dict(field)
-            # 先对齐现有 Doris 分支（处理 dtEventTimeStamp、is_analyzed、未分词 text 等），
-            # 再补充 SQL 类型映射（如 varchar、array、json 等）。
-            normalized_field["field_type"] = DorisFieldTypeEnum.get_es_field_type(field)
+            # 先清洗类型，再对齐现有 Doris 分支（处理 dtEventTimeStamp、is_analyzed、未分词 text 等），
+            # 最后补充 SQL 类型映射（如 varchar、array、json 等）。
+            raw_field_type = normalized_field.get("field_type")
+            normalized_field["field_type"] = raw_field_type.strip().lower() if isinstance(raw_field_type, str) else ""
+            normalized_field["field_type"] = DorisFieldTypeEnum.get_es_field_type(normalized_field)
             normalized_type = str(
                 MixedStorageFieldTypeNormalizer.normalize_field_type(normalized_field) or ""
             ).strip().lower()
