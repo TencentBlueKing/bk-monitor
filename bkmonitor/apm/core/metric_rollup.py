@@ -30,6 +30,16 @@ RPC_DIMENSIONS = """
     le target
 """.split()
 WITHOUT = ["callee_ip", "caller_ip", "instance"]
+INCREASE = {"time_function": "increase"}
+
+
+def calculation_options(*, cumulative: bool, services: list[str]) -> dict:
+    """未指定服务时整表使用同一口径，否则首条规则匹配指定服务，末条覆盖其余服务。"""
+    selected, fallback = (INCREASE, {}) if cumulative else ({}, INCREASE)
+    if not services:
+        return selected
+    condition = {"field": "service_name", "operator": "in", "value": sorted(set(services))}
+    return {"rules": [{"filters": [condition], **selected}, {"filters": [], **fallback}]}
 
 
 def _should_enable(application: ApmApplication) -> bool:
@@ -67,7 +77,7 @@ def _table_options(application: ApmApplication, data_id: int) -> list[tuple[str,
     ]
 
 
-def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> None:
+def _set_tables(application: ApmApplication, data_id: int, enabled: bool, calculation: dict | None) -> None:
     tenant = bk_biz_id_to_bk_tenant_id(application.bk_biz_id)
     operator = get_global_user(bk_tenant_id=tenant)
     tables = _table_options(application, data_id)
@@ -80,6 +90,9 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> Non
             table = resource.metadata.query_result_table_source(**identity)
         except ObjectDoesNotExist:
             if enabled:
+                if key == "metric_aggregate":
+                    # None 表示沿用默认口径，空字典表示显式按区间值求和。
+                    option = {**option, **(INCREASE if calculation is None else calculation)}
                 resource.metadata.create_result_table(
                     **identity,
                     bk_biz_id=application.bk_biz_id,
@@ -103,7 +116,14 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> Non
             or any(stored.get(k) != v for k, v in option.items())
         ):
             raise ValueError(f"预计算表归属或用途不匹配 {table_id}")
-        if table["is_enable"] == enabled:
+        changes = {}
+        if key == "metric_aggregate" and calculation is not None:
+            # Metadata 全量替换 option，只改计算方式，保留已有调度参数。
+            updated = {k: v for k, v in stored.items() if k not in ("time_function", "rules")}
+            updated.update(calculation)
+            if updated != stored:
+                changes["option"] = {**table["option"], key: updated}
+        if table["is_enable"] == enabled and not changes:
             continue
         if not enabled and key == "metric_ingest":
             source = resource.metadata.query_data_source(bk_tenant_id=tenant, bk_data_id=data_id)
@@ -112,34 +132,25 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool) -> Non
                 for rt in source["result_table_list"]
             ):
                 continue
-        resource.metadata.modify_result_table(**identity, operator=operator, is_enable=enabled)
+        resource.metadata.modify_result_table(**identity, operator=operator, is_enable=enabled, **changes)
 
 
 def describe_metric_rollup(application: ApmApplication) -> dict[str, bool]:
-    """仅当 Metadata 确认当前两张表的链路均已启用并发布时返回成功。"""
+    """APM 保存应用开关，Metadata 返回明细和汇总的整体接入结果。"""
     enabled = application.is_enabled_metric_rollup
     data_id = _data_id(application) if _should_enable(application) else None
     if not data_id:
         return {"enabled": enabled, "success": False}
 
-    tenant = bk_biz_id_to_bk_tenant_id(application.bk_biz_id)
-    for table_id in _table_ids(application.pk, data_id):
-        # 按表 ID 查询可能返回多个租户的同名表。
-        rows = resource.metadata.query_data_link_metadata(bk_tenant_id=tenant, result_table_id=table_id)
-        if not any(
-            row.get("bk_tenant_id") == tenant
-            and row.get("data_id") == data_id
-            and row.get("is_result_table_enabled")
-            and row.get("bkbase_status") == "Ok"
-            and row.get("bkbase_table_id")
-            for row in rows
-        ):
-            return {"enabled": enabled, "success": False}
-    return {"enabled": enabled, "success": True}
+    _, aggregate_id = _table_ids(application.pk, data_id)
+    result = resource.metadata.query_metric_rollup(
+        bk_tenant_id=bk_biz_id_to_bk_tenant_id(application.bk_biz_id), table_id=aggregate_id
+    )
+    return {"enabled": enabled, "success": result["success"]}
 
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
-def sync_metric_rollup(application_id: int, enabled: bool | None = None) -> None:
+def sync_metric_rollup(application_id: int, enabled: bool | None = None, *, calculation: dict | None = None) -> None:
     """按应用开关和指标启停状态，同步当前指标数据源的预计算配置。"""
     application = ApmApplication.objects.select_for_update().filter(pk=application_id).first()
     if not application:
@@ -153,5 +164,8 @@ def sync_metric_rollup(application_id: int, enabled: bool | None = None) -> None
         application.save(update_fields=["is_enabled_metric_rollup", "update_user", "update_time"])
 
     data_id = _data_id(application)
+    should_enable = _should_enable(application)
+    if calculation is not None and not (data_id and should_enable):
+        raise ValueError("请在应用和指标已开启且指标数据源就绪后指定计算方式")
     if data_id:
-        _set_tables(application, data_id, enabled=_should_enable(application))
+        _set_tables(application, data_id, enabled=should_enable, calculation=calculation)

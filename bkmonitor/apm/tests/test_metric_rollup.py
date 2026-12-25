@@ -34,14 +34,14 @@ def metadata(mocker):
     api = mocker.Mock()
     mocker.patch("apm.core.metric_rollup.resource", new=mocker.Mock(metadata=api))
     api.query_result_table_source.side_effect = ObjectDoesNotExist
-    api.query_data_link_metadata.return_value = []
+    api.query_metric_rollup.return_value = {"success": False}
     api.query_data_source.return_value = {"result_table_list": []}
     return api
 
 
-def command(action, app):
+def command(action, app, *args):
     out = StringIO()
-    call_command("apm_metric_rollup", action, bk_biz_id=app.bk_biz_id, app_name=app.app_name, stdout=out)
+    call_command("apm_metric_rollup", action, *args, bk_biz_id=app.bk_biz_id, app_name=app.app_name, stdout=out)
     return json.loads(out.getvalue())
 
 
@@ -64,6 +64,7 @@ def test_request_with_only_data_id(application, metadata):
         "without": ["callee_ip", "caller_ip", "instance"],
         "window_minutes": 1,
         "output_prefix": "sum_without_ip_",
+        "time_function": "increase",
     }
     assert all("default_storage_config" not in table for table in (raw, aggregate))
     metadata.modify_result_table.assert_not_called()
@@ -81,48 +82,85 @@ def tables(application, metadata):
             raise ObjectDoesNotExist
         return tables[params["table_id"]]
 
-    def modify(table_id, is_enable, **kwargs):
+    def modify(table_id, is_enable, option=None, **kwargs):
         tables[table_id]["is_enable"] = is_enable
+        if option is not None:
+            tables[table_id]["option"] = option
 
     metadata.query_result_table_source.side_effect = query
     metadata.modify_result_table.side_effect = modify
     return tables
 
 
-@pytest.fixture
-def published(metadata, tables):
-    rows = {
-        table_id: {
-            "bk_tenant_id": tables[table_id]["bk_tenant_id"],
-            "data_id": 123456,
-            "result_table_id": table_id,
-            "is_result_table_enabled": True,
-            "bkbase_status": "Ok",
-            "bkbase_table_id": table_id,
-        }
-        for table_id in tables
-    }
-    metadata.query_data_link_metadata.side_effect = lambda **params: [rows[params["result_table_id"]]]
-    return rows
+@pytest.mark.parametrize("success", [False, True])
+def test_status_uses_aggregate_result(application, metadata, tables, success):
+    _, aggregate = tables
+    metadata.query_metric_rollup.reset_mock()
+    metadata.query_metric_rollup.return_value = {"success": success}
+    assert command("status", application) == {"enabled": True, "success": success}
+    metadata.query_metric_rollup.assert_called_once_with(bk_tenant_id="tenant-a", table_id=aggregate)
 
 
-def test_status_requires_both_published_tables(application, published):
-    assert command("status", application) == {"enabled": True, "success": True}
+@pytest.mark.parametrize("flag", ["--delta", "--cumulative"])
+def test_mixed_services(application, metadata, flag):
+    command("request", application, flag, "user", "order", "user")
+    aggregate = metadata.create_result_table.call_args.kwargs["option"]["metric_aggregate"]
+    assert "time_function" not in aggregate
+    selected, fallback = aggregate["rules"]
+    assert selected["filters"] == [{"field": "service_name", "operator": "in", "value": ["order", "user"]}]
+    assert fallback["filters"] == []
+    assert selected.get("time_function") == ("increase" if flag == "--cumulative" else None)
+    assert fallback.get("time_function") == ("increase" if flag == "--delta" else None)
+
+
+def test_delta_without_services_sums_all_samples(application, metadata):
+    command("request", application, "--delta")
+    aggregate = metadata.create_result_table.call_args.kwargs["option"]["metric_aggregate"]
+    assert "time_function" not in aggregate and "rules" not in aggregate
+
+
+def test_explicit_mode_requires_data_id(application, metadata):
+    MetricDataSource.objects.filter(bk_biz_id=application.bk_biz_id, app_name=application.app_name).update(
+        bk_data_id=-1
+    )
+    with pytest.raises(CommandError, match="数据源就绪"):
+        command("request", application, "--delta")
+    assert not command("status", application)["enabled"]
+    assert not metadata.mock_calls
+
+
+def test_update_calculation_and_resume(application, metadata, tables):
+    _, aggregate = tables
+    options = tables[aggregate]["option"]
+    options["metric_aggregate"]["lookback_minutes"] = 20
+    options["need_add_time"] = False
+    command("request", application, "--delta", "order", "user")
+    command("request", application, "--delta", "user", "order")
+    assert metadata.modify_result_table.call_count == 1
+    command("cancel", application)
+    command("request", application)
+    options = tables[aggregate]["option"]
+    assert options["need_add_time"] is False
+    assert options["metric_aggregate"]["lookback_minutes"] == 20
+    assert "rules" in options["metric_aggregate"]
+    assert "time_function" not in options["metric_aggregate"]
+
+    command("request", application, "--delta")
+    stored = tables[aggregate]["option"]["metric_aggregate"]
+    assert "rules" not in stored and "time_function" not in stored
+    command("request", application)
+    assert tables[aggregate]["option"]["metric_aggregate"] == stored
+    command("request", application, "--cumulative")
+    assert tables[aggregate]["option"]["metric_aggregate"] == {**stored, "time_function": "increase"}
 
 
 @pytest.mark.parametrize(
-    "table,field,value",
-    [
-        (0, "bk_tenant_id", "other"),
-        (1, "data_id", 7),
-        (0, "bkbase_table_id", None),
-        (1, "bkbase_status", "Initializing"),
-        (0, "is_result_table_enabled", False),
-    ],
+    "args", [("request", "--delta", "--cumulative"), ("cancel", "--delta"), ("status", "--cumulative")]
 )
-def test_unconfirmed_access(application, published, table, field, value):
-    list(published.values())[table][field] = value
-    assert command("status", application) == {"enabled": True, "success": False}
+def test_invalid_mode(application, metadata, args):
+    with pytest.raises(CommandError):
+        command(args[0], application, *args[1:])
+    assert not metadata.mock_calls
 
 
 def test_repeat_request_and_cancel(application, metadata, tables):
