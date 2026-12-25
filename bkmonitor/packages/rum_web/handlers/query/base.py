@@ -48,15 +48,6 @@ def equal_filter(field: str, values: types.FilterValue) -> types.Filter:
     return {"key": field, "value": values, "operator": FilterOperator.EQUAL}
 
 
-def full_text_expression(values: types.FilterValue) -> str:
-    """UI 全文条件按字面量匹配，查询和复制语句共用。"""
-    texts = [str(value).lower() if isinstance(value, bool) else str(value) for value in values]
-    terms = QueryStringGenerator._process_values_by_wildcard(texts, is_wildcard=False)
-    # 空字符串保留原有短语语义，避免生成匹配所有内容的通配符。
-    expression = " OR ".join(term if text else '""' for text, term in zip(texts, terms))
-    return f"({expression})" if len(terms) > 1 else expression
-
-
 class RumQueryStringBuilder(QueryStringBuilder):
     # 布尔操作符按完整单词识别，避免把 ERROR 中的 OR 当成查询语法。
     NO_KEYWORD_QUERY_PATTERN = re.compile(r"[^\w. ]|\b(?:AND|OR|NOT|TO)\b|^\d+$")
@@ -95,6 +86,7 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
 
     NON_DIMENSION_FIELDS = {
         "trace_id",
+        "links.trace_id",
         "span_id",
         "parent_span_id",
         "attributes.session.id",
@@ -103,6 +95,9 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
     }
 
     VIRTUAL_OPERATORS = {FilterOperator.EQUAL, FilterOperator.NOT_EQUAL}
+
+    #: 仅 Span 检索支持按 Trace ID 反查，Session / View 回退到原始表时仍保留全文语义。
+    TRACE_ID_FIELDS: tuple[str, ...] = ()
 
     #: 精确查询时忽略页面时间范围的 ID 字段
     ID_FIELDS: tuple[str, ...] = ("span_id", "attributes.view.id", "attributes.session.id")
@@ -220,15 +215,39 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
         return records[0] if records else {}
 
     @classmethod
+    def _trace_id_expression(cls, text: str) -> str:
+        trace_id = text.strip().lower()
+        if not cls.TRACE_ID_FIELDS or not re.fullmatch(r"[0-9a-f]{32}", trace_id):
+            return ""
+        terms = " OR ".join(f'{field}:"{trace_id}"' for field in cls.TRACE_ID_FIELDS)
+        return f"({terms})"
+
+    @classmethod
+    def full_text_expression(cls, values: types.FilterValue) -> str:
+        """UI 全文条件和复制语句共用，混合输入时逐项识别 Trace ID。"""
+        terms: list[str] = []
+        for value in values:
+            text = str(value).lower() if isinstance(value, bool) else str(value)
+            if expression := cls._trace_id_expression(text):
+                terms.append(expression)
+            elif text:
+                terms.extend(QueryStringGenerator._process_values_by_wildcard([text], is_wildcard=False))
+            else:
+                # 空字符串保留短语语义，避免生成匹配所有内容的通配符。
+                terms.append('""')
+        expression = " OR ".join(terms)
+        return f"({expression})" if len(terms) > 1 else expression
+
+    @classmethod
     def build_query_q(cls, q: QueryConfigBuilder, filters: list[types.Filter] | None, query_string: str = ""):
-        query_string = RumQueryStringBuilder(query_string).query_string
+        query_string = cls._trace_id_expression(query_string) or RumQueryStringBuilder(query_string).query_string
         field_filters = []
         expressions = []
         for item in filters or []:
             if item["key"] != FULL_TEXT_KEY:
                 field_filters.append(item)
             elif item["value"]:
-                expressions.append(full_text_expression(item["value"]))
+                expressions.append(cls.full_text_expression(item["value"]))
         if expressions:
             # 已有查询可能含 OR，保留整个表达式的优先级。
             if query_string and query_string.strip() not in {"", "*"}:
