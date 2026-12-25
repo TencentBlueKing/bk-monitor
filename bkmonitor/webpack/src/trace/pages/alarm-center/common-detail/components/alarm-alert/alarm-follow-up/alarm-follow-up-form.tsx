@@ -194,6 +194,7 @@ export default defineComponent({
           <div style={{ display: isLink ? '' : 'none' }}>
             <LinkExistingIssue
               ref={this.setSelectRef}
+              autoOpen={isLink && !this.selectedId}
               bizId={this.bizId}
               disabled={this.relatedLoading}
               modelValue={this.selectedId}

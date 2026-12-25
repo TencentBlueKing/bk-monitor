@@ -212,6 +212,7 @@ export default defineComponent({
           <div class='follow-up-summary__selector'>
             <LinkExistingIssue
               ref={this.setSelectRef}
+              autoOpen={!this.selectedId}
               bizId={this.bizId}
               disabled={this.relatedLoading}
               modelValue={this.selectedId}

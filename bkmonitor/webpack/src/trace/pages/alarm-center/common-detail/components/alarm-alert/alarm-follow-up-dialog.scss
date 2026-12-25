@@ -301,7 +301,7 @@
     box-sizing: border-box;
     display: flex;
     gap: 8px;
-    align-items: center;
+    align-items: flex-start;
     min-height: 40px;
     padding: 8px;
     font-size: 12px;
@@ -313,6 +313,7 @@
     &__icon {
       flex: 0 0 auto;
       font-size: 16px;
+      line-height: 20px;
       color: #3974ff;
     }
 
@@ -326,7 +327,7 @@
       flex: 1;
       flex-wrap: wrap;
       gap: 4px 33px;
-      align-items: center;
+      align-items: flex-start;
       min-width: 0;
     }
 
@@ -337,6 +338,7 @@
 
     &__close {
       flex: 0 0 auto;
+      margin-top: 3px;
       margin-left: auto;
       font-size: 14px;
       line-height: 1;
