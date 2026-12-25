@@ -312,6 +312,8 @@ class ProcessPreviewRequestSerializer(serializers.Serializer):
 class PluginVersionCheckRequestSerializer(serializers.Serializer):
     bk_biz_id = serializers.IntegerField(label="业务 ID")
     target_config = TargetConfigSerializer(label="目标主机配置")
+    # 选择目标主机时不传，按进程预览的最低版本校验；提交前传入，按该采集方式的最低版本校验
+    collection_method = serializers.ChoiceField(label="采集方式", choices=COLLECTION_METHOD_CHOICES, required=False)
 
 
 class TaskListRequestSerializer(serializers.Serializer):

@@ -763,6 +763,27 @@ class PluginSearch(NodeManAPIGWResource):
         return super().full_request_data(validated_request_data)
 
 
+class SearchDeployPolicyResource(NodeManAPIGWResource):
+    """
+    【节点管理2.0】插件部署策略查询接口
+    """
+
+    @property
+    def action(self):
+        if self.use_apigw:
+            return "system/backend/api/subscription/search_deploy_policy/"
+        return "backend/api/subscription/search_deploy_policy/"
+
+    method = "POST"
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_ids = serializers.ListField(label="业务ID列表", required=False, child=serializers.IntegerField())
+        only_root = serializers.BooleanField(label="仅查询父策略", required=False, default=False)
+        conditions = serializers.ListField(label="搜索条件", required=False)
+        page = serializers.IntegerField(label="页数", required=False, default=1)
+        pagesize = serializers.IntegerField(label="数量，-1 为全部", required=False, default=-1)
+
+
 class JobDetailResource(NodeManAPIGWResource):
     """
     【节点管理2.0】任务详情接口
@@ -770,7 +791,9 @@ class JobDetailResource(NodeManAPIGWResource):
 
     @property
     def action(self):
-        if self.use_apigw and settings.ENABLE_MULTI_TENANT_MODE:
+        if not self.use_apigw:
+            return "api/job/details/"
+        if settings.ENABLE_MULTI_TENANT_MODE:
             return "system/api/job/{id}/details/"
         return "api/job/{id}/details/"
 
@@ -781,6 +804,13 @@ class JobDetailResource(NodeManAPIGWResource):
         page = serializers.IntegerField(required=False, label="页数", default=1)
         pagesize = serializers.IntegerField(required=False, label="数量", default=100)
         conditions = serializers.ListField(required=False, label="搜索条件")
+
+    def full_request_data(self, validated_request_data):
+        validated_request_data = super().full_request_data(validated_request_data)
+        if not self.use_apigw:
+            # ESB 的任务详情接口不带路径参数，任务 ID 从请求体传
+            validated_request_data["job_id"] = validated_request_data.pop("id")
+        return validated_request_data
 
 
 def adapter_nodeman_bk_cloud_id(instance):

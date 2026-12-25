@@ -26,7 +26,7 @@ from opentelemetry.trace import get_current_span
 from alarm_backends.core.lock.service_lock import renewing_redis_lock
 from alarm_backends.service.scheduler.app import app
 from api.unify_query.query_user import backend_query_batch
-from apm.constants import ApmCacheType
+from apm.constants import ACTIVE_PROFILING_UPGRADE_POLL_INTERVAL_SEC, ApmCacheType
 from apm.core.application_config import ApplicationConfig
 from apm.core.cluster_config import BkCollectorInstaller
 from apm.core.discover.base import DiscoverContainer, TopoHandler
@@ -37,7 +37,11 @@ from apm.core.discover.profile.base import DiscoverHandler as ProfileDiscoverHan
 from apm.core.handlers.apm_cache_handler import ApmCacheHandler
 from apm.core.handlers.bk_data.tail_sampling import TailSamplingFlow
 from apm.core.handlers.bk_data.virtual_metric import VirtualMetricFlow
-from apm.core.handlers.profile.active_profiling import ActiveProfilingConsulHandler, ActiveProfilingNodeManHandler
+from apm.core.handlers.profile.active_profiling import (
+    ActiveProfilingConsulHandler,
+    ActiveProfilingImmediateHandler,
+    ActiveProfilingNodeManHandler,
+)
 from apm.core.handlers.query.builder import QueryConfigBuilder, UnifyQuerySet
 from apm.core.handlers.trace_index_set import TraceScopeIndexSetHandler
 from apm.core.platform_config import PlatformConfig
@@ -496,6 +500,28 @@ def stop_expired_active_profiling_tasks():
     logger.info(f"[stop_expired_active_profiling_tasks] start {datetime.datetime.now()}")
     ActiveProfilingNodeManHandler.stop_expired_tasks()
     logger.info(f"[stop_expired_active_profiling_tasks] end {datetime.datetime.now()}")
+
+
+@app.task(ignore_result=True, queue="celery_cron")
+def dispatch_active_profiling_after_upgrade(execution_id: int, jobs: dict[int, list[int]], deadline: int):
+    """主动 Profiling 立即执行：主机的 bkmonitorbeat 升级完成后下发采集，还有主机在升级时过一会儿再查"""
+    pending_jobs = ActiveProfilingImmediateHandler.resume_after_upgrade(execution_id, jobs, deadline)
+    if pending_jobs:
+        dispatch_active_profiling_after_upgrade.apply_async(
+            args=(execution_id, pending_jobs, deadline), countdown=ACTIVE_PROFILING_UPGRADE_POLL_INTERVAL_SEC
+        )
+
+
+@app.task(ignore_result=True, queue="celery_cron")
+def deploy_active_profiling_after_upgrade(
+    task_id: int, update_time: datetime.datetime, jobs: dict[int, list[int]], deadline: int, enabling: bool
+):
+    """主动 Profiling 指定时间/周期计划：主机的 bkmonitorbeat 都升级结束后下发或启用计划，还在升级时过一会儿再查"""
+    if ActiveProfilingNodeManHandler.resume_after_upgrade(task_id, update_time, jobs, deadline, enabling):
+        deploy_active_profiling_after_upgrade.apply_async(
+            args=(task_id, update_time, jobs, deadline, enabling),
+            countdown=ACTIVE_PROFILING_UPGRADE_POLL_INTERVAL_SEC,
+        )
 
 
 @app.task(ignore_result=True, queue="celery_cron")

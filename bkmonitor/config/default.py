@@ -2135,7 +2135,8 @@ K8S_V2_BIZ_LIST = []
 # RUM 灰度列表，关闭灰度: [0] 或删除该配置
 RUM_BIZ_LIST = []
 
-# Profiling 主动采集下发的 bkmonitorbeat 插件版本
+# Profiling 主动采集下发子配置所用模板的 bkmonitorbeat 版本，主机版本过低时也自动升级到该版本；
+# 为 latest 时不自动升级，要用户手动处理
 ACTIVE_PROFILING_PLUGIN_VERSION = "latest"
 
 # LLM 观测灰度业务列表，关闭灰度: [0] 或删除该配置

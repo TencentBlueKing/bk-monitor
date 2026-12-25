@@ -36,6 +36,7 @@ from apm.constants import (
     ACTIVE_PROFILING_DEPLOYMENT_FAILED,
     ACTIVE_PROFILING_DEPLOYMENT_SUCCESS,
     ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED,
+    ACTIVE_PROFILING_ERROR_TYPE_UPGRADE_FAILED,
     ACTIVE_PROFILING_ES_FALLBACK_SETTLE_MS,
     ACTIVE_PROFILING_EXPIRED_TASK_STOP_DELAY_MS,
     ACTIVE_PROFILING_IMMEDIATE_SCRIPT,
@@ -50,8 +51,11 @@ from apm.constants import (
     ACTIVE_PROFILING_SUBSCRIPTION_STEP_ID,
     ACTIVE_PROFILING_SUCCEED_STATUSES,
     ACTIVE_PROFILING_UNKNOWN_GRACE_SEC,
+    ACTIVE_PROFILING_UPGRADE_POLL_INTERVAL_SEC,
+    ACTIVE_PROFILING_UPGRADE_TIMEOUT_SEC,
 )
 from apm.core.discover.precalculation.consul_handler import ConsulKafkaInfo
+from apm.core.handlers.profile.active_profiling_upgrade import ActiveProfilingBeatUpgrader
 from apm.models import ActiveProfilingExecution, ActiveProfilingHostExecution, ActiveProfilingTask, ProfileDataSource
 from bkmonitor.utils.request import get_request_tenant_id, get_request_username
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id, set_local_tenant_id
@@ -1087,12 +1091,70 @@ class ActiveProfilingNodeManHandler(ActiveProfilingDeployMixin):
                 task.is_enabled = False
                 handler.switch(task, ACTIVE_PROFILING_DEPLOYMENT_EXPIRED)
 
-    def deploy(self, task):
-        """按计划当前配置创建或更新订阅，返回是否成功"""
+    def deploy(self, task, upgrade_host_ids=None):
+        """按计划当前配置创建或更新订阅，返回是否成功。
+        有主机要先升级 bkmonitorbeat 时只提交升级，计划保持部署中，升级结束后由异步任务下发"""
+        if upgrade_host_ids:
+            return self._start_upgrade(task, upgrade_host_ids, enabling=False)
         return self._call(task, self._deploy, task)
 
-    def switch(self, task, success_status=ACTIVE_PROFILING_DEPLOYMENT_SUCCESS):
-        """启用执行 START、停用执行 STOP，官方插件只增删该订阅在各主机上的配置文件；返回是否成功"""
+    def _start_upgrade(self, task, upgrade_host_ids, enabling):
+        """enabling 区分升级结束后的动作：启用计划时执行 START，提交与编辑时按当前配置下发"""
+        from apm.task.tasks import deploy_active_profiling_after_upgrade
+
+        try:
+            jobs = ActiveProfilingBeatUpgrader(self.bk_tenant_id).submit(upgrade_host_ids)
+            deadline = int(time.time()) + ACTIVE_PROFILING_UPGRADE_TIMEOUT_SEC
+            # 等待期间计划又被编辑、启停或删除时 update_time 会变，异步任务据此放弃，由后一次操作负责下发
+            task.refresh_from_db(fields=["update_time"])
+            deploy_active_profiling_after_upgrade.apply_async(
+                args=(task.id, task.update_time, jobs, deadline, enabling),
+                countdown=ACTIVE_PROFILING_UPGRADE_POLL_INTERVAL_SEC,
+            )
+        except Exception:  # pylint: disable=broad-except
+            logger.exception(
+                "[ActiveProfiling] submit beat upgrade failed, bk_biz_id->[%s], task_id->[%s]", self.bk_biz_id, task.id
+            )
+            return self._deploy_after_upgrade(task, upgrade_host_ids, enabling)
+        return True
+
+    @classmethod
+    def resume_after_upgrade(cls, task_id, update_time, jobs, deadline, enabling):
+        """异步任务里查询一次升级结果，返回是否还要继续等；升级都结束后下发计划。
+        下发前出现异常时到期前继续重试，否则计划会一直停在部署中；下发本身不重试，避免重复创建订阅"""
+        plans = ActiveProfilingTask.objects.filter(id=task_id, update_time=update_time)
+        try:
+            task = plans.first()
+            if task is None:
+                return False
+            bk_tenant_id = bk_biz_id_to_bk_tenant_id(task.bk_biz_id)
+            set_local_tenant_id(bk_tenant_id)
+            __, failures, pending_jobs = ActiveProfilingBeatUpgrader(bk_tenant_id).poll(jobs, deadline)
+            if pending_jobs:
+                return True
+            handler = cls(task.bk_biz_id)
+        except Exception:  # pylint: disable=broad-except
+            logger.exception("[ActiveProfiling] resume plan after beat upgrade failed, task_id->[%s]", task_id)
+            if time.time() <= deadline:
+                return True
+            plans.update(deployment_status=ACTIVE_PROFILING_DEPLOYMENT_FAILED)
+            return False
+        handler._deploy_after_upgrade(task, failures, enabling)
+        return False
+
+    def _deploy_after_upgrade(self, task, failed_host_ids, enabling):
+        """部分主机升级失败时照常下发，不影响其余主机；全部失败时下发了也采不到数据，直接标记部署失败"""
+        if len(failed_host_ids) < len(task.target_config["nodes"]):
+            return self.switch(task) if enabling else self.deploy(task)
+        task.deployment_status = ACTIVE_PROFILING_DEPLOYMENT_FAILED
+        task.save()
+        return False
+
+    def switch(self, task, success_status=ACTIVE_PROFILING_DEPLOYMENT_SUCCESS, upgrade_host_ids=None):
+        """启用执行 START、停用执行 STOP，官方插件只增删该订阅在各主机上的配置文件；返回是否成功。
+        启用时有主机要先升级 bkmonitorbeat 的，与 deploy 一样等升级结束后再执行"""
+        if upgrade_host_ids:
+            return self._start_upgrade(task, upgrade_host_ids, enabling=True)
         if not task.subscription_id:
             # 订阅没建成过，按当前启停状态补一次完整下发
             return self.deploy(task)
@@ -1209,11 +1271,17 @@ class ActiveProfilingExecutionWriter:
         self.database = router.db_for_write(ActiveProfilingExecution)
 
     @classmethod
-    def create_immediate(cls, bk_tenant_id, creator, validated_data, target_hosts):
+    def create_immediate(cls, bk_tenant_id, creator, validated_data, target_hosts, upgrade_host_ids=()):
         """同一事务内建执行行与全部目标主机的占位行，执行行的 id 即本次立即执行的 task_id；
-        从计划点立即执行时另记触发计划 ID"""
+        从计划点立即执行时另记触发计划 ID。要先升级的主机升级结束才下发，转为 unknown 的时间相应推迟，
+        执行信息写明正在升级，下发时清掉"""
         scheduled_at = validated_data["schedule"]["execute_at"]
         unknown_at = cls._unknown_at(scheduled_at, validated_data["collector_config"])
+        waiting_fields = {"unknown_at": unknown_at}
+        upgrading_fields = {
+            "unknown_at": unknown_at + ACTIVE_PROFILING_UPGRADE_TIMEOUT_SEC * 1000,
+            "message": str(_("正在升级 bkmonitorbeat，完成后开始采集")),
+        }
         database = router.db_for_write(ActiveProfilingExecution)
         with transaction.atomic(using=database):
             execution = ActiveProfilingExecution.objects.using(database).create(
@@ -1242,11 +1310,21 @@ class ActiveProfilingExecutionWriter:
                     ip=host["ip"],
                     status="running",
                     event_time=0,
-                    unknown_at=unknown_at,
+                    **(upgrading_fields if host["bk_host_id"] in upgrade_host_ids else waiting_fields),
                 )
                 for host in target_hosts
             )
         return cls(execution)
+
+    def is_waiting(self, bk_host_id):
+        """该主机是否仍是还没下发的占位行，等待下发期间可能已被取消"""
+        return (
+            ActiveProfilingHostExecution.objects.using(self.database)
+            .filter(
+                execution_id=self.execution.id, bk_host_id=bk_host_id, status__in=STARTED_HOST_STATUSES, event_time=0
+            )
+            .exists()
+        )
 
     def write_started(self, bk_host_id, started_at):
         """作业受理：只覆盖还没有终态、且没有更新 Event 的主机行"""
@@ -1254,18 +1332,21 @@ class ActiveProfilingExecutionWriter:
             Q(bk_host_id=bk_host_id, status__in=STARTED_HOST_STATUSES, event_time__lt=started_at),
             status="running",
             started_at=started_at,
+            message="",
             event_time=started_at,
             unknown_at=self._unknown_at(started_at, self.execution.config["collector_config"]),
         )
 
-    def write_dispatch_failed(self, bk_host_id, failed_at, message):
-        """作业下发失败：这台主机不会再有采集端的 finished，直接写失败终态；已有更新的终态时跳过"""
+    def write_dispatch_failed(
+        self, bk_host_id, failed_at, message, error_type=ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED
+    ):
+        """作业下发失败或采集前的升级失败：这台主机不会再有采集端的 finished，直接写失败终态；已有更新的终态时跳过"""
         self._update_hosts(
             Q(bk_host_id=bk_host_id) & (Q(status__in=STARTED_HOST_STATUSES) | Q(event_time__lt=failed_at)),
             status="failed",
             started_at=failed_at,
             finished_at=failed_at,
-            error_type=ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED,
+            error_type=error_type,
             message=message,
             event_time=failed_at,
             unknown_at=None,
@@ -1331,18 +1412,20 @@ class ActiveProfilingExecutionWriter:
 
 class ActiveProfilingImmediateHandler(ActiveProfilingDeployMixin):
     """立即执行：先建执行行与全部目标主机的占位行，再逐台主机下发作业，受理即返回，
-    终态由 CLI 上报的 finished 经 BMW 落库"""
+    终态由 CLI 上报的 finished 经 BMW 落库。要先升级 bkmonitorbeat 的主机只提交升级，升级完成后由异步任务下发"""
 
-    def __init__(self, bk_biz_id):
+    def __init__(self, bk_biz_id, creator=None):
         self.bk_biz_id = bk_biz_id
         self.bk_tenant_id = get_request_tenant_id()
-        self.creator = get_request_username()
+        # 异步任务里没有请求用户，由执行行带入
+        self.creator = creator or get_request_username()
+        # 构造时就取 DataID，业务未开通时在建行前报错
+        self.profile_data_id = self._get_profile_data_id(bk_biz_id)
+        self.event_data_id = self._get_event_group(bk_biz_id).bk_data_id
 
     def execute(self, validated_data):
         """返回本次立即执行的 task_id，即执行行 id"""
-        # 业务未开通、触发计划不存在时在建行前报错
-        profile_data_id = self._get_profile_data_id(self.bk_biz_id)
-        event_data_id = self._get_event_group(self.bk_biz_id).bk_data_id
+        # 触发计划不存在时在建行前报错。
         # 只校验计划属于本业务：重新采集已删除计划的历史执行时仍关联原计划，停用、删除都不阻止采集
         if (
             "source_task_id" in validated_data
@@ -1353,15 +1436,100 @@ class ActiveProfilingImmediateHandler(ActiveProfilingDeployMixin):
             raise ValueError(_("计划不存在"))
         bk_host_ids = [node["bk_host_id"] for node in validated_data["target_config"]["nodes"]]
         target_hosts = self._build_target_hosts(bk_host_ids, self._get_host_ips(self.bk_biz_id, bk_host_ids))
+        upgrade_host_ids = validated_data.get("upgrade_host_ids", [])
         writer = ActiveProfilingExecutionWriter.create_immediate(
-            self.bk_tenant_id, self.creator, validated_data, target_hosts
+            self.bk_tenant_id, self.creator, validated_data, target_hosts, upgrade_host_ids
         )
-        script_content = self._build_cli_script(ACTIVE_PROFILING_IMMEDIATE_SCRIPT)
+        self._dispatch(writer, validated_data, set(bk_host_ids) - set(upgrade_host_ids))
+        if upgrade_host_ids:
+            self._start_upgrade(writer, upgrade_host_ids)
+        return writer.execution.task_id
 
+    def _start_upgrade(self, writer, upgrade_host_ids):
+        from apm.task.tasks import dispatch_active_profiling_after_upgrade
+
+        try:
+            jobs = ActiveProfilingBeatUpgrader(self.bk_tenant_id).submit(upgrade_host_ids)
+            deadline = int(time.time()) + ACTIVE_PROFILING_UPGRADE_TIMEOUT_SEC
+            dispatch_active_profiling_after_upgrade.apply_async(
+                args=(writer.execution.id, jobs, deadline), countdown=ACTIVE_PROFILING_UPGRADE_POLL_INTERVAL_SEC
+            )
+        except Exception:  # pylint: disable=broad-except
+            logger.exception(
+                "[ActiveProfiling] submit beat upgrade failed, bk_biz_id->[%s], execution_id->[%s]",
+                self.bk_biz_id,
+                writer.execution.id,
+            )
+            message = str(_("bkmonitorbeat 升级任务提交失败，请稍后重试"))
+            self._write_upgrade_failures(writer, dict.fromkeys(upgrade_host_ids, message))
+
+    @classmethod
+    def resume_after_upgrade(cls, execution_id, jobs, deadline):
+        """异步任务里查询一次升级结果：升级完的主机下发采集，失败的写失败；返回还有主机在升级的任务"""
+        execution = ActiveProfilingExecution.objects.get(id=execution_id)
+        set_local_tenant_id(execution.bk_tenant_id)
+        # 只处理还没下发的占位行：等待期间被取消的不再采集，异步任务重复执行时也不会重复下发
+        waiting_host_ids = set(
+            ActiveProfilingHostExecution.objects.filter(
+                execution_id=execution.id, status__in=STARTED_HOST_STATUSES, event_time=0
+            ).values_list("bk_host_id", flat=True)
+        )
+        jobs = {
+            job_id: waiting
+            for job_id, bk_host_ids in jobs.items()
+            if (waiting := [bk_host_id for bk_host_id in bk_host_ids if bk_host_id in waiting_host_ids])
+        }
+        if not jobs:
+            return {}
+
+        handler = cls(execution.bk_biz_id, creator=execution.creator)
+        writer = ActiveProfilingExecutionWriter(execution)
+        upgraded_host_ids, failures, pending_jobs = ActiveProfilingBeatUpgrader(execution.bk_tenant_id).poll(
+            jobs, deadline
+        )
+        handler._write_upgrade_failures(writer, failures)
+        handler._dispatch(writer, cls._restore_request(execution), upgraded_host_ids)
+        return pending_jobs
+
+    @staticmethod
+    def _restore_request(execution):
+        """由执行行还原提交的配置，结构与 _build_config 对应"""
+        return {
+            **execution.config,
+            "bk_biz_id": execution.bk_biz_id,
+            "name": execution.task_name,
+            "collection_method": execution.collection_method,
+            "collection_type": execution.collection_type,
+        }
+
+    def _write_upgrade_failures(self, writer, failures):
+        for bk_host_id, message in failures.items():
+            if not writer.is_waiting(bk_host_id):
+                continue
+            self._write(
+                writer.write_dispatch_failed,
+                bk_host_id,
+                int(time.time() * 1000),
+                message,
+                ACTIVE_PROFILING_ERROR_TYPE_UPGRADE_FAILED,
+            )
+
+    def _dispatch(self, writer, validated_data, bk_host_ids):
+        """逐台主机下发作业，受理后写 started，下发失败的写失败；轮到时已被取消的不再下发"""
+        script_content = self._build_cli_script(ACTIVE_PROFILING_IMMEDIATE_SCRIPT)
         for bk_host_id, cli_config in self._build_host_configs(
-            validated_data, self.bk_tenant_id, self.creator, writer.execution.task_id, event_data_id, profile_data_id
+            validated_data,
+            self.bk_tenant_id,
+            self.creator,
+            writer.execution.task_id,
+            self.event_data_id,
+            self.profile_data_id,
         ):
+            if bk_host_id not in bk_host_ids:
+                continue
             try:
+                if not writer.is_waiting(bk_host_id):
+                    continue
                 self._execute_cli_job(self.bk_biz_id, bk_host_id, script_content, cli_config)
             except Exception as error:  # pylint: disable=broad-except
                 logger.exception(
@@ -1373,7 +1541,6 @@ class ActiveProfilingImmediateHandler(ActiveProfilingDeployMixin):
                 continue
 
             self._write(writer.write_started, bk_host_id, int(time.time() * 1000))
-        return writer.execution.task_id
 
     def _write(self, operation, bk_host_id, *args):
         """写库失败只记日志：已受理的主机由采集端上报的 finished 经 BMW 补上终态，

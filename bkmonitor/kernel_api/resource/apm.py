@@ -1270,7 +1270,9 @@ class SwitchActiveProfilingPlanResource(ActiveProfilingCollectMCPMixin, Resource
         ensure_active_profiling_plan_belongs_to_biz(
             validated_request_data["bk_biz_id"], validated_request_data["task_id"]
         )
-        active_collection.SwitchTaskResource().request(**validated_request_data)
+        # 启用时有主机要手动升级 bkmonitorbeat 会报 ValueError
+        with user_facing_errors():
+            active_collection.SwitchTaskResource().request(**validated_request_data)
         return {"task_id": validated_request_data["task_id"], "enabled": validated_request_data["enabled"]}
 
 

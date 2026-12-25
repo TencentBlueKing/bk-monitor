@@ -727,8 +727,19 @@ ACTIVE_PROFILING_BEAT_MAIN_CONF_RELATIVE_PATH = "plugins/etc/bkmonitorbeat.conf"
 ACTIVE_PROFILING_IMMEDIATE_SCRIPT = 'echo "$1" | base64 -d | {beat_path} -c {main_conf} -active-profile-run\n'
 ACTIVE_PROFILING_CANCEL_SCRIPT = 'echo "$1" | base64 -d | {beat_path} -c {main_conf} -active-profile-cancel\n'
 
-# 作业平台没有执行成功由 SaaS 归类，其余 error_type 由采集端上报
+# 采集前经节点管理升级版本过低的 bkmonitorbeat；MAIN_INSTALL_PLUGIN 会重装插件并重启，其他采集的子配置保留
+ACTIVE_PROFILING_PLUGIN_NAME = "bkmonitorbeat"
+ACTIVE_PROFILING_UPGRADE_JOB_TYPE = "MAIN_INSTALL_PLUGIN"
+# 节点管理任务与主机的执行状态，除此以外（失败、被部署策略管控而忽略等）都没有升级成功
+ACTIVE_PROFILING_UPGRADE_SUCCESS_STATUS = "SUCCESS"
+ACTIVE_PROFILING_UPGRADE_PROCESSING_STATUSES = ("PENDING", "RUNNING")
+# 升级结果的轮询间隔与最长等待时间
+ACTIVE_PROFILING_UPGRADE_POLL_INTERVAL_SEC = 10
+ACTIVE_PROFILING_UPGRADE_TIMEOUT_SEC = 10 * 60
+
+# 作业平台没有执行成功、采集前的升级失败由 SaaS 归类，其余 error_type 由采集端上报
 ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED = "dispatch_failed"
+ACTIVE_PROFILING_ERROR_TYPE_UPGRADE_FAILED = "upgrade_failed"
 # 只有 started 的主机执行超过“采集时长 + 300 秒”仍没有 finished，视为 unknown
 ACTIVE_PROFILING_UNKNOWN_GRACE_SEC = 300
 

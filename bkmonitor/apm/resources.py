@@ -2126,6 +2126,8 @@ class ListActiveProfilingTasksResource(Resource):
         queryset = ActiveProfilingTask.objects.filter(bk_biz_id=validated_request_data["bk_biz_id"]).order_by(
             "-update_time", "-id"
         )
+        if "task_id" in validated_request_data:
+            queryset = queryset.filter(id=validated_request_data["task_id"])
         offset = (page - 1) * page_size
         return {
             "data": [self._serialize_task(task) for task in queryset[offset : offset + page_size]],
@@ -2176,7 +2178,7 @@ class SubmitActiveProfilingTaskResource(Resource):
 
         handler = ActiveProfilingNodeManHandler(bk_biz_id)
         task = ActiveProfilingTask.create_task(bk_biz_id, validated_request_data)
-        handler.deploy(task)
+        handler.deploy(task, validated_request_data.get("upgrade_host_ids"))
         return {"task_id": task.id}
 
 
@@ -2189,7 +2191,7 @@ class EditActiveProfilingTaskResource(Resource):
         task = ActiveProfilingTask.get_task(validated_request_data["bk_biz_id"], validated_request_data["task_id"])
         handler = ActiveProfilingNodeManHandler(validated_request_data["bk_biz_id"])
         task.update_config(validated_request_data)
-        handler.deploy(task)
+        handler.deploy(task, validated_request_data.get("upgrade_host_ids"))
 
 
 class DeleteActiveProfilingTaskResource(Resource):
@@ -2218,7 +2220,14 @@ class SwitchActiveProfilingTaskResource(Resource):
         task.is_enabled = validated_request_data["enabled"]
         task.deployment_status = ACTIVE_PROFILING_DEPLOYMENT_DEPLOYING
         task.save()
-        handler.switch(task)
+        # SaaS 校验之后计划可能又被编辑，已移出计划的主机不用升级
+        target_host_ids = {node["bk_host_id"] for node in task.target_config["nodes"]}
+        upgrade_host_ids = [
+            bk_host_id
+            for bk_host_id in validated_request_data.get("upgrade_host_ids", [])
+            if bk_host_id in target_host_ids
+        ]
+        handler.switch(task, upgrade_host_ids=upgrade_host_ids)
 
 
 class GetBkDataFlowDetailResource(Resource):
