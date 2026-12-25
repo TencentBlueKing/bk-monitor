@@ -1186,14 +1186,14 @@ paths:
                       type: array
                       items:
                         type: string
-                        enum: [perf, golang]
+                        enum: [perf, golang, java, python]
                         description: Collection method. 采集方式。
                       description: Collection methods. 采集方式。
                     collection_types:
                       type: array
                       items:
                         type: string
-                        enum: [native_cpu, go_cpu, go_heap]
+                        enum: [native_cpu, go_cpu, go_heap, java_cpu, java_allocation, python_cpu, python_wall]
                         description: Collection type. 采集类型。
                       description: Collection types. 采集类型。
                     status:
@@ -1236,7 +1236,7 @@ paths:
   /mcp/search_active_profiling_host_executions/:
     post:
       operationId: search_active_profiling_host_executions
-      description: 'Collected data: one row per host per execution with status, started_at/finished_at and the execution key (scheduled_at, task.schedule_type, task.task_id), newest first. This is the shortest path to the latest collection of a given IP before query_active_profiling_result. Returns {items, offset, limit, total, has_more} (total is null when unknown). 已采数据：一台主机的一次执行一行，含主机状态、起止时间与执行定位键（scheduled_at、task.schedule_type、task.task_id），按计划时间倒序；查某台主机最近一次采集的结果时优先用它定位。返回 {items, offset, limit, total, has_more}（总数未知时 total 为 null）。'
+      description: 'Collected data: one row per host per execution with status, started_at/finished_at and the execution key (scheduled_at, task.schedule_type, task.task_id), newest first; failed and partial_succeed rows also carry error_type and message (the reason). This is the shortest path to the latest collection of a given IP before query_active_profiling_result. Returns {items, offset, limit, total, has_more} (total is null when unknown). 已采数据：一台主机的一次执行一行，含主机状态、起止时间与执行定位键（scheduled_at、task.schedule_type、task.task_id），失败与部分成功的行还带失败类型 error_type 与原因 message，按计划时间倒序；查某台主机最近一次采集的结果时优先用它定位。返回 {items, offset, limit, total, has_more}（总数未知时 total 为 null）。'
       tags:
       - apm_mcp
       requestBody:
@@ -1297,14 +1297,14 @@ paths:
                       type: array
                       items:
                         type: string
-                        enum: [perf, golang]
+                        enum: [perf, golang, java, python]
                         description: Collection method. 采集方式。
                       description: Collection methods. 采集方式。
                     collection_types:
                       type: array
                       items:
                         type: string
-                        enum: [native_cpu, go_cpu, go_heap]
+                        enum: [native_cpu, go_cpu, go_heap, java_cpu, java_allocation, python_cpu, python_wall]
                         description: Collection type. 采集类型。
                       description: Collection types. 采集类型。
                     status:
@@ -1433,7 +1433,7 @@ paths:
                 pid:
                   type: integer
                   minimum: 1
-                  description: Process PID from host.processes (or hosts[].processes of get_active_profiling_execution) to view one process only; a perf collection of several processes is merged by default. 进程 PID，取自返回的 host.processes（或 get_active_profiling_execution 的 hosts[].processes），只看该进程；多进程的 perf 采集默认合并全部进程。
+                  description: Process PID from host.processes (or hosts[].processes of get_active_profiling_execution) to view one process only; a collection of several processes is merged by default. 进程 PID，取自返回的 host.processes（或 get_active_profiling_execution 的 hosts[].processes），只看该进程；多进程的采集默认合并全部进程。
                 sort_by:
                   type: string
                   enum: [self, total]
@@ -1516,7 +1516,7 @@ paths:
                 pid:
                   type: integer
                   minimum: 1
-                  description: Process PID from host.processes (or hosts[].processes of get_active_profiling_execution) to view one process only; a perf collection of several processes is merged by default. 进程 PID，取自返回的 host.processes（或 get_active_profiling_execution 的 hosts[].processes），只看该进程；多进程的 perf 采集默认合并全部进程。
+                  description: Process PID from host.processes (or hosts[].processes of get_active_profiling_execution) to view one process only; a collection of several processes is merged by default. 进程 PID，取自返回的 host.processes（或 get_active_profiling_execution 的 hosts[].processes），只看该进程；多进程的采集默认合并全部进程。
                 confirm:
                   type: boolean
                   enum: [true]
@@ -1594,7 +1594,7 @@ paths:
   /mcp/preview_active_profiling_processes/:
     post:
       operationId: preview_active_profiling_processes
-      description: 'Preview which processes a process_selector matches on the target hosts (max 50) before a perf (native_cpu) collection. This runs a matching script on the hosts through the job platform, so call it only after explicit user confirmation. Rows carry bk_host_id, ip, pid, process_name and command; rows with error_type mean the host failed, and rows with only bk_host_id and ip mean nothing matched. 在 Perf（native_cpu）采集前预览进程选择器在目标主机（最多 50 台）上命中的进程。会通过作业平台在主机上执行匹配脚本，仅在用户明确确认后调用。返回行含 bk_host_id、ip、pid、process_name、command；带 error_type 的行表示该主机执行失败，只有 bk_host_id 与 ip 的行表示没有匹配到进程。'
+      description: 'Preview which processes a process_selector matches on the target hosts (max 50) before a perf, Java or Python collection. All matches are listed, while Java / Python collections only take the Java / Python processes among them. This runs a matching script on the hosts through the job platform, so call it only after explicit user confirmation. Rows carry bk_host_id, ip, pid, process_name and command; rows with error_type mean the host failed, and rows with only bk_host_id and ip mean nothing matched. 在 Perf、Java、Python 采集前预览进程选择器在目标主机（最多 50 台）上命中的进程；预览列出全部命中的进程，Java、Python 采集只采其中的 Java、Python 进程。会通过作业平台在主机上执行匹配脚本，仅在用户明确确认后调用。返回行含 bk_host_id、ip、pid、process_name、command；带 error_type 的行表示该主机执行失败，只有 bk_host_id 与 ip 的行表示没有匹配到进程。'
       tags:
       - apm_mcp
       requestBody:
@@ -1698,8 +1698,8 @@ paths:
                   description: Optional task name; defaults to {collection_type}_{current time}. 任务名称（可选），默认为 {采集类型}_{当前时间}。
                 collection_type:
                   type: string
-                  enum: [native_cpu, go_cpu, go_heap]
-                  description: native_cpu samples native process CPU with perf and requires process_selector; go_cpu / go_heap pull Go pprof CPU / heap profiles without process_selector. The collection method is derived by the service. native_cpu 为 Perf 采集原生进程 CPU，必须传 process_selector；go_cpu / go_heap 拉取 Go pprof 的 CPU / Heap，不传 process_selector；采集方式由服务端推导。
+                  enum: [native_cpu, go_cpu, go_heap, java_cpu, java_allocation, python_cpu, python_wall]
+                  description: native_cpu samples native process CPU with perf; java_cpu / java_allocation collect CPU / memory allocation of Java processes; python_cpu / python_wall collect CPU / wall-clock time of Python processes; all of them require process_selector. go_cpu / go_heap pull Go pprof CPU / heap profiles without process_selector. The collection method is derived by the service. native_cpu 为 Perf 采集原生进程 CPU，java_cpu / java_allocation 采集 Java 进程的 CPU / 内存分配，python_cpu / python_wall 采集 Python 进程的 CPU / 墙上时间，都必须传 process_selector；go_cpu / go_heap 拉取 Go pprof 的 CPU / Heap，不传 process_selector；采集方式由服务端推导。
                 ips:
                   type: array
                   items:
@@ -1715,7 +1715,7 @@ paths:
                 process_selector:
                   type: object
                   required: [type, config]
-                  description: Required for native_cpu, must be omitted for go_cpu / go_heap. 进程选择器，native_cpu 必传，go_cpu / go_heap 不传。
+                  description: Must be omitted for go_cpu / go_heap and is required for all other types. Java / Python types only collect the Java / Python processes among the matches and ignore the rest. 进程选择器，go_cpu / go_heap 不传，其余类型必传；Java、Python 只采集匹配结果中的 Java、Python 进程，其他进程自动忽略。
                   properties:
                     type:
                       type: string
@@ -1762,7 +1762,7 @@ paths:
                       type: integer
                       minimum: 1
                       maximum: 300
-                      description: native_cpu / go_cpu collection duration in seconds, max 300, default 30. native_cpu / go_cpu 采集时长(秒)，最大 300，默认 30。
+                      description: Collection duration in seconds for all types except go_heap, max 300, default 30. 采集时长(秒)，除 go_heap 外都适用，最大 300，默认 30。
                     frequency_hz:
                       type: integer
                       minimum: 1
@@ -1842,8 +1842,8 @@ paths:
                   description: Plan name, unique in the business. 计划名称，业务内唯一。
                 collection_type:
                   type: string
-                  enum: [native_cpu, go_cpu, go_heap]
-                  description: native_cpu samples native process CPU with perf and requires process_selector; go_cpu / go_heap pull Go pprof CPU / heap profiles without process_selector. The collection method is derived by the service. native_cpu 为 Perf 采集原生进程 CPU，必须传 process_selector；go_cpu / go_heap 拉取 Go pprof 的 CPU / Heap，不传 process_selector；采集方式由服务端推导。
+                  enum: [native_cpu, go_cpu, go_heap, java_cpu, java_allocation, python_cpu, python_wall]
+                  description: native_cpu samples native process CPU with perf; java_cpu / java_allocation collect CPU / memory allocation of Java processes; python_cpu / python_wall collect CPU / wall-clock time of Python processes; all of them require process_selector. go_cpu / go_heap pull Go pprof CPU / heap profiles without process_selector. The collection method is derived by the service. native_cpu 为 Perf 采集原生进程 CPU，java_cpu / java_allocation 采集 Java 进程的 CPU / 内存分配，python_cpu / python_wall 采集 Python 进程的 CPU / 墙上时间，都必须传 process_selector；go_cpu / go_heap 拉取 Go pprof 的 CPU / Heap，不传 process_selector；采集方式由服务端推导。
                 ips:
                   type: array
                   items:
@@ -1883,7 +1883,7 @@ paths:
                 process_selector:
                   type: object
                   required: [type, config]
-                  description: Required for native_cpu, must be omitted for go_cpu / go_heap. 进程选择器，native_cpu 必传，go_cpu / go_heap 不传。
+                  description: Must be omitted for go_cpu / go_heap and is required for all other types. Java / Python types only collect the Java / Python processes among the matches and ignore the rest. 进程选择器，go_cpu / go_heap 不传，其余类型必传；Java、Python 只采集匹配结果中的 Java、Python 进程，其他进程自动忽略。
                   properties:
                     type:
                       type: string
@@ -1930,7 +1930,7 @@ paths:
                       type: integer
                       minimum: 1
                       maximum: 300
-                      description: native_cpu / go_cpu collection duration in seconds, max 300, default 30. native_cpu / go_cpu 采集时长(秒)，最大 300，默认 30。
+                      description: Collection duration in seconds for all types except go_heap, max 300, default 30. 采集时长(秒)，除 go_heap 外都适用，最大 300，默认 30。
                     frequency_hz:
                       type: integer
                       minimum: 1
@@ -2012,7 +2012,7 @@ paths:
                   description: New plan name, unique in the business. 新的计划名称，业务内唯一。
                 collection_type:
                   type: string
-                  enum: [native_cpu, go_cpu, go_heap]
+                  enum: [native_cpu, go_cpu, go_heap, java_cpu, java_allocation, python_cpu, python_wall]
                   description: New collection type; switching to go_cpu / go_heap drops the process_selector. 新的采集类型，改为 go_cpu / go_heap 时去掉进程选择器。
                 ips:
                   type: array
@@ -2100,7 +2100,7 @@ paths:
                       type: integer
                       minimum: 1
                       maximum: 300
-                      description: native_cpu / go_cpu collection duration in seconds, max 300. native_cpu / go_cpu 采集时长(秒)，最大 300。
+                      description: Collection duration in seconds for all types except go_heap, max 300. 采集时长(秒)，除 go_heap 外都适用，最大 300。
                     frequency_hz:
                       type: integer
                       minimum: 1
