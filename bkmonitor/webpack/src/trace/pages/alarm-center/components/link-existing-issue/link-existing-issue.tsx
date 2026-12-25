@@ -290,11 +290,11 @@ export default defineComponent({
       });
     }
 
-    // 已挂载后进入选择模式时：未选中 Issue 则自动展开
+    // 已挂载后进入选择模式时：未选中 Issue 则自动展开；若加载中 disabled 阻止展开，加载结束后补展开
     watch(
-      () => props.autoOpen,
-      val => {
-        if (val) requestAutoOpen();
+      [() => props.autoOpen, () => props.disabled],
+      ([autoOpen, disabled]) => {
+        if (autoOpen && !disabled) requestAutoOpen();
       }
     );
 
@@ -434,7 +434,7 @@ export default defineComponent({
             noDataText={this.noDataText}
             placeholder={this.t('请选择 Issue')}
             scrollLoading={this.scrollLoading}
-            showOnInit={this.autoOpen && !this.modelValue}
+            showOnInit={this.autoOpen && !this.disabled && !this.modelValue}
             filterable
             onScroll-end={this.handleScrollEnd}
             onSearch-change={this.handleSearchDebounce}
