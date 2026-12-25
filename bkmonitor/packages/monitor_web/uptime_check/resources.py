@@ -23,6 +23,7 @@ from distutils.version import StrictVersion
 import arrow
 import yaml
 from django.conf import settings
+from django.db.models.query import QuerySet
 from django.forms.models import model_to_dict
 from django.utils.translation import ugettext as _
 from requests.auth import to_native_string
@@ -341,9 +342,7 @@ class TestTaskResource(Resource):
         protocol = data["protocol"]
 
         requested_node_ids = set(
-            parse_uptime_check_node_ids(
-                data["node_id_list"], empty_error_message=_("节点测试失败: 未找到可用的拨测节点")
-            )
+            parse_uptime_check_node_ids(data["node_id_list"], empty_error_message=_("节点测试失败: 未找到可用的拨测节点"))
         )
 
         # 根据node_id列表获取当前业务可用的拨测节点信息（本业务节点、公共节点或 biz_scope 可见节点）
@@ -396,6 +395,26 @@ class TestTaskResource(Resource):
         if invalid_nodes:
             raise CustomException("部分节点版本校验失败，推荐升级至v3.5.0以上版本:%s" % ",".join(invalid_nodes))
 
+        # 回填、版本校验和下发使用同一批节点；等待外部接口期间若节点定位属性被并发修改，中止测试。
+        if isinstance(all_nodes, QuerySet):
+            db_rows = {
+                row[0]: row
+                for row in all_nodes.all().values_list(
+                    "id", "bk_biz_id", "is_common", "ip", "plat_id", "bk_host_id", "is_deleted"
+                )
+            }
+            if len(db_rows) != len(allowed_nodes):
+                raise CustomException(_("拨测节点目标已变更，请重新测试"))
+            for node in allowed_nodes:
+                row = db_rows.get(node.id)
+                if (
+                    not row
+                    or row[:5] != (node.id, node.bk_biz_id, node.is_common, node.ip, node.plat_id)
+                    or row[6] != node.is_deleted
+                    or row[5] not in (node.bk_host_id, None)
+                ):
+                    raise CustomException(_("拨测节点目标已变更，请重新测试"))
+
         success = []
         # 如果是非公共业务节点，则直接对这个主机列表进行下发测试
         if biz_nodes:
@@ -418,7 +437,7 @@ class TestTaskResource(Resource):
                 err_msg = ""
                 for err_obj in biz_result["failed"]:
                     err_msg += (
-                        _(" 节点:") + f"{err_obj['bk_host_id']}|{err_obj.get('ip', '')}" + " - " + err_obj["errmsg"]
+                        _(" 节点:") + f"{err_obj.get('bk_host_id')}|{err_obj.get('ip', '')}" + " - " + err_obj["errmsg"]
                     )
                 raise CustomException(_("部分节点测试失败:%s") % err_msg, data=biz_result["failed"])
             success = success + biz_result["success"]
@@ -449,12 +468,31 @@ class TestTaskResource(Resource):
                 err_msg = ""
                 for err_obj in common_failed:
                     err_msg += (
-                        _(" 节点:") + f"{err_obj['bk_host_id']}|{err_obj.get('ip', '')}" + " - " + err_obj["errmsg"]
+                        _(" 节点:") + f"{err_obj.get('bk_host_id')}|{err_obj.get('ip', '')}" + " - " + err_obj["errmsg"]
                     )
                 raise CustomException(_("部分节点测试失败:%s") % err_msg, data=common_failed)
             success = success + common_success
 
         try:
+            if not success:
+                raise CustomException(_("采集器无返回"))
+
+            from api.cmdb.default import LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID
+
+            names_by_host = defaultdict(list)
+            names_by_address = defaultdict(list)
+            for node in allowed_nodes:
+                if node.bk_host_id:
+                    names_by_host[node.bk_host_id].append(node.name)
+                names_by_address[(node.ip, node.plat_id)].append(node.name)
+            existing_addr_keys = set(names_by_address.keys())
+            for node in allowed_nodes:
+                if (
+                    node.plat_id == LEGACY_UNASSIGNED_CLOUD_ID
+                    and (node.ip, UNASSIGNED_CLOUD_ID) not in existing_addr_keys
+                ):
+                    names_by_address[(node.ip, UNASSIGNED_CLOUD_ID)].append(node.name)
+
             ok_result = []
             fail_result = []
             for success_info in success:
@@ -492,18 +530,16 @@ class TestTaskResource(Resource):
                 if not failed_content_list:
                     ok_result.append(RESULT_MSG["0"])
                 else:
-                    matched_node = next(
-                        (
-                            item
-                            for item in allowed_nodes
-                            if item.bk_host_id == success_info["bk_host_id"]
-                            or (success_info["ip"] and item.ip == success_info["ip"])
-                        ),
-                        None,
-                    )
-                    node_name = matched_node.name if matched_node else (
-                        success_info["ip"] or success_info["bk_host_id"]
-                    )
+                    host_id = success_info.get("bk_host_id")
+                    if host_id:
+                        names = names_by_host.get(host_id, [])
+                        fallback = f"bk_host_id:{host_id}"
+                    else:
+                        ip = success_info.get("ip")
+                        cloud_id = success_info.get("bk_cloud_id")
+                        names = names_by_address.get((ip, cloud_id), []) if ip and cloud_id is not None else []
+                        fallback = f"{ip}|{cloud_id}" if cloud_id is not None else str(ip or "-")
+                    node_name = names[0] if len(names) == 1 else fallback
                     fail_result.append("node:{node}, log:{log}".format(node=node_name, log=" | ".join(error_message)))
 
             if len(fail_result):
@@ -990,6 +1026,18 @@ class TaskDetailResource(Resource):
             "conversion": 1,
         }
 
+        def _build_node_ip_filter(nodes):
+            from api.cmdb.default import LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID
+
+            ip_list = []
+            for i in nodes:
+                ip_list.append({"ip": i.ip, "bk_cloud_id": str(i.plat_id)})
+                if i.plat_id == LEGACY_UNASSIGNED_CLOUD_ID:
+                    ip_list.append({"ip": i.ip, "bk_cloud_id": str(UNASSIGNED_CLOUD_ID)})
+                elif i.plat_id == UNASSIGNED_CLOUD_ID:
+                    ip_list.append({"ip": i.ip, "bk_cloud_id": str(LEGACY_UNASSIGNED_CLOUD_ID)})
+            return ip_list
+
         if data.get("location") and data.get("carrieroperator"):
             for city in list(location.keys()):
                 for op in list(carrieroperator.keys()):
@@ -998,8 +1046,7 @@ class TaskDetailResource(Resource):
                     both = [i for i in location[city] if i in carrieroperator[op]]
                     if len(both):
                         nodes = UptimeCheckNode.objects.filter(id__in=both)
-                        ip_list = [{"ip": i.ip, "bk_cloud_id": str(i.plat_id)} for i in nodes]
-                        kwargs["filter_dict"]["ip_list"] = ip_list
+                        kwargs["filter_dict"]["ip_list"] = _build_node_ip_filter(nodes)
                         kwargs_list.append(kwargs)
 
         elif data.get("location"):
@@ -1007,8 +1054,7 @@ class TaskDetailResource(Resource):
                 kwargs = copy.deepcopy(kwargs)
                 if len(location[city]) > 0:
                     nodes = UptimeCheckNode.objects.filter(id__in=location[city])
-                    ip_list = [{"ip": i.ip, "bk_cloud_id": str(i.plat_id)} for i in nodes]
-                    kwargs["filter_dict"]["ip_list"] = ip_list
+                    kwargs["filter_dict"]["ip_list"] = _build_node_ip_filter(nodes)
                     kwargs = copy.deepcopy(kwargs)
                     kwargs["series_label_show"] = city
                     kwargs_list.append(kwargs)
@@ -1018,8 +1064,7 @@ class TaskDetailResource(Resource):
                 kwargs = copy.deepcopy(kwargs)
                 if len(carrieroperator[op]) > 0:
                     nodes = UptimeCheckNode.objects.filter(id__in=carrieroperator[op])
-                    ip_list = [{"ip": i.ip, "bk_cloud_id": str(i.plat_id)} for i in nodes]
-                    kwargs["filter_dict"]["ip_list"] = ip_list
+                    kwargs["filter_dict"]["ip_list"] = _build_node_ip_filter(nodes)
                     kwargs = copy.deepcopy(kwargs)
                     kwargs["series_label_show"] = op
                     kwargs_list.append(kwargs)
@@ -1117,6 +1162,24 @@ class TaskGraphAndMapResource(Resource):
                 # 返回数组，以后可能不止显示一条阈值线
                 graph_result[type].update({"threshold_line": [threshold_result[0]]})
 
+        from api.cmdb.default import (
+            LEGACY_UNASSIGNED_CLOUD_ID,
+            UNASSIGNED_CLOUD_ID,
+            UNASSIGNED_CLOUD_IDS,
+            _canonical_host_ip,
+            is_unassigned_cloud_id,
+        )
+        from bkmonitor.utils.ip import compressed_ip, exploded_ip, is_v6
+
+        task_nodes = list(task.nodes.filter(is_deleted=False))
+        task_node_map = {(_canonical_host_ip(n.ip), str(n.plat_id)): n for n in task_nodes}
+        for n in task_nodes:
+            canon_n_ip = _canonical_host_ip(n.ip)
+            if n.plat_id == LEGACY_UNASSIGNED_CLOUD_ID:
+                task_node_map.setdefault((canon_n_ip, str(UNASSIGNED_CLOUD_ID)), n)
+            elif n.plat_id == UNASSIGNED_CLOUD_ID:
+                task_node_map.setdefault((canon_n_ip, str(LEGACY_UNASSIGNED_CLOUD_ID)), n)
+
         # 组装节点地区平均可用率和响应时长数据
         map_dict = {}
         # 节点可用率和响应时长最值
@@ -1129,16 +1192,30 @@ class TaskGraphAndMapResource(Resource):
             for line in graph["series"]:
                 if len(line["data"]) != 0:
                     try:
-                        if "-" in line["name"]:
-                            line["name"] = line["name"].split(" - ")[1]
+                        if " - " in line["name"]:
+                            line["name"] = line["name"].split(" - ", 1)[1]
                         ip = line["name"].split(" | ")[0]
                         bk_cloud_id = line["name"].split(" | ")[1]
-                        # 反向找出node信息，匹配ip和云区域id
-                        qs = UptimeCheckNode.objects.filter(ip=ip, plat_id=bk_cloud_id, is_deleted=False)
-                        if qs.exists():
-                            node = qs.first()
-                        else:
-                            raise UptimeCheckNode.DoesNotExist
+                        node = task_node_map.get((_canonical_host_ip(ip), str(bk_cloud_id)))
+                        if not node:
+                            plat_candidates = (
+                                list(UNASSIGNED_CLOUD_IDS) if is_unassigned_cloud_id(bk_cloud_id) else [bk_cloud_id]
+                            )
+                            ip_variants = list({ip, exploded_ip(ip), compressed_ip(ip)}) if is_v6(ip) else [ip]
+                            candidates = [
+                                cand
+                                for cand in UptimeCheckNode.objects.filter(
+                                    ip__in=ip_variants, plat_id__in=plat_candidates, is_deleted=False
+                                )
+                                if is_uptime_check_node_allowed(cand, task.bk_biz_id)
+                            ]
+                            own_candidates = [cand for cand in candidates if cand.bk_biz_id == task.bk_biz_id]
+                            if own_candidates:
+                                node = own_candidates[0]
+                            elif len(candidates) == 1:
+                                node = candidates[0]
+                            else:
+                                raise UptimeCheckNode.DoesNotExist
                     except UptimeCheckNode.DoesNotExist:
                         node = None
                     if node:
@@ -1204,32 +1281,66 @@ class TaskGraphAndMapResource(Resource):
 
 
 def get_node_host_dict(nodes):
-    # 配置hostid的节点
+    from api.cmdb.default import (
+        LEGACY_UNASSIGNED_CLOUD_ID,
+        UNASSIGNED_CLOUD_ID,
+        _canonical_host_ip,
+    )
+
     bk_host_ids = []
-    # 配置ip的节点
-    ips = []
-    # 所有节点
+    v4_ips = []
+    v6_ips = []
     hosts = []
     for node in nodes:
         if node.bk_host_id:
             bk_host_ids.append(node.bk_host_id)
-        else:
-            ips.append(node.ip)
+        elif node.ip:
+            if is_v6(node.ip):
+                v6_ips.append(node.ip)
+            else:
+                v4_ips.append(node.ip)
     if bk_host_ids:
-        hosts = api.cmdb.get_host_without_biz(bk_host_ids=bk_host_ids)["hosts"]
-        # 兼容bk_host_id不存在的拨测节点
-    if ips:
-        hosts += api.cmdb.get_host_without_biz(ips=ips)["hosts"]
+        hosts.extend(api.cmdb.get_host_without_biz(bk_host_ids=bk_host_ids)["hosts"])
+    if v4_ips:
+        hosts.extend(api.cmdb.get_host_without_biz(ips=v4_ips)["hosts"])
+    if v6_ips:
+        hosts.extend(api.cmdb.get_host_without_biz(ips=v6_ips)["hosts"])
 
-    # 按id 和 host_key 记录节点主机信息
-    node_to_host = {host.bk_host_id: host for host in hosts}
-    node_to_host.update(
-        {
-            host_key(ip=host.bk_host_innerip, bk_cloud_id=str(host.bk_cloud_id)): host
-            for host in hosts
-            if host.bk_host_innerip
-        }
-    )
+    by_host_id = {host.bk_host_id: host for host in hosts}
+    by_biz_ip_cloud = defaultdict(list)
+    for host in hosts:
+        for raw_addr in (host.bk_host_innerip, getattr(host, "bk_host_innerip_v6", "")):
+            for part in str(raw_addr or "").split(","):
+                canon = _canonical_host_ip(part)
+                if canon:
+                    by_biz_ip_cloud[(int(host.bk_biz_id), canon, int(host.bk_cloud_id))].append(host)
+
+    # 仅收纳实际被当前拨测节点匹配命中的主机，防止全平台无关同 IP 主机混入下游批量查询或串业务
+    node_to_host = {}
+    matched_hosts = {}
+    for node in nodes:
+        matched = None
+        if node.bk_host_id:
+            matched = by_host_id.get(node.bk_host_id)
+        elif node.ip and node.plat_id is not None:
+            canon_node_ip = _canonical_host_ip(node.ip)
+            exact_matches = by_biz_ip_cloud.get((int(node.bk_biz_id), canon_node_ip, int(node.plat_id)), [])
+            unique_exact = {h.bk_host_id: h for h in exact_matches}
+            if len(unique_exact) == 1:
+                matched = next(iter(unique_exact.values()))
+            elif not unique_exact and node.plat_id == LEGACY_UNASSIGNED_CLOUD_ID:
+                fallback_matches = by_biz_ip_cloud.get((int(node.bk_biz_id), canon_node_ip, UNASSIGNED_CLOUD_ID), [])
+                unique_fallback = {h.bk_host_id: h for h in fallback_matches}
+                if len(unique_fallback) == 1:
+                    matched = next(iter(unique_fallback.values()))
+        if matched is not None:
+            node_to_host[("node", node.id)] = matched
+            node_to_host[matched.bk_host_id] = matched
+            matched_hosts[matched.bk_host_id] = matched
+
+    for host in matched_hosts.values():
+        if host.bk_host_innerip:
+            node_to_host[host_key(ip=host.bk_host_innerip, bk_cloud_id=str(host.bk_cloud_id))] = host
     return node_to_host
 
 
@@ -1297,6 +1408,12 @@ class UptimeCheckBeatResource(Resource):
         bk_biz_id = validated_request_data.get("bk_biz_id")
         hosts = validated_request_data.get("hosts", None)
 
+        from api.cmdb.default import (
+            LEGACY_UNASSIGNED_CLOUD_ID,
+            UNASSIGNED_CLOUD_ID,
+            is_unassigned_cloud_id,
+        )
+
         # nodes -> hosts
         if not hosts:
             if bk_biz_id:
@@ -1310,16 +1427,25 @@ class UptimeCheckBeatResource(Resource):
             node_to_host_dict = resource.uptime_check.get_node_host_dict(nodes)
             bk_host_ids = {host.bk_host_id for host in node_to_host_dict.values()}
             hosts = [node_to_host_dict[host_id] for host_id in bk_host_ids]
-
         else:
             node_to_host_dict = {host.bk_host_id: host for host in hosts}
-            node_to_host_dict.update(
-                {
-                    host_key(ip=host.bk_host_innerip, bk_cloud_id=str(host.bk_cloud_id)): host
-                    for host in hosts
-                    if host.bk_host_innerip
-                }
-            )
+            for host in hosts:
+                if host.bk_host_innerip:
+                    node_to_host_dict[host_key(ip=host.bk_host_innerip, bk_cloud_id=str(host.bk_cloud_id))] = host
+
+        unassigned_by_ip = defaultdict(list)
+        for host in hosts:
+            if host.bk_host_innerip and is_unassigned_cloud_id(host.bk_cloud_id):
+                unassigned_by_ip[host.bk_host_innerip].append(host)
+        unique_unassigned_ips = set()
+        for inner_ip, matched_list in unassigned_by_ip.items():
+            if len({h.bk_host_id for h in matched_list}) == 1:
+                unique_unassigned_ips.add(inner_ip)
+                only_host = matched_list[0]
+                node_to_host_dict.setdefault(
+                    host_key(ip=inner_ip, bk_cloud_id=str(LEGACY_UNASSIGNED_CLOUD_ID)), only_host
+                )
+                node_to_host_dict.setdefault(host_key(ip=inner_ip, bk_cloud_id=str(UNASSIGNED_CLOUD_ID)), only_host)
 
         result = {}
         # 按业务分组 cmdb主机列表
@@ -1350,18 +1476,20 @@ class UptimeCheckBeatResource(Resource):
             if not i:
                 continue
 
-            host_ip_key = host_key(ip=i["ip"], bk_cloud_id=i["bk_cloud_id"])
-            if host_ip_key not in node_to_host_dict:
-                continue
-
+            hb_ip = i.get("ip") or ""
+            host_ip_key = host_key(ip=hb_ip, bk_cloud_id=i["bk_cloud_id"]) if hb_ip else None
             bk_host_id = i.get("bk_host_id")
             if not bk_host_id:
+                if not host_ip_key or host_ip_key not in node_to_host_dict:
+                    continue
                 # 上报数据未带上bk_host_id， 则从cmdb数据中补充
                 bk_host_id = node_to_host_dict[host_ip_key].bk_host_id
+            elif int(bk_host_id) not in node_to_host_dict and (not host_ip_key or host_ip_key not in node_to_host_dict):
+                continue
             bk_host_id = int(bk_host_id)
             node_status = {
                 "bk_host_id": bk_host_id,
-                "ip": i["ip"],
+                "ip": hb_ip,
                 "bk_cloud_id": safe_int(i["bk_cloud_id"]),
                 "status": i.get("status"),
                 "version": i.get("version"),
@@ -1369,26 +1497,41 @@ class UptimeCheckBeatResource(Resource):
             }
 
             result[bk_host_id] = node_status
-            result[host_ip_key] = node_status
+            if host_ip_key:
+                result[host_ip_key] = node_status
 
         for host in hosts:
             # 补充缺省数据
             bk_host_id = host.bk_host_id
-            host_ip_key = host_key(ip=host.bk_host_innerip, bk_cloud_id=str(host.bk_cloud_id))
+            inner_ip = host.bk_host_innerip or ""
+            host_ip_key = host_key(ip=inner_ip, bk_cloud_id=str(host.bk_cloud_id)) if inner_ip else None
 
             if bk_host_id not in result:
                 # 未上报数据， 走缺省补充
-                host_dict = {"ip": host.bk_host_innerip, "bk_cloud_id": host.bk_cloud_id, "bk_host_id": bk_host_id}
+                host_dict = {"ip": inner_ip, "bk_cloud_id": host.bk_cloud_id, "bk_host_id": bk_host_id}
                 # 机器没上报心跳
                 default_status = {"gse_status": BEAT_STATUS["RUNNING"], "status": BEAT_STATUS["DOWN"]}
                 host_dict.update(default_status)
                 result[bk_host_id] = host_dict
-                result[host_ip_key] = host_dict
+            else:
+                host_dict = result[bk_host_id]
 
-            # 处理 bad_agent
+            if host_ip_key:
+                result.setdefault(host_ip_key, host_dict)
+                if inner_ip in unique_unassigned_ips and is_unassigned_cloud_id(host.bk_cloud_id):
+                    result.setdefault(host_key(ip=inner_ip, bk_cloud_id=str(LEGACY_UNASSIGNED_CLOUD_ID)), host_dict)
+                    result.setdefault(host_key(ip=inner_ip, bk_cloud_id=str(UNASSIGNED_CLOUD_ID)), host_dict)
+
+            # 处理 bad_agent（host_dict 与各别名共享引用或单独写入，同步更新）
             if bk_host_id in bad_agent:
                 result[bk_host_id]["gse_status"] = BEAT_STATUS["DOWN"]
-                result[host_ip_key]["gse_status"] = BEAT_STATUS["DOWN"]
+                if host_ip_key and host_ip_key in result:
+                    result[host_ip_key]["gse_status"] = BEAT_STATUS["DOWN"]
+                if inner_ip in unique_unassigned_ips and is_unassigned_cloud_id(host.bk_cloud_id):
+                    for alias_cloud in (LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID):
+                        alias_key = host_key(ip=inner_ip, bk_cloud_id=str(alias_cloud))
+                        if alias_key in result:
+                            result[alias_key]["gse_status"] = BEAT_STATUS["DOWN"]
         return result
 
 
@@ -1436,16 +1579,22 @@ class GetBeatDataResource(Resource):
             condition_statement = f'''bk_host_id=~"{'|'.join(data.get('bk_host_ids'))}"'''
             promql_statement = f"bkmonitor:beat_monitor:heartbeat_total:uptime{{{condition_statement}}}"
         else:
+            from api.cmdb.default import is_unassigned_cloud_id
+
             ips = data.get("ips")
             transformd_ips = self.transform_ips(ips)
             promql_statement_list = []
             for ips_info in transformd_ips:
                 ips = ips_info["ips"]
                 bk_cloud_id = ips_info["bk_cloud_id"]
-                if len(ips) == 1:
-                    condition_statement = f'ip="{ips[0]}", bk_cloud_id="{bk_cloud_id}"'
+                if is_unassigned_cloud_id(bk_cloud_id):
+                    cloud_cond = 'bk_cloud_id=~"-1|90000001"'
                 else:
-                    condition_statement = f'''ip=~"{'$|'.join(ips)}$", bk_cloud_id="{bk_cloud_id}"'''
+                    cloud_cond = f'bk_cloud_id="{bk_cloud_id}"'
+                if len(ips) == 1:
+                    condition_statement = f'ip="{ips[0]}", {cloud_cond}'
+                else:
+                    condition_statement = f'''ip=~"{'$|'.join(ips)}$", {cloud_cond}'''
                 promql_statement_list.append(f"bkmonitor:beat_monitor:heartbeat_total:uptime{{{condition_statement}}}")
             promql_statement = "(" + " or ".join(promql_statement_list) + ")"
 
@@ -2538,6 +2687,7 @@ class NodeTargetConfSerializer(serializers.Serializer):
     ip = serializers.CharField(required=True, label="ip")
     bk_cloud_id = serializers.IntegerField(required=True, label="云区域ID")
     bk_biz_id = serializers.IntegerField(required=True, label="业务ID")
+    bk_host_id = serializers.IntegerField(required=False, allow_null=True, label="主机ID")
 
 
 class NodeConfSerializer(serializers.Serializer):
@@ -2583,6 +2733,12 @@ class ImportUptimeCheckNodeResource(Resource):
             create_data["plat_id"] = item_data["target_conf"]["bk_cloud_id"]
             if not create_data["bk_biz_id"]:
                 raise CustomException(_("未填写业务ID,请检查配置"))
+            from api.cmdb.default import (
+                UNASSIGNED_CLOUD_IDS,
+                get_host_by_ip_compat,
+                is_unassigned_cloud_id,
+            )
+
             if create_data.get("bk_host_id"):
                 node = UptimeCheckNode.objects.filter(
                     is_deleted=False,
@@ -2590,9 +2746,14 @@ class ImportUptimeCheckNodeResource(Resource):
                     bk_host_id=create_data["bk_host_id"],
                 )
             else:
+                plat_candidates = (
+                    list(UNASSIGNED_CLOUD_IDS)
+                    if is_unassigned_cloud_id(create_data.get("plat_id"))
+                    else [create_data["plat_id"]]
+                )
                 node = UptimeCheckNode.objects.filter(
                     ip=create_data["ip"],
-                    plat_id=create_data["plat_id"],
+                    plat_id__in=plat_candidates,
                     is_deleted=False,
                     bk_biz_id=create_data["bk_biz_id"],
                 )
@@ -2605,13 +2766,26 @@ class ImportUptimeCheckNodeResource(Resource):
                         bk_biz_id=create_data["bk_biz_id"],
                     )
                 else:
-                    result = api.cmdb.get_host_by_ip(
+                    result = get_host_by_ip_compat(
                         ips=[{"ip": create_data["ip"], "bk_cloud_id": create_data["plat_id"]}],
                         bk_biz_id=create_data["bk_biz_id"],
                     )
                 if not result:
                     raise CustomException(_("业务下没有该主机，请检查配置"))
-                node_obj = UptimeCheckNode.objects.create(**create_data)
+                if len(result) > 1:
+                    raise CustomException(_("业务下匹配到多台同IP主机，请提供bk_host_id"))
+                existing_by_host_id = UptimeCheckNode.objects.filter(
+                    is_deleted=False,
+                    bk_biz_id=create_data["bk_biz_id"],
+                    bk_host_id=result[0].bk_host_id,
+                ).first()
+                if existing_by_host_id:
+                    node_obj = existing_by_host_id
+                else:
+                    create_data["bk_host_id"] = result[0].bk_host_id
+                    if result[0].bk_cloud_id is not None:
+                        create_data["plat_id"] = result[0].bk_cloud_id
+                    node_obj = UptimeCheckNode.objects.create(**create_data)
 
             node_obj.install_agent()
             return {"result": True, "detail": {"node_id": node_obj.id, "target_conf": item_data["target_conf"]}}

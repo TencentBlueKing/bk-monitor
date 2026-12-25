@@ -31,10 +31,12 @@ class BkCollectorConfig(object):
         hosts = [host for host in hosts if host["bk_cloud_id"] == 0]
         bk_host_ids.extend([host["bk_host_id"] for host in hosts])
 
+        from api.cmdb.default import is_unassigned_cloud_id
+
         cloud_infos = api.cmdb.search_cloud_area()
         for cloud_info in cloud_infos:
             bk_cloud_id = cloud_info.get("bk_cloud_id", -1)
-            if int(bk_cloud_id) == 0:
+            if int(bk_cloud_id) == 0 or is_unassigned_cloud_id(bk_cloud_id):
                 continue
 
             proxy_list = api.node_man.get_proxies(bk_cloud_id=bk_cloud_id)

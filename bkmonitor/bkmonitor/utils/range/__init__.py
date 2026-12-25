@@ -41,6 +41,11 @@ DEFAULT_DIMENSION_FIELD_CLASS = fields.DimensionField
 DIMENSION_FIELD_CLASS_MAP = {
     "ip": fields.IpDimensionField,
     "bk_target_ip": fields.BkTargetIpDimensionField,
+    "bk_cloud_id": fields.CloudIdDimensionField,
+    "bk_target_cloud_id": fields.CloudIdDimensionField,
+    "tags.bk_cloud_id": fields.CloudIdDimensionField,
+    "tags.bk_target_cloud_id": fields.CloudIdDimensionField,
+    "host.bk_cloud_id": fields.CloudIdDimensionField,
     "cc_topo_set": fields.TopoSetDimensionField,
     "cc_topo_module": fields.TopoModuleDimensionField,
     "cc_app_module": fields.AppModuleDimensionField,

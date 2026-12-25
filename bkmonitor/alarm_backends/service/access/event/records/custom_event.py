@@ -91,10 +91,20 @@ class GseCustomStrEventRecord(EventRecord):
         return bk_cloud_id, company_id, ip
 
     def full(self):
+        from api.cmdb.default import is_unassigned_cloud_id
+
         alarm = self.raw_data
         bk_cloud_id, company_id, ip = self.get_plat_info(alarm)
         try:
-            host_obj = HostManager.get(ip, bk_cloud_id, using_mem=True)
+            host_obj = None
+            if is_unassigned_cloud_id(bk_cloud_id):
+                agent_id = alarm.get("_agent_id_")
+                if agent_id and ":" not in str(agent_id):
+                    host_obj = HostManager.get_by_agent_id(agent_id)
+                if not host_obj:
+                    host_obj = HostManager.get_global_unique(ip, bk_cloud_id, using_mem=True)
+            else:
+                host_obj = HostManager.get(ip, bk_cloud_id, using_mem=True)
         except Exception as e:
             logger.exception(
                 "{}, get host error, bk_cloud_id({}), " "ip({}), except({})".format(self.NAME, bk_cloud_id, ip, e)

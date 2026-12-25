@@ -298,8 +298,29 @@ class CloseStatusChecker(BaseChecker):
         if alert.top_event["target_type"] == EventTargetType.HOST:
             ip = target_dimensions["ip"] = alert.top_event["ip"]
             bk_cloud_id = target_dimensions["bk_cloud_id"] = alert.top_event["bk_cloud_id"]
+            bk_host_id = alert.top_event.get("bk_host_id")
 
-            host = HostManager.get(ip, bk_cloud_id)
+            from api.cmdb.define import Host as CMDBHost
+
+            cm_biz_id = HostManager.positive_cmdb_biz_id(alert.bk_biz_id)
+            host = None
+            host_migrated = False
+            if bk_host_id:
+                candidate = HostManager.get_by_id(bk_host_id)
+                if isinstance(candidate, CMDBHost):
+                    if (
+                        cm_biz_id
+                        and getattr(candidate, "bk_biz_id", None) is not None
+                        and int(candidate.bk_biz_id) != cm_biz_id
+                    ):
+                        host_migrated = True
+                    else:
+                        host = candidate
+            if not host and not host_migrated:
+                if alert.bk_biz_id is not None and alert.bk_biz_id != "":
+                    host = HostManager.get(ip, bk_cloud_id, bk_biz_id=alert.bk_biz_id)
+                else:
+                    host = HostManager.get(ip, bk_cloud_id)
 
             if not host:
                 # 如果主机在缓存中不存在，则直接恢复告警
@@ -312,6 +333,12 @@ class CloseStatusChecker(BaseChecker):
                 self.close(alert, _("CMDB 未查询到告警目标主机 ({}|{}) 的信息，主机可能已被删除，告警关闭").format(ip, bk_cloud_id))
                 return True
 
+            if getattr(host, "bk_host_id", None):
+                target_dimensions["bk_host_id"] = host.bk_host_id
+            if not target_dimensions.get("ip"):
+                target_dimensions["ip"] = getattr(host, "ip", "") or getattr(host, "bk_host_innerip_v6", "")
+            if getattr(host, "bk_cloud_id", None) is not None:
+                target_dimensions["bk_cloud_id"] = host.bk_cloud_id
             topo_link = list(host.topo_link.values())
 
         elif alert.top_event["target_type"] == EventTargetType.SERVICE:

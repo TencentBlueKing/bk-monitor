@@ -619,10 +619,12 @@ class ProxyHostInfo(Resource):
         except Exception as e:
             logger.warning("get proxies by bk_biz_id(%s) error, %s", bk_biz_id, e)
 
+        from api.cmdb.default import is_unassigned_cloud_id
+
         for host in proxy_hosts:
             bk_cloud_id = int(host["bk_cloud_id"])
-            # 默认云区域上报proxy，以settings配置为准！
-            if bk_cloud_id == 0:
+            # 默认云区域上报proxy以settings配置为准；未分配管控区无Proxy服务直接跳过
+            if bk_cloud_id == 0 or is_unassigned_cloud_id(bk_cloud_id):
                 continue
             ip = host.get("conn_ip") or host.get("inner_ip")
             proxy_host_info.append({"ip": ip, "bk_cloud_id": bk_cloud_id, "port": port})

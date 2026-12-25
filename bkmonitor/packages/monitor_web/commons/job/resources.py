@@ -29,7 +29,7 @@ class IPListRequestSerializer(serializers.Serializer):
 
 class IPListResponseSerializer(serializers.Serializer):
     bk_host_id = serializers.IntegerField(required=False, label="主机ID", allow_null=True)
-    ip = serializers.CharField(required=False, label="IP", allow_null=True)
+    ip = serializers.CharField(required=False, label="IP", allow_null=True, allow_blank=True)
     plat_id = serializers.IntegerField(required=False, label="平台ID", allow_null=True)
     bk_cloud_id = serializers.IntegerField(required=False, label="云区域ID", allow_null=True)
 
@@ -128,11 +128,11 @@ class GetInstanceLogResource(TaskResultMixin, Resource):
             ip_status = ip_log["status"]
             params = {
                 "bk_host_id": ip_log["bk_host_id"],
-                "ip": ip_log["ip"],
-                "plat_id": ip_log["bk_cloud_id"],
-                "bk_cloud_id": ip_log["bk_cloud_id"],
+                "ip": ip_log.get("ip", ""),
+                "plat_id": ip_log.get("bk_cloud_id"),
+                "bk_cloud_id": ip_log.get("bk_cloud_id"),
             }
-            log_content = log_content_map[ip_log["bk_host_id"]]
+            log_content = log_content_map.get(ip_log["bk_host_id"], "")
             if ip_status == settings.IP_STATUS_SUCCESS:
                 success.append({**params, "log_content": log_content})
             elif ip_status == settings.IP_STATUS_WAITING or ip_status == settings.IP_STATUS_RUNNING:

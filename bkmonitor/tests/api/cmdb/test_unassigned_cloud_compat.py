@@ -1,0 +1,601 @@
+# -*- coding: utf-8 -*-
+"""
+Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
+Copyright (C) 2017-2021 THL A29 Limited, a Tencent company. All rights reserved.
+Licensed under the MIT License (the "License"); you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://opensource.org/licenses/MIT
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+"""
+import sys
+from types import SimpleNamespace
+from unittest import TestCase, mock
+
+from rest_framework.exceptions import ValidationError
+
+from api.cmdb.default import (
+    LEGACY_UNASSIGNED_CLOUD_ID,
+    UNASSIGNED_CLOUD_ID,
+    GetHostById,
+    GetHostByIP,
+    GetHostByTopoNode,
+    GetHostWithoutBiz,
+    get_host_by_ip_compat,
+    is_unassigned_cloud_id,
+)
+from api.cmdb.define import Host, TopoNode
+from api.node_man.default import PluginSearch
+from bkmonitor.utils.range import load_agg_condition_instance, load_condition_instance
+from bkmonitor.utils.range.target import TargetCondition
+from core.drf_resource.exceptions import CustomException
+from monitor.models import UptimeCheckNode, UptimeCheckTask
+from monitor_web.collecting.resources.backend_resources import (
+    CheckPluginVersionResource,
+)
+from monitor_web.commons.cc.resources.backend_resources import (
+    GetHostInstanceByIpResource,
+)
+from monitor_web.commons.cc.utils.cmdb import CmdbUtil
+from monitor_web.commons.job import JobTaskClient
+from monitor_web.commons.job.resources import IPListResponseSerializer
+from monitor_web.custom_report.resources import ProxyHostInfo
+from monitor_web.models.uptime_check import UptimeCheckNode as WebUptimeCheckNode
+from monitor_web.scene_view.resources.host import (
+    GetHostInfoResource,
+    GetHostProcessListResource,
+)
+from monitor_web.shield.utils import ShieldDetectManager
+from monitor_web.uptime_check.resources import (
+    GetBeatDataResource,
+    NodeTargetConfSerializer,
+    UptimeCheckBeatResource,
+    get_node_host_dict,
+)
+from monitor_web.uptime_check.serializers import UptimeCheckNodeSerializer
+
+
+def _make_host(
+    bk_host_id,
+    ip="127.0.0.1",
+    bk_cloud_id=0,
+    bk_biz_id=2,
+    ipv6="",
+    bk_os_type="1",
+    bk_module_ids=None,
+    bk_set_ids=None,
+    topo_link=None,
+    bk_state="",
+):
+    host = Host(
+        {
+            "bk_host_id": bk_host_id,
+            "bk_host_innerip": ip,
+            "bk_host_innerip_v6": ipv6,
+            "bk_host_outerip": "",
+            "bk_host_outerip_v6": "",
+            "bk_cloud_id": bk_cloud_id,
+            "bk_cloud_name": "area",
+            "bk_biz_id": bk_biz_id,
+            "bk_os_type": bk_os_type,
+            "bk_module_ids": bk_module_ids or [10],
+            "bk_set_ids": bk_set_ids or [20],
+            "operator": ["admin"],
+            "bk_bak_operator": [],
+            "bk_state": bk_state,
+        }
+    )
+    default_topo = {"module|10": [TopoNode("module", 10), TopoNode("set", 20)]}
+    host.topo_link = topo_link if topo_link is not None else default_topo
+    return host
+
+
+class TestUnassignedCloudCMDBCompat(TestCase):
+    def test_is_unassigned_cloud_id_boundaries(self):
+        self.assertTrue(is_unassigned_cloud_id(-1))
+        self.assertTrue(is_unassigned_cloud_id("-1"))
+        self.assertTrue(is_unassigned_cloud_id(90000001))
+        self.assertTrue(is_unassigned_cloud_id("90000001"))
+        self.assertFalse(is_unassigned_cloud_id(0))
+        self.assertFalse(is_unassigned_cloud_id("0"))
+        self.assertFalse(is_unassigned_cloud_id(2))
+        self.assertFalse(is_unassigned_cloud_id(False))
+        self.assertFalse(is_unassigned_cloud_id(True))
+        self.assertFalse(is_unassigned_cloud_id(None))
+
+    def test_get_host_by_ip_process_params_distinguishes_omitted_minus_one_and_expands_ipv6(self):
+        slz = GetHostByIP.RequestSerializer(
+            data={
+                "bk_biz_id": 2,
+                "search_outer_ip": True,
+                "ips": [
+                    {"ip": "127.0.0.1"},
+                    {"ip": "127.0.0.2", "bk_cloud_id": -1},
+                    {"ip": "2001:db8::11", "bk_cloud_id": -1},
+                ],
+            }
+        )
+        self.assertTrue(slz.is_valid(), slz.errors)
+        processed = GetHostByIP.process_params(slz.validated_data)
+        or_branches = processed["host_property_filter"]["rules"]
+        self.assertEqual(len(or_branches), 6)
+        wildcard_branches = [b for b in or_branches if len(b["rules"]) == 1]
+        exact_minus_one_branches = [
+            b for b in or_branches if any(r["field"] == "bk_cloud_id" and r["value"] == -1 for r in b["rules"])
+        ]
+        v6_branches = [b for b in exact_minus_one_branches if any(r["field"].endswith("_v6") for r in b["rules"])]
+        self.assertEqual(len(wildcard_branches), 2)
+        self.assertEqual(len(exact_minus_one_branches), 4)
+        self.assertEqual(len(v6_branches), 2)
+        for branch in v6_branches:
+            ip_rule = [r for r in branch["rules"] if r["field"].endswith("_v6")][0]
+            self.assertEqual(ip_rule["value"], ["2001:0db8:0000:0000:0000:0000:0000:0011"])
+
+    def test_get_host_by_ip_compat_exact_first_controlled_fallback_and_ambiguity_filter(self):
+        host_old = _make_host(101, ip="127.0.0.1", bk_cloud_id=LEGACY_UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        host_new = _make_host(101, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        host_direct = _make_host(102, ip="127.0.0.2", bk_cloud_id=0, bk_biz_id=2)
+        host_v6_new = _make_host(
+            103,
+            ip="",
+            ipv6="2001:0db8:0000:0000:0000:0000:0000:0011",
+            bk_cloud_id=UNASSIGNED_CLOUD_ID,
+            bk_biz_id=2,
+        )
+
+        with mock.patch("api.cmdb.default.api.cmdb.get_host_by_ip", return_value=[host_old]) as mocked_get:
+            res = get_host_by_ip_compat(2, [{"ip": "127.0.0.1", "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}])
+        self.assertEqual([h.bk_host_id for h in res], [101])
+        self.assertEqual(mocked_get.call_count, 1)
+
+        def _upgraded_side_effect(**kwargs):
+            req_ips = kwargs["ips"]
+            if len(req_ips) == 3:
+                return [host_direct]
+            self.assertEqual(kwargs["bk_biz_id"], 2)
+            self.assertEqual(
+                req_ips,
+                [
+                    {"ip": "127.0.0.1", "bk_cloud_id": UNASSIGNED_CLOUD_ID},
+                    {"ip": "2001:db8::11", "bk_cloud_id": UNASSIGNED_CLOUD_ID},
+                ],
+            )
+            return [host_new, host_v6_new]
+
+        with mock.patch("api.cmdb.default.api.cmdb.get_host_by_ip", side_effect=_upgraded_side_effect) as mocked_get:
+            res = get_host_by_ip_compat(
+                2,
+                [
+                    {"ip": "127.0.0.1", "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID},
+                    {"ip": "127.0.0.2", "bk_cloud_id": 0},
+                    {"ip": "2001:db8::11", "bk_cloud_id": str(LEGACY_UNASSIGNED_CLOUD_ID)},
+                ],
+            )
+        self.assertEqual([h.bk_host_id for h in res], [102, 101, 103])
+        self.assertEqual(mocked_get.call_count, 2)
+
+        # 同业务 -1 区若存在多台同 IP 候选，回退结果不得自动采纳
+        dup_a = _make_host(111, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        dup_b = _make_host(112, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        with mock.patch("api.cmdb.default.api.cmdb.get_host_by_ip", side_effect=[[], [dup_a, dup_b]]):
+            self.assertEqual(
+                get_host_by_ip_compat(2, [{"ip": "127.0.0.1", "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}]),
+                [],
+            )
+
+
+class TestUptimeCheckAndJobCompat(TestCase):
+    def test_uptime_check_node_set_host_id_no_db_write_on_legacy_fallback_and_rejects_multi(self):
+        node = UptimeCheckNode(
+            id=11,
+            bk_biz_id=2,
+            name="legacy-node",
+            ip="127.0.0.1",
+            plat_id=LEGACY_UNASSIGNED_CLOUD_ID,
+            bk_host_id=None,
+            is_deleted=False,
+        )
+        upgraded_host = _make_host(501, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+
+        def _cmdb_side_effect(params):
+            cloud_id = params["ips"][0].get("bk_cloud_id")
+            if cloud_id == LEGACY_UNASSIGNED_CLOUD_ID:
+                return []
+            if cloud_id == UNASSIGNED_CLOUD_ID:
+                return [upgraded_host]
+            return []
+
+        with mock.patch.object(GetHostByIP, "perform_request", side_effect=_cmdb_side_effect), mock.patch.object(
+            UptimeCheckNode.objects, "filter"
+        ) as mocked_filter:
+            resolved_id = node.set_host_id()
+
+        self.assertEqual(resolved_id, 501)
+        self.assertEqual(node.bk_host_id, 501)
+        mocked_filter.assert_not_called()
+
+        node_multi = UptimeCheckNode(
+            id=12,
+            bk_biz_id=2,
+            name="multi-node",
+            ip="127.0.0.1",
+            plat_id=LEGACY_UNASSIGNED_CLOUD_ID,
+            bk_host_id=None,
+            is_deleted=False,
+        )
+        dup_a = _make_host(501, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        dup_b = _make_host(502, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+
+        def _multi_side_effect(params):
+            if params["ips"][0]["bk_cloud_id"] == LEGACY_UNASSIGNED_CLOUD_ID:
+                return []
+            return [dup_a, dup_b]
+
+        with mock.patch.object(GetHostByIP, "perform_request", side_effect=_multi_side_effect):
+            self.assertIsNone(node_multi.set_host_id())
+            self.assertIsNone(node_multi.bk_host_id)
+
+    def test_validate_data_blocks_duplicate_legacy_unassigned_node_and_generate_sub_configs(self):
+        monitor_models_mod = sys.modules["monitor.models.models"]
+        upgraded_host = _make_host(511, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        new_node = UptimeCheckNode(
+            bk_biz_id=2,
+            name="new-unassigned-node",
+            ip="127.0.0.1",
+            plat_id=UNASSIGNED_CLOUD_ID,
+            bk_host_id=511,
+        )
+        dup_qs = mock.MagicMock()
+        dup_qs.exists.return_value = True
+        with mock.patch.object(GetHostById, "perform_request", return_value=[upgraded_host]), mock.patch.object(
+            UptimeCheckNode.objects, "filter", return_value=dup_qs
+        ) as mocked_filter:
+            with self.assertRaises(CustomException):
+                new_node.validate_data(update=False)
+        q_repr = str(mocked_filter.call_args_list[0][0][0])
+        self.assertIn("90000001", q_repr)
+        self.assertIn("-1", q_repr)
+
+        # UptimeCheckNodeSerializer.update 部分更新 (ip, plat_id) 时必须重置旧 bk_host_id，且不误拦截未改 is_common 的 PATCH
+        inst = UptimeCheckNode(
+            id=31, bk_biz_id=2, name="common-node", ip="127.0.0.1", plat_id=0, bk_host_id=511, is_common=True
+        )
+        slz_inst = UptimeCheckNodeSerializer()
+        with mock.patch.object(slz_inst, "node_beat_check") as mocked_beat_chk, mock.patch.object(inst, "save"):
+            slz_inst.update(inst, {"ip": "127.0.0.2", "plat_id": UNASSIGNED_CLOUD_ID})
+        self.assertIsNone(mocked_beat_chk.call_args_list[0][0][0]["bk_host_id"])
+        self.assertIsNone(inst.bk_host_id)
+
+        # generate_subscription_configs 按节点业务分组并在内存中解析 legacy 节点 bk_host_id
+        task = UptimeCheckTask(id=88, bk_biz_id=2, protocol="HTTP", config={"period": 60, "timeout": 3000})
+        legacy_node = UptimeCheckNode(
+            id=21, bk_biz_id=2, ip="127.0.0.1", plat_id=LEGACY_UNASSIGNED_CLOUD_ID, bk_host_id=None
+        )
+        common_node = UptimeCheckNode(id=22, bk_biz_id=3, ip="127.0.0.2", plat_id=0, bk_host_id=522, is_common=True)
+        fake_nodes_mgr = mock.MagicMock()
+        fake_nodes_mgr.all.return_value = [legacy_node, common_node]
+        fake_gen_sub = mock.MagicMock(return_value=[])
+        fake_gen_sub.encode_data_with_prefix.return_value = ""
+        fake_res = SimpleNamespace(uptime_check=SimpleNamespace(generate_sub_config=fake_gen_sub))
+        with mock.patch.object(
+            UptimeCheckTask, "nodes", new_callable=mock.PropertyMock, return_value=fake_nodes_mgr
+        ), mock.patch.object(
+            legacy_node, "set_host_id", side_effect=lambda: setattr(legacy_node, "bk_host_id", 521) or 521
+        ), mock.patch.object(
+            monitor_models_mod, "resource", fake_res
+        ):
+            sub_configs = task.generate_subscription_configs()
+        by_biz = {cfg["scope"]["bk_biz_id"]: cfg["scope"]["nodes"] for cfg in sub_configs}
+        self.assertEqual(by_biz[2], [{"bk_host_id": 521}])
+        self.assertEqual(by_biz[3], [{"bk_host_id": 522}])
+
+    def test_job_client_separate_hosts_uses_host_id_for_unassigned_and_skips_empty_plugin_search(self):
+        client = object.__new__(JobTaskClient)
+        client.bk_biz_id = 2
+        upgraded_host = _make_host(601, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2, bk_os_type="1")
+        upgraded_host.bk_os_type_name = "linux"
+        direct_host = _make_host(602, ip="127.0.0.2", bk_cloud_id=0, bk_biz_id=2, bk_os_type="1")
+        direct_host.bk_os_type_name = "linux"
+        sys_info_linux = SimpleNamespace(bk_os_type="linux")
+
+        with mock.patch.object(
+            client, "_get_system_info_dict", return_value={"linux": sys_info_linux}
+        ), mock.patch.object(
+            GetHostByTopoNode, "perform_request", return_value=[upgraded_host, direct_host]
+        ), mock.patch.object(
+            PluginSearch,
+            "perform_request",
+            return_value={
+                "list": [
+                    {"bk_host_id": 601, "setup_path": "/usr/local/gse"},
+                    {"bk_host_id": 602, "setup_path": "/usr/local/gse"},
+                ]
+            },
+        ) as mocked_plugin_search:
+            hosts_info, err_hosts = client.separate_hosts_by_system_and_path(
+                [
+                    {"ip": "127.0.0.1", "plat_id": LEGACY_UNASSIGNED_CLOUD_ID},
+                    {"ip": "127.0.0.2", "plat_id": 0},
+                ]
+            )
+
+        self.assertEqual(err_hosts, [])
+        self.assertEqual(
+            hosts_info,
+            [
+                (
+                    sys_info_linux,
+                    "/usr/local/gse",
+                    [{"bk_host_id": 601}, {"bk_host_id": 602}],
+                )
+            ],
+        )
+        self.assertEqual(mocked_plugin_search.call_count, 1)
+
+        ip_resp_slz = IPListResponseSerializer(data={"bk_host_id": 601, "ip": "", "bk_cloud_id": -1})
+        self.assertTrue(ip_resp_slz.is_valid(), ip_resp_slz.errors)
+        node_target_slz = NodeTargetConfSerializer(
+            data={"ip": "127.0.0.1", "bk_cloud_id": -1, "bk_biz_id": 2, "bk_host_id": 601}
+        )
+        self.assertTrue(node_target_slz.is_valid(), node_target_slz.errors)
+        self.assertEqual(node_target_slz.validated_data["bk_host_id"], 601)
+
+        dup_a = _make_host(601, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        dup_a.bk_os_type_name = "linux"
+        dup_b = _make_host(602, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        dup_b.bk_os_type_name = "linux"
+        with mock.patch.object(
+            client, "_get_system_info_dict", return_value={"linux": sys_info_linux}
+        ), mock.patch.object(GetHostByTopoNode, "perform_request", return_value=[dup_a, dup_b]), mock.patch.object(
+            PluginSearch, "perform_request"
+        ) as mocked_plugin_search:
+            hosts_info, err_hosts = client.separate_hosts_by_system_and_path(
+                [{"ip": "127.0.0.1", "plat_id": LEGACY_UNASSIGNED_CLOUD_ID}]
+            )
+        self.assertEqual(hosts_info, [])
+        self.assertEqual(len(err_hosts), 1)
+        mocked_plugin_search.assert_not_called()
+
+    def test_get_node_host_dict_isolates_same_ip_and_excludes_unrelated_hosts(self):
+        node_biz2 = SimpleNamespace(
+            id=1, bk_biz_id=2, ip="127.0.0.1", plat_id=LEGACY_UNASSIGNED_CLOUD_ID, bk_host_id=None
+        )
+        node_biz3 = SimpleNamespace(
+            id=2, bk_biz_id=3, ip="127.0.0.1", plat_id=LEGACY_UNASSIGNED_CLOUD_ID, bk_host_id=None
+        )
+        host_biz2 = _make_host(701, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        host_biz3 = _make_host(702, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=3)
+        unrelated_other_biz = _make_host(799, ip="127.0.0.1", bk_cloud_id=0, bk_biz_id=99)
+
+        with mock.patch.object(
+            GetHostWithoutBiz,
+            "perform_request",
+            return_value={"hosts": [host_biz2, host_biz3, unrelated_other_biz]},
+        ):
+            mapping = get_node_host_dict([node_biz2, node_biz3])
+
+        self.assertEqual(mapping[("node", 1)].bk_host_id, 701)
+        self.assertEqual(mapping[("node", 2)].bk_host_id, 702)
+        self.assertNotIn(799, mapping)
+
+    def test_adapt_new_node_id_and_beat_queries_support_ipv6_and_dual_unassigned_cloud(self):
+        empty_qs = mock.MagicMock()
+        empty_qs.values.return_value = []
+        empty_qs.filter.return_value = empty_qs
+        hit_qs = mock.MagicMock()
+        hit_qs.values.return_value = [{"id": 99, "name": "v6-node", "plat_id": -1, "ip": "2001:db8::11"}]
+        root_qs = mock.MagicMock()
+        own_qs = mock.MagicMock()
+        own_qs.filter.side_effect = [empty_qs, hit_qs]
+        root_qs.filter.return_value = own_qs
+
+        with mock.patch.object(WebUptimeCheckNode.objects, "filter", return_value=root_qs):
+            nodes = WebUptimeCheckNode.adapt_new_node_id(2, "{}:2001:db8::11".format(LEGACY_UNASSIGNED_CLOUD_ID))
+        self.assertEqual(nodes[0]["id"], "{}:2001:db8::11".format(LEGACY_UNASSIGNED_CLOUD_ID))
+
+        mock_ds_cls = mock.MagicMock(return_value="fake-ds")
+        with mock.patch("monitor_web.uptime_check.serializers.is_ipv6_biz", return_value=False), mock.patch(
+            "monitor_web.uptime_check.serializers.load_data_source", return_value=mock_ds_cls
+        ), mock.patch("monitor_web.uptime_check.serializers.UnifyQuery") as mocked_uq:
+            mocked_uq.return_value.query_data.return_value = [{"_result_": 1}]
+            ok = UptimeCheckNodeSerializer().node_beat_check(
+                {"bk_biz_id": 2, "ip": "127.0.0.1", "plat_id": LEGACY_UNASSIGNED_CLOUD_ID}
+            )
+        self.assertTrue(ok)
+        promql = mock_ds_cls.call_args_list[0][1]["promql"]
+        self.assertIn("bk_cloud_id=~'-1|90000001'", promql)
+
+        mock_beat_ds_cls = mock.MagicMock(return_value="fake-beat-ds")
+        with mock.patch(
+            "monitor_web.uptime_check.resources.load_data_source", return_value=mock_beat_ds_cls
+        ), mock.patch("monitor_web.uptime_check.resources.UnifyQuery") as mocked_beat_uq:
+            mocked_beat_uq.return_value.query_data.return_value = []
+            GetBeatDataResource().perform_request({"bk_biz_id": "2", "ips": [{"ip": "127.0.0.1", "bk_cloud_id": "-1"}]})
+        beat_promql = mock_beat_ds_cls.call_args_list[0][1]["promql"]
+        self.assertIn('bk_cloud_id=~"-1|90000001"', beat_promql)
+
+        # UptimeCheckBeatResource.return_with_dict: 切换期旧 90000001 心跳 + bad_agent 不抛 KeyError，纯 IPv6 不抛 AssertionError
+        host_unassigned = _make_host(711, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        host_pure_v6 = _make_host(
+            712, ip="", ipv6="2001:0db8:0000:0000:0000:0000:0000:0011", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2
+        )
+        beat_res = UptimeCheckBeatResource()
+        with mock.patch.object(
+            beat_res,
+            "get_beat_data",
+            side_effect=lambda biz_hosts, bk_biz_id, heartbeats, lock: heartbeats.append(
+                {"ip": "127.0.0.1", "bk_cloud_id": str(LEGACY_UNASSIGNED_CLOUD_ID), "status": 0, "version": "2.0"}
+            ),
+        ), mock.patch.object(beat_res, "get_bad_agent", return_value={711, 712}):
+            status_map = beat_res.return_with_dict(bk_biz_id=2, hosts=[host_unassigned, host_pure_v6])
+        self.assertEqual(status_map[711]["gse_status"], "-1")
+        self.assertEqual(status_map["127.0.0.1|-1"]["gse_status"], "-1")
+        self.assertEqual(status_map["127.0.0.1|90000001"]["gse_status"], "-1")
+        self.assertEqual(status_map[712]["gse_status"], "-1")
+
+
+class TestMonitorWebResourcesCompat(TestCase):
+    def test_target_condition_range_fields_and_shield_detect_match_legacy_and_new_unassigned(self):
+        legacy_target = [
+            [
+                {
+                    "field": "bk_target_ip",
+                    "method": "eq",
+                    "value": [{"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}],
+                }
+            ]
+        ]
+        cond = TargetCondition(legacy_target)
+        self.assertTrue(cond.is_match({"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "-1"}))
+        self.assertTrue(cond.is_match({"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "90000001"}))
+        self.assertFalse(cond.is_match({"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "0"}))
+
+        agg_cond = load_agg_condition_instance(
+            [
+                {
+                    "key": "bk_target_ip",
+                    "method": "eq",
+                    "value": [{"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": str(LEGACY_UNASSIGNED_CLOUD_ID)}],
+                }
+            ]
+        )
+        self.assertTrue(agg_cond.is_match({"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "-1"}))
+        self.assertFalse(agg_cond.is_match({"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "0"}))
+
+        # 单维度云区域匹配（告警分派 / 维度屏蔽 / agg_condition）
+        for cloud_field in ("bk_cloud_id", "bk_target_cloud_id", "host.bk_cloud_id", "tags.bk_target_cloud_id"):
+            cloud_cond = load_condition_instance(
+                [[{"field": cloud_field, "method": "eq", "value": [str(LEGACY_UNASSIGNED_CLOUD_ID)]}]]
+            )
+            self.assertTrue(cloud_cond.is_match({cloud_field: "-1"}))
+            self.assertFalse(cloud_cond.is_match({cloud_field: "0"}))
+
+        str_ip_cond = load_condition_instance([[{"field": "ip", "method": "eq", "value": ["127.0.0.1|90000001"]}]])
+        self.assertTrue(str_ip_cond.is_match({"ip": "127.0.0.1|-1"}))
+
+        shield_mgr = object.__new__(ShieldDetectManager)
+        shield_obj = SimpleNamespace(
+            dimension_config={
+                "bk_target_ip": [{"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}]
+            }
+        )
+        self.assertTrue(shield_mgr.is_shielded(shield_obj, {"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "-1"}))
+        self.assertFalse(shield_mgr.is_shielded(shield_obj, {"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "0"}))
+
+    def test_get_host_instance_by_ip_handles_blank_ip_mixed_host_id_and_legacy_ip(self):
+        host_by_id = _make_host(1001, ip="127.0.0.1", bk_cloud_id=0, bk_biz_id=2)
+        host_by_legacy_ip = _make_host(1002, ip="127.0.0.2", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+
+        fake_resource = SimpleNamespace(cc=SimpleNamespace(get_agent_status=lambda *a, **kw: {1001: 0, 1002: 0}))
+        with mock.patch.object(
+            GetHostById,
+            "perform_request",
+            return_value=[host_by_id],
+        ) as mocked_by_id, mock.patch.object(
+            GetHostByIP,
+            "perform_request",
+            side_effect=[[], [host_by_legacy_ip]],
+        ) as mocked_by_ip, mock.patch(
+            "monitor_web.commons.cc.resources.backend_resources.resource",
+            fake_resource,
+        ):
+            res = GetHostInstanceByIpResource().perform_request(
+                {
+                    "bk_biz_id": 2,
+                    "with_external_ips": True,
+                    "ip_list": [
+                        {"bk_host_id": 1001, "ip": ""},
+                        {"ip": "127.0.0.2", "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID},
+                    ],
+                }
+            )
+
+        by_id_map = {item["bk_host_id"]: item for item in res}
+        self.assertEqual(set(by_id_map.keys()), {1001, 1002})
+        self.assertEqual(by_id_map[1001]["ip"], "127.0.0.1")
+        self.assertTrue(by_id_map[1001]["is_innerip"])
+        self.assertFalse(by_id_map[1001]["is_outerip"])
+        mocked_by_id.assert_called_once()
+        self.assertEqual(mocked_by_ip.call_count, 2)
+
+    def test_get_host_info_process_list_and_proxy_host_info_unassigned_guards(self):
+        slz = GetHostInfoResource.RequestSerializer(data={"bk_biz_id": 2, "ip": "127.0.0.1", "bk_cloud_id": 0})
+        self.assertTrue(slz.is_valid(), slz.errors)
+        bad_slz = GetHostInfoResource.RequestSerializer(data={"bk_biz_id": 2, "ip": "127.0.0.1"})
+        with self.assertRaises(ValidationError):
+            bad_slz.is_valid(raise_exception=True)
+
+        dup_a = _make_host(1101, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        dup_b = _make_host(1102, ip="127.0.0.1", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        for query_cloud, side_vals in (
+            (LEGACY_UNASSIGNED_CLOUD_ID, [[], [dup_a, dup_b]]),
+            (UNASSIGNED_CLOUD_ID, [[dup_a, dup_b]]),
+        ):
+            with mock.patch("api.cmdb.default.api.cmdb.get_host_by_ip", side_effect=list(side_vals)):
+                self.assertIsNone(
+                    GetHostInfoResource().request({"bk_biz_id": 2, "ip": "127.0.0.1", "bk_cloud_id": query_cloud})
+                )
+            with mock.patch("api.cmdb.default.api.cmdb.get_host_by_ip", side_effect=list(side_vals)):
+                self.assertEqual(
+                    GetHostProcessListResource().request(
+                        {"bk_biz_id": 2, "bk_target_ip": "127.0.0.1", "bk_target_cloud_id": query_cloud}
+                    ),
+                    [],
+                )
+
+        blank_ip_slz = GetHostInfoResource.RequestSerializer(data={"bk_biz_id": 2, "bk_host_id": 1101, "ip": ""})
+        self.assertTrue(blank_ip_slz.is_valid(), blank_ip_slz.errors)
+
+        # CmdbUtil.get_target_hosts & CheckPluginVersionResource 支持混合 bk_host_id(ip="") 与存量 IP 节点
+        host_1201 = _make_host(1201, ip="", ipv6="2001:db8::11", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        host_1202 = _make_host(1202, ip="127.0.0.2", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
+        with mock.patch.object(GetHostById, "perform_request", return_value=[host_1201]), mock.patch.object(
+            GetHostByIP, "perform_request", side_effect=[[], [host_1202]]
+        ):
+            cmdb_hosts = CmdbUtil.get_target_hosts(
+                2,
+                [
+                    [
+                        {
+                            "field": "ip",
+                            "value": [
+                                {"bk_host_id": 1201, "ip": "", "bk_cloud_id": -1},
+                                {"ip": "127.0.0.2", "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID},
+                            ],
+                        }
+                    ]
+                ],
+            )
+        self.assertEqual([h.bk_host_id for h in cmdb_hosts], [1201, 1202])
+
+        with mock.patch.object(GetHostByIP, "perform_request", side_effect=[[], [host_1202]]), mock.patch.object(
+            PluginSearch, "perform_request", return_value={"list": []}
+        ):
+            chk_res = CheckPluginVersionResource().perform_request(
+                {
+                    "bk_biz_id": 2,
+                    "collect_type": "Process",
+                    "target_node_type": "INSTANCE",
+                    "target_nodes": [
+                        {"bk_host_id": 1201, "ip": ""},
+                        {"ip": "127.0.0.2", "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID},
+                    ],
+                }
+            )
+        self.assertTrue(chk_res["result"])
+
+        fake_api = SimpleNamespace(
+            node_man=SimpleNamespace(
+                get_proxies_by_biz=lambda **kw: [
+                    {"bk_cloud_id": -1, "inner_ip": "127.0.0.1"},
+                    {"bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID, "inner_ip": "127.0.0.2"},
+                    {"bk_cloud_id": 2, "inner_ip": "127.0.0.3"},
+                ]
+            )
+        )
+        with mock.patch.object(ProxyHostInfo, "get_listen_port", return_value=10205), mock.patch(
+            "monitor_web.custom_report.resources.api", fake_api
+        ):
+            proxies = ProxyHostInfo().perform_request({"bk_biz_id": 2})
+        non_zero_clouds = [p["bk_cloud_id"] for p in proxies if p["bk_cloud_id"] != 0]
+        self.assertEqual(non_zero_clouds, [2])

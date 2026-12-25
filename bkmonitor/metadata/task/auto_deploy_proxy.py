@@ -133,11 +133,13 @@ class AutoDeployProxy(object):
         plugin_latest_version = cls.find_latest_version(plugin_name=plugin_name)
         logger.info("find {} version {} from bk_nodeman, start auto deploy.".format(plugin_name, plugin_latest_version))
 
+        from api.cmdb.default import is_unassigned_cloud_id
+
         # 云区域
         cloud_infos = api.cmdb.search_cloud_area()
         for cloud_info in cloud_infos:
             bk_cloud_id = cloud_info.get("bk_cloud_id", -1)
-            if int(bk_cloud_id) == 0:
+            if int(bk_cloud_id) == 0 or is_unassigned_cloud_id(bk_cloud_id):
                 continue
 
             try:

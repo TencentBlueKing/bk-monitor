@@ -91,9 +91,13 @@ class UptimeCheckNodeSerializer(serializers.ModelSerializer):
         """
         检查当前节点心跳
         """
+        from api.cmdb.default import get_host_by_ip_compat, is_unassigned_cloud_id
+
         if not is_ipv6_biz(validated_data["bk_biz_id"]):
             ip = validated_data.get("ip", "")
-            bk_cloud_id = validated_data.get("plat_id", 0)
+            bk_cloud_id = validated_data.get("plat_id")
+            if bk_cloud_id is None:
+                bk_cloud_id = 0
             if validated_data.get("bk_host_id"):
                 host = api.cmdb.get_host_by_id(
                     bk_biz_id=validated_data["bk_biz_id"], bk_host_ids=[validated_data["bk_host_id"]]
@@ -101,13 +105,23 @@ class UptimeCheckNodeSerializer(serializers.ModelSerializer):
                 if host:
                     ip = host[0].bk_host_innerip
                     bk_cloud_id = host[0].bk_cloud_id
-            promql_statement = (
-                f"bkmonitor:beat_monitor:heartbeat_total:uptime{{ip='{ip}',bk_cloud_id='{bk_cloud_id}'}}[3m]"
-            )
+            if is_unassigned_cloud_id(bk_cloud_id):
+                cloud_matcher = "bk_cloud_id=~'-1|90000001'"
+            else:
+                cloud_matcher = f"bk_cloud_id='{bk_cloud_id}'"
+            promql_statement = f"bkmonitor:beat_monitor:heartbeat_total:uptime{{ip='{ip}',{cloud_matcher}}}[3m]"
         else:
-            promql_statement = (
-                f"bkmonitor:beat_monitor:heartbeat_total:uptime{{bk_host_id='{validated_data['bk_host_id']}'}}[3m]"
-            )
+            target_host_id = validated_data.get("bk_host_id")
+            if not target_host_id and validated_data.get("ip"):
+                ip_target = {"ip": validated_data["ip"]}
+                if validated_data.get("plat_id") is not None:
+                    ip_target["bk_cloud_id"] = validated_data["plat_id"]
+                hosts = get_host_by_ip_compat(bk_biz_id=validated_data["bk_biz_id"], ips=[ip_target])
+                if len(hosts) == 1:
+                    target_host_id = hosts[0].bk_host_id
+            if not target_host_id:
+                raise UptimeCheckProcessError()
+            promql_statement = f"bkmonitor:beat_monitor:heartbeat_total:uptime{{bk_host_id='{target_host_id}'}}[3m]"
         data_source_class = load_data_source(DataSourceLabel.PROMETHEUS, DataTypeLabel.TIME_SERIES)
         query_config = {
             "data_source_label": DataSourceLabel.PROMETHEUS,
@@ -130,17 +144,29 @@ class UptimeCheckNodeSerializer(serializers.ModelSerializer):
         """
         更新节点
         """
-        self.node_beat_check(validated_data)
-        if instance.is_common and not validated_data.get("is_common"):
+        if "bk_host_id" not in validated_data and (
+            ("ip" in validated_data and validated_data["ip"] != instance.ip)
+            or ("plat_id" in validated_data and validated_data["plat_id"] != instance.plat_id)
+        ):
+            validated_data["bk_host_id"] = None
+        check_data = {
+            "bk_biz_id": instance.bk_biz_id,
+            "bk_host_id": instance.bk_host_id,
+            "ip": instance.ip,
+            "plat_id": instance.plat_id,
+        }
+        check_data.update(validated_data)
+        self.node_beat_check(check_data)
+        if "is_common" in validated_data and bool(validated_data["is_common"]) != bool(instance.is_common):
             # 校验公共节点管理权限
             Permission().is_allowed(action=ActionEnum.MANAGE_PUBLIC_SYNTHETIC_LOCATION, raise_exception=True)
-
-            other_biz_task = []
-            for task in instance.tasks.all():
-                if task.bk_biz_id != instance.bk_biz_id:
-                    other_biz_task.append(_("{}(业务id:{})").format(task.name, task.bk_biz_id))
-            if other_biz_task:
-                raise CustomException(_("不能取消公共节点勾选，若要取消，请先删除以下任务的当前节点：%s") % "，".join(other_biz_task))
+            if instance.is_common and not validated_data.get("is_common"):
+                other_biz_task = []
+                for task in instance.tasks.all():
+                    if task.bk_biz_id != instance.bk_biz_id:
+                        other_biz_task.append(_("{}(业务id:{})").format(task.name, task.bk_biz_id))
+                if other_biz_task:
+                    raise CustomException(_("不能取消公共节点勾选，若要取消，请先删除以下任务的当前节点：%s") % "，".join(other_biz_task))
         for attr, value in list(validated_data.items()):
             setattr(instance, attr, value)
         instance.save(update=True)

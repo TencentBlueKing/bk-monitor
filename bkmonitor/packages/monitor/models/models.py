@@ -13,14 +13,13 @@ import hashlib
 import os
 import subprocess
 import traceback
-from functools import reduce
+from collections import defaultdict
 
 from django.conf import settings
 from django.db import models, transaction
 from django.db.models import Q
 from django.utils.translation import ugettext as _
 
-from bkmonitor.commons.tools import is_ipv6_biz
 from bkmonitor.utils.db.fields import ConfigDataField, JsonField, SymmetricJsonField
 from common.log import logger
 from core.drf_resource import api, resource
@@ -120,12 +119,54 @@ class UptimeCheckNode(OperateRecordModel):
         # 补全更新bk_host_id
         if self.bk_host_id:
             return self.bk_host_id
-        hosts = api.cmdb.get_host_by_ip(ips=[{"ip": self.ip, "bk_cloud_id": self.plat_id}], bk_biz_id=self.bk_biz_id)
-        if hosts:
-            UptimeCheckNode.objects.filter(id=self.pk).update(bk_host_id=hosts[0].bk_host_id)
-            return hosts[0].bk_host_id
-        else:
-            logger.info(f"拨测节点{self.name}（{self.ip}|{self.plat_id}）回填host_id失败，不存在对应cmdb主机实例")
+        if not self.ip:
+            return None
+        try:
+            from api.cmdb.default import LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID
+
+            target = {"ip": self.ip}
+            if self.plat_id is not None:
+                target["bk_cloud_id"] = self.plat_id
+            hosts = api.cmdb.get_host_by_ip(ips=[target], bk_biz_id=self.bk_biz_id)
+            is_legacy_fallback = False
+            if not hosts and self.plat_id == LEGACY_UNASSIGNED_CLOUD_ID:
+                hosts = api.cmdb.get_host_by_ip(
+                    ips=[{"ip": self.ip, "bk_cloud_id": UNASSIGNED_CLOUD_ID}],
+                    bk_biz_id=self.bk_biz_id,
+                )
+                is_legacy_fallback = True
+
+            if len(hosts) != 1:
+                logger.warning(f"拨测节点 {self.pk} 匹配到 {len(hosts)} 台主机，跳过回填")
+                return None
+
+            host = hosts[0]
+            expected_cloud_id = UNASSIGNED_CLOUD_ID if is_legacy_fallback else self.plat_id
+            if not host.bk_host_id or (expected_cloud_id is not None and host.bk_cloud_id != expected_cloud_id):
+                logger.warning(f"拨测节点 {self.pk} 的候选主机缺少 ID 或管控区不匹配，跳过回填")
+                return None
+
+            if is_legacy_fallback:
+                # 存量 90000001 回退仅在运行时内存生效，避免只读详情请求仅凭升级后 IP 永久写库
+                self.bk_host_id = host.bk_host_id
+                return self.bk_host_id
+
+            target_nodes = UptimeCheckNode.objects.filter(
+                pk=self.pk,
+                bk_biz_id=self.bk_biz_id,
+                ip=self.ip,
+                plat_id=self.plat_id,
+                is_deleted=False,
+            )
+            updated = target_nodes.filter(bk_host_id=self.bk_host_id).update(bk_host_id=host.bk_host_id)
+            if not updated and not target_nodes.filter(bk_host_id=host.bk_host_id).exists():
+                return None
+            self.bk_host_id = host.bk_host_id
+            logger.info(f"拨测节点 {self.pk} 成功回填主机 ID {self.bk_host_id}")
+            return self.bk_host_id
+        except Exception as e:
+            logger.warning(f"拨测节点{self.name}（{self.ip}|{self.plat_id}）回填host_id失败: {e}")
+            return None
 
     def uninstall_agent(self):
         """
@@ -163,35 +204,57 @@ class UptimeCheckNode(OperateRecordModel):
         """
         用于在保存之前对拨测节点进行输入验证
         """
-        if is_ipv6_biz(self.bk_biz_id):
-            validate_dict = {"bk_host_id": self.bk_host_id}
+        from api.cmdb.default import (
+            UNASSIGNED_CLOUD_IDS,
+            get_host_by_ip_compat,
+            is_unassigned_cloud_id,
+        )
+        from bkmonitor.utils.ip import compressed_ip, exploded_ip, is_v6
+
+        if self.bk_host_id:
+            host = api.cmdb.get_host_by_id(bk_biz_id=self.bk_biz_id, bk_host_ids=[self.bk_host_id])
         else:
-            if self.bk_host_id:
-                host = api.cmdb.get_host_by_id(bk_biz_id=self.bk_biz_id, bk_host_ids=[self.bk_host_id])
-            else:
-                host = api.cmdb.get_host_by_ip(ips=[{"ip": self.ip}], bk_biz_id=self.bk_biz_id)
-            if host:
-                if not host[0].bk_host_id:
-                    raise CustomException(_("保存拨测节点失败，主机%(ip)s存在，但无bk_host_id信息".format(**{"ip": self.ip})))
-                validate_dict = {"bk_host_id": host[0].bk_host_id}
-                # 如果有 ip 数据，则添加到筛选
-                if host[0].bk_host_innerip:
-                    validate_dict.update(ip=host[0].bk_host_innerip)
-            else:
-                raise CustomException(
-                    _(
-                        "保存拨测节点失败，主机%(ip)s不存在：bk_host_id=%(bk_host_id)s".format(
-                            **{"ip": self.ip, "bk_host_id": self.bk_host_id}
-                        )
+            target = {"ip": self.ip}
+            if self.plat_id is not None:
+                target["bk_cloud_id"] = self.plat_id
+            host = get_host_by_ip_compat(bk_biz_id=self.bk_biz_id, ips=[target])
+            if len(host) > 1:
+                raise CustomException(_("保存拨测节点失败，主机%(ip)s匹配到多台实例，请指定bk_host_id") % {"ip": self.ip})
+        if host:
+            if not host[0].bk_host_id:
+                raise CustomException(_("保存拨测节点失败，主机%(ip)s存在，但无bk_host_id信息".format(**{"ip": self.ip})))
+            if not self.bk_host_id:
+                self.bk_host_id = host[0].bk_host_id
+            dup_q = Q(bk_host_id=host[0].bk_host_id)
+            actual_cloud_id = host[0].bk_cloud_id
+            for raw_addr in (host[0].bk_host_innerip, getattr(host[0], "bk_host_innerip_v6", "")):
+                for part in str(raw_addr or "").split(","):
+                    candidate_ip = part.strip()
+                    if not candidate_ip:
+                        continue
+                    ip_variants = (
+                        list({candidate_ip, exploded_ip(candidate_ip), compressed_ip(candidate_ip)})
+                        if is_v6(candidate_ip)
+                        else [candidate_ip]
+                    )
+                    legacy_same_ip_q = Q(bk_host_id__isnull=True, ip__in=ip_variants)
+                    if is_unassigned_cloud_id(actual_cloud_id):
+                        legacy_same_ip_q &= Q(plat_id__in=list(UNASSIGNED_CLOUD_IDS))
+                    elif actual_cloud_id is not None:
+                        legacy_same_ip_q &= Q(plat_id=actual_cloud_id)
+                    dup_q |= legacy_same_ip_q
+        else:
+            raise CustomException(
+                _(
+                    "保存拨测节点失败，主机%(ip)s不存在：bk_host_id=%(bk_host_id)s".format(
+                        **{"ip": self.ip, "bk_host_id": self.bk_host_id}
                     )
                 )
-        q_list = [Q(**{k: v}) for k, v in list(validate_dict.items())]
+            )
         # 创建操作
         if not update:
-            # ip不能重复
-            if UptimeCheckNode.objects.filter(
-                Q(bk_biz_id=self.bk_biz_id) & reduce(lambda x, y: x | y, q_list)
-            ).exists():
+            # 主机不能重复
+            if UptimeCheckNode.objects.filter(Q(bk_biz_id=self.bk_biz_id) & dup_q).exists():
                 raise CustomException(
                     _("保存拨测节点失败，主机%(ip)s已存在：name=%(name)s")
                     % {"ip": self.bk_host_id if self.bk_host_id else self.ip, "name": self.name}
@@ -209,9 +272,7 @@ class UptimeCheckNode(OperateRecordModel):
             # ip/bk_host_id变更，则新的ip/bk_host_id不能和其他的相同
             if (
                 old_uptimecheck_node.bk_host_id != self.bk_host_id or old_uptimecheck_node.ip != self.ip
-            ) and UptimeCheckNode.objects.filter(
-                Q(bk_biz_id=self.bk_biz_id) & reduce(lambda x, y: x | y, q_list)
-            ).exists():
+            ) and UptimeCheckNode.objects.filter(Q(bk_biz_id=self.bk_biz_id) & ~Q(pk=self.pk) & dup_q).exists():
                 raise CustomException(
                     _("保存拨测节点失败，主机%(ip)s已存在：name=%(name)s") % {"ip": self.bk_host_id, "name": self.name}
                 )
@@ -461,13 +522,12 @@ class UptimeCheckTask(OperateRecordModel):
             UptimeCheckProtocol.ICMP: settings.UPTIMECHECK_ICMP_DATAID,
         }
 
-        biz_nodes = {}
-        # 先遍历收集所有的节点信息，按业务id分组
-        for node in self.nodes.values():
-            if node["bk_biz_id"] in biz_nodes.keys():
-                biz_nodes[node["bk_biz_id"]].append(node)
-            else:
-                biz_nodes[node["bk_biz_id"]] = [node]
+        biz_nodes = defaultdict(list)
+        # 先遍历收集所有的节点实例，必要时解析运行时 bk_host_id，按业务id分组
+        for node in self.nodes.all():
+            if not node.bk_host_id:
+                node.set_host_id()
+            biz_nodes[node.bk_biz_id].append(node)
 
         # 再按业务id生成订阅参数
         available_duration = int(self.config.get("timeout", self.config["period"] * 1000))
@@ -483,9 +543,9 @@ class UptimeCheckTask(OperateRecordModel):
                 "object_type": "HOST",
                 "node_type": "INSTANCE",
                 "nodes": [
-                    {"bk_host_id": node["bk_host_id"]}
-                    if node.get("bk_host_id")
-                    else {"ip": node["ip"], "bk_cloud_id": node["plat_id"], "bk_supplier_id": settings.BK_SUPPLIER_ID}
+                    {"bk_host_id": node.bk_host_id}
+                    if node.bk_host_id
+                    else {"ip": node.ip, "bk_cloud_id": node.plat_id, "bk_supplier_id": settings.BK_SUPPLIER_ID}
                     for node in biz_nodes[bk_biz_id]
                 ],
             }

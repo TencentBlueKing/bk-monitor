@@ -157,6 +157,7 @@ class CMDBCacheManager(CacheManager):
         清理缓存
         """
         cls.cache.delete(cls.CACHE_KEY)
+        mem_cache.clear()
 
 
 class RefreshByBizMixin(object):
@@ -279,3 +280,4 @@ class RefreshByBizMixin(object):
         清理缓存
         """
         cls.cache.delete(cls.CACHE_KEY, cls.get_biz_cache_key())
+        mem_cache.clear()

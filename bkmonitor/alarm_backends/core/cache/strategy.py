@@ -1131,7 +1131,11 @@ class TargetShieldProcessor:
 
             for host in target["value"]:
                 ip = host.get("bk_target_ip") or host.get("ip", "")
-                bk_cloud_id = host.get("bk_target_cloud_id") or host.get("bk_cloud_id", 0)
+                bk_cloud_id = host.get("bk_target_cloud_id")
+                if bk_cloud_id in (None, ""):
+                    bk_cloud_id = host.get("bk_cloud_id", 0)
+                if bk_cloud_id in (None, ""):
+                    bk_cloud_id = 0
                 nodes.add((ip, bk_cloud_id))
         return nodes
 
