@@ -27,6 +27,8 @@ from rum_web.query.resources import (
 REQUEST = {"bk_biz_id": 2, "app_name": "test", "start_time": 1785999600, "end_time": 1786000200}
 FILTERS = [{"key": "attributes.span_type", "operator": "equal", "value": ["resource", "error"]}]
 UUID4 = "c8790a23-1ed7-4bfc-9fbb-e34107939767"
+TRACE_ID = "0123456789abcdef" * 2
+TRACE_EXPRESSION = f'(trace_id:"{TRACE_ID}" OR links.trace_id:"{TRACE_ID}")'
 
 
 @pytest.mark.parametrize(
@@ -90,6 +92,8 @@ def test_overview_uses_list_scope_and_storage_count(mocker, mode, precomputed, c
         ("session", False, "view-1785999600000-abc", ()),
         ("span", False, " 0123456789abcdef ", ("span_id",)),
         ("view", False, "0123456789abcdef", ()),
+        ("view", True, TRACE_ID, ()),
+        ("session", False, TRACE_ID, ()),
         ("span", False, '"checkout"', ()),
         ("view", True, 'attributes.view.id:"x" OR span_name:"checkout"', ()),
     ],
@@ -173,6 +177,11 @@ def test_full_text_preserves_field_filters_and_query_grouping(mocker, applicatio
         ("not_like", ["a OR b", "*?"], r"(*a\ OR\ b* OR *\*\?*)"),
         ("equal", [True, 123], "(*true* OR *123*)"),
         ("contains match phrase", ["0123456789abcdef"], "*0123456789abcdef*"),
+        ("like", [TRACE_ID], TRACE_EXPRESSION),
+        ("like", [f" {TRACE_ID.upper()} ", "checkout"], f"({TRACE_EXPRESSION} OR *checkout*)"),
+        ("like", [TRACE_ID + "x"], f"*{TRACE_ID}x*"),
+        ("like", [f"trace_id:{TRACE_ID}"], rf"*trace_id\:{TRACE_ID}*"),
+        ("like", [f'"{TRACE_ID}"'], rf"*\"{TRACE_ID}\"*"),
         ("like", ["div > " * 16 + "span"], "*" + r"div\ \>\ " * 16 + "span*"),
         ("like", ["/items?q=a&n=1"], r"*\/items\?q\=a&n\=1*"),
         ("like", [""], '""'),
@@ -199,7 +208,12 @@ def test_full_text_search_and_copy_use_same_patterns(mocker, application, operat
         ("ERROR", "*ERROR*"),
         ("页面 加载", r"*页面\ 加载*"),
         ("404", "404"),
-        ("a" * 32, "a" * 32),
+        (TRACE_ID, TRACE_EXPRESSION),
+        (f" {TRACE_ID.upper()} ", TRACE_EXPRESSION),
+        (f'trace_id:"{TRACE_ID}"', f'trace_id:"{TRACE_ID}"'),
+        (f"trace_id: {TRACE_ID}", f"trace_id: {TRACE_ID}"),
+        (f'links.trace_id:"{TRACE_ID}"', f'links.trace_id:"{TRACE_ID}"'),
+        (f'"{TRACE_ID}"', f'"{TRACE_ID}"'),
         ('span_id:"0123456789abcdef"', 'span_id:"0123456789abcdef"'),
         ('"foo&amp;bar"', '"foo&amp;bar"'),
         ("checkout OR login", "checkout OR login"),
@@ -212,6 +226,28 @@ def test_query_string_only_expands_plain_keywords(mocker, application, query_str
     execute = mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[])
     RumRecordsResource().request({**REQUEST, "query_string": query_string})
     assert execute.call_args.kwargs["query_body"]["query_configs"][0]["query_string"] == expected
+
+
+@pytest.mark.parametrize("mode", ["span", "view", "session"])
+def test_trace_id_full_text_respects_mode_and_time_range(mocker, mode):
+    target = TraceDatasourceTarget.build(bk_biz_id=2, app_name="test", table_id="bk_rum.test.span")
+    handler = RumLevelHandlerFactory.create(mode, [target])
+    execute = mocker.patch("bkmonitor.data_source.unify_query.builder.QueryHelper.query", return_value=[])
+    graph = mocker.patch.object(handler, "_query_graph", return_value={"series": []})
+    start, end = REQUEST["start_time"], REQUEST["end_time"]
+    filters = [{"key": "*", "operator": "like", "value": [TRACE_ID]}]
+    expected = TRACE_EXPRESSION if mode == "span" else f"*{TRACE_ID}*"
+    assert handler.generate_query_string(filters) == expected
+
+    handler.list_records(start, end, filters=filters)
+    execute.return_value = [{"_result_": 0}]
+    handler.total(start, end, filters=filters)
+    handler.time_series(start, end, 30, [], filters=filters)
+
+    requests = [call.kwargs["query_body"] for call in execute.call_args_list]
+    for request in [*requests, graph.call_args.args[0]]:
+        assert request["query_configs"][0]["query_string"] == expected
+        assert (request["start_time"], request["end_time"]) == (start * 1000, end * 1000)
 
 
 @pytest.mark.parametrize("mode,group_by", [("span", ["attributes.span_type"]), ("view", []), ("session", [])])
