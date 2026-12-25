@@ -95,6 +95,7 @@ from apps.log_search.exceptions import (
     ParentIndexSetNotExistException,
     PlatformIndexRouterSyncException,
 )
+from apps.log_search.handlers.search.config_rule import filter_candidates
 from apps.log_search.handlers.search.mapping_handlers import MappingHandlers
 from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
 from apps.log_search.models import (
@@ -1091,6 +1092,7 @@ class IndexSetHandler(APIModel):
         DesensitizeConfig.objects.filter(index_set_id=self.index_set_id).delete()
         DesensitizeFieldConfig.objects.filter(index_set_id=self.index_set_id).delete()
 
+    @transaction.atomic
     def add_tag(self, tag_id: int):
         """
         索引集添加标签
@@ -1098,7 +1100,7 @@ class IndexSetHandler(APIModel):
         if tag_id in self._get_protected_tag_ids():
             raise IndexSetInnerTagOperatorException()
 
-        index_set_obj = self._get_data()
+        index_set_obj = self._get_data(for_update=True)
         if not IndexSetTag.objects.filter(
             tag_id=tag_id,
             tag_type=TAG_TYPE_USER,
@@ -1113,10 +1115,11 @@ class IndexSetHandler(APIModel):
 
             index_set_obj.tag_ids = tag_ids
 
-            index_set_obj.save()
+            index_set_obj.save(update_fields=["tag_ids"])
 
         return
 
+    @transaction.atomic
     def delete_tag(self, tag_id: int):
         """
         索引集删除标签
@@ -1124,14 +1127,14 @@ class IndexSetHandler(APIModel):
         if tag_id in self._get_protected_tag_ids():
             raise IndexSetInnerTagOperatorException()
 
-        index_set_obj = self._get_data()
+        index_set_obj = self._get_data(for_update=True)
 
         tag_ids = list(index_set_obj.tag_ids)
 
         if tag_ids and str(tag_id) in tag_ids:
             tag_ids.remove(str(tag_id))
             index_set_obj.tag_ids = tag_ids
-            index_set_obj.save()
+            index_set_obj.save(update_fields=["tag_ids"])
 
         return
 
@@ -1144,7 +1147,9 @@ class IndexSetHandler(APIModel):
         if (
             params["name"] in list(InnerTag.get_dict_choices().values())
             or IndexSetTag.objects.filter(
-                space_uid__in=["", space_uid], name=params["name"], tag_type=TAG_TYPE_USER
+                Q(tag_type=TAG_TYPE_USER, name=params["name"])
+                | Q(tag_type=TAG_TYPE_INNER, name__iexact=params["name"]),
+                space_uid__in=["", space_uid],
             ).exists()
         ):
             raise IndexSetTagNameExistException(IndexSetTagNameExistException.MESSAGE.format(name=params["name"]))
@@ -1160,9 +1165,7 @@ class IndexSetHandler(APIModel):
         """
         标签列表 — 仅返回用户自定义标签和系统内置标签，不包含场景维度标签
         """
-        objs = IndexSetTag.objects.filter(
-            Q(tag_type=TAG_TYPE_USER, space_uid__in=["", space_uid]) | Q(tag_type=TAG_TYPE_INNER)
-        )
+        objs = IndexSetTag.objects.filter(tag_type__in=[TAG_TYPE_USER, TAG_TYPE_INNER], space_uid__in=["", space_uid])
 
         ret = list()
 
@@ -1232,9 +1235,10 @@ class IndexSetHandler(APIModel):
             return "--"
         return sum(values)
 
-    def _get_data(self):
+    def _get_data(self, *, for_update=False):
         try:
-            obj = LogIndexSet.objects.get(index_set_id=self.index_set_id)
+            objects = LogIndexSet.objects.select_for_update() if for_update else LogIndexSet.objects
+            obj = objects.get(index_set_id=self.index_set_id)
         except LogIndexSet.DoesNotExist:
             raise IndexSetDoseNotExistException()
         return obj
@@ -2838,6 +2842,7 @@ class IndexSetFieldsConfigHandler:
                 self.data.name = name
             self.data.display_fields = display_fields
             self.data.sort_list = sort_list
+            self.data.is_customized = True
             self.data.save()
         else:
             # 创建配置
@@ -2858,7 +2863,7 @@ class IndexSetFieldsConfigHandler:
                 )
             else:
                 params.update({"index_set_id": self.index_set_id, "index_set_type": IndexSetType.SINGLE.value})
-            self.data = IndexSetFieldsConfig.objects.create(**params)
+            self.data = IndexSetFieldsConfig.objects.create(is_customized=True, **params)
             self.data.created_by = username
             self.data.save()
 
@@ -2894,6 +2899,14 @@ class IndexSetFieldsConfigHandler:
 
 
 class UserIndexSetConfigHandler:
+    # 检索页修改列宽、排序时会原样回传整份配置，用响应中的快照区分继承和个人选择。
+    INHERITED_FILTERS = "_inheritedFilterFields"
+    FILTER_KEYS = {"filterSetting", "fixedFilterAddition", "filterAddition"}
+    TABLE_DEFAULTS = {"sortList": [], "displayFields": [], "fieldsWidth": {}}
+
+    def _table_snapshot(self, config):
+        return {key: copy.deepcopy(config[key]) for key in self.TABLE_DEFAULTS if key in config}
+
     def __init__(
         self,
         index_set_id: int = None,
@@ -2907,27 +2920,91 @@ class UserIndexSetConfigHandler:
         if self.index_set_ids:
             self.index_set_ids.sort()
 
+    @staticmethod
+    def _has_personal_filters(config: dict) -> bool:
+        # 旧配置没有操作来源，已有空列表或关闭状态按用户主动选择处理。
+        return "filterSetting" in config or "fixedFilterAddition" in config or bool(config.get("filterAddition"))
+
+    def apply_default_filters(self, config: dict, custom_config: dict, fields: list[dict]) -> dict:
+        """仅填充常驻控件，不写入个人配置，也不预设查询值。"""
+        if not isinstance(config, dict) or not isinstance(custom_config, dict):
+            return config
+        names = custom_config.get("default_filter_fields")
+        if not isinstance(names, list) or not names or not isinstance(fields, list):
+            return config
+        if self._has_personal_filters(config):
+            return config
+
+        candidates = filter_candidates(fields)
+        selected = [name for name in names if isinstance(name, str) and name in candidates]
+        if not selected:
+            return config
+        return {
+            **config,
+            "filterSetting": [candidates[name] for name in selected],
+            "fixedFilterAddition": True,
+            "filterAddition": [],
+            self.INHERITED_FILTERS: {
+                "index_set_id": self.index_set_id,
+                "fields": selected,
+                "table": self._table_snapshot(config),
+            },
+        }
+
+    def _is_inherited(self, config: dict, marker: dict) -> bool:
+        if config.get("fixedFilterAddition") is not True or config.get("filterAddition"):
+            return False
+        fields = config.get("filterSetting")
+        if not isinstance(fields, list) or not fields or not all(isinstance(field, dict) for field in fields):
+            return False
+        names = [field.get("field_name") for field in fields]
+        return marker.get("fields") == names
+
+    @transaction.atomic
     def update_or_create(self, index_set_config: dict):
-        """
-        更新或创建用户索引集自定义配置
-        :param index_set_config: 索引集配置
-        """
-        if self.index_set_type == IndexSetType.SINGLE.value:
-            model_params = {"index_set_id": self.index_set_id}
-            index_set_id = self.index_set_id
-        elif self.index_set_type == IndexSetType.UNION.value:
-            model_params = {"index_set_ids": self.index_set_ids}
-            index_set_id = self.index_set_ids
-
-        index_set_hash = UserIndexSetCustomConfig.get_index_set_hash(index_set_id)
-        model_params.update({"index_set_config": index_set_config})
-
-        obj, _ = UserIndexSetCustomConfig.objects.update_or_create(
-            username=get_request_username(),
-            index_set_hash=index_set_hash,
-            defaults=model_params,
-        )
-        return model_to_dict(obj)
+        """仅在回传未改变的继承快照时保留数据库里较新的个人筛选。"""
+        single = self.index_set_type == IndexSetType.SINGLE.value
+        ids = self.index_set_id if single else self.index_set_ids
+        lookup = {
+            "username": get_request_username(),
+            "index_set_hash": UserIndexSetCustomConfig.get_index_set_hash(ids),
+        }
+        params = {"index_set_id": ids} if single else {"index_set_ids": ids}
+        stored = index_set_config.copy()
+        marker = stored.pop(self.INHERITED_FILTERS, None)
+        if single and isinstance(marker, dict) and marker.get("index_set_id") == self.index_set_id:
+            inherited = self._is_inherited(stored, marker)
+            if inherited:
+                for key in self.FILTER_KEYS:
+                    stored.pop(key, None)
+            obj, created = UserIndexSetCustomConfig.objects.select_for_update().get_or_create(
+                **lookup, defaults={**params, "index_set_config": stored}
+            )
+            if not created:
+                previous = obj.index_set_config if isinstance(obj.index_set_config, dict) else {}
+                # 整份回传时，未改动的表格设置沿用锁内最新值。兼容没有 table 的旧标记。
+                baseline = marker.get("table")
+                if isinstance(baseline, dict):
+                    # 首次加载没有个人记录，前端仍会补齐空数组和空列宽。
+                    for key, empty in self.TABLE_DEFAULTS.items():
+                        if key in stored and stored[key] == baseline.get(key, empty):
+                            stored.pop(key)
+                stored = {**previous, **stored}
+                obj.index_set_config = stored
+                obj.save(update_fields=["index_set_config"])
+            if inherited and not self._has_personal_filters(stored):
+                controls = {key: index_set_config[key] for key in self.FILTER_KEYS if key in index_set_config}
+                marker = {**marker, "table": self._table_snapshot(stored)}
+                index_set_config = {**stored, **controls, self.INHERITED_FILTERS: marker}
+            else:
+                index_set_config = {**stored, self.INHERITED_FILTERS: None}
+        else:
+            obj, _ = UserIndexSetCustomConfig.objects.update_or_create(
+                **lookup, defaults={**params, "index_set_config": stored}
+            )
+            if self.INHERITED_FILTERS in index_set_config:
+                index_set_config = {**stored, self.INHERITED_FILTERS: None}
+        return {**model_to_dict(obj), "index_set_config": index_set_config}
 
     def get_index_set_config(self):
         """
@@ -2943,7 +3020,7 @@ class UserIndexSetConfigHandler:
             index_set_hash=index_set_hash,
             username=get_request_username(),
         ).first()
-        return obj.index_set_config if obj else {}
+        return obj.index_set_config if obj and isinstance(obj.index_set_config, dict) else {}
 
 
 class IndexSetCustomConfigHandler:
@@ -2961,21 +3038,26 @@ class IndexSetCustomConfigHandler:
             self.index_set_ids.sort()
         self.index_set_hash = self.get_index_set_hash()
 
+    @transaction.atomic()
     def update_or_create(self, index_set_config: dict):
         """
-        更新或创建索引集自定义配置
+        单索引集按配置项更新，避免日志分级和默认常驻筛选互相覆盖。
         :param index_set_config: 索引集自定义配置
         """
         if self.index_set_type == IndexSetType.SINGLE.value:
-            model_params = {"index_set_id": self.index_set_id}
-        elif self.index_set_type == IndexSetType.UNION.value:
-            model_params = {"index_set_ids": self.index_set_ids}
-        model_params.update({"index_set_config": index_set_config})
-
-        obj, _ = IndexSetCustomConfig.objects.update_or_create(
-            index_set_hash=self.index_set_hash,
-            defaults=model_params,
-        )
+            obj, created = IndexSetCustomConfig.objects.select_for_update().get_or_create(
+                index_set_hash=self.index_set_hash,
+                defaults={"index_set_id": self.index_set_id, "index_set_config": index_set_config},
+            )
+            if not created:
+                previous = obj.index_set_config if isinstance(obj.index_set_config, dict) else {}
+                obj.index_set_config = {**previous, **index_set_config}
+                obj.save(update_fields=["index_set_config"])
+        else:
+            obj, _ = IndexSetCustomConfig.objects.update_or_create(
+                index_set_hash=self.index_set_hash,
+                defaults={"index_set_ids": self.index_set_ids, "index_set_config": index_set_config},
+            )
         return model_to_dict(obj)
 
     def get_index_set_hash(self):
@@ -2994,4 +3076,4 @@ class IndexSetCustomConfigHandler:
         obj = IndexSetCustomConfig.objects.filter(
             index_set_hash=self.index_set_hash,
         ).first()
-        return obj.index_set_config if obj else {}
+        return obj.index_set_config if obj and isinstance(obj.index_set_config, dict) else {}
