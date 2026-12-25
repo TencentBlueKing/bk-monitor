@@ -25,6 +25,7 @@ from collections import defaultdict, namedtuple
 from inspect import signature
 from typing import List
 
+from django.conf import settings
 from django.core.cache import cache
 from django.utils.translation import ugettext as _
 from pypinyin import lazy_pinyin
@@ -35,7 +36,6 @@ from apps.constants import DEFAULT_MAX_WORKERS
 from apps.log_search.constants import (
     BIZ_PROPERTY_TYPE_ENUM,
     BK_PROPERTY_GROUP_ROLE,
-    BK_SUPPLIER_ACCOUNT,
     CMDB_HOST_SEARCH_FIELDS,
     CMDB_SET_INFO_FIELDS,
     FIND_MODULE_WITH_RELATION_FIELDS,
@@ -128,7 +128,7 @@ class BizHandler(APIModel):
                 params={
                     "bk_biz_id": self.bk_biz_id,
                     "id": dynamic_group_id,
-                    "fields": ["bk_cloud_id", "bk_host_innerip", "bk_supplier_account", "bk_set_id", "bk_set_name"],
+                    "fields": ["bk_cloud_id", "bk_host_innerip", "bk_set_id", "bk_set_name"],
                 }
             )
             ret[dynamic_group_id] = []
@@ -138,7 +138,9 @@ class BizHandler(APIModel):
                         {
                             "ip": each_instance["bk_host_innerip"],
                             "bk_cloud_id": each_instance["bk_cloud_id"],
-                            "bk_supplier_id": each_instance["bk_supplier_account"],
+                            "bk_supplier_id": each_instance.get("bk_supplier_account")
+                            or settings.BK_SUPPLIER_ACCOUNT
+                            or "0",
                         }
                     )
                 else:
@@ -230,9 +232,7 @@ class BizHandler(APIModel):
                 set["name"] = f"{set['name']} ({set_ch_name})"
 
     def get_biz_internal_module(self):
-        internal_module = CCApi.get_biz_internal_module(
-            {"bk_biz_id": self.bk_biz_id, "bk_supplier_account": BK_SUPPLIER_ACCOUNT}
-        )
+        internal_module = CCApi.get_biz_internal_module({"bk_biz_id": self.bk_biz_id})
         internal_topo = {
             "host_count": 0,
             "default": 0,
@@ -308,7 +308,7 @@ class BizHandler(APIModel):
                     "agent_status": AgentStatusTranslationEnum.get_choice_label(agent_status),
                     "agent_status_name": AgentStatusEnum.get_choice_label(agent_status),
                     "bk_os_type": host["bk_os_name"],
-                    "bk_supplier_id": host.get("bk_supplier_account"),
+                    "bk_supplier_id": host.get("bk_supplier_account") or settings.BK_SUPPLIER_ACCOUNT or "0",
                     "is_innerip": True,
                 }
             )
@@ -469,7 +469,7 @@ class BizHandler(APIModel):
         """
         inst_topo = CCApi.search_biz_inst_topo({"bk_biz_id": self.bk_biz_id, "level": -1})
 
-        free_set = CCApi.get_biz_internal_module({"bk_biz_id": self.bk_biz_id, "bk_supplier_account": 0})
+        free_set = CCApi.get_biz_internal_module({"bk_biz_id": self.bk_biz_id})
 
         if free_set:
             free_set = dict(
@@ -502,7 +502,7 @@ class BizHandler(APIModel):
             data["plat_id"] = host["bk_cloud_id"]
             data["bk_cloud_id"] = host["bk_cloud_id"]
         data["os_type"] = host.get("bk_os_type") or ""
-        data["bk_supplier_id"] = host.get("bk_supplier_account", "")
+        data["bk_supplier_id"] = host.get("bk_supplier_account") or settings.BK_SUPPLIER_ACCOUNT or "0"
         return data
 
     def get_hosts(self, fields=None):

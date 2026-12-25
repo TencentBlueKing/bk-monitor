@@ -30,7 +30,7 @@ from config.domains import CC_APIGATEWAY_ROOT_V2
 def get_supplier_account_before(params):
     params = add_esb_info_before_request(params)
     params = adapt_non_bkcc(params)
-    if settings.BK_SUPPLIER_ACCOUNT != "":
+    if settings.BK_SUPPLIER_ACCOUNT and settings.BK_SUPPLIER_ACCOUNT != "0":
         params["bk_supplier_account"] = settings.BK_SUPPLIER_ACCOUNT
     return params
 

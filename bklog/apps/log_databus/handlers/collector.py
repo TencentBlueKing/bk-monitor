@@ -50,7 +50,6 @@ from apps.log_bcs.handlers.bcs_handler import BcsHandler
 from apps.log_databus.constants import (
     ADMIN_REQUEST_USER,
     BIZ_TOPO_INDEX,
-    BK_SUPPLIER_ACCOUNT,
     BKDATA_DATA_REGION,
     BKDATA_DATA_SCENARIO,
     BKDATA_DATA_SCENARIO_ID,
@@ -1714,7 +1713,9 @@ class CollectorHandler(object):
                     "instance_id": instance_obj["instance_id"],
                     "instance_name": bk_host_innerip,
                     "task_id": instance_obj.get("task_id", ""),
-                    "bk_supplier_id": instance_obj["instance_info"]["host"].get("bk_supplier_account"),
+                    "bk_supplier_id": instance_obj["instance_info"]["host"].get("bk_supplier_account")
+                    or settings.BK_SUPPLIER_ACCOUNT
+                    or "0",
                     "create_time": instance_obj["create_time"],
                     "steps": {i["id"]: i["action"] for i in instance_obj.get("steps", []) if i["action"]},
                 }
@@ -2125,7 +2126,9 @@ class CollectorHandler(object):
                 "instance_name": instance_obj["instance_info"]["host"]["bk_host_innerip"],
                 "plugin_name": plugin_statuses.get("name"),
                 "plugin_version": plugin_statuses.get("version"),
-                "bk_supplier_id": instance_obj["instance_info"]["host"].get("bk_supplier_account"),
+                "bk_supplier_id": instance_obj["instance_info"]["host"].get("bk_supplier_account")
+                or settings.BK_SUPPLIER_ACCOUNT
+                or "0",
                 "create_time": instance_obj["create_time"],
             }
             instance_list.append(status_obj)
@@ -2151,9 +2154,7 @@ class CollectorHandler(object):
         return data
 
     def get_biz_internal_module(self):
-        internal_module = CCApi.get_biz_internal_module(
-            {"bk_biz_id": self.data.bk_biz_id, "bk_supplier_account": BK_SUPPLIER_ACCOUNT}
-        )
+        internal_module = CCApi.get_biz_internal_module({"bk_biz_id": self.data.bk_biz_id})
         internal_topo = {
             "host_count": 0,
             "default": 0,
