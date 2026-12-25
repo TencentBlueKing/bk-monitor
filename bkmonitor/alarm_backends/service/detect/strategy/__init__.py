@@ -510,11 +510,14 @@ class SDKPreDetectMixin:
     def detect_by_sdk(self, data_point):
         dimensions = self.generate_dimensions(data_point)
         try:
+            params = self.generate_sdk_predict_params()
+            if self.WARMUP_KPI:
+                params["interval"] = int(data_point.item.query_configs[0].get("agg_interval") or 60)
             predict_result = self.PREDICT_FUNC(
                 data=[{"value": data_point.value, "timestamp": data_point.timestamp * 1000}],
                 dimensions=dimensions,
                 bk_tenant_id=data_point.item.bk_tenant_id,
-                **self.generate_sdk_predict_params(),
+                **params,
             )
         except Exception as exc:
             self.schedule_missing_history(data_point.item, [(dimensions, exc, data_point.timestamp)])

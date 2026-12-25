@@ -11,7 +11,9 @@ specific language governing permissions and limitations under the License.
 import hashlib
 import json
 import logging
+import math
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -20,10 +22,15 @@ from alarm_backends.core.control.mixins.detect import algorithm_extra_config
 from alarm_backends.core.control.strategy import Strategy
 from alarm_backends.core.lock.service_lock import renewing_share_lock
 from alarm_backends.core.storage.redis import Cache
+from bkmonitor.data_source.data_source import TimeSeriesDataSource
 from constants.aiops import SDKDetectStatus
 
 logger = logging.getLogger("preparation.aiops")
-MAX_DIMENSIONS = 256
+MAX_CANDIDATES = 256
+MAX_DIMENSIONS = 64
+MAX_WINDOW = 8 * 86400
+QUERY_STEP = 8 * 3600
+MAX_RECORDS = 32000
 QUEUE_INTERVAL = 300
 DIMENSION_BACKOFF = 3600
 
@@ -34,7 +41,12 @@ def is_missing_history(error):
         return True
     # The HTTP 500 wrapper can contain a bytes repr of the SDK's (code, message) tuple.
     message = data.get("message", "") if isinstance(data, dict) else str(error)
-    return bool(re.search(r"""\(['"]1583143['"],""", str(message).replace("\\", "")))
+    message = str(message).replace("\\", "")
+    return (
+        "SDK模型预测历史依赖" in message
+        or bool(re.search(r"""\(\s*['"]1583143['"]\s*,""", message))
+        or bool(re.search(r"""['"]code['"]\s*:\s*['"]?1583143['"]?\s*[,}]""", message))
+    )
 
 
 def digest(value):
@@ -59,7 +71,7 @@ def revision_for(item):
     return digest(
         [
             item.bk_tenant_id,
-            strategy.id,
+            int(strategy.id),
             strategy.config.get("update_time"),
             item.id,
             strategy.strategy_group_key,
@@ -74,11 +86,19 @@ def revision_for(item):
 def enqueue_missing_history(item, failures):
     from alarm_backends.service.preparation.tasks import warmup_kpi_dimensions
 
+    strategy_id = int(item.strategy.id)
+    fields = supported_fields(item)
+    if not fields or sum(a["type"] == "IntelligentDetect" for a in item.algorithms) != 1:
+        return
     targets = {}
     for dimensions, error, before in failures:
-        if is_missing_history(error) and dimensions.get("strategy_id") == item.strategy.id:
+        if is_missing_history(error) and str(dimensions.get("strategy_id")) == str(strategy_id):
+            if set(dimensions) != fields | {"strategy_id"} or not safe_values(dimensions):
+                continue
+            dimensions = {**dimensions, "strategy_id": strategy_id}
             key = dimension_id(dimensions)
-            targets[key] = min(targets.get(key, before), before)
+            if key not in targets or before < targets[key][0]:
+                targets[key] = (int(before), dimensions)
     if not targets:
         return
     revision = revision_for(item)
@@ -89,22 +109,61 @@ def enqueue_missing_history(item, failures):
     if not cache.set(f"{prefix}:scheduled", 1, nx=True, ex=QUEUE_INTERVAL):
         return
 
-    # Bound the message and rotate past recently attempted dimensions on the next pass.
-    pending = []
+    # Rotate the bounded candidate window without scanning one Redis key per failed series.
     ordered = sorted(targets)
-    for offset in range(0, len(ordered), MAX_DIMENSIONS):
-        chunk = ordered[offset : offset + MAX_DIMENSIONS]
-        with cache.pipeline(transaction=False) as pipe:
-            for key in chunk:
-                pipe.exists(f"{prefix}:{key}")
-            pending.extend(key for key, seen in zip(chunk, pipe.execute()) if not seen)
-        if len(pending) >= MAX_DIMENSIONS:
-            break
+    if len(ordered) > MAX_CANDIDATES:
+        start = (int(time.time()) // QUEUE_INTERVAL * MAX_CANDIDATES) % len(ordered)
+        ordered = (ordered[start:] + ordered[:start])[:MAX_CANDIDATES]
+    with cache.pipeline(transaction=False) as pipe:
+        for key in ordered:
+            pipe.exists(f"{prefix}:{key}")
+        pending = select_targets({k: targets[k] for k, seen in zip(ordered, pipe.execute()) if not seen}, fields)
     if pending:
         warmup_kpi_dimensions.apply_async(
-            args=(item.strategy.id, revision, {k: targets[k] for k in pending[:MAX_DIMENSIONS]}),
+            args=(strategy_id, revision, pending),
+            argsrepr=f"({strategy_id}, <revision>, {len(pending)} targets)",
             expires=QUEUE_INTERVAL,
         )
+
+
+def supported_fields(item):
+    # Arbitrary expressions, OR predicates and PromQL cannot safely be narrowed this way.
+    if len(item.query_configs) != 1 or len(item.data_sources) != 1 or item.functions or item.query_output_config:
+        return set()
+    source = item.data_sources[0]
+    if not isinstance(source, TimeSeriesDataSource) or source.functions or source.time_offset:
+        return set()
+    fields = set(item.query_configs[0].get("agg_dimension") or [])
+    if not fields or "strategy_id" in fields or fields != set(source.group_by) or len(fields) > 8:
+        return set()
+    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field) or "__" in field for field in fields):
+        return set()
+    if any(str(cond.get("condition", "and")).lower() == "or" for cond in source.where):
+        return set()
+    if any(f"{field}__eq" in source.filter_dict or field in source.filter_dict for field in fields):
+        return set()
+    if int(item.query_configs[0].get("agg_interval", 60)) < 60:
+        return set()
+    return fields
+
+
+def safe_values(dimensions):
+    return all(type(v) in (str, int) and 0 < len(str(v).strip()) and len(str(v)) <= 128 for v in dimensions.values())
+
+
+def select_targets(candidates, fields):
+    # Filters are OR within a field and AND between fields. Bound their Cartesian product too.
+    values = {field: set() for field in fields}
+    selected = {}
+    for key, target in candidates.items():
+        _, dimensions = target
+        expanded = {field: seen | {str(dimensions[field])} for field, seen in values.items()}
+        if math.prod(map(len, expanded.values())) <= MAX_DIMENSIONS:
+            selected[key] = target
+            values = expanded
+        if len(selected) >= MAX_DIMENSIONS:
+            break
+    return selected
 
 
 class ObsoleteWarmup(Exception):
@@ -131,6 +190,7 @@ class Warmup:
 def warmup_dimensions(strategy_id, revision, dimensions):
     from alarm_backends.service.preparation.aiops.processor import INIT_DEPEND_MAPPINGS, TsDependPreparationProcess
 
+    strategy_id = int(strategy_id)
     strategy = Strategy(strategy_id)
     if not strategy.items or revision_for(strategy.item) != revision:
         return
@@ -139,14 +199,33 @@ def warmup_dimensions(strategy_id, revision, dimensions):
     if len(algorithms) != 1:
         return
     algorithm = algorithms[0]
+    fields = supported_fields(item)
+    if not fields or not dimensions or len(dimensions) > MAX_DIMENSIONS:
+        return
+    for key, target in dimensions.items():
+        if not isinstance(target, list | tuple) or len(target) != 2:
+            return
+        before, values = target
+        if (
+            not isinstance(before, int)
+            or not isinstance(values, dict)
+            or values.get("strategy_id") != strategy_id
+            or set(values) != fields | {"strategy_id"}
+            or not safe_values(values)
+            or dimension_id(values) != key
+        ):
+            return
+    if len(select_targets(dimensions, fields)) != len(dimensions):
+        return
     prefix = f"{get_cluster().name}:kpi-warmup:{revision}"
-    with renewing_share_lock(f"kpi-warmup:{strategy_id}") as check_lease:
+    # Bound the combined load across strategies and workers in the same cluster.
+    with renewing_share_lock("kpi-warmup") as check_lease:
         if check_lease is None:
             return
         with Cache("service-lock").pipeline(transaction=False) as pipe:
             for key in dimensions:
                 pipe.set(f"{prefix}:{key}", 1, nx=True, ex=DIMENSION_BACKOFF)
-            targets = {key: dimensions[key] for key, acquired in zip(dimensions, pipe.execute()) if acquired}
+            targets = {key: dimensions[key][0] for key, acquired in zip(dimensions, pipe.execute()) if acquired}
         if not targets:
             return
 
@@ -154,19 +233,37 @@ def warmup_dimensions(strategy_id, revision, dimensions):
         process = TsDependPreparationProcess()
         extra = algorithm_extra_config(algorithm, item)
         start, end = process.generate_depend_time_range(item, extra)
+        start = max(start, end - MAX_WINDOW)
         end = min(end, max(targets.values()))
         processed = set()
+        source = item.data_sources[0]
+        original = source.filter_dict
+        filters = {f"{field}__eq": sorted({str(dimensions[k][1][field]) for k in targets}) for field in fields}
+        source.filter_dict = {**original, **filters}
         try:
-            process.init_depend_data(
-                strategy,
-                INIT_DEPEND_MAPPINGS[algorithm["type"]],
-                start,
-                end,
-                processed,
-                extra_config=extra,
-                warmup=warmup,
-            )
+            while start < end:
+                warmup.check_current()
+                lower = max(start, end - QUERY_STEP)
+                records = item.query_record(lower, end)
+                if len(records) > MAX_RECORDS or item.query.is_partial:
+                    logger.warning("Aborted oversized or partial KPI warmup strategy(%s)", strategy_id)
+                    return
+                if records:
+                    process.init_depend_data_by_records(
+                        strategy,
+                        INIT_DEPEND_MAPPINGS[algorithm["type"]],
+                        records,
+                        processed,
+                        extra_config=extra,
+                        warmup=warmup,
+                    )
+                # No relevant points in the latest slice: avoid a full scan for newly created resources.
+                if not processed:
+                    break
+                end = lower
         except ObsoleteWarmup:
             logger.info("Stopped stale KPI warmup strategy(%s)", strategy_id)
             return
+        finally:
+            source.filter_dict = original
         logger.info("KPI warmup strategy(%s) requested=%s found=%s", strategy_id, len(targets), len(processed))

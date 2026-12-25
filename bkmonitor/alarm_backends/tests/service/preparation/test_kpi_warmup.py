@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import json
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -17,6 +18,8 @@ import pytest
 
 from alarm_backends.service.preparation import tasks
 from alarm_backends.service.preparation.aiops import processor, warmup
+from bkmonitor.data_source.data_source import BkMonitorTimeSeriesDataSource
+from core.errors.api import BKAPIError
 
 
 @pytest.fixture
@@ -34,7 +37,14 @@ def setup_warmup(monkeypatch):
         "intelligent_detect": {"use_sdk": True, "status": "ready", "bkfara_resource": "kpi-bkm"},
     }
     algorithm = {"type": "IntelligentDetect", "config": {"plan_id": 5, "grey_to_bkfara": True}}
+    source = BkMonitorTimeSeriesDataSource(
+        table="test.kpi", metrics=[{"field": "usage", "method": "avg"}], interval=60, group_by=["host", "device"]
+    )
     strategy.item = SimpleNamespace(
+        data_sources=[source],
+        query=SimpleNamespace(is_partial=False),
+        functions=[],
+        query_output_config=None,
         strategy=strategy,
         bk_tenant_id=strategy.bk_tenant_id,
         query_configs=[query],
@@ -129,12 +139,14 @@ def test_no_history_does_not_fabricate_points_or_starve_new_targets(setup_warmup
     failures = [failed(str(i)) for i in range(225)]
     warmup.enqueue_missing_history(strategy.item, failures)
     args = publish.call_args.kwargs["args"]
-    assert len(args[2]) == 225
+    assert len(args[2]) == warmup.MAX_DIMENSIONS
     warmup.warmup_dimensions(*args)
     init.assert_not_called()
     cache.delete(*cache.keys("*:scheduled"))
     warmup.enqueue_missing_history(strategy.item, [*failures, failed("next")])
-    assert publish.call_args.kwargs["args"][2] == {warmup.dimension_id(failed("next")[0]): 180}
+    second = publish.call_args.kwargs["args"][2]
+    assert len(second) == warmup.MAX_DIMENSIONS
+    assert not second.keys() & args[2].keys()
 
 
 def test_preparing_and_unrelated_errors_do_not_enqueue(setup_warmup):
@@ -175,3 +187,138 @@ def test_distinct_prediction_cutoffs_and_duplicate_requests(setup_warmup):
         "a": [60000],
         "b": [60000, 90000, 120000],
     }
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"code": 1583143},
+        {"code": "1500500", "message": "SDK模型预测历史依赖不足"},
+        {"message": str(json.dumps({"code": "1583143"}).encode())},
+        {"message": str(json.dumps({"code": 1583143, "result": False}).encode())},
+        {"message": "('1583143', 'short history')"},
+    ],
+)
+def test_detect_string_id_and_worker_integer_id_share_revision(setup_warmup, result):
+    strategy, _, publish, init = setup_warmup
+    strategy.id = "101"
+    warmup.enqueue_missing_history(strategy.item, [(failed("a")[0], BKAPIError(result=result), 180)])
+    args = publish.call_args.kwargs["args"]
+    assert args[0] == 101
+    strategy.id = 101
+    assert warmup.revision_for(strategy.item) == args[1]
+    strategy.item.query_record.return_value = [{"host": "a", "device": "disk", "_time_": 60, "_result_": 3}]
+    warmup.warmup_dimensions(*json.loads(json.dumps(args)))
+    assert init.call_args.kwargs["dependency_data"][0]["dimensions"] == failed("a")[0]
+
+
+@pytest.mark.parametrize("message", ['{"code":15831430}', '{"count":1583143}', "HTTP 500", "SDK模型预测失败"])
+def test_other_errors_do_not_touch_redis_or_query(setup_warmup, message):
+    strategy, cache, publish, _ = setup_warmup
+    warmup.enqueue_missing_history(strategy.item, [(failed("a")[0], BKAPIError(result=message), 180)])
+    assert not cache.keys()
+    publish.assert_not_called()
+    strategy.item.query_record.assert_not_called()
+
+
+@pytest.mark.parametrize("hours, expected", [(50, 7), (192, 24)])
+def test_query_bound_pushdown_and_exact_post_filter(setup_warmup, monkeypatch, hours, expected):
+    strategy, cache, publish, init = setup_warmup
+    item = strategy.item
+    source = item.data_sources[0]
+    original = {"zone__eq": ["east"]}
+    source.filter_dict = original
+    end = 200 * 3600
+    monkeypatch.setattr(
+        processor.TsDependPreparationProcess, "generate_depend_time_range", lambda *a: (end - hours * 3600, end)
+    )
+
+    def query(start, stop):
+        assert stop - start <= warmup.QUERY_STEP
+        conditions = source.to_unify_query_config()[0]["conditions"]
+        assert conditions["condition_list"] == ["and", "and"]
+        assert all(field["op"] == "contains" for field in conditions["field_list"])
+        assert {c["field_name"]: c["value"] for c in conditions["field_list"]} == {
+            "zone": ["east"],
+            "host": ["a", "b"],
+            "device": ["disk", "net"],
+        }
+        return [
+            {"host": h, "device": d, "_time_": stop - 60, "_result_": 1} for h in ["a", "b"] for d in ["disk", "net"]
+        ]
+
+    item.query_record.side_effect = query
+    first = failed("a")[0]
+    second = dict(failed("b")[0], device="net")
+    failures = [(first, shortage(), end), (second, shortage(), end)]
+    warmup.enqueue_missing_history(item, failures)
+    for _ in range(5):
+        warmup.enqueue_missing_history(item, failures)
+    publish.assert_called_once()
+    args = publish.call_args.kwargs["args"]
+    warmup.warmup_dimensions(*args)
+    warmup.warmup_dimensions(*args)
+    assert len(cache.keys()) == 3
+    assert item.query_record.call_count == expected == init.call_count
+    for call in init.call_args_list:
+        assert [r["dimensions"] for r in call.kwargs["dependency_data"]] == [first, second]
+    assert source.filter_dict is original
+
+
+@pytest.mark.parametrize("case", ["or", "existing", "multi", "partial", "oversize", "empty", "invalid"])
+def test_no_full_scan_or_unbounded_retry(setup_warmup, monkeypatch, case):
+    strategy, _, publish, init = setup_warmup
+    item = strategy.item
+    source = item.data_sources[0]
+    if case == "or":
+        source.where = [{"condition": "or"}]
+    elif case == "existing":
+        source.filter_dict = {"host__eq": ["other"]}
+    elif case == "multi":
+        item.query_configs *= 2
+    elif case == "partial":
+        item.query.is_partial = True
+        item.query_record.return_value = [{"host": "a", "device": "disk", "_time_": 120, "_result_": 0}]
+    elif case == "oversize":
+        item.query_record.return_value = [{}] * (warmup.MAX_RECORDS + 1)
+    original = source.filter_dict
+    end = 8 * 86400
+    monkeypatch.setattr(processor.TsDependPreparationProcess, "generate_depend_time_range", lambda *a: (0, end))
+    warmup.enqueue_missing_history(item, [(failed("a")[0], shortage(), end)])
+    if case in ("multi", "or", "existing"):
+        publish.assert_not_called()
+    else:
+        args = publish.call_args.kwargs["args"]
+        if case == "invalid":
+            next(iter(args[2].values()))[1]["host"] = "changed"
+        warmup.warmup_dimensions(*args)
+    assert item.query_record.call_count == int(case in ("partial", "empty", "oversize"))
+    assert source.filter_dict is original
+    init.assert_not_called()
+
+
+def test_many_failures_bound_redis_commands_and_batch_size(setup_warmup, monkeypatch):
+    strategy, cache, publish, _ = setup_warmup
+    counted = []
+    pipeline = cache.pipeline
+
+    def track(**kwargs):
+        pipe = pipeline(**kwargs)
+        execute = pipe.execute
+
+        def execute_and_count():
+            counted.append(len(pipe.command_stack))
+            return execute()
+
+        pipe.execute = execute_and_count
+        return pipe
+
+    monkeypatch.setattr(cache, "pipeline", track)
+    failures = [failed(str(i)) for i in range(1000)]
+    warmup.enqueue_missing_history(strategy.item, failures)
+    warmup.enqueue_missing_history(strategy.item, failures)
+    args = publish.call_args.kwargs["args"]
+    warmup.warmup_dimensions(*args)
+    assert counted == [256, 64]
+    assert len(cache.keys()) == 65
+    assert strategy.item.query_record.call_count == 1

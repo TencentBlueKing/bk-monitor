@@ -61,6 +61,15 @@ class TestAIOpsSDKDetect(TestCase):
             }
         ]
 
+    def test_direct_and_batch_prediction_use_same_interval(self):
+        engine = IntelligentDetect(config={"args": {}, "plan_id": 1})
+        self.datapoint99.item.query_configs[0]["agg_interval"] = 300
+        self.datapoint99.item.strategy = SimpleNamespace(id="101", name="interval", bk_biz_id=2)
+        with mock.patch.object(engine, "PREDICT_FUNC", return_value=self.common_pre_detect) as predict:
+            engine.detect_by_sdk(self.datapoint99)
+            engine.pre_detect([self.datapoint99])
+            assert [call.kwargs["interval"] for call in predict.call_args_list] == [300, 300]
+
     def test_detect_anomaly(self):
         with mock.patch(
             "alarm_backends.service.detect.strategy.intelligent_detect.IntelligentDetect.PREDICT_FUNC",

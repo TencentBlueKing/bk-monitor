@@ -171,7 +171,6 @@ class TsDependPreparationProcess(BasePreparationProcess):
         processed_dimensions: set,
         update_time: int = None,
         extra_config: dict = None,
-        warmup=None,
     ) -> None:
         item: Item = strategy.items[0]
 
@@ -187,9 +186,7 @@ class TsDependPreparationProcess(BasePreparationProcess):
         #    （一般很少这种情况，如果出现，则该策略至少是一个超大维度组合的数据，这么配置告警策略其实也没法用）
         while start_time < step_end_time:
             # 如果历史依赖数据准备超过prepare key的ttl（默认一小时），也中断初始化任务
-            if warmup is not None:
-                warmup.check_current()
-            elif check_lock_updated(self.prepare_key, update_time, strategy_id=strategy.id):
+            if check_lock_updated(self.prepare_key, update_time, strategy_id=strategy.id):
                 logger.warning("New event for update strategy({strategy.id}), interrupt current task now.")
                 break
 
@@ -219,11 +216,10 @@ class TsDependPreparationProcess(BasePreparationProcess):
             with ThreadPoolExecutor(max_workers=2) as executor:
                 tasks.append(
                     executor.submit(
-                        ThreadPool.get_func_with_local(self.init_depend_data_by_records),
+                        self.init_depend_data_by_records,
                         strategy=strategy,
                         init_depend_api_func=init_depend_api_func,
                         strategy_records=item_records,
-                        warmup=warmup,
                         processed_dimensions=processed_dimensions,
                         extra_config=extra_config,
                     )
