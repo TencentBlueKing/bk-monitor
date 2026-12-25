@@ -27,6 +27,8 @@
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { blobDownload, readBlobRespToJson } from '@/shared/lib/util';
+import { permissionScope, presentPermission, requestPermission } from '@/shared/lib/permission-actions';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 import { axiosInstance } from '@/platform/http/index';
 import { t } from '@/shared/composables/use-locale';
 
@@ -85,7 +87,7 @@ export const useDownloadFile = () => {
     bkBizId: number | string,
     options: DownloadFileOptions = {},
     showErrorMessage = true,
-  ): Promise<DownloadFileFailure | null> => {
+  ): Promise<DownloadFileFailure | PermissionFailure | null> => {
     const reportFailure = (message: string, code?: DownloadFileFailure['code']): DownloadFileFailure => {
       if (showErrorMessage) {
         showDownloadFailure(message);
@@ -105,6 +107,8 @@ export const useDownloadFile = () => {
       if (!contentType.includes('application/zip')) {
         try {
           const jsonData = await readBlobRespToJson(res.data);
+          const denied = parsePermissionFailure(jsonData);
+          if (denied) return denied;
           if (jsonData?.code !== 0) {
             return reportFailure(jsonData?.message || String(t('文件不存在')), jsonData.code);
           }
@@ -119,6 +123,8 @@ export const useDownloadFile = () => {
       blobDownload(res.data, responseFileName || fileName);
       return null;
     } catch (error) {
+      const denied = parsePermissionFailure(error);
+      if (denied) return denied;
       console.error('下载失败:', error);
       return reportFailure(String(t('文件下载失败，请稍后重试')));
     }
@@ -135,8 +141,7 @@ export const useDownloadFile = () => {
         },
       ],
     };
-    const res = await store.getApplyData(paramData);
-    store.updateState({ authDialogData: res.data });
+    await requestPermission(store, paramData);
   };
 
   /**
@@ -147,7 +152,9 @@ export const useDownloadFile = () => {
    */
   const downloadFile = async (fileName: string, isAllowedDownload: boolean, options: DownloadFileOptions = {}) => {
     if (isAllowedDownload) {
-      requestFileDownload(fileName, store.storage[BK_LOG_STORAGE.BK_BIZ_ID], options);
+      const current = permissionScope(store);
+      const failure = await requestFileDownload(fileName, store.storage[BK_LOG_STORAGE.BK_BIZ_ID], options);
+      if (failure && 'kind' in failure && current()) presentPermission(store, failure);
     } else {
       await requestApplyPermission();
     }
@@ -168,10 +175,15 @@ export const useDownloadFile = () => {
     }
     const bkBizId = store.storage[BK_LOG_STORAGE.BK_BIZ_ID];
     const failedTasks: DownloadFileFailure[] = [];
+    const current = permissionScope(store);
+    let denied: PermissionFailure | undefined;
     for (const fileName of uniqueFileNames) {
       const failure = await requestFileDownload(fileName, bkBizId, options, false);
-      if (failure) failedTasks.push(failure);
+      if (!current()) return;
+      if (failure && 'kind' in failure) denied ??= failure;
+      else if (failure) failedTasks.push(failure);
     }
+    if (denied) presentPermission(store, denied);
     showBatchDownloadFailures(failedTasks);
   };
 

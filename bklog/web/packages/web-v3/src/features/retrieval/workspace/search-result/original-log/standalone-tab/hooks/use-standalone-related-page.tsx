@@ -3,6 +3,8 @@
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
 import { computed, ref } from 'vue';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
+import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 
 import useLocale from '@/shared/composables/use-locale';
 import useRoute from '@/shared/composables/use-route';
@@ -48,6 +50,7 @@ export const useStandaloneRelatedPage = () => {
   const loading = ref(true);
   const loadingText = ref('Init');
   const error = ref('');
+  const permissionFailure = ref<PermissionFailure>();
   const indexedDBFailure = ref<IndexedDBFailure>();
   const result = ref<StandaloneSearchResult | null>(null);
   const targetFields = ref<string[]>([]);
@@ -115,6 +118,7 @@ export const useStandaloneRelatedPage = () => {
     loading.value = true;
     loadingText.value = 'Resolve URL';
     error.value = '';
+    permissionFailure.value = undefined;
     pageReady.value = false;
     try {
       indexedDBFailure.value = undefined;
@@ -129,15 +133,22 @@ export const useStandaloneRelatedPage = () => {
       loadingText.value = 'Render logs';
       pageReady.value = true;
     } catch (e) {
-      if (e instanceof IndexedDBSearchError) indexedDBFailure.value = e.indexedDBFailure;
+      if (e instanceof IndexedDBSearchError) {
+        indexedDBFailure.value = e.indexedDBFailure;
+      } else {
+        permissionFailure.value = parsePermissionFailure(e);
+      }
       error.value = e?.message || String(e);
     } finally {
       loading.value = false;
     }
   };
 
-  const renderError = () => indexedDBFailure.value ? (
-    <IndexeddbTroubleshooting failure={indexedDBFailure.value} message={error.value} onRetry={init} />
+  const renderError = () =>
+    indexedDBFailure.value ? (
+      <IndexeddbTroubleshooting failure={indexedDBFailure.value} message={error.value} onRetry={init} />
+    ) : permissionFailure.value ? (
+      <EmptyStatus permissionFailure={permissionFailure.value} onOperation={() => window.location.reload()} />
   ) : (
     <log-illustrated-exception
       scene='part'

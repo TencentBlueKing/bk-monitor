@@ -49,7 +49,10 @@
     "tests/native-sdk-vue.test.mjs",
     "tests/date-picker-island.test.mjs",
     "tests/http-lifecycle.test.mjs",
-    "tests/paraglide-catalog.test.mjs"
+    "tests/paraglide-catalog.test.mjs",
+    "tests/permission-handling.test.mjs",
+    "tests/retrieval-permission.test.mjs",
+    "tests/fetch-permission.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",
   "acceptance": "NEEDS_REVIEW",

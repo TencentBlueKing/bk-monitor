@@ -124,7 +124,9 @@
     "tests/bookmark-source.test.mjs",
     "tests/dashboard-source.test.mjs",
     "tests/indexeddb-diagnostic.test.mjs",
+    "tests/permission-handling.test.mjs",
     "tests/result-settings-viewport.test.mjs",
+    "tests/retrieval-permission.test.mjs",
     "tests/retrieve-store-native.test.mjs",
     "tests/sidebar-diff.test.mjs",
     "tests/table-sort-source.test.mjs"

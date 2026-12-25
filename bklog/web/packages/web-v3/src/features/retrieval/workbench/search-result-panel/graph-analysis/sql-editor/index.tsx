@@ -42,6 +42,8 @@ import { formatDialect, transactsql } from 'sql-formatter';
 
 import { parseBigNumberList, readBlobRespToJson } from '@/shared/lib/util';
 import { requestBlob } from '@/platform/request/index';
+import { parsePermissionFailure } from '@/platform/http/permission';
+import { permissionDescription, presentPermission } from '@/shared/lib/permission-actions';
 import { getCommonFilterAdditionWithValues } from '../../../../../../app/state/helper';
 import RetrieveHelper, { RetrieveEvent } from '../../../../retrieve-helper';
 import BookmarkPop from '../../../search-bar/components/bookmark-pop.vue';
@@ -115,6 +117,10 @@ export default defineComponent({
       // 创建新的 AbortController
       abortController = new AbortController();
       const { signal } = abortController;
+      const requestIndex = indexSetId.value;
+      const requestSpace = store.spaceUid;
+      const isStale = () => disposed || signal.aborted || requestIndex !== indexSetId.value || requestSpace !== store.spaceUid;
+      let status: number | undefined;
 
       const { start_time, end_time, keyword } = retrieveParams.value;
       const requestParams = {
@@ -139,30 +145,23 @@ export default defineComponent({
       );
 
       return requestBlob({
-        url: `/search/index_set/${indexSetId.value}/chart/`,
+        url: `/search/index_set/${requestIndex}/chart/`,
         params: requestParams,
         method: 'POST',
         signal,
       })
         .then(async (response: Response) => {
+          if (isStale()) return;
+          status = response.status;
           // 获取 blob 响应
           const blob = await response.blob();
 
           // 使用 readBlobRespToJson 解析，保证长整型精度
           const resp = await readBlobRespToJson(blob);
-          if (disposed || signal.aborted) return;
+          if (isStale()) return;
 
-          // 检查响应状态和业务结果
-          if (!response.ok) {
-            // HTTP 状态码错误，抛出解析后的错误响应
-            throw resp;
-          }
-
-          if (!resp.result) {
-            // 业务逻辑错误
-            emit('error', resp);
-            return;
-          }
+          // HTTP 错误和业务错误复用同一次 Blob 解析，空响应仍保留 HTTP 状态。
+          if (!response.ok || !resp.result) throw resp;
 
           // 处理 BigNumber 数据，将 list 中的 BigNumber 对象转换为字符串或数字
           if (resp.data?.list && Array.isArray(resp.data.list)) {
@@ -174,8 +173,11 @@ export default defineComponent({
           return resp;
         })
         .catch((err: any) => {
-          if (err.name === 'AbortError' || signal.aborted) {
-            console.log('请求被取消');
+          if (err?.name === 'AbortError' || isStale()) return;
+          const failure = parsePermissionFailure(err, { status });
+          if (failure) {
+            if (active.value) presentPermission(store, failure);
+            emit('error', { result: false, code: err?.code ?? status, message: $t(permissionDescription(failure)) });
             return;
           }
 
@@ -187,6 +189,7 @@ export default defineComponent({
           }
         })
         .finally(() => {
+          if (abortController && abortController.signal !== signal) return;
           // 统一在 finally 中更新请求状态
           isRequesting.value = false;
           if (!disposed) emit('change', undefined, isRequesting.value);

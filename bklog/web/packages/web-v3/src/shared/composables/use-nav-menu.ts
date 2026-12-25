@@ -33,6 +33,7 @@ import { computed } from 'vue';
 import { isNavigationFailure, NavigationFailureType, type RouteLocationNormalized, type RouteLocationRaw, type Router } from 'vue-router';
 
 import * as authorityMap from '@/shared/lib/authority-map';
+import { loadPermission } from '@/shared/lib/permission-actions';
 import useRoute from '@/shared/composables/use-route';
 import useRouter from '@/shared/composables/use-router';
 
@@ -185,8 +186,8 @@ export function useNavMenu() {
   };
 
   const getSpaceAuth = async (space: any) => {
-    if (space.permission?.[authorityMap.VIEW_BUSINESS]) return null;
-    const res = await store.getApplyData({
+    if (space?.permission?.[authorityMap.VIEW_BUSINESS]) return null;
+    const res = await loadPermission(store, {
       action_ids: [authorityMap.VIEW_BUSINESS],
       resources: [{ type: 'space', id: space.space_uid }],
     });

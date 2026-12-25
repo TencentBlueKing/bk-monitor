@@ -28,6 +28,7 @@
 import { assertValidForm } from '@/shared/ui/form/validate';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 import { ServicesInstance } from '@/platform/services';
 
 import { computed, defineComponent, reactive, ref, watch } from 'vue';
@@ -36,6 +37,7 @@ import { computed, defineComponent, reactive, ref, watch } from 'vue';
 import { t } from '@/shared/composables/use-locale';
 
 import BklogLoading from '@/shared/ui/loading';
+import PermissionNotice from '@/shared/ui/common/permission-notice.vue';
 import { BK_LOG_STORAGE } from '@/app/state/store.type.ts';
 import { useSidebarDiff } from '@/shared/composables/use-sidebar-diff';
 
@@ -85,6 +87,7 @@ export default defineComponent({
     const debugResult = ref<Array<{ field: string; value: any }>>([]); // 调试结果
     const debugLoading = ref(false); // 调试加载状态
     const debugErrorMsg = ref(''); // 调试错误信息
+    const debugPermissionFailure = ref<PermissionFailure>();
 
     const grokModeEnabled = ref(true);
 
@@ -141,6 +144,7 @@ export default defineComponent({
       debugStatus.value = DebugStatus.NONE;
       debugResult.value = [];
       debugErrorMsg.value = '';
+      debugPermissionFailure.value = undefined;
       lastDebuggedPattern.value = '';
       lastDebuggedSample.value = '';
     };
@@ -190,6 +194,7 @@ export default defineComponent({
         debugStatus.value = DebugStatus.NONE;
         debugResult.value = [];
         debugErrorMsg.value = '';
+        debugPermissionFailure.value = undefined;
 
         const response = await ServicesInstance.grok.debugGrok({
           data: {
@@ -197,7 +202,7 @@ export default defineComponent({
             pattern: formData.pattern,
             sample: formData.sample,
           },
-        });
+        }, { permissionMode: 'local' });
 
         // 处理调试结果
         const data = response.data;
@@ -222,7 +227,9 @@ export default defineComponent({
         lastDebuggedPattern.value = formData.pattern;
         lastDebuggedSample.value = formData.sample;
       } catch (error: any) {
-        console.warn('调试失败:', error);
+        if (!props.isShow) return;
+        debugPermissionFailure.value = parsePermissionFailure(error);
+        if (!debugPermissionFailure.value) console.warn('调试失败:', error);
       } finally {
         debugLoading.value = false;
       }
@@ -437,6 +444,7 @@ export default defineComponent({
                     </div>
 
                     {/* 调试结果 */}
+                    {debugPermissionFailure.value && <PermissionNotice failure={debugPermissionFailure.value} />}
                     {renderDebugResult()}
                   </div>
 

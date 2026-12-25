@@ -26,6 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { checkPermissionList } from '@/shared/lib/permission-actions';
 import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, computed, onMounted, ref, watch } from 'vue';
@@ -192,23 +193,17 @@ export default defineComponent({
       // 获取tab数量
       getTgpaCount();
 
-      // 检查权限(新建采集、下载文件)
-      checkAllowed();
     });
 
-    watch(
-      () => store.spaceUid,
-      (newSpaceUid, oldSpaceUid) => {
-        if (newSpaceUid && newSpaceUid !== oldSpaceUid) {
-          // 检查灰度业务权限
-          checkGrayReleaseAccess();
-        }
-      },
-      { immediate: true },
-    );
-
-    // 检查创建权限
-    const checkAllowed = async () => {
+    // 切换空间时立即撤销旧的界面授权，迟到的结果不能覆盖新空间。
+    let permissionVersion = 0;
+    watch(() => store.spaceUid, async spaceUid => {
+      const version = ++permissionVersion;
+      isAllowedCreate.value = false;
+      isAllowedDownload.value = false;
+      if (!spaceUid) return;
+      checkGrayReleaseAccess();
+      if (isGrayRelease.value) return;
       try {
         const params = {
           data: {
@@ -216,35 +211,26 @@ export default defineComponent({
             resources: [
               {
                 type: 'space',
-                id: store.spaceUid,
+                id: spaceUid,
               },
             ],
           },
         };
 
-        const response = await ServicesInstance.auth.checkAllowed(params);
+        const response = await checkPermissionList<typeof params, { data: { action_id: string; is_allowed: boolean }[] }>(
+          ServicesInstance.auth,
+          params,
+        );
 
-        // 处理返回的权限数据
-        if (response.data && Array.isArray(response.data)) {
-          response.data.forEach((item: { action_id: string; is_allowed: boolean; }) => {
-            if (item.action_id === authorityMap.CREATE_CLIENT_COLLECTION_AUTH) {
-              isAllowedCreate.value = item.is_allowed;
-            }
-            if (item.action_id === authorityMap.DOWNLOAD_FILE_AUTH) {
-              isAllowedDownload.value = item.is_allowed;
-            }
-          });
-        } else {
-          // 如果数据格式不正确，默认为无权限
-          isAllowedCreate.value = false;
-          isAllowedDownload.value = false;
+        if (version !== permissionVersion || spaceUid !== store.spaceUid) return;
+        for (const item of response.data) {
+          if (item.action_id === authorityMap.CREATE_CLIENT_COLLECTION_AUTH) isAllowedCreate.value = item.is_allowed;
+          if (item.action_id === authorityMap.DOWNLOAD_FILE_AUTH) isAllowedDownload.value = item.is_allowed;
         }
       } catch (err) {
         console.warn('权限检查失败:', err);
-        isAllowedCreate.value = false;
-        isAllowedDownload.value = false;
       }
-    };
+    }, { immediate: true });
 
     // 更新tab数量
     const updateTabCount = (tabType: TabType, count: number) => {

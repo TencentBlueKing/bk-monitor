@@ -1,4 +1,6 @@
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
+import PermissionNotice from '@/shared/ui/common/permission-notice.vue';
+import type { PermissionFailure } from '@/platform/http/permission';
 import { renderLogListSkeleton, renderListRefreshSkeleton } from '@/shared/ui/loading/list-skeleton';
 import { defineComponent, nextTick, onMounted, ref, type PropType } from 'vue';
 
@@ -16,6 +18,7 @@ export interface RelatedLogViewModel {
   scrollerRef: any;
   loading: any;
   error: any;
+  permissionIssue?: { value?: { failure: PermissionFailure; retry: () => void } };
   logList: any;
   reverseLogList: any;
   filterType: any;
@@ -110,7 +113,12 @@ export default defineComponent({
                       showOverlay: !vm.logList.value.length,
                     }}
                   >
-                    {vm.error.value ? (
+                    {vm.permissionIssue?.value && vm.logList.value.length > 0 && (
+                      <PermissionNotice failure={vm.permissionIssue.value.failure} onRetry={vm.permissionIssue.value.retry} />
+                    )}
+                    {vm.permissionIssue?.value && !vm.logList.value.length ? (
+                      <EmptyStatus permissionFailure={vm.permissionIssue.value.failure} onOperation={vm.permissionIssue.value.retry} />
+                    ) : vm.error.value ? (
                       <div class='standalone-related-log-empty'>
                         <EmptyStatus emptyType='500' description={vm.error.value} showOperation={false} />
                       </div>

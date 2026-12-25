@@ -51,7 +51,10 @@
     "tests/result-settings-viewport.test.mjs",
     "tests/sidebar-diff.test.mjs",
     "tests/theme-contract-native.test.mjs",
-    "tests/worker-message.test.mjs"
+    "tests/worker-message.test.mjs",
+    "tests/permission-handling.test.mjs",
+    "tests/extract-preview-native-table.test.mjs",
+    "tests/fetch-permission.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",
   "acceptance": "NEEDS_REVIEW",

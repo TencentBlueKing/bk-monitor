@@ -183,6 +183,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
   import { clearTableFilter, updateLastSelectedIndexId } from '@/shared/lib/util';
+  import { requestPermission } from '@/shared/lib/permission-actions';
   import EmptyStatus from '@/shared/ui/empty-status/index';
 
   import useUtils from '@/shared/composables/use-utils';
@@ -327,8 +328,7 @@ import { ServicesInstance } from '@/platform/services';
       async getOptionApplyData(paramData) {
         try {
           this.isTableLoading = true;
-          const res = await useApplicationStore().getApplyData(paramData);
-          useApplicationStore().updateState({ authDialogData: res.data });
+          await requestPermission(useApplicationStore(), paramData);
         } catch (err) {
           console.warn(err);
         } finally {
@@ -472,12 +472,15 @@ import { ServicesInstance } from '@/platform/services';
       // 同步计算平台结果表
       getSyncStatus(isPolling = false) {
         this.syncLoading = true;
-        ServicesInstance.clean.sync({
+        ServicesInstance.clean.sync(
+          {
             query: {
               bk_biz_id: this.bkBizId,
               polling: isPolling,
             },
-          })
+          },
+          ...(isPolling ? [{ permissionMode: 'silent' }] : []),
+        )
           .then(res => {
             const { data } = res;
             if (data.status === 'DONE') {

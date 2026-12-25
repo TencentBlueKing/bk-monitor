@@ -29,6 +29,7 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import EmptyStatus from '@/shared/ui/empty-status/index';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { presentPermission } from '@/shared/lib/permission-actions';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 
@@ -377,7 +378,7 @@ export default class FieldInfo extends tsc<IProps> {
 
   handleClickEdit() {
     if (!this.editAuth && this.editAuthData) {
-      useApplicationStore().updateState({ authDialogData: this.editAuthData });
+      presentPermission(useApplicationStore(), this.editAuthData);
       return;
     }
     const params = {

@@ -53,6 +53,7 @@ import LogVersion from './log-version';
 import VersionSwitch from '@/shared/global/version-switch.vue';
 import './index.scss';
 import { requestJson } from '@/platform/request/index';
+import { openPermission } from '@/shared/lib/permission-actions';
 import { join } from '../utils/path';
 import NavigationSkeleton from '@/shared/ui/loading/navigation-skeleton';
 import { isTopMenuSettled, whenTopMenuSettled, releaseBootstrapNavWhenReady } from '@/app/bootstrap/shell-gate';
@@ -414,8 +415,7 @@ export default defineComponent({
      * 跳转到权限中心
      */
     function handleGoToPermissionCenter() {
-      const url = (window as any).BK_IAM_URL;
-      url && window.open(url);
+      openPermission(undefined, true);
     }
 
     /**
