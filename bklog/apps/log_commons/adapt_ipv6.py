@@ -20,12 +20,21 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 import ipaddress
-from typing import Any, Dict, List
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Tuple
+
+from django.conf import settings
+from django.utils.translation import ugettext as _
 
 from apps.api import CCApi
 from apps.log_commons.exceptions import CCMissingBkHostIDException, SearchHostException
 from bkm_ipchooser.constants import CommonEnum
-from django.conf import settings
+
+LEGACY_UNASSIGNED_CLOUD_ID = 90000001
+UNASSIGNED_CLOUD_ID = -1
+UNASSIGNED_CLOUD_IDS = (LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID)
+CC_HOST_QUERY_BATCH_SIZE = 200
+CC_HOST_QUERY_PAGE_LIMIT = 500
 
 
 def get_ip_field(ip: str) -> str:
@@ -43,44 +52,77 @@ def get_ip_field(ip: str) -> str:
     }.get(version, "bk_host_innerip")
 
 
-def fill_bk_host_id(
-    ip_list: List[Dict[str, Any]], bk_biz_id: int = settings.BLUEKING_BK_BIZ_ID
-) -> List[Dict[str, Any]]:
+def _normalize_ip(addr: str) -> str:
+    text = str(addr).strip()
+    if not text:
+        return ""
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return text
+
+
+def _extract_host_ips(host: Dict[str, Any]) -> List[str]:
+    ips = []
+    for field in ("bk_host_innerip", "bk_host_innerip_v6"):
+        raw = host.get(field) or ""
+        if not raw:
+            continue
+        for part in str(raw).split(","):
+            addr = _normalize_ip(part)
+            if addr:
+                ips.append(addr)
+    return ips
+
+
+def _list_biz_hosts_all(bk_biz_id: int, rules: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
-    补充bk_host_id
-    :param ip_list: 主机列表
-    :param bk_biz_id: 业务ID, 默认为蓝鲸默认业务
-    :return: ip_list
+    分批分页拉取 CMDB 主机，避免 page.limit 截断掩盖同 IP 多候选冲突
     """
-    if not settings.ENABLE_DHCP:
-        return ip_list
-    # 拆分出需要填充 bk_host_id 的ip
-    no_need_fill_ip_list = []
-    need_fill_ip_list = []
-    need_fill_ip_list_map = {}
-    for i in ip_list:
-        if i.get("bk_host_id"):
-            no_need_fill_ip_list.append(i)
-        else:
-            need_fill_ip_list.append(i)
-    # 如果都存在 bk_host_id 则不需要填充
-    if not need_fill_ip_list:
-        return ip_list
-    params = {
-        "bk_biz_id": bk_biz_id,
-        "host_property_filter": {
-            "condition": "OR",
-            "rules": [],
-        },
-        "fields": CommonEnum.SIMPLE_HOST_FIELDS.value,
-        "no_request": True,
-        "page": {"limit": len(need_fill_ip_list), "start": 0},
-    }
-    # 做这个标记处理是兼容TransmitServer中的ip可能是ipv6的ip
-    for i in range(len(need_fill_ip_list)):
-        bk_cloud_id = need_fill_ip_list[i]["bk_cloud_id"]
-        ip = need_fill_ip_list[i]["ip"]
-        params["host_property_filter"]["rules"].append(
+    all_hosts = []
+    for offset in range(0, len(rules), CC_HOST_QUERY_BATCH_SIZE):
+        batch_rules = rules[offset : offset + CC_HOST_QUERY_BATCH_SIZE]
+        start = 0
+        while True:
+            params = {
+                "bk_biz_id": bk_biz_id,
+                "host_property_filter": {
+                    "condition": "OR",
+                    "rules": batch_rules,
+                },
+                "fields": CommonEnum.SIMPLE_HOST_FIELDS.value,
+                "no_request": True,
+                "page": {"limit": CC_HOST_QUERY_PAGE_LIMIT, "start": start},
+            }
+            result = CCApi.list_biz_hosts(params)
+            if not result or not isinstance(result.get("info"), list):
+                raise SearchHostException(_("CMDB 主机查询结果不完整"))
+            info = result["info"]
+            total = result.get("count")
+            all_hosts.extend(info)
+            start += len(info)
+            if total is not None:
+                if start >= total:
+                    break
+                if not info:
+                    raise SearchHostException(_("CMDB 主机分页结果不完整"))
+            elif len(info) < CC_HOST_QUERY_PAGE_LIMIT:
+                break
+    return all_hosts
+
+
+def _query_hosts_by_ip_cloud(
+    targets: List[Dict[str, Any]],
+    bk_biz_id: int,
+    cloud_id_override: Optional[int] = None,
+) -> Dict[Tuple[int, str], List[Dict[str, Any]]]:
+    if not targets:
+        return {}
+    rules = []
+    for item in targets:
+        bk_cloud_id = item["bk_cloud_id"] if cloud_id_override is None else cloud_id_override
+        ip = item["ip"]
+        rules.append(
             {
                 "condition": "AND",
                 "rules": [
@@ -97,71 +139,141 @@ def fill_bk_host_id(
                 ],
             }
         )
-        need_fill_ip_list_map[f"{bk_cloud_id}_{ip}"] = i
-    result = CCApi.list_biz_hosts(params)
-    if not result or not result["info"]:
-        raise SearchHostException()
-    try:
-        for i in result["info"]:
-            bk_cloud_id = i["bk_cloud_id"]
-            ip = i.get("bk_host_innerip", "")
-            ipv6 = i.get("bk_host_innerip_v6", "")
-            key = f"{bk_cloud_id}_{ip}" if f"{bk_cloud_id}_{ip}" in need_fill_ip_list_map else f"{bk_cloud_id}_{ipv6}"
-            need_fill_ip_list[need_fill_ip_list_map[key]]["bk_host_id"] = i["bk_host_id"]
-    except KeyError:
-        raise CCMissingBkHostIDException()
-
-    return no_need_fill_ip_list + need_fill_ip_list
+    hosts = _list_biz_hosts_all(bk_biz_id=bk_biz_id, rules=rules)
+    matched: Dict[Tuple[int, str], List[Dict[str, Any]]] = defaultdict(list)
+    for host in hosts:
+        if not host.get("bk_host_id"):
+            raise CCMissingBkHostIDException()
+        cloud_id = normalize_cloud_id(host["bk_cloud_id"])
+        for addr in _extract_host_ips(host):
+            matched[(cloud_id, addr)].append(host)
+    return matched
 
 
-def fill_ip_and_cloud_id(
-    ip_list: List[Dict[str, Any]], bk_biz_id: int = settings.BLUEKING_BK_BIZ_ID
-) -> List[Dict[str, Any]]:
-    """
-    如果只有bk_host_id, 在针对ENABLE_DHCP为False的情况下, 需要补充ip和bk_cloud_id
-    :param ip_list: 主机列表
-    :param bk_biz_id: 业务ID, 默认为蓝鲸默认业务
-    :return: ip_list
-    """
-    if settings.ENABLE_DHCP:
-        return ip_list
-    # ENABLE_DHCP为False的情况下, 只有bk_host_id, 需要补充ip和bk_cloud_id
-    need_fill_ip_list = []
-    no_need_fill_ip_list = []
-    for _ip in ip_list:
-        if "ip" in _ip and "bk_cloud_id" in _ip:
-            no_need_fill_ip_list.append(_ip)
-        else:
-            need_fill_ip_list.append(_ip)
-    if not need_fill_ip_list:
-        return ip_list
-    params = {
-        "bk_biz_id": bk_biz_id,
-        "host_property_filter": {
-            "condition": "OR",
-            "rules": [],
-        },
-        "fields": CommonEnum.SIMPLE_HOST_FIELDS.value,
-        "no_request": True,
-        "page": {"limit": len(need_fill_ip_list), "start": 0},
-    }
-    for _ip in need_fill_ip_list:
-        params["host_property_filter"]["rules"].append(
-            {
-                "field": "bk_host_id",
-                "operator": "equal",
-                "value": _ip["bk_host_id"],
-            }
-        )
-    result = CCApi.list_biz_hosts(params)
-    if not result or not result["info"]:
-        raise SearchHostException()
-    need_fill_ip_list = [
-        {
-            "bk_host_id": _ip["bk_host_id"],
-            "ip": _ip.get("bk_host_innerip", ""),
-            "bk_cloud_id": _ip["bk_cloud_id"],
-        }
-        for _ip in result["info"]
+def _query_hosts_by_ids(host_ids: List[int], bk_biz_id: int) -> Dict[int, Dict[str, Any]]:
+    if not host_ids:
+        return {}
+    rules = [{"field": "bk_host_id", "operator": "equal", "value": host_id} for host_id in dict.fromkeys(host_ids)]
+    hosts = _list_biz_hosts_all(bk_biz_id=bk_biz_id, rules=rules)
+    return {host["bk_host_id"]: host for host in hosts if "bk_host_id" in host}
+
+
+def normalize_cloud_id(value):
+    """环境变量和部分存量配置使用十进制字符串。"""
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            raise SearchHostException(_("无效的管控区 ID")) from None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SearchHostException(_("无效的管控区 ID"))
+    return value
+
+
+def _ip_candidates(targets, bk_biz_id):
+    """按原地址查找。只有旧区完全未命中时才查新区，多候选不能触发回退。"""
+    primary = _query_hosts_by_ip_cloud(targets, bk_biz_id)
+    missing = [
+        item
+        for item in targets
+        if item["bk_cloud_id"] == LEGACY_UNASSIGNED_CLOUD_ID
+        and (LEGACY_UNASSIGNED_CLOUD_ID, _normalize_ip(item["ip"])) not in primary
     ]
-    return no_need_fill_ip_list + need_fill_ip_list
+    fallback = _query_hosts_by_ip_cloud(missing, bk_biz_id, cloud_id_override=UNASSIGNED_CLOUD_ID) if missing else {}
+    for item in targets:
+        norm_ip = _normalize_ip(item["ip"])
+        key = (item["bk_cloud_id"], norm_ip)
+        candidates = primary.get(key, [])
+        if not candidates and item["bk_cloud_id"] == LEGACY_UNASSIGNED_CLOUD_ID:
+            candidates = fallback.get((UNASSIGNED_CLOUD_ID, norm_ip), [])
+        yield {host["bk_host_id"]: host for host in candidates}
+
+
+def legacy_status_host_ids(ips, bk_biz_id):
+    """只读状态匹配只纳入当前唯一的主机，缺失或歧义目标不展示历史实例。"""
+    targets = [{"ip": ip, "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID} for ip in ips]
+    return {next(iter(matches)) for matches in _ip_candidates(targets, bk_biz_id) if len(matches) == 1}
+
+
+def _resolve_hosts(
+    ip_list: List[Dict[str, Any]],
+    bk_biz_id: int,
+    *,
+    require_id: bool = False,
+    require_ip: bool = False,
+    resolve_current: bool = False,
+) -> List[Dict[str, Any]]:
+    """只修改执行副本。已绑定的未分配目标按 ID 校验，不允许查不到时改绑同 IP 主机。"""
+    result = [dict(item) for item in ip_list]
+    by_id, by_ip = [], []
+    for item in result:
+        if "bk_cloud_id" in item:
+            item["bk_cloud_id"] = normalize_cloud_id(item["bk_cloud_id"])
+        cloud = item.get("bk_cloud_id")
+        if item.get("bk_host_id"):
+            if cloud in UNASSIGNED_CLOUD_IDS or (require_ip and (not item.get("ip") or cloud is None)):
+                by_id.append(item)
+        elif require_id or cloud == LEGACY_UNASSIGNED_CLOUD_ID or (resolve_current and cloud == UNASSIGNED_CLOUD_ID):
+            if not item.get("ip") or cloud is None:
+                raise SearchHostException(_("缺少主机 ID 或 IP 和管控区"))
+            by_ip.append(item)
+        elif require_ip and (not item.get("ip") or cloud is None):
+            raise SearchHostException(_("缺少主机 ID 或 IP 和管控区"))
+
+    invalid = []
+    if by_id:
+        hosts = _query_hosts_by_ids([item["bk_host_id"] for item in by_id], bk_biz_id)
+        for item in by_id:
+            host = hosts.get(item["bk_host_id"])
+            expected = item.get("bk_cloud_id")
+            allowed = UNASSIGNED_CLOUD_IDS if expected == LEGACY_UNASSIGNED_CLOUD_ID else (expected,)
+            addresses = _extract_host_ips(host) if host else []
+            actual = normalize_cloud_id(host["bk_cloud_id"]) if host else None
+            item_ips = [_normalize_ip(part) for part in str(item.get("ip") or "").split(",") if _normalize_ip(part)]
+            if (
+                not addresses
+                or (expected is not None and actual not in allowed)
+                or (item_ips and not all(addr in addresses for addr in item_ips))
+            ):
+                invalid.append(f"bk_host_id={item['bk_host_id']}")
+                continue
+            item["ip"] = item.get("ip") or addresses[0]
+            item["bk_cloud_id"] = actual
+
+    if by_ip:
+        for item, candidates in zip(by_ip, _ip_candidates(by_ip, bk_biz_id)):
+            if len(candidates) != 1:
+                invalid.append(f"{item['bk_cloud_id']}:{item['ip']} ({len(candidates)})")
+                continue
+            host = next(iter(candidates.values()))
+            item["bk_host_id"] = host["bk_host_id"]
+            item["bk_cloud_id"] = normalize_cloud_id(host["bk_cloud_id"])
+
+    if invalid:
+        raise SearchHostException(_("主机缺失、身份变化或匹配不唯一: {targets}").format(targets=", ".join(invalid)))
+    return result
+
+
+def adapt_legacy_unassigned_hosts(
+    ip_list: List[Dict[str, Any]], bk_biz_id: Optional[int] = None, *, resolve_current: bool = False
+) -> List[Dict[str, Any]]:
+    """解析存量未分配目标。提取鉴权还需要固定显式 -1 的主机身份。"""
+    if bk_biz_id is None:
+        bk_biz_id = settings.BLUEKING_BK_BIZ_ID
+    return _resolve_hosts(ip_list or [], bk_biz_id, resolve_current=resolve_current)
+
+
+def fill_bk_host_id(ip_list: List[Dict[str, Any]], bk_biz_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    if not settings.ENABLE_DHCP:
+        return [dict(item) for item in ip_list]
+    if bk_biz_id is None:
+        bk_biz_id = settings.BLUEKING_BK_BIZ_ID
+    return _resolve_hosts(ip_list, bk_biz_id, require_id=True)
+
+
+def fill_ip_and_cloud_id(ip_list: List[Dict[str, Any]], bk_biz_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    if settings.ENABLE_DHCP:
+        return [dict(item) for item in ip_list]
+    if bk_biz_id is None:
+        bk_biz_id = settings.BLUEKING_BK_BIZ_ID
+    return _resolve_hosts(ip_list, bk_biz_id, require_ip=True)

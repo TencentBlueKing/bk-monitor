@@ -47,6 +47,11 @@ from apps.feature_toggle.plugins.constants import (
 )
 from apps.iam import Permission, ResourceEnum
 from apps.log_bcs.handlers.bcs_handler import BcsHandler
+from apps.log_commons.adapt_ipv6 import (
+    LEGACY_UNASSIGNED_CLOUD_ID,
+    legacy_status_host_ids,
+    normalize_cloud_id,
+)
 from apps.log_databus.constants import (
     ADMIN_REQUEST_USER,
     BIZ_TOPO_INDEX,
@@ -1678,14 +1683,23 @@ class CollectorHandler(object):
         :return: [list]
         """
         instance_list = list()
-        host_list = list()
-        latest_id = self.data.task_id_list[-1]
+        current_hosts = set()
+        latest_id = str(self.data.task_id_list[-1])
         if self.data.target_node_type == TargetNodeTypeEnum.INSTANCE.value:
+            legacy_ips = set()
             for node in self.data.target_nodes:
-                if "bk_host_id" in node:
-                    host_list.append(node["bk_host_id"])
+                if node.get("bk_host_id"):
+                    current_hosts.add(node["bk_host_id"])
+                    continue
+                cloud_id = normalize_cloud_id(node["bk_cloud_id"])
+                if cloud_id == LEGACY_UNASSIGNED_CLOUD_ID:
+                    legacy_ips.add(node["ip"])
                 else:
-                    host_list.append((node["ip"], node["bk_cloud_id"]))
+                    current_hosts.add((node["ip"], cloud_id))
+
+            # 历史任务只能按当前唯一主机身份匹配，不能同时放行新旧区的同 IP 实例。
+            if legacy_ips and any(str(row["task_id"]) != latest_id for row in instance_data):
+                current_hosts.update(legacy_status_host_ids(legacy_ips, self.data.bk_biz_id))
 
         for instance_obj in instance_data:
             bk_cloud_id = instance_obj["instance_info"]["host"]["bk_cloud_id"]
@@ -1698,7 +1712,8 @@ class CollectorHandler(object):
             if (
                 self.data.target_node_type == TargetNodeTypeEnum.INSTANCE.value
                 and str(instance_obj["task_id"]) != latest_id
-                and ((bk_host_innerip, bk_cloud_id) not in host_list and bk_host_id not in host_list)
+                and (bk_host_innerip, bk_cloud_id) not in current_hosts
+                and bk_host_id not in current_hosts
             ):
                 continue
             instance_list.append(
