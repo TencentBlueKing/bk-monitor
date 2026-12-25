@@ -100,9 +100,16 @@ class CheckMixin(object):
                 last_point = key.LAST_CHECKPOINTS_CACHE_KEY.client.hget(
                     last_check_cache_key, last_checkpoint_cache_field
                 )
-                if target_dms_md5 not in dimensions_md5_timestamp or (
-                    last_point and dimensions_md5_timestamp[target_dms_md5] < int(last_point)
-                ):
+                effective_ts = dimensions_md5_timestamp.get(target_dms_md5)
+                alt_md5 = None
+                raw_target_cloud = str(target_inst_dms.get("bk_target_cloud_id", "")).strip()
+                if raw_target_cloud in ("-1", "90000001"):
+                    alt_cloud = "90000001" if raw_target_cloud == "-1" else "-1"
+                    alt_md5 = count_md5(dict(target_inst_dms, bk_target_cloud_id=alt_cloud))
+                    alt_ts = dimensions_md5_timestamp.get(alt_md5)
+                    if alt_ts is not None and (effective_ts is None or alt_ts > effective_ts):
+                        effective_ts = alt_ts
+                if effective_ts is None or (last_point and effective_ts < int(last_point)):
                     anomaly_data.append(self._produce_anomaly_info(check_timestamp, target_inst_dms, target_dms_md5))
                     logger.warning(
                         (
@@ -119,8 +126,11 @@ class CheckMixin(object):
                         )
                     )
                 else:
-                    # recovery 历史告警事件
+                    dimensions_md5_timestamp[target_dms_md5] = effective_ts
+                    # recovery 历史告警事件（未分配区同时尝试恢复切换前后的配对无数据事件）
                     self.recover(target_dms_md5)
+                    if alt_md5:
+                        self.recover(alt_md5)
 
             # 6. 如果有不存在的目标实例，生成异常记录
             for missing_target_inst in missing_target_instances:
@@ -317,7 +327,7 @@ class CheckMixin(object):
             )
             if redis_pipeline is None:
                 redis_pipeline = check_result.CHECK_RESULT
-            if dimensions_md5 not in data_dimensions_md5:
+            if dimensions_md5 not in dimensions_md5_timestamp:
                 name = "{}|{}".format(check_timestamp, ANOMALY_LABEL)
             else:
                 name = "{}|{}".format(check_timestamp, str(NO_DATA_VALUE))

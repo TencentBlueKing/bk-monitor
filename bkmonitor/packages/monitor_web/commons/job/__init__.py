@@ -24,7 +24,6 @@ from django.conf import settings
 from django.template import Context, Template
 from django.utils.translation import ugettext as _
 
-from bkmonitor.utils.common_utils import host_key
 from core.drf_resource import api, resource
 
 logger = logging.getLogger(__name__)
@@ -136,7 +135,14 @@ class JobTaskClient(object):
         将主机按系统类型进行分组，以便进行差异化的处理
         :rtype: dict[str, dict]
         """
-        supported_systems = list(self._get_system_info_dict().keys())
+        from api.cmdb.default import (
+            LEGACY_UNASSIGNED_CLOUD_ID,
+            UNASSIGNED_CLOUD_ID,
+            _canonical_host_ip,
+        )
+
+        system_info_dict = self._get_system_info_dict()
+        supported_system_map = {str(sys_name).lower(): sys_name for sys_name in system_info_dict.keys()}
 
         hosts_by_system_and_path = defaultdict(lambda: {"hosts": [], "system": None, "path": ""})
         error_hosts = []
@@ -144,69 +150,96 @@ class JobTaskClient(object):
         # 实时获取当前主机的操作系统
         all_hosts = api.cmdb.get_host_by_topo_node(bk_biz_id=self.bk_biz_id)
 
-        # 给业务下的所有主机建立索引，便于查找
-        ip_os_dict = {}
-        host_key_dict = {}
+        os_by_id = {}
+        candidates = defaultdict(set)
         for host in all_hosts:
-            ip_os_dict[f"{host.bk_host_innerip}|{host.bk_cloud_id}"] = host.bk_os_type_name
-            ip_os_dict[int(host.bk_host_id)] = host.bk_os_type_name
-            host_key_dict[f"{host.bk_host_innerip}|{host.bk_cloud_id}"] = int(host.bk_host_id)
+            host_id = int(host.bk_host_id)
+            os_by_id[host_id] = host.bk_os_type_name
+            for raw_addr in (host.bk_host_innerip, getattr(host, "bk_host_innerip_v6", "")):
+                for part in str(raw_addr or "").split(","):
+                    addr = _canonical_host_ip(part)
+                    if addr:
+                        candidates[(addr, host.bk_cloud_id)].add(host_id)
+                        candidates[(addr, None)].add(host_id)
 
-        bk_host_ids = [
-            int(host["bk_host_id"]) if host.get("bk_host_id") else host_key_dict[f"{host['ip']}|{host['plat_id']}"]
-            for host in hosts
-        ]
-        host_info = api.node_man.plugin_search(
-            {"page": 1, "pagesize": len(bk_host_ids), "conditions": [], "bk_host_id": bk_host_ids}
-        )["list"]
-        host_path_dict = defaultdict()
-        for host in host_info:
-            if host.get("setup_path"):
-                host_path_dict[host["bk_host_id"]] = host["setup_path"]
-                host_path_dict[f"{host['inner_ip']}|{host['bk_cloud_id']}"] = host["setup_path"]
-
-        for host in hosts:
-            if host.get("bk_host_id"):
-                host_id = int(host["bk_host_id"])
+        resolved = []
+        for target in hosts:
+            if target.get("bk_host_id"):
+                host_id = int(target["bk_host_id"])
                 host_dict = {"bk_host_id": host_id}
                 host_name = f"bk_host_id:{host_id}"
             else:
-                ip = host["ip"]
-                bk_cloud_id = host.get("bk_cloud_id") or host.get("plat_id", 0)
-                host_id = host_key(ip=ip, plat_id=bk_cloud_id)
-                host_dict = {"ip": ip, "bk_cloud_id": bk_cloud_id}
-                host_name = host_id
+                ip = str(target.get("ip") or "").strip()
+                canon_ip = _canonical_host_ip(ip)
+                raw_cloud = target.get("bk_cloud_id")
+                if raw_cloud is None:
+                    raw_cloud = target.get("plat_id")
+                cloud_id = int(raw_cloud) if raw_cloud is not None else None
+                matches = candidates.get((canon_ip, cloud_id))
+                if not matches and cloud_id == LEGACY_UNASSIGNED_CLOUD_ID:
+                    matches = candidates.get((canon_ip, UNASSIGNED_CLOUD_ID))
+                host_name = f"{ip}|{cloud_id}" if cloud_id is not None else ip
+                if not matches or len(matches) != 1:
+                    reason = _("匹配到多台主机") if matches else _("主机不属于该业务")
+                    query_info = {"ip": ip}
+                    if cloud_id is not None:
+                        query_info["bk_cloud_id"] = cloud_id
+                    error_hosts.append({"errmsg": f"{host_name} {reason}", "bk_host_id": None, **query_info})
+                    continue
+                host_id = next(iter(matches))
+                # JOB V3 target_server 同时存在 host_id_list 与 ip_list 时会静默忽略 ip_list；已唯一解析出 host_id 时统一走 host_id_list
+                host_dict = {"bk_host_id": host_id}
 
-            if host_id not in ip_os_dict:
-                error_hosts.append({"errmsg": _("{host_name} 主机不属于该业务").format(host_name=host_name), **host_dict})
+            if not host_id or host_id not in os_by_id:
+                error_hosts.append(
+                    {"errmsg": _("{host_name} 主机不属于该业务").format(host_name=host_name), "bk_host_id": None, **host_dict}
+                )
                 continue
-            bk_os_type = ip_os_dict[host_id]
-            if bk_os_type in supported_systems:
-                path = host_path_dict.get(host_id, "")
-                host_type = (bk_os_type, path)
-                hosts_by_system_and_path[host_type]["hosts"].append(host_dict)
-                hosts_by_system_and_path[host_type]["path"] = path
-                hosts_by_system_and_path[host_type]["system"] = bk_os_type
-            elif not bk_os_type:
-                error_hosts.append({"errmsg": _("{host_name} 操作系统类型不能为空").format(host_name=host_name), **host_dict})
-            else:
+
+            raw_os = os_by_id[host_id] or ""
+            canonical_os = supported_system_map.get(str(raw_os).lower())
+            if not raw_os:
                 error_hosts.append(
                     {
-                        "errmsg": _("{host_name} 不支持的操作系统类型：{bk_os_type}").format(
-                            host_name=host_name, bk_os_type=bk_os_type
-                        ),
+                        "errmsg": _("{host_name} 操作系统类型不能为空").format(host_name=host_name),
+                        "bk_host_id": host_id,
                         **host_dict,
                     }
                 )
+                continue
+            if not canonical_os:
+                error_hosts.append(
+                    {
+                        "errmsg": _("{host_name} 不支持的操作系统类型：{bk_os_type}").format(
+                            host_name=host_name, bk_os_type=raw_os
+                        ),
+                        "bk_host_id": host_id,
+                        **host_dict,
+                    }
+                )
+                continue
+            resolved.append((host_id, canonical_os, host_dict))
 
-        # 删除主机列表为空的系统信息
-        for k in list(hosts_by_system_and_path.keys()):
-            if not hosts_by_system_and_path[k]["hosts"]:
-                del hosts_by_system_and_path[k]
+        if not resolved:
+            return [], error_hosts
+
+        bk_host_ids = [host_id for host_id, _, _ in resolved]
+        host_info = api.node_man.plugin_search(
+            {"page": 1, "pagesize": len(bk_host_ids), "conditions": [], "bk_host_id": bk_host_ids}
+        )["list"]
+        host_path_dict = {int(item["bk_host_id"]): item["setup_path"] for item in host_info if item.get("setup_path")}
+
+        for host_id, canonical_os, host_dict in resolved:
+            path = host_path_dict.get(host_id, "")
+            host_type = (canonical_os, path)
+            hosts_by_system_and_path[host_type]["hosts"].append(host_dict)
+            hosts_by_system_and_path[host_type]["path"] = path
+            hosts_by_system_and_path[host_type]["system"] = canonical_os
 
         return [
-            (self._get_system_info_dict()[info["system"]], info["path"], info["hosts"])
+            (system_info_dict[info["system"]], info["path"], info["hosts"])
             for info in list(hosts_by_system_and_path.values())
+            if info["hosts"]
         ], error_hosts
 
     def render_context(self, system_info, attr_name, test_config_yml, setup_path):

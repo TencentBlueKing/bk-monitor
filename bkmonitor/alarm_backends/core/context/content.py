@@ -274,9 +274,14 @@ class DefaultContent(BaseContextObject):
                     display_value = dimensions[key].get("display_value") or value
                     link = ""
                     if key in ["ip", "bk_target_ip"]:
-                        route_path = base64.b64encode(
-                            f"#/performance/detail/{value}-{bk_cloud_id}".encode("utf8")
-                        ).decode("utf8")
+                        from api.cmdb.default import is_unassigned_cloud_id
+
+                        bk_host_id = getattr(alert.event, "bk_host_id", None)
+                        use_host_id_route = is_unassigned_cloud_id(bk_cloud_id) and bk_host_id
+                        detail_target = f"{bk_host_id}" if use_host_id_route else f"{value}-{bk_cloud_id}"
+                        route_path = base64.b64encode(f"#/performance/detail/{detail_target}".encode("utf8")).decode(
+                            "utf8"
+                        )
                         link = urllib.parse.urljoin(
                             monitor_host, f"route/?bizId={self.parent.business.bk_biz_id}&route_path={route_path}"
                         )

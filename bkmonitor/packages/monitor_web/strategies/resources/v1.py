@@ -694,8 +694,10 @@ class StrategyConfigListResource(Resource):
 
         # 搜索IP时也需要返回IP在动态拓扑里的策略
         if bk_cloud_id is not None:
+            from api.cmdb.default import get_host_by_ip_compat
+
             # 如果是主机详情跳转过来的，则有bk_cloud_id
-            hosts = api.cmdb.get_host_by_ip(ips=[dict(ip=ip, bk_cloud_id=bk_cloud_id)], bk_biz_id=bk_biz_id)
+            hosts = get_host_by_ip_compat(ips=[dict(ip=ip, bk_cloud_id=bk_cloud_id)], bk_biz_id=bk_biz_id)
         else:
             # 普通搜索IP
             hosts = api.cmdb.get_host_by_ip(ips=[dict(ip=ip)], bk_biz_id=bk_biz_id)
@@ -1339,10 +1341,16 @@ class StrategyConfigDetailResource(Resource):
 
         params = {"bk_biz_id": bk_biz_id}
         if field in [TargetFieldType.host_ip, TargetFieldType.host_target_ip]:
-            params["ip_list"] = [
-                {"ip": x["bk_target_ip"], "bk_cloud_id": x["bk_target_cloud_id"]} if x.get("bk_target_ip") else x
-                for x in target.get("value")
-            ]
+            ip_list = []
+            for x in target.get("value"):
+                if x.get("bk_target_ip"):
+                    entry = {"ip": x["bk_target_ip"], "bk_cloud_id": x["bk_target_cloud_id"]}
+                    if x.get("bk_host_id"):
+                        entry["bk_host_id"] = x["bk_host_id"]
+                    ip_list.append(entry)
+                else:
+                    ip_list.append(x)
+            params["ip_list"] = ip_list
             params["bk_biz_ids"] = [bk_biz_id]
         elif field in [
             TargetFieldType.host_set_template,

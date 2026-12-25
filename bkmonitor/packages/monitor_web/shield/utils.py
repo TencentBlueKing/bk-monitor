@@ -79,7 +79,18 @@ class ShieldDetectManager(object):
 
             # 范围屏蔽——ip的情况
             if key == "bk_target_ip" and isinstance(value, list):
-                value = ["{}|{}".format(item.get("bk_target_ip"), item.get("bk_target_cloud_id")) for item in value]
+                expanded_values = []
+                for item in value:
+                    ip_val = item.get("bk_target_ip")
+                    cloud_val = item.get("bk_target_cloud_id")
+                    expanded_values.append("{}|{}".format(ip_val, cloud_val))
+                    if not isinstance(cloud_val, bool):
+                        cloud_str = str(cloud_val).strip()
+                        if cloud_str == "90000001":
+                            expanded_values.append("{}|-1".format(ip_val))
+                        elif cloud_str == "-1":
+                            expanded_values.append("{}|90000001".format(ip_val))
+                value = expanded_values
 
             # 范围屏蔽——节点的情况
             if key == "bk_topo_node":

@@ -56,10 +56,21 @@ class Target(BaseContextObject):
             return
 
         event = self.parent.alert.event
+        bk_biz_id = getattr(self.parent.alert, "bk_biz_id", None)
+        cm_biz_id = HostManager.positive_cmdb_biz_id(bk_biz_id)
 
         try:
             if event.bk_host_id:
                 result = HostManager.get_by_id(event.bk_host_id)
+                if (
+                    result
+                    and cm_biz_id
+                    and getattr(result, "bk_biz_id", None) is not None
+                    and int(result.bk_biz_id) != cm_biz_id
+                ):
+                    result = None
+            elif bk_biz_id is not None and bk_biz_id != "":
+                result = HostManager.get(ip=event.ip, bk_cloud_id=event.bk_cloud_id, bk_biz_id=bk_biz_id)
             else:
                 result = HostManager.get(ip=event.ip, bk_cloud_id=event.bk_cloud_id)
         except Exception:
@@ -85,10 +96,21 @@ class Target(BaseContextObject):
         hosts = []
         for alert in self.parent.alerts:
             event = alert.event
+            bk_biz_id = getattr(alert, "bk_biz_id", None)
+            cm_biz_id = HostManager.positive_cmdb_biz_id(bk_biz_id)
 
             try:
                 if event.bk_host_id:
                     host = HostManager.get_by_id(event.bk_host_id)
+                    if (
+                        host
+                        and cm_biz_id
+                        and getattr(host, "bk_biz_id", None) is not None
+                        and int(host.bk_biz_id) != cm_biz_id
+                    ):
+                        host = None
+                elif bk_biz_id is not None and bk_biz_id != "":
+                    host = HostManager.get(ip=event.ip, bk_cloud_id=event.bk_cloud_id, bk_biz_id=bk_biz_id)
                 else:
                     host = HostManager.get(ip=event.ip, bk_cloud_id=event.bk_cloud_id)
             except Exception:

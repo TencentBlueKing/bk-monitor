@@ -40,16 +40,37 @@ class TargetCondition:
 
                 target_keys = set()
                 if field in ["ip", "bk_target_ip"]:
+                    from api.cmdb.default import _canonical_host_ip
+
                     for value in values:
                         bk_host_id = value.get("bk_host_id")
                         if bk_host_id:
                             target_keys.add(str(bk_host_id))
 
-                        ip = value.get("bk_target_ip", value.get("ip"))
-                        if not ip:
+                        raw_ip = value.get("bk_target_ip", value.get("ip"))
+                        if not raw_ip:
                             continue
-                        bk_cloud_id = value.get("bk_target_cloud_id", value.get("bk_cloud_id", 0))
-                        target_keys.add(f"{ip}|{bk_cloud_id}")
+                        bk_cloud_id = value.get("bk_target_cloud_id")
+                        if bk_cloud_id in (None, ""):
+                            bk_cloud_id = value.get("bk_cloud_id", 0)
+                        if bk_cloud_id in (None, ""):
+                            bk_cloud_id = 0
+                        cloud_variants = [bk_cloud_id]
+                        if not isinstance(bk_cloud_id, bool):
+                            cloud_str = str(bk_cloud_id).strip()
+                            if cloud_str == "90000001":
+                                cloud_variants.append(-1)
+                            elif cloud_str == "-1":
+                                cloud_variants.append(90000001)
+                        for part in str(raw_ip).split(","):
+                            single_ip = part.strip()
+                            if not single_ip:
+                                continue
+                            canon_ip = _canonical_host_ip(single_ip)
+                            for addr in {single_ip, canon_ip}:
+                                if addr:
+                                    for c_val in cloud_variants:
+                                        target_keys.add(f"{addr}|{c_val}")
                 elif field in ["service_instance_id", "bk_target_service_instance_id"]:
                     for value in values:
                         service_instance_id = value.get(
@@ -89,14 +110,27 @@ class TargetCondition:
 
                 target_keys = set()
                 if field in ["ip", "bk_target_ip"]:
+                    from api.cmdb.default import _canonical_host_ip
+
                     bk_host_id = data.get("bk_host_id")
                     if bk_host_id:
                         target_keys.add(str(bk_host_id))
 
-                    ip = data.get("bk_target_ip", data.get("ip"))
-                    if ip:
-                        bk_cloud_id = data.get("bk_target_cloud_id", data.get("bk_cloud_id", 0))
-                        target_keys.add(f"{ip}|{bk_cloud_id}")
+                    raw_ip = data.get("bk_target_ip", data.get("ip"))
+                    if raw_ip:
+                        bk_cloud_id = data.get("bk_target_cloud_id")
+                        if bk_cloud_id in (None, ""):
+                            bk_cloud_id = data.get("bk_cloud_id", 0)
+                        if bk_cloud_id in (None, ""):
+                            bk_cloud_id = 0
+                        for part in str(raw_ip).split(","):
+                            single_ip = part.strip()
+                            if not single_ip:
+                                continue
+                            canon_ip = _canonical_host_ip(single_ip)
+                            for addr in {single_ip, canon_ip}:
+                                if addr:
+                                    target_keys.add(f"{addr}|{bk_cloud_id}")
                     if not target_keys:
                         continue
                 elif field in ["service_instance_id", "bk_target_service_instance_id"]:

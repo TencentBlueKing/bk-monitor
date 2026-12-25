@@ -166,6 +166,8 @@ class UptimeCheckNodeViewSet(PermissionMixin, viewsets.ModelViewSet, CountModelM
                 node = node.__dict__
             key = node["bk_host_id"]
             if not key:
+                if not node.get("ip"):
+                    return default
                 key = host_key(ip=node["ip"], bk_cloud_id=node["plat_id"])
             if key not in data_map:
                 return default
@@ -218,7 +220,10 @@ class UptimeCheckNodeViewSet(PermissionMixin, viewsets.ModelViewSet, CountModelM
         node_task_counts = {node.id: node.tasks.count() for node in queryset}
         for node in serializer.data:
             task_num = node_task_counts.get(node["id"], 0)
-            host_instance = get_by_node(node, node_to_host)
+            if node.get("bk_host_id"):
+                host_instance = node_to_host.get(node["bk_host_id"])
+            else:
+                host_instance = node_to_host.get(("node", node["id"]))
             beat_version = ""
             if not host_instance:
                 # host_id/ip失效，无法找到对应主机实例，拨测节点标记状态为失效
@@ -226,11 +231,17 @@ class UptimeCheckNodeViewSet(PermissionMixin, viewsets.ModelViewSet, CountModelM
                 display_name = node["ip"]
             else:
                 display_name = host_instance.display_name
-                # 未上报数据，默认给不可用状态
-                node_status = get_by_node(
-                    node, all_node_status, {"gse_status": BEAT_STATUS["DOWN"], "status": BEAT_STATUS["DOWN"]}
-                )
-                beat_version = get_by_node(node, all_beat_version, beat_version)
+                # 未上报数据，默认给不可用状态，优先使用已解析主机的 bk_host_id 查找状态和版本
+                if host_instance.bk_host_id in all_node_status:
+                    node_status = all_node_status[host_instance.bk_host_id]
+                else:
+                    node_status = get_by_node(
+                        node, all_node_status, {"gse_status": BEAT_STATUS["DOWN"], "status": BEAT_STATUS["DOWN"]}
+                    )
+                if host_instance.bk_host_id in all_beat_version:
+                    beat_version = all_beat_version[host_instance.bk_host_id]
+                else:
+                    beat_version = get_by_node(node, all_beat_version, beat_version)
             result.append(
                 {
                     "id": node["id"],

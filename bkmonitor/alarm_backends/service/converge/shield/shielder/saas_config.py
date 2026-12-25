@@ -218,17 +218,21 @@ class HostShielder(BaseShielder):
         self.detail = extended_json.dumps({"message": _("当前主机屏蔽未开启")})
 
     def is_matched(self):
+        from api.cmdb.default import is_unassigned_cloud_id
+
+        bk_host_id = None
+        bk_biz_id = getattr(self.alert, "bk_biz_id", None)
         if getattr(self.alert.event, "target_type", None) == "HOST":
             using_api = False
             ip = self.alert.event.ip
             bk_cloud_id = self.alert.event.bk_cloud_id
+            bk_host_id = getattr(self.alert.event, "bk_host_id", None)
         elif "bcs_cluster_id" in getattr(self.alert.extra_info, "agg_dimensions", []):
             # 容器可补全IP告警
             dimension_dict = {dimension["key"]: dimension["value"] for dimension in self.alert.dimensions}
             ip = dimension_dict.get("ip", "")
             bk_cloud_id = dimension_dict.get("bk_cloud_id", None)
-            # TODO(crayon) enrich 已经补充了 HostID 的维度，IP & 管控区域在动态主机场景下可能重复，直接用 HostID 更准
-            # TODO(crayon) 下次修改，本次改动暂不引入新变更
+            bk_host_id = dimension_dict.get("bk_host_id", None)
             if not ip or bk_cloud_id is None:
                 # 如果IP 为空或者 不存在云区域ID，忽略
                 return False
@@ -238,7 +242,32 @@ class HostShielder(BaseShielder):
             # 不是host类型告警也不是容器相关的，忽略，不做判断
             return False
 
-        host = HostManager.get(ip=ip, bk_cloud_id=bk_cloud_id, using_mem=True, using_api=using_api)
+        cm_biz_id = HostManager.positive_cmdb_biz_id(bk_biz_id)
+        host = None
+        host_migrated = False
+        if bk_host_id:
+            host = HostManager.get_by_id(bk_host_id, using_mem=False)
+            if host and cm_biz_id and getattr(host, "bk_biz_id", None) is not None and int(host.bk_biz_id) != cm_biz_id:
+                host = None
+                host_migrated = True
+        if not host and not host_migrated:
+            if cm_biz_id and (not using_api or is_unassigned_cloud_id(bk_cloud_id)):
+                host = HostManager.get(
+                    ip=ip, bk_cloud_id=bk_cloud_id, using_mem=False, using_api=using_api, bk_biz_id=cm_biz_id
+                )
+            elif bk_biz_id is not None and not cm_biz_id and is_unassigned_cloud_id(bk_cloud_id):
+                host = HostManager.get_global_unique(ip=ip, bk_cloud_id=bk_cloud_id, using_mem=False)
+            else:
+                host = HostManager.get(ip=ip, bk_cloud_id=bk_cloud_id, using_mem=False, using_api=using_api)
+                if (
+                    host
+                    and cm_biz_id
+                    and getattr(host, "bk_biz_id", None) is not None
+                    and int(host.bk_biz_id) != cm_biz_id
+                ):
+                    host = HostManager.get(
+                        ip=ip, bk_cloud_id=bk_cloud_id, using_mem=False, using_api=using_api, bk_biz_id=cm_biz_id
+                    )
 
         if host and any([host.is_shielding, host.ignore_monitoring]):
             # 如果当前主机处于不监控（容器告警机器信息后期补全，所以在这里也进要行配置）或者不告警的状态，都统一屏蔽掉

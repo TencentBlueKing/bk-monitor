@@ -2956,13 +2956,29 @@ class CheckPluginVersionResource(Resource):
 
     def get_host_ids(self, validated_request_data):
         hosts = []
+        direct_host_ids = []
         if validated_request_data["target_node_type"] == TargetNodeType.INSTANCE:
-            hosts = api.cmdb.get_host_by_ip(
-                {
-                    "bk_biz_id": validated_request_data["bk_biz_id"],
-                    "ips": validated_request_data["target_nodes"],
-                }
-            )
+            from api.cmdb.default import get_host_by_ip_compat
+
+            ip_targets = []
+            for node in validated_request_data["target_nodes"]:
+                if node.get("bk_host_id"):
+                    direct_host_ids.append(int(node["bk_host_id"]))
+                else:
+                    ip_val = node.get("ip") or node.get("bk_target_ip")
+                    if ip_val:
+                        cloud_val = node.get("bk_cloud_id")
+                        if cloud_val is None:
+                            cloud_val = node.get("bk_target_cloud_id")
+                        query_item = {"ip": ip_val}
+                        if cloud_val is not None:
+                            query_item["bk_cloud_id"] = cloud_val
+                        ip_targets.append(query_item)
+            if ip_targets:
+                hosts = get_host_by_ip_compat(
+                    bk_biz_id=validated_request_data["bk_biz_id"],
+                    ips=ip_targets,
+                )
         elif validated_request_data["target_node_type"] == TargetNodeType.TOPO:
             topo_dict = defaultdict(list)
             for topo_node in validated_request_data["target_nodes"]:
@@ -2983,7 +2999,12 @@ class CheckPluginVersionResource(Resource):
                 template_ids=template_ids,
             )
 
-        bk_host_ids = [h.bk_host_id for h in hosts]
+        bk_host_ids = []
+        seen_ids = set()
+        for hid in direct_host_ids + [h.bk_host_id for h in hosts]:
+            if hid not in seen_ids:
+                seen_ids.add(hid)
+                bk_host_ids.append(hid)
         return bk_host_ids[:500]
 
     def perform_request(self, validated_request_data):
@@ -2996,9 +3017,9 @@ class CheckPluginVersionResource(Resource):
             return {"result": True, "invalid_host": {}}
         target_nodes = validated_request_data["target_nodes"]
         if target_nodes:
-            if target_nodes[0].get("bk_host_id"):
-                bk_host_ids = [node["bk_host_id"] for node in target_nodes]
-            elif target_nodes[0].get("ip"):
+            if all(node.get("bk_host_id") for node in target_nodes):
+                bk_host_ids = [int(node["bk_host_id"]) for node in target_nodes][:500]
+            else:
                 bk_host_ids = self.get_host_ids(validated_request_data)
         # 无法获取对应目标，跳过版本校验
         if not bk_host_ids:

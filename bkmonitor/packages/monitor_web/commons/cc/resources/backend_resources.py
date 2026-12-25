@@ -193,9 +193,9 @@ class GetHostInstanceByIpResource(CacheResource):
 
     class RequestSerializer(serializers.Serializer):
         class IpSlz(serializers.Serializer):
-            ip = serializers.CharField(required=False, label="主机IP")
-            bk_cloud_id = serializers.IntegerField(required=False, label="云区域ID")
-            bk_host_id = serializers.IntegerField(required=False, label="主机ID")
+            ip = serializers.CharField(required=False, allow_blank=True, label="主机IP")
+            bk_cloud_id = serializers.IntegerField(required=False, allow_null=True, label="云区域ID")
+            bk_host_id = serializers.IntegerField(required=False, allow_null=True, label="主机ID")
 
             def validate(self, attrs):
                 if not attrs.get("ip") and not attrs.get("bk_host_id"):
@@ -207,16 +207,26 @@ class GetHostInstanceByIpResource(CacheResource):
         with_external_ips = serializers.BooleanField(required=False, default=False)
 
     def perform_request(self, data):
+        from api.cmdb.default import get_host_by_ip_compat
+
         ip_list = data["ip_list"]
         if not ip_list:
             return []
 
-        if ip_list[0].get("bk_host_id"):
-            host_list = api.cmdb.get_host_by_id(
-                bk_biz_id=data["bk_biz_id"], bk_host_ids=[ip["bk_host_id"] for ip in ip_list]
-            )
-        else:
-            host_list = api.cmdb.get_host_by_ip(ips=ip_list, bk_biz_id=data["bk_biz_id"], search_outer_ip=True)
+        host_ids = [item["bk_host_id"] for item in ip_list if item.get("bk_host_id")]
+        ip_queries = [item for item in ip_list if not item.get("bk_host_id") and item.get("ip")]
+        host_list = []
+        seen_host_ids = set()
+        if host_ids:
+            for host in api.cmdb.get_host_by_id(bk_biz_id=data["bk_biz_id"], bk_host_ids=host_ids):
+                if host.bk_host_id not in seen_host_ids:
+                    seen_host_ids.add(host.bk_host_id)
+                    host_list.append(host)
+        if ip_queries:
+            for host in get_host_by_ip_compat(ips=ip_queries, bk_biz_id=data["bk_biz_id"], search_outer_ip=True):
+                if host.bk_host_id not in seen_host_ids:
+                    seen_host_ids.add(host.bk_host_id)
+                    host_list.append(host)
 
         # 组合不同业务主机的agent状态
         agent_status_dict = resource.cc.get_agent_status(data["bk_biz_id"], host_list)
@@ -227,7 +237,12 @@ class GetHostInstanceByIpResource(CacheResource):
             2: "not_exist",  # Agent未安装
         }
 
-        all_ips = {ip["ip"] for ip in ip_list if "ip" in ip}
+        all_ips = {ip["ip"].strip() for ip in ip_list if ip.get("ip") and ip["ip"].strip()}
+        canon_to_raw_ip = {}
+        from api.cmdb.default import _canonical_host_ip
+
+        for raw_ip in all_ips:
+            canon_to_raw_ip[_canonical_host_ip(raw_ip)] = raw_ip
         internal_ips = []
         outer_ips = []
         result = []
@@ -249,21 +264,51 @@ class GetHostInstanceByIpResource(CacheResource):
                 "is_innerip": is_innerip,
                 "is_outerip": is_outerip,
             }
-            if host.bk_host_innerip in all_ips:
+            inner_v4_parts = [p.strip() for p in str(host.bk_host_innerip or "").split(",") if p.strip()]
+            outer_v4_parts = [p.strip() for p in str(host.bk_host_outerip or "").split(",") if p.strip()]
+            inner_v6_canons = [
+                _canonical_host_ip(p)
+                for p in str(getattr(host, "bk_host_innerip_v6", "") or "").split(",")
+                if _canonical_host_ip(p)
+            ]
+            outer_v6_canons = [
+                _canonical_host_ip(p)
+                for p in str(getattr(host, "bk_host_outerip_v6", "") or "").split(",")
+                if _canonical_host_ip(p)
+            ]
+            matched_inner_v4 = [p for p in inner_v4_parts if p in all_ips]
+            matched_outer_v4 = [p for p in outer_v4_parts if p in all_ips]
+            matched_inner_v6 = [canon_to_raw_ip[c] for c in inner_v6_canons if c in canon_to_raw_ip]
+            matched_outer_v6 = [canon_to_raw_ip[c] for c in outer_v6_canons if c in canon_to_raw_ip]
+            if matched_inner_v4:
                 first_item = copy.deepcopy(item)
                 first_item["is_innerip"] = True
-                first_item["ip"] = host.bk_host_innerip
-                internal_ips.append(host.bk_host_innerip)
+                first_item["ip"] = matched_inner_v4[0]
+                internal_ips.extend(matched_inner_v4)
                 result.append(first_item)
-            elif host.bk_host_outerip in all_ips:
+            elif matched_inner_v6:
+                raw_v6 = matched_inner_v6[0]
+                first_item = copy.deepcopy(item)
+                first_item["is_innerip"] = True
+                first_item["ip"] = raw_v6
+                internal_ips.extend(matched_inner_v6)
+                result.append(first_item)
+            elif matched_outer_v4:
                 second_item = copy.deepcopy(item)
                 second_item["is_outerip"] = True
-                second_item["ip"] = host.bk_host_outerip
-                outer_ips.append(host.bk_host_outerip)
+                second_item["ip"] = matched_outer_v4[0]
+                outer_ips.extend(matched_outer_v4)
+                result.append(second_item)
+            elif matched_outer_v6:
+                raw_v6 = matched_outer_v6[0]
+                second_item = copy.deepcopy(item)
+                second_item["is_outerip"] = True
+                second_item["ip"] = raw_v6
+                outer_ips.extend(matched_outer_v6)
                 result.append(second_item)
             else:
                 item["is_innerip"] = True
-                item["ip"] = host.bk_host_innerip
+                item["ip"] = host.bk_host_innerip or getattr(host, "bk_host_innerip_v6", "")
                 result.append(item)
         # 处理不存在于CMDB的IP
         external_ips = list(all_ips - set(internal_ips) - set(outer_ips))

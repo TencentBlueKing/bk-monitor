@@ -147,29 +147,64 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
 
     type = "host"
     CACHE_KEY = "{prefix}.cmdb.host".format(prefix=CMDBCacheManager.CACHE_KEY_PREFIX)
+    BIZ_IP_CACHE_KEY = "{}.biz_ip".format(CACHE_KEY)
+    BIZ_IP_INDEX_KEY = "{}.biz_ip.biz".format(CACHE_KEY)
     ObjectClass = Host
+    _MISS_SENTINEL = object()
+
+    @staticmethod
+    def positive_cmdb_biz_id(bk_biz_id):
+        if bk_biz_id is None or isinstance(bk_biz_id, bool):
+            return None
+        try:
+            biz_int = int(bk_biz_id)
+        except (TypeError, ValueError):
+            return None
+        return biz_int if biz_int > 0 else None
+
+    @classmethod
+    def _chunked_hdel(cls, key_name, fields, chunk_size=1000):
+        field_list = list(fields)
+        for offset in range(0, len(field_list), chunk_size):
+            batch = field_list[offset : offset + chunk_size]
+            if batch:
+                cls.cache.hdel(key_name, *batch)
+
+    @classmethod
+    def _get_local_host_cache(cls):
+        cache_dict = getattr(local, "host_cache", None)
+        if not isinstance(cache_dict, dict):
+            cache_dict = {}
+            setattr(local, "host_cache", cache_dict)
+        return cache_dict
 
     @classmethod
     def key_to_internal_value(cls, ip, bk_cloud_id=0):
         return "{}|{}".format(ip, bk_cloud_id)
 
     @classmethod
-    def get(cls, ip, bk_cloud_id=0, using_mem=False, using_api=False):
-        """
-        :rtype: Host
-        """
+    def biz_ip_key(cls, bk_biz_id, ip, bk_cloud_id=0):
+        from api.cmdb.default import _canonical_host_ip
+
+        canon_ip = _canonical_host_ip(ip)
+        cloud_str = str(bk_cloud_id).strip() if bk_cloud_id is not None else "0"
+        return "{}|{}|{}".format(int(bk_biz_id), canon_ip or str(ip or "").strip(), cloud_str)
+
+    @classmethod
+    def _get_global(cls, ip, bk_cloud_id=0, using_mem=False, using_api=False):
         if not (using_mem or using_api):
             return super(HostManager, cls).get(ip, bk_cloud_id)
 
         host_key = cls.key_to_internal_value(ip, bk_cloud_id)
+        host_cache = cls._get_local_host_cache() if using_mem else None
 
         if using_mem:
             # 如果使用本地内存，那么在逻辑结束后，需要调用clear_mem_cache函数清理
-            host = local.host_cache.get(host_key, None)
+            host = host_cache.get(host_key, None)
             if host is not None:
                 return host
 
-        host = cls.get(ip, bk_cloud_id)
+        host = super(HostManager, cls).get(ip, bk_cloud_id)
         if host is None and using_api:
             # 打印日志以便查看穿透请求情况
             cls.logger.info("[HostManager] get host(%s) by api start", host_key)
@@ -183,8 +218,264 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
                 cls.logger.info("[HostManager] get host(%s) by api failed: err -> %s", host_key, str(e))
 
         if using_mem and host:
-            local.host_cache[host_key] = host
+            host_cache[host_key] = host
         return host
+
+    @classmethod
+    def get(cls, ip, bk_cloud_id=0, using_mem=False, using_api=False, bk_biz_id=None):
+        """
+        :rtype: Host
+        """
+        if bk_biz_id is not None:
+            return cls.get_by_biz_ip(
+                bk_biz_id=bk_biz_id,
+                ip=ip,
+                bk_cloud_id=bk_cloud_id,
+                using_mem=using_mem,
+                using_api=using_api,
+            )
+        return cls._get_global(ip=ip, bk_cloud_id=bk_cloud_id, using_mem=using_mem, using_api=using_api)
+
+    @classmethod
+    def get_by_biz_ip(cls, bk_biz_id, ip, bk_cloud_id=0, using_mem=False, using_api=False):
+        """
+        按业务隔离的主机缓存查询：
+        1. 优先从二级业务索引 BIZ_IP_CACHE_KEY 获取唯一 bk_host_id（同业务多候选拒绝绑定）；
+        2. 若二级索引尚未建立（如仅构建了 CACHE_KEY 的测试环境），回退全局查询并校验 bk_biz_id；
+        3. 若 bk_cloud_id 为存量未分配管控区 90000001 且未命中，在同一业务下受控回退查询 -1。
+        """
+        from api.cmdb.default import _canonical_host_ip, is_unassigned_cloud_id
+
+        ip_str = str(ip or "").strip()
+        canon_ip = _canonical_host_ip(ip_str)
+        if not canon_ip or bk_biz_id is None:
+            return None
+
+        try:
+            biz_id = int(bk_biz_id)
+        except (TypeError, ValueError):
+            return cls._get_global(ip=ip_str, bk_cloud_id=bk_cloud_id, using_mem=using_mem, using_api=using_api)
+
+        if biz_id <= 0:
+            if is_unassigned_cloud_id(bk_cloud_id):
+                return cls.get_global_unique(ip_str, bk_cloud_id, using_mem=using_mem)
+            return cls._get_global(ip=ip_str, bk_cloud_id=bk_cloud_id, using_mem=using_mem, using_api=using_api)
+
+        cloud_norm = str(bk_cloud_id).strip() if bk_cloud_id is not None else "0"
+        mem_key = "biz|{}|{}|{}".format(biz_id, canon_ip, cloud_norm)
+        host_cache = cls._get_local_host_cache() if using_mem else None
+        if using_mem:
+            cached = host_cache.get(mem_key, None)
+            if cached is not None:
+                return cached
+
+        biz_indexed = cls.cache.hget(cls.BIZ_IP_INDEX_KEY, str(biz_id)) is not None
+
+        def _decode_json(raw_val):
+            if isinstance(raw_val, bytes):
+                raw_val = raw_val.decode("utf-8")
+            return json.loads(raw_val)
+
+        def _lookup_cloud(cloud_val):
+            if biz_indexed:
+                raw_ids = cls.cache.hget(cls.BIZ_IP_CACHE_KEY, cls.biz_ip_key(biz_id, canon_ip, cloud_val))
+                if not raw_ids:
+                    return None, False
+                try:
+                    host_ids = _decode_json(raw_ids)
+                except Exception:
+                    host_ids = []
+                if len(host_ids) != 1:
+                    return None, len(host_ids) > 1
+                host_obj = cls.get_by_id(host_ids[0], using_mem=using_mem)
+                if host_obj is not None and (
+                    getattr(host_obj, "bk_biz_id", None) is None or int(host_obj.bk_biz_id) == biz_id
+                ):
+                    return host_obj, False
+                return None, False
+
+            host_obj = cls._get_global(ip=ip_str, bk_cloud_id=cloud_val, using_mem=using_mem, using_api=False)
+            if host_obj is not None and (
+                getattr(host_obj, "bk_biz_id", None) is None or int(host_obj.bk_biz_id) == biz_id
+            ):
+                return host_obj, False
+            return None, False
+
+        host, ambiguous = _lookup_cloud(bk_cloud_id)
+        is_legacy_unassigned = not isinstance(bk_cloud_id, bool) and str(bk_cloud_id).strip() == "90000001"
+        if host is None and not ambiguous and is_legacy_unassigned:
+            host, ambiguous = _lookup_cloud(-1)
+
+        if host is None and not ambiguous and using_api and biz_id > 0:
+            from api.cmdb.default import get_host_by_ip_compat
+
+            try:
+                cloud_int = int(bk_cloud_id)
+                hosts = get_host_by_ip_compat(
+                    bk_biz_id=biz_id,
+                    ips=[{"ip": ip_str, "bk_cloud_id": cloud_int}],
+                )
+                if len(hosts) == 1:
+                    host = hosts[0]
+                    cls.fill_attr_to_hosts(biz_id, [host])
+            except Exception as e:  # noqa
+                cls.logger.info(
+                    "[HostManager] get host(%s|%s) in biz(%s) by api failed: err -> %s",
+                    ip_str,
+                    bk_cloud_id,
+                    biz_id,
+                    str(e),
+                )
+
+        if using_mem and host is not None:
+            host_cache[mem_key] = host
+        return host
+
+    @classmethod
+    def get_global_unique(cls, ip, bk_cloud_id=0, using_mem=False):
+        """
+        无业务上下文（如 GSE 基础事件）的未分配管控区安全查询：
+        在所有已建立二级索引的业务间批量检查候选主机，仅当跨全业务唯一命中 1 台主机时才返回，
+        避免未分配区同 IP 跨业务后写覆盖导致告警串业务；90000001 未命中时受控回退 -1。
+        """
+        from api.cmdb.default import _canonical_host_ip
+
+        canon_ip = _canonical_host_ip(ip)
+        if not canon_ip:
+            return None
+        cloud_norm = str(bk_cloud_id).strip() if bk_cloud_id is not None else "0"
+        host_cache = cls._get_local_host_cache() if using_mem else None
+        mem_key = "global_unique|{}|{}".format(canon_ip, cloud_norm)
+        if using_mem and mem_key in host_cache:
+            cached = host_cache[mem_key]
+            return None if cached is cls._MISS_SENTINEL else cached
+
+        if using_mem and "__biz_ip_index_keys__" in host_cache:
+            indexed_biz_ids = host_cache["__biz_ip_index_keys__"]
+        else:
+            indexed_biz_ids = cls.cache.hkeys(cls.BIZ_IP_INDEX_KEY) or []
+            if using_mem:
+                host_cache["__biz_ip_index_keys__"] = indexed_biz_ids
+
+        if not indexed_biz_ids:
+            res = cls.get(ip, bk_cloud_id, using_mem=using_mem)
+            if using_mem:
+                host_cache[mem_key] = cls._MISS_SENTINEL if res is None else res
+            return res
+
+        biz_strs = [b.decode("utf-8") if isinstance(b, bytes) else str(b) for b in indexed_biz_ids]
+
+        def _collect_cloud_host_ids(cloud_val):
+            fields = [cls.biz_ip_key(b, canon_ip, cloud_val) for b in biz_strs]
+            raw_list = cls.cache.hmget(cls.BIZ_IP_CACHE_KEY, fields)
+            matched_ids = set()
+            for raw_val in raw_list:
+                if not raw_val:
+                    continue
+                if isinstance(raw_val, bytes):
+                    raw_val = raw_val.decode("utf-8")
+                try:
+                    matched_ids.update(int(hid) for hid in json.loads(raw_val))
+                except Exception:
+                    continue
+            return matched_ids
+
+        host_ids = _collect_cloud_host_ids(bk_cloud_id)
+        if not host_ids and not isinstance(bk_cloud_id, bool) and cloud_norm == "90000001":
+            host_ids = _collect_cloud_host_ids(-1)
+        if len(host_ids) != 1:
+            if using_mem:
+                host_cache[mem_key] = cls._MISS_SENTINEL
+            return None
+        resolved_host = cls.get_by_id(next(iter(host_ids)), using_mem=using_mem)
+        if using_mem:
+            host_cache[mem_key] = cls._MISS_SENTINEL if resolved_host is None else resolved_host
+        return resolved_host
+
+    @classmethod
+    def _sync_biz_ip_cache(cls, bk_biz_id, objs_dict):
+        from api.cmdb.default import _canonical_host_ip
+
+        biz_str = str(int(bk_biz_id))
+        grouped_ids: Dict[str, Set[int]] = defaultdict(set)
+        seen_host_ids = set()
+        for host in (objs_dict or {}).values():
+            if not host or getattr(host, "bk_host_id", None) is None:
+                continue
+            if host.bk_host_id in seen_host_ids:
+                continue
+            seen_host_ids.add(host.bk_host_id)
+            for raw_addr in (getattr(host, "bk_host_innerip", ""), getattr(host, "bk_host_innerip_v6", "")):
+                for part in str(raw_addr or "").split(","):
+                    canon = _canonical_host_ip(part)
+                    if canon:
+                        grouped_ids[cls.biz_ip_key(bk_biz_id, canon, host.bk_cloud_id)].add(int(host.bk_host_id))
+
+        old_raw = cls.cache.hget(cls.BIZ_IP_INDEX_KEY, biz_str)
+        if isinstance(old_raw, bytes):
+            old_raw = old_raw.decode("utf-8")
+        old_fields = set(json.loads(old_raw)) if old_raw else set()
+        stale_fields = old_fields - set(grouped_ids.keys())
+        if stale_fields:
+            cls._chunked_hdel(cls.BIZ_IP_CACHE_KEY, stale_fields)
+
+        if grouped_ids:
+            batch = {}
+            for index, (field, host_ids) in enumerate(grouped_ids.items()):
+                batch[field] = json.dumps(sorted(host_ids))
+                if (index + 1) % 1000 == 0:
+                    cls.cache.hmset(cls.BIZ_IP_CACHE_KEY, batch)
+                    batch = {}
+            if batch:
+                cls.cache.hmset(cls.BIZ_IP_CACHE_KEY, batch)
+            cls.cache.expire(cls.BIZ_IP_CACHE_KEY, cls.CACHE_TIMEOUT)
+
+        cls.cache.hset(cls.BIZ_IP_INDEX_KEY, biz_str, json.dumps(list(grouped_ids.keys())))
+        cls.cache.expire(cls.BIZ_IP_INDEX_KEY, cls.CACHE_TIMEOUT)
+
+    @classmethod
+    def cache_by_biz(cls, bk_biz_id: str, objs_dict: dict, force: bool = False) -> None:
+        if not force and not cls.can_cache(bk_biz_id):
+            return
+        super(HostManager, cls).cache_by_biz(bk_biz_id, objs_dict, force=True)
+        cls._sync_biz_ip_cache(bk_biz_id, objs_dict)
+
+    @classmethod
+    def refresh(cls):
+        super(HostManager, cls).refresh()
+        active_biz_ids = {
+            b.decode("utf-8") if isinstance(b, bytes) else str(b)
+            for b in (cls.cache.hkeys(cls.get_biz_cache_key()) or [])
+        }
+        indexed_map = cls.cache.hgetall(cls.BIZ_IP_INDEX_KEY) or {}
+        removed_biz_ids = []
+        valid_fields = set()
+        for raw_biz, raw_fields in indexed_map.items():
+            biz_str = raw_biz.decode("utf-8") if isinstance(raw_biz, bytes) else str(raw_biz)
+            if isinstance(raw_fields, bytes):
+                raw_fields = raw_fields.decode("utf-8")
+            try:
+                parsed_fields = json.loads(raw_fields) if raw_fields else []
+            except Exception:
+                parsed_fields = []
+            if biz_str not in active_biz_ids:
+                removed_biz_ids.append(biz_str)
+            else:
+                valid_fields.update(parsed_fields)
+        if removed_biz_ids:
+            cls._chunked_hdel(cls.BIZ_IP_INDEX_KEY, removed_biz_ids)
+        existing_fields = {
+            f.decode("utf-8") if isinstance(f, bytes) else str(f) for f in (cls.cache.hkeys(cls.BIZ_IP_CACHE_KEY) or [])
+        }
+        orphan_fields = existing_fields - valid_fields
+        if orphan_fields:
+            cls._chunked_hdel(cls.BIZ_IP_CACHE_KEY, orphan_fields)
+
+    @classmethod
+    def clear(cls):
+        super(HostManager, cls).clear()
+        cls.cache.delete(cls.BIZ_IP_CACHE_KEY, cls.BIZ_IP_INDEX_KEY)
+        cls._get_local_host_cache().clear()
 
     @classmethod
     def get_by_agent_id(cls, bk_agent_id):
@@ -199,10 +490,11 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
         :rtype: Host
         """
         bk_host_id = str(bk_host_id)
+        host_cache = cls._get_local_host_cache() if using_mem else None
 
         # 尝试从本地缓存中获取
         if using_mem:
-            host = local.host_cache.get(bk_host_id, None)
+            host = host_cache.get(bk_host_id, None)
             if host:
                 return host
 
@@ -213,7 +505,7 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
 
         # 本地缓存主机信息
         if using_mem:
-            local.host_cache[bk_host_id] = host
+            host_cache[bk_host_id] = host
 
         return host
 

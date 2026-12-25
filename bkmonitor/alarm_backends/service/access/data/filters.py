@@ -96,13 +96,24 @@ class HostStatusFilter(base.Filter):
         if not record.dimensions.get("bk_target_ip") and not record.dimensions.get("bk_host_id"):
             return True
 
+        biz_ids = {
+            item.strategy.bk_biz_id
+            for item in (getattr(record, "items", None) or [])
+            if getattr(item, "strategy", None) is not None and getattr(item.strategy, "bk_biz_id", None)
+        }
+        only_biz_id = next(iter(biz_ids)) if len(biz_ids) == 1 else None
+        cm_biz_id = HostManager.positive_cmdb_biz_id(only_biz_id)
+
         if record.dimensions.get("bk_host_id"):
             host = HostManager.get_by_id(bk_host_id=record.dimensions["bk_host_id"], using_mem=True)
+            if host and cm_biz_id and getattr(host, "bk_biz_id", None) is not None and int(host.bk_biz_id) != cm_biz_id:
+                host = None
         elif "bk_target_ip" in record.dimensions and "bk_target_cloud_id" in record.dimensions:
             host = HostManager.get(
                 ip=record.dimensions["bk_target_ip"],
                 bk_cloud_id=record.dimensions["bk_target_cloud_id"],
                 using_mem=True,
+                bk_biz_id=only_biz_id,
             )
         else:
             return False

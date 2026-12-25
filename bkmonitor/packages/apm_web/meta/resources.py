@@ -1377,11 +1377,15 @@ class PushUrlResource(Resource):
     ]
 
     def get_proxy_info(self, bk_biz_id):
+        from api.cmdb.default import is_unassigned_cloud_id
+
         proxy_host_info = []
         try:
             proxy_hosts = api.node_man.get_proxies_by_biz(bk_biz_id=bk_biz_id)
             for host in proxy_hosts:
                 bk_cloud_id = int(host["bk_cloud_id"])
+                if bk_cloud_id == 0 or is_unassigned_cloud_id(bk_cloud_id):
+                    continue
                 ip = host.get("conn_ip") or host.get("inner_ip")
                 proxy_host_info.append({"ip": ip, "bk_cloud_id": bk_cloud_id})
         except Exception as e:

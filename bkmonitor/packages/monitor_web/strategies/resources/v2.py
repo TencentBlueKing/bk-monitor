@@ -124,11 +124,28 @@ class GetStrategyListV2Resource(Resource):
         items = ItemModel.objects.filter(strategy_id__in=strategy_ids)
 
         # 查询主机和拓扑树信息，构造拓扑链
-        hosts: List[Host] = api.cmdb.get_host_by_ip(bk_biz_id=bk_biz_id, ips=ips)
+        from api.cmdb.default import (
+            LEGACY_UNASSIGNED_CLOUD_ID,
+            UNASSIGNED_CLOUD_ID,
+            _canonical_host_ip,
+            get_host_by_ip_compat,
+        )
+
+        def _norm_cloud_id(raw_cloud_id):
+            if raw_cloud_id in (None, "") or isinstance(raw_cloud_id, bool):
+                return 0
+            try:
+                cloud_int = int(raw_cloud_id)
+            except (TypeError, ValueError):
+                return None
+            return UNASSIGNED_CLOUD_ID if cloud_int == LEGACY_UNASSIGNED_CLOUD_ID else cloud_int
+
+        hosts: List[Host] = get_host_by_ip_compat(bk_biz_id=bk_biz_id, ips=ips)
         topo_tree: TopoTree = api.cmdb.get_topo_tree(bk_biz_id=bk_biz_id)
         topo_link = topo_tree.convert_to_topo_link()
 
-        ips = set()
+        matched_ips = set()
+        matched_host_ids = set()
         topo_nodes: typing.Set[Tuple[str, int]] = set()
         bk_module_ids = set()
         bk_set_ids = set()
@@ -137,7 +154,15 @@ class GetStrategyListV2Resource(Resource):
         for host in hosts:
             bk_module_ids.update(host.bk_module_ids)
             bk_set_ids.update(host.bk_set_ids)
-            ips.add((host.ip, host.bk_cloud_id))
+            norm_cloud = _norm_cloud_id(host.bk_cloud_id)
+            if norm_cloud is not None:
+                for raw_addr in (host.ip, getattr(host, "bk_host_innerip_v6", "")):
+                    for part in str(raw_addr or "").split(","):
+                        canon = _canonical_host_ip(part)
+                        if canon:
+                            matched_ips.add((canon, norm_cloud))
+            if getattr(host, "bk_host_id", None):
+                matched_host_ids.add(int(host.bk_host_id))
 
             for bk_module_id in host.bk_module_ids:
                 for topo_node in topo_link.get(f"module|{bk_module_id}", []):
@@ -165,14 +190,21 @@ class GetStrategyListV2Resource(Resource):
             target = item.target[0][0]
             # 通过节点或主机集合是否有交集判断该策略是否监控这些IP
             if target["field"] in ["ip", "bk_target_ip"]:
-                target_ips = {
-                    (
-                        host.get("bk_target_ip") or host["ip"],
-                        int(host.get("bk_target_cloud_id") or host.get("bk_cloud_id", 0)),
-                    )
-                    for host in target["value"]
-                }
-                if target_ips & ips:
+                target_ips = set()
+                target_host_ids = set()
+                for host in target["value"]:
+                    if host.get("bk_host_id"):
+                        target_host_ids.add(int(host["bk_host_id"]))
+                    host_ip = host.get("bk_target_ip") or host.get("ip")
+                    if not host_ip:
+                        continue
+                    raw_cloud_id = host.get("bk_target_cloud_id")
+                    if raw_cloud_id in (None, ""):
+                        raw_cloud_id = host.get("bk_cloud_id")
+                    norm_cloud = _norm_cloud_id(raw_cloud_id)
+                    if norm_cloud is not None:
+                        target_ips.add((_canonical_host_ip(host_ip), norm_cloud))
+                if (target_ips & matched_ips) or (target_host_ids & matched_host_ids):
                     ip_strategy_ids.add(item.strategy_id)
             else:
                 nodes = {(node["bk_obj_id"], node["bk_inst_id"]) for node in target["value"]}

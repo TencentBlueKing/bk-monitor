@@ -241,42 +241,69 @@ class GetUptimeCheckTaskDataResource(ApiAuthResource):
 
         records = query.query_data(start_time=params["start_time"] * 1000, end_time=params["end_time"] * 1000)
 
-        host_to_node = {}
-        # 过滤业务下所有节点时，同时还应该加上通用节点
-        # todo: 过滤增加指定业务可见节点
-        nodes = UptimeCheckNode.objects.filter(Q(bk_biz_id=task.bk_biz_id) | Q(is_common=True))
+        from api.cmdb.default import (
+            LEGACY_UNASSIGNED_CLOUD_ID,
+            UNASSIGNED_CLOUD_ID,
+            _canonical_host_ip,
+            is_unassigned_cloud_id,
+        )
+        from bkmonitor.utils.ip import is_v6
 
-        ip_to_hostid = {}
+        host_to_node = {}
+        task_nodes = list(task.nodes.all())
+        extra_nodes = list(UptimeCheckNode.objects.filter(Q(bk_biz_id=task.bk_biz_id) | Q(is_common=True)))
+        seen_node_ids = set()
+        nodes = []
+        for cand in task_nodes + extra_nodes:
+            if cand.id not in seen_node_ids:
+                seen_node_ids.add(cand.id)
+                nodes.append(cand)
+
         hostid_to_ip = {}
+        ip_to_hostid_by_biz = defaultdict(set)
         if is_ipv6_biz(params["bk_biz_id"]):
-            ips = [node.ip for node in nodes if node.ip]
-            node_hosts = api.cmdb.get_host_without_biz(ips=ips)["hosts"]
-            ip_to_hostid = {(h.ip, h.bk_cloud_id): h.bk_host_id for h in node_hosts}
+            v4_ips = [node.ip for node in nodes if not node.bk_host_id and node.ip and not is_v6(node.ip)]
+            v6_ips = [node.ip for node in nodes if not node.bk_host_id and node.ip and is_v6(node.ip)]
+            node_hosts = []
+            if v4_ips:
+                node_hosts.extend(api.cmdb.get_host_without_biz(ips=v4_ips)["hosts"])
+            if v6_ips:
+                node_hosts.extend(api.cmdb.get_host_without_biz(ips=v6_ips)["hosts"])
+            for h in node_hosts:
+                for raw_addr in (h.bk_host_innerip, getattr(h, "bk_host_innerip_v6", "")):
+                    for part in str(raw_addr or "").split(","):
+                        canon = _canonical_host_ip(part)
+                        if canon:
+                            ip_to_hostid_by_biz[(int(h.bk_biz_id), canon, int(h.bk_cloud_id))].add(h.bk_host_id)
         else:
             bk_host_ids = [node.bk_host_id for node in nodes if node.bk_host_id]
-            node_hosts = api.cmdb.get_host_without_biz(bk_host_ids=bk_host_ids)["hosts"]
+            node_hosts = api.cmdb.get_host_without_biz(bk_host_ids=bk_host_ids)["hosts"] if bk_host_ids else []
             hostid_to_ip = {h.bk_host_id: (h.ip, h.bk_cloud_id) for h in node_hosts}
 
         for node in nodes:
             if is_ipv6_biz(params["bk_biz_id"]):
                 if node.bk_host_id:
-                    host_to_node[node.bk_host_id] = node
-                else:
-                    bk_host_id = ip_to_hostid.get(
-                        (
-                            node.ip,
-                            node.plat_id,
-                        )
-                    )
-                    if bk_host_id:
-                        host_to_node[bk_host_id] = node
+                    host_to_node.setdefault(node.bk_host_id, node)
+                elif node.ip and node.plat_id is not None:
+                    canon_ip = _canonical_host_ip(node.ip)
+                    matches = ip_to_hostid_by_biz.get((int(node.bk_biz_id), canon_ip, int(node.plat_id)), set())
+                    if not matches and node.plat_id == LEGACY_UNASSIGNED_CLOUD_ID:
+                        matches = ip_to_hostid_by_biz.get((int(node.bk_biz_id), canon_ip, UNASSIGNED_CLOUD_ID), set())
+                    if len(matches) == 1:
+                        host_to_node.setdefault(next(iter(matches)), node)
             else:
                 if node.ip:
-                    host_to_node[(node.ip, node.plat_id)] = node
-                else:
-                    ip_key = hostid_to_ip.get(node.bk_host_id)
-                    if ip_key:
-                        host_to_node[ip_key] = node
+                    host_to_node.setdefault((node.ip, node.plat_id), node)
+                    if node.plat_id == LEGACY_UNASSIGNED_CLOUD_ID:
+                        host_to_node.setdefault((node.ip, UNASSIGNED_CLOUD_ID), node)
+                    elif node.plat_id == UNASSIGNED_CLOUD_ID:
+                        host_to_node.setdefault((node.ip, LEGACY_UNASSIGNED_CLOUD_ID), node)
+                ip_key = hostid_to_ip.get(node.bk_host_id)
+                if ip_key and ip_key[0]:
+                    host_to_node.setdefault(ip_key, node)
+                    if is_unassigned_cloud_id(ip_key[1]):
+                        host_to_node.setdefault((ip_key[0], LEGACY_UNASSIGNED_CLOUD_ID), node)
+                        host_to_node.setdefault((ip_key[0], UNASSIGNED_CLOUD_ID), node)
 
         location_values = defaultdict(list)
         node_values = defaultdict(list)
