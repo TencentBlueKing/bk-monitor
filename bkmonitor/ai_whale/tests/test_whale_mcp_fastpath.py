@@ -1993,12 +1993,13 @@ def test_loaded_conclusion_ignores_problem_and_scope(monkeypatch, source):
         alert_id=alert_id, bk_biz_id=2, components=["report"], tenant_id="tenant"
     )
     fields = report["cards"][0]["data"]["fields"]
-    assert fields[0]["label"] == "告警问题："
+    assert all(not str(f.get("label") or "").startswith("告警问题") for f in fields)
     if source == "incident":
+        assert fields[0]["label"] == "关联故障结论："
         assert _project_diagnosis(report)["status"] == "forbidden"
         monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_incident_view", lambda *_: None)
     else:
-        assert fields[1]["label"] == "分析范围："
+        assert fields[0]["label"] == "分析范围："
     result = _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id=alert_id)
     if source == "suggestion":
         assert not result["summary"] and "conclusion" not in result
@@ -2010,7 +2011,11 @@ def test_loaded_conclusion_ignores_problem_and_scope(monkeypatch, source):
 def test_conclusion_prefers_cause_then_summary_then_substantive_finding():
     from ai_whale.mcp.alert_evidence import _project_diagnosis
 
-    fields = [{"label": "数据范围：", "value": "scope"}, {"label": "分析方式：", "value": "group"}]
+    fields = [
+        {"label": "告警问题：", "value": "legacy title"},
+        {"label": "数据范围：", "value": "scope"},
+        {"label": "分析方式：", "value": "group"},
+    ]
     report = {"status": "ready", "cards": [{"card_type": "alert_conclusion", "data": {"fields": fields}}]}
     assert _project_diagnosis(report)["status"] == "not_found"
     fields.append({"label": "现象", "value": "symptom"})
@@ -2448,7 +2453,7 @@ def test_trace_summary_without_visible_samples_requires_panel_permission(monkeyp
     permission = Mock(return_value="granted")
     report = project_alert_analysis_result(raw, components=["trace"], alert_id="123", resource_permission=permission)
     permission.assert_called_once_with("search_spans", {"app_name": "demo"})
-    assert report["cards"][0]["data"] == {"items": [], "summary": "retry later"}
+    assert report["cards"][0]["data"] == {"items": [], "summary": {"content": "retry later", "format": "markdown"}}
     authorize = Mock()
     monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_observability_tool", authorize)
     result = _project_diagnosis(report, actor=_actor(), bk_biz_id=2, alert_id="123")

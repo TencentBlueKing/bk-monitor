@@ -1887,7 +1887,7 @@ def test_conclusion_card_removes_internal_source_prepends_problem_and_keeps_lega
     rt_conc = normalize_alert_conclusion_data(assessment="接口错误率升高")
     assert not any(f.get("label") == "结论来源：" for f in rt_conc["fields"])
 
-    # load_and_project_alert_diagnosis prepends 告警问题： on real ready conclusion card
+    # load_and_project_alert_diagnosis never auto-prepends "告警问题：" on standalone or incident conclusion cards
     fake_doc = SimpleNamespace(
         id="17000000001",
         bk_tenant_id="default",
@@ -1915,7 +1915,47 @@ def test_conclusion_card_removes_internal_source_prepends_problem_and_keeps_lega
         alert_id="17000000001", bk_biz_id=7, components=["report"], tenant_id="default", username="alice"
     )
     loaded_fields = loaded["cards"][0]["data"]["fields"]
-    assert loaded_fields[0] == {"label": "告警问题：", "value": "接口错误率突增（告警级别：致命）", "panel": "summary"}
+    assert not any(str(f.get("label") or "").startswith("告警问题") for f in loaded_fields)
+    assert loaded_fields[0] == {
+        "label": "告警原因：",
+        "value": {"content": "下游数据库超时", "format": "markdown"},
+        "panel": "summary",
+    }
+
+    incident_projected = project_alert_analysis_result(
+        {
+            "schema_version": "1.0",
+            "status": "succeeded",
+            "subject": {"type": "alert", "alert_id": "17000000001"},
+            "is_mock": False,
+            "source": {
+                "type": "incident_analysis",
+                "reuse_incident": True,
+                "mode": 1,
+                "incident_id": "88",
+                "workspace_version_id": 2,
+            },
+            "analysis": {
+                "incident_summary": "下游 **存储集群** 抖动",
+                "incident_handling_suggestions": "核查存储节点状态",
+            },
+        },
+        components=["report"],
+        alert_id="17000000001",
+    )
+    monkeypatch.setattr(
+        "ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis",
+        Mock(return_value=incident_projected),
+    )
+    inc_loaded = load_and_project_alert_diagnosis(
+        alert_id="17000000001", bk_biz_id=7, components=["report"], tenant_id="default", username="alice"
+    )
+    inc_fields = inc_loaded["cards"][0]["data"]["fields"]
+    assert not any(str(f.get("label") or "").startswith("告警问题") for f in inc_fields)
+    assert inc_fields[0] == {
+        "label": "故障结论：",
+        "value": {"content": "下游 **存储集群** 抖动", "format": "markdown"},
+    }
 
     # direct_questions preserves compatibility with both new and legacy prefixes
     for reply in (REPORT_REPLY, "已读取这条告警的独立分析，详情见下方卡片。", "独立报告中展示了 1 组 Trace。"):
@@ -2099,15 +2139,23 @@ def test_full_diagnosis_and_observability_card_interactions_014(monkeypatch):
     assert not is_trace_drilldown_question(grp["promptAction"]["text"])
     assert grp["items"][0]["addToChat"] is True and grp["items"][0]["addToChatPrompt"]["text"]
 
-    # 4. alert_conclusion: linked incident fault link, related alerts link, alert problem link & addToChat
+    # 4. alert_conclusion: linked incident fault link, related alerts link, analysis scope link & addToChat
     conc_card = decorate_trusted_card_data(
         "alert_conclusion",
         {
             "variant": "linked",
             "fields": [
-                {"label": "告警问题：", "value": "接口错误率升高（告警级别：致命）", "panel": "summary"},
-                {"label": "故障结论：", "value": "下游连接池耗尽", "panel": "summary"},
-                {"label": "处理建议：", "value": "1. 扩容连接池", "panel": "suggestion"},
+                {"label": "分析范围：", "value": "共 3 条告警，当前告警 17000000001"},
+                {
+                    "label": "故障结论：",
+                    "value": {"content": "下游 **连接池** 耗尽", "format": "markdown"},
+                    "panel": "summary",
+                },
+                {
+                    "label": "处理建议：",
+                    "value": {"content": "1. 扩容 **连接池**", "format": "markdown"},
+                    "panel": "suggestion",
+                },
                 {"label": "已核验关联告警：", "value": "17000000002、17000000003"},
                 {"label": "数据范围：", "value": "关联故障 #88 的已有分析，结论适用于整个故障。"},
             ],
@@ -2123,15 +2171,17 @@ def test_full_diagnosis_and_observability_card_interactions_014(monkeypatch):
     )
     validate_ui_spec(build_card_spec("alert_conclusion", conc_card))
     by_label = {f["label"]: f["value"] for f in conc_card["fields"]}
-    assert by_label["告警问题："]["interaction"]["target"] == "/monitor/?bizId=7#/trace/alarm-center/detail/17000000001"
-    assert by_label["告警问题："]["addToChat"] is True
+    assert by_label["分析范围："]["interaction"]["target"] == "/monitor/?bizId=7#/trace/alarm-center/detail/17000000001"
+    assert "addToChat" not in by_label["分析范围："] and "format" not in by_label["分析范围："]
     assert by_label["故障结论："]["addToChat"] is True and "interaction" not in by_label["故障结论："]
-    assert by_label["处理建议："]["addToChat"] is True
+    assert by_label["故障结论："]["format"] == "markdown"
+    assert by_label["处理建议："]["addToChat"] is True and by_label["处理建议："]["format"] == "markdown"
     assert "#/trace/alarm-center?" in by_label["已核验关联告警："]["interaction"]["target"]
     assert (
         by_label["数据范围："]["interaction"]["target"]
         == "https://incident.example.test/bkcc_7/record/fault/88?workspace_version_id=3"
     )
+    assert "format" not in by_label["数据范围："]
 
     # 5. alert_list & event_records per-row field links + forged interaction stripping
     alert_list_decorated = decorate_trusted_card_data(

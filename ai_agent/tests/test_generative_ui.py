@@ -1356,7 +1356,7 @@ def test_group_and_incident_card_projection_and_links(settings, source):
     )
     fields = [f["value"] for f in card["data"]["fields"]]
     if source == "incident":
-        assert card["data"]["variant"] == "linked" and "合成故障" in fields
+        assert card["data"]["variant"] == "linked" and {"content": "合成故障", "format": "markdown"} in fields
         assert "/bkcc_7/record/fault/8?workspace_version_id=3" in reply and "整个故障" in reply
         raw["source"]["incident_id"] = "8?bad"
     else:

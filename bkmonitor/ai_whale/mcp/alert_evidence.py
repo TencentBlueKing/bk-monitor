@@ -726,6 +726,12 @@ def _authorize_diagnosis_panel(
     return _authorize_diagnosis_panel_detail(actor, bk_biz_id, alert_id, card_type, query_context)[0]
 
 
+def _card_text_content(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("content")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _extract_plain_diagnosis_summary(raw: dict[str, Any]) -> str:
     raw_summary = raw.get("summary")
     if isinstance(raw_summary, dict):
@@ -850,10 +856,8 @@ def _project_diagnosis(
                 if not isinstance(field, dict):
                     continue
                 label = _sanitize_evidence_text(field.get("label"), max_length=40).rstrip("：: ")
-                raw_val = field.get("value")
-                if isinstance(raw_val, dict):
-                    raw_val = raw_val.get("content")
-                if not isinstance(raw_val, str) or not raw_val.strip():
+                raw_val = _card_text_content(field.get("value"))
+                if not raw_val:
                     continue
                 if label in _SOURCE_LABELS:
                     continue
@@ -866,7 +870,7 @@ def _project_diagnosis(
                 if not clean_val:
                     continue
                 findings.append({"label": label or "结论", "value": clean_val})
-                # The loader prepends the alert title as a summary field, even for suggestion-only reports.
+                # Scope/metadata fields (and legacy prepended alert problem rows) never count as conclusions.
                 if label in _CONCLUSION_METADATA:
                     continue
                 if label in _CONCLUSION_LABELS:
@@ -895,8 +899,8 @@ def _project_diagnosis(
                 dimension_findings.append(entry)
 
         elif card_type == "alert_trace":
-            if isinstance(data.get("summary"), str) and data["summary"].strip():
-                trace_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            if raw_trace_summary := _card_text_content(data.get("summary")):
+                trace_summary = _sanitize_evidence_text(raw_trace_summary, max_length=400)
             panel_app = str(qctx.get("app_name") or "").strip()
             for row in (data.get("items") or [])[:5]:
                 if not isinstance(row, dict):
@@ -930,8 +934,8 @@ def _project_diagnosis(
                     trace_findings.append(entry)
 
         elif card_type == "alert_log":
-            if isinstance(data.get("summary"), str) and data["summary"].strip():
-                log_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            if raw_log_summary := _card_text_content(data.get("summary")):
+                log_summary = _sanitize_evidence_text(raw_log_summary, max_length=400)
             # Never project raw log sample bodies (`sample` / `demo_log`); keep only clustering pattern & count.
             for row in (data.get("items") or [])[:5]:
                 if not isinstance(row, dict):
@@ -945,8 +949,8 @@ def _project_diagnosis(
                     log_findings.append(entry)
 
         elif card_type == "alert_event":
-            if isinstance(data.get("summary"), str) and data["summary"].strip():
-                event_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            if raw_event_summary := _card_text_content(data.get("summary")):
+                event_summary = _sanitize_evidence_text(raw_event_summary, max_length=400)
             for grp in (data.get("groups") or [])[:5]:
                 if not isinstance(grp, dict):
                     continue
