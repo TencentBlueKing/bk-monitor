@@ -70,7 +70,7 @@ from metadata.config import DATABASE_CONNECTION_NAME
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
 def configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, source_table_id, data_label, *,
-                        table_id=None, create=False, lookback=10, schedule_offset_seconds=20, days=30, callee_method_index=""):
+                        table_id=None, create=False, lookback=5, schedule_offset_seconds=20, days=30, callee_method_index=""):
     table_id = table_id or f"timeseries_agg_apm_rpc_{data_id}_swip1m.__default__"
     identity = dict(bk_tenant_id=tenant, table_id=table_id, operator=operator)
     storage = dict(storage_cluster_id=cluster_id, expire_days=days, doris_storage_config={"buckets": 16})
@@ -120,7 +120,7 @@ print(list(p.data_link.doris_jobs.values("name", "remote_id", "reconcile_status"
 
 `schedule_offset_seconds` 指定窗口结束后等待的秒数（0～59，默认 20）。首次调度对齐窗口结束时间加该偏移，之后每隔 `interval_minutes` 分钟执行。默认每分钟调度，窗口 `[12:00:00, 12:01:00)` 计划在 12:01:20 开始预计算，结果标记为 12:00:00。若希望每个窗口结束后只触发一次，将调度周期设为窗口长度。实际启动时间受 Doris 调度影响，延后启动不能保证明细全部到齐。
 
-`lookback_minutes` 默认 10，每轮重新计算最近 10 分钟，覆盖迟到样本。累计指标还会多读 5 分钟前驱。回看越长，每轮扫描、聚合和写回的数据通常越多。
+`lookback_minutes` 默认 5，每轮重新计算最近 5 分钟，覆盖迟到样本。回看时长必须是窗口长度的整数倍，且不小于调度周期。例如窗口为 2 分钟时，可显式设置回看 6 分钟。累计指标还会多读 5 分钟前驱。回看越长，每轮扫描、聚合和写回的数据通常越多。
 
 调整回看、调度周期或秒数会自动替换同名 Job。调整分类规则、分组、归一化或窗口粒度会准备新的物理表和 Job。成功任务覆盖切换窗口后发布历史路由，旧表按原保留期提供原口径的数据。使用逻辑 RT 跨切点查询时只选取各自生效的时间段。
 
@@ -135,7 +135,7 @@ print(list(p.data_link.doris_jobs.values("name", "remote_id", "reconcile_status"
   "without": ["instance"],
   "window_minutes": 1,
   "interval_minutes": 1,
-  "lookback_minutes": 10,
+  "lookback_minutes": 5,
   "output_prefix": "inc_",
   "query_table_id": "example_vm.__default__"
 }

@@ -454,6 +454,8 @@ def test_aggregate_schedule_offset(setup_links, mocker):
     metric_doris_reconcile.ensure_running(agg, storage, binding_for(agg.output))
     job = agg.data_link.doris_jobs.get()
     assert job.template_inputs["params"]["schedule_offset_seconds"] == 20
+    assert job.template_inputs["params"]["lookback_minutes"] == 5
+    assert "dtEventTimeStamp >= end_ms - 300000" in job.insert_sql
     job.reconcile_status = "ready"
     job.pending_action = ""
     job.remote_id = 7
