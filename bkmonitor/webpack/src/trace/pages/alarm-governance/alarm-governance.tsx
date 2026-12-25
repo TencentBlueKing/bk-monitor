@@ -97,8 +97,9 @@ export default defineComponent({
         void router.replace({ query: next ? { ...rest, groupId: next } : rest });
       }
     );
+    // 只在列表、新建、编辑之间切换时重置；同步 groupId 只改 query，不能清掉跨组勾选。
     watch(
-      () => route.fullPath,
+      () => route.path,
       () => flow.reset()
     );
     onBeforeUnmount(store.stop);
