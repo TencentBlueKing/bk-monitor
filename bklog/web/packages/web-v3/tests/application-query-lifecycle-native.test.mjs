@@ -310,6 +310,51 @@ test('a superseded first page cannot publish rows after waiting for layout sampl
   }
 });
 
+test('IndexedDB failure preserves trends, clears on retry and never replaces loaded pages with a guide', async () => {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.window = { AJAX_URL_PREFIX: '/api' };
+  globalThis.document = { cookie: '' };
+  let warnings = 0;
+  health.notifyCompatibilityIssue = () => warnings++;
+  try {
+    jobs.length = 0;
+    const a = app();
+    const failure = { category: 'quota', stage: 'worker-write' };
+    const error = Object.assign(new Error('IndexedDB is not usable in WebWorker search'), { indexedDBFailure: failure });
+    const first = mod.requestIndexSetQueryAction(a);
+    jobs[0].reject(error);
+    await first;
+    assert.equal(a.indexSetQueryResult.is_error, true);
+    assert.deepEqual(a.indexSetQueryResult.indexedDBFailure, failure);
+    assert.equal(a.searchTotal, 2);
+    assert.equal(warnings, 0);
+    const retry = mod.requestIndexSetQueryAction(a);
+    jobs[1].options.onProgress({ stage: 'meta', meta: { total: 2 } });
+    jobs[1].resolve(response(['first'], 2));
+    await retry;
+    assert.equal(a.indexSetQueryResult.indexedDBFailure, undefined);
+    const more = mod.requestIndexSetQueryAction(a, { isPagination: true });
+    jobs[2].reject(error);
+    assert.equal((await more).result, false);
+    assert.equal(warnings, 1);
+    assert.deepEqual(a.indexSetQueryResult.row_keys, ['first']);
+    assert.deepEqual(a.indexSetQueryResult.indexedDBFailure, failure);
+    assert.equal(a.indexSetQueryResult.is_error, false);
+    assert.equal(a.indexSetQueryResult.total, 2);
+    assert.equal(a.indexSetQueryResult.is_pagination_loading, false);
+    const retryPage = mod.requestIndexSetQueryAction(a, { isPagination: true });
+    assert.equal(a.indexSetQueryResult.indexedDBFailure, undefined);
+    assert.equal(jobs[3].options.startSeq, 1);
+    jobs[3].resolve(response(['second'], 2));
+    await retryPage;
+    assert.deepEqual(a.indexSetQueryResult.row_keys, ['first', 'second']);
+  } finally {
+    delete health.notifyCompatibilityIssue;
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  }
+});
+
 test('successful appends release loading on every page, including a short final page', async () => {
   const previousWindow = globalThis.window, previousDocument = globalThis.document;
   globalThis.window = { AJAX_URL_PREFIX: '/api' };

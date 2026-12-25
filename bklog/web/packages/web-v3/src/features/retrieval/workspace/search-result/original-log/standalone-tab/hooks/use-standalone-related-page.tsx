@@ -9,6 +9,8 @@ import useRoute from '@/shared/composables/use-route';
 import useRouter from '@/shared/composables/use-router';
 
 import { retrieveRowCacheService, storageHealthService } from '@/platform/persistence/index';
+import IndexeddbTroubleshooting from '@/features/retrieval/workbench/search-result-panel/log-result/indexeddb-troubleshooting.vue';
+import { IndexedDBSearchError, type IndexedDBFailure } from '@/platform/persistence/utils/indexeddb-diagnostic';
 import { createRetrieveRowRenderMeta } from '@/platform/persistence/utils/retrieve-render-meta';
 
 import { runStandaloneRelatedSearch, type StandaloneSearchResult } from '../search-runner';
@@ -46,6 +48,7 @@ export const useStandaloneRelatedPage = () => {
   const loading = ref(true);
   const loadingText = ref('Init');
   const error = ref('');
+  const indexedDBFailure = ref<IndexedDBFailure>();
   const result = ref<StandaloneSearchResult | null>(null);
   const targetFields = ref<string[]>([]);
   const targetRow = ref<Record<string, any>>({});
@@ -95,9 +98,9 @@ export const useStandaloneRelatedPage = () => {
 
     store.updateIndexSetQueryResult({
       ...data,
-      // Keep list/origin_log_list as graceful fallback for environments where IndexedDB is unavailable.
-      list: renderList,
-      origin_log_list: originList,
+      list: [],
+      origin_log_list: [],
+      indexedDBFailure: undefined,
       row_keys: Object.freeze(rowKeys),
       row_query_key: rowQueryKey,
       cached_count: rowKeys.length,
@@ -114,6 +117,9 @@ export const useStandaloneRelatedPage = () => {
     error.value = '';
     pageReady.value = false;
     try {
+      indexedDBFailure.value = undefined;
+      const failure = await storageHealthService.checkIndexedDB();
+      if (failure) throw new IndexedDBSearchError(failure);
       loadingText.value = 'Run search';
       const searchResult = await runStandaloneRelatedSearch(route.query as Record<string, any>);
       result.value = searchResult;
@@ -123,13 +129,16 @@ export const useStandaloneRelatedPage = () => {
       loadingText.value = 'Render logs';
       pageReady.value = true;
     } catch (e) {
+      if (e instanceof IndexedDBSearchError) indexedDBFailure.value = e.indexedDBFailure;
       error.value = e?.message || String(e);
     } finally {
       loading.value = false;
     }
   };
 
-  const renderError = () => (
+  const renderError = () => indexedDBFailure.value ? (
+    <IndexeddbTroubleshooting failure={indexedDBFailure.value} message={error.value} onRetry={init} />
+  ) : (
     <log-illustrated-exception
       scene='part'
       type='500'

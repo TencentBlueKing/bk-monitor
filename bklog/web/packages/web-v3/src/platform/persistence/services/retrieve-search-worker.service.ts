@@ -1,12 +1,29 @@
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ * Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
  */
+
 import { toWorkerMessage } from '@/shared/lib/worker-message';
 import { storageHealthService } from './storage-health.service.ts';
 import { workerManagerService } from './worker-manager.service.ts';
 import { createRetrieveSearchWorker, getRetrieveSearchWorkerUrl } from '../workers/create-retrieve-search-worker';
 import { createRequestId, PAGE_INSTANCE_ID } from '../utils/page-instance';
+import { diagnoseIndexedDB, IndexedDBSearchError, isIndexedDBUnavailableMessage } from '../utils/indexeddb-diagnostic';
 import {
   categorizeIngestError,
   computeIngestTimeout,
@@ -101,7 +118,7 @@ class RetrieveSearchWorkerService {
       activeRequestId: this.activeRequestId,
       activeWorker: !!this.activeWorker,
       baseURI: typeof document !== 'undefined' ? document.baseURI : '',
-      indexedDBSupported: typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined',
+      indexedDBSupported: storageHealthService.isIndexedDBSupported(),
       pendingRequests: this.pendingRequests.size,
       staticUrl: typeof window !== 'undefined' ? String((window as any).BK_STATIC_URL || '') : '',
       userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
@@ -232,15 +249,15 @@ class RetrieveSearchWorkerService {
       throw new Error('WebWorker is not supported');
     }
 
-    const indexedDBUsable = await storageHealthService.ensureIndexedDBUsable();
-    if (!indexedDBUsable) {
-      storageHealthService.notifyCompatibilityIssue();
-      throw new Error('IndexedDB is not usable in WebWorker search');
-    }
-
+    const failure = await storageHealthService.checkIndexedDB();
     if (this.canceledRequestIds.has(id)) {
       this.canceledRequestIds.delete(id);
       throw new Error('Search request canceled');
+    }
+    if (failure) {
+      const error = new IndexedDBSearchError(failure);
+      this.recordFailure(error.message, 'indexeddb', Date.now() - startedAt, request.queryKey);
+      throw error;
     }
 
     const worker = this.ensureWorker();
@@ -341,6 +358,16 @@ class RetrieveSearchWorkerService {
     }
 
     if (!message.ok) {
+      const failure = message.indexedDBFailure ??
+        (isIndexedDBUnavailableMessage(message.error) ? diagnoseIndexedDB(message.error, 'worker-write') : undefined);
+      if (failure) {
+        // Worker 串行执行。丢弃失败的独立 Dexie 连接，不禁用主线程读取已缓存的分页。
+        this.resetWorker('indexeddb');
+        const error = new IndexedDBSearchError(failure);
+        this.recordFailure(error.message, 'indexeddb', Date.now() - pending.startedAt, message.queryKey, message.timings);
+        pending.reject(error);
+        return;
+      }
       const errorCategory = (message.errorCategory ||
         categorizeIngestError(message.error)) as RetrieveSearchIngestErrorCategory;
       this.recordFailure(
