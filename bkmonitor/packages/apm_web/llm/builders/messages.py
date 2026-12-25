@@ -108,15 +108,15 @@ def _tool_messages(
     if tool:
         mid = link["message_id"] = f"{tool['trace_id']}/{tool['span_id']}/call"
         link.update(tool_span_id=tool["span_id"], content_state="loaded" if detail else "deferred")
+        arguments = attrs.get("gen_ai.tool.call.arguments", "") if detail else ""
     else:
         mid = link["message_id"]
         link["content_state"] = "unmatched"
+        # 未匹配的调用没有详情入口，保留模型上报的参数。
+        arguments = part.get("arguments", "")
     function = {
         "name": attrs.get("gen_ai.tool.name") or part.get("name", ""),
-        # 工具摘要不重复发送模型输出里的参数。未匹配的调用没有详情入口，保留原参数。
-        "arguments": ""
-        if tool and not detail
-        else _string(attrs.get("gen_ai.tool.call.arguments", part.get("arguments", ""))),
+        "arguments": _string(arguments),
     }
     if not isinstance(function["name"], str):
         function["name"] = ""
@@ -144,29 +144,13 @@ def _tool_messages(
     return messages
 
 
-def build_tool(spans: list[Span], models: list[Span] | None = None) -> dict[str, Any]:
-    messages: list[dict[str, Any]] = []
-    links: list[dict[str, Any]] = []
-    for span in spans:
-        if span.get("span_type") == SpanType.TOOL:
-            link = {"trace_id": span["trace_id"], "span_id": span["span_id"]}
-            call_id = span["attributes"].get("gen_ai.tool.call.id")
-            name = span["attributes"].get("gen_ai.tool.name")
-            parts = [
-                part
-                for model in models or []
-                if model.get("span_type") == SpanType.LLM
-                for _, _, part in _model_parts(model)
-                if call_id
-                and part.get("type") == "tool_call"
-                and str(part.get("id")) == str(call_id)
-                and (not name or part.get("name") == name)
-            ]
-            messages = _tool_messages(link, parts[0] if len(parts) == 1 else {}, span, detail=True)
-            if messages:
-                links.append(link)
-            break
-    return {"mode": "tool", "messages": messages, "links": links}
+def build_tool(spans: list[Span]) -> dict[str, Any]:
+    tool = next((span for span in spans if span.get("span_type") == SpanType.TOOL), None)
+    if tool is None:
+        return {"mode": "tool", "messages": [], "links": []}
+    link = {"trace_id": tool["trace_id"], "span_id": tool["span_id"]}
+    messages = _tool_messages(link, {}, tool, detail=True)
+    return {"mode": "tool", "messages": messages, "links": [link] if messages else []}
 
 
 def _agent_scopes(raw: list[Span], spans: list[Span]) -> tuple[dict[str, dict[str, str]], dict[str, str]]:

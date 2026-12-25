@@ -357,24 +357,23 @@ def test_reused_call_id_needs_a_unique_name_on_both_sides():
     assert json.loads(result["messages"][0]["tool_calls"][0]["function"]["arguments"]) == {"n": 1}
 
 
-def test_tool_reads_model_only_for_missing_arguments(query):
+@pytest.mark.parametrize(("attrs", "expected"), [({}, ""), ({"gen_ai.tool.call.arguments": {"n": 2}}, '{"n":2}')])
+def test_tool_detail_only_reads_the_requested_execution(query, attrs, expected):
     execution = tool("t", "root")
-    prompt = model("m", "root")
-    params = {**REQUEST, "mode": "tool", "trace_id": "trace", "span_id": "t", "model_span_id": "m"}
-    query.query_by_group_ids.side_effect = [[execution], [prompt]]
-    detail = ListSessionMessagesResource().request(params)
-    assert json.loads(detail["messages"][0]["tool_calls"][0]["function"]["arguments"]) == {"n": 1}
-    args, kwargs = query.query_by_group_ids.call_args
-    assert args == ("span_id", ["m"]) and kwargs["limit"] == 1
-    assert kwargs["extra_filter"] == Q(trace_id__eq=["trace"])
-    assert "attributes.gen_ai.input.messages" not in kwargs["fields"]
+    execution["attributes"].update(attrs)
+    execution["attributes"]["gen_ai.tool.call.result"] = "ok"
+    query.query_by_group_ids.return_value = [execution]
+    detail = ListSessionMessagesResource().request({**REQUEST, "mode": "tool", "trace_id": "trace", "span_id": "t"})
 
-    execution["attributes"]["gen_ai.tool.call.arguments"] = {"n": 2}
-    query.query_by_group_ids.reset_mock()
-    query.query_by_group_ids.side_effect = [[execution]]
-    detail = ListSessionMessagesResource().request(params)
-    assert json.loads(detail["messages"][0]["tool_calls"][0]["function"]["arguments"]) == {"n": 2}
+    call, result = detail["messages"]
+    assert call["tool_calls"][0]["function"]["arguments"] == expected
+    assert result["content"] == "ok"
     query.query_by_group_ids.assert_called_once()
+    args, kwargs = query.query_by_group_ids.call_args
+    assert args == ("span_id", ["t"]) and kwargs["limit"] == 1
+    assert kwargs["extra_filter"] == Q(trace_id__eq=["trace"])
+    assert "attributes.gen_ai.tool.call.arguments" in kwargs["fields"]
+    assert "attributes.gen_ai.output.messages" not in kwargs["fields"]
 
 
 def _project(rows, fields):
@@ -521,15 +520,9 @@ def test_product_message_round_trip_after_query_projection(query, request):
         ("tool", ""),
     ]
     link = process["links"][-1]
-    detail = read(
-        {
-            **REQUEST,
-            "mode": "tool",
-            "trace_id": link["trace_id"],
-            "span_id": link["tool_span_id"],
-            "model_span_id": link["span_id"],
-        }
-    )
+    query.query_by_group_ids.reset_mock()
+    detail = read({**REQUEST, "mode": "tool", "trace_id": link["trace_id"], "span_id": link["tool_span_id"]})
+    query.query_by_group_ids.assert_called_once()
     call, result = detail["messages"]
     assert [call["id"], result["id"]] == [m["message_id"] for m in process["messages"][-2:]]
     assert call["tool_calls"][0]["id"] == result["tool_call_id"]
@@ -542,14 +535,6 @@ def test_standalone_model_only_matches_tools_in_its_own_subtree():
     result = build_process(rows, DEFAULT)
     assert result["links"][0]["tool_span_id"] == "t"
     assert "agent_span_id" not in result["links"][0]
-
-
-def test_tool_ignores_reused_id_with_a_different_name(query):
-    query.query_by_group_ids.side_effect = [[tool("t", "root")], [model("m", "root", {**CALL, "name": "other"})]]
-    detail = ListSessionMessagesResource().request(
-        {**REQUEST, "mode": "tool", "trace_id": "trace", "span_id": "t", "model_span_id": "m"}
-    )
-    assert detail["messages"][0]["tool_calls"][0]["function"]["arguments"] == ""
 
 
 def test_mixed_trace_only_supplements_the_service_missing_output(query):

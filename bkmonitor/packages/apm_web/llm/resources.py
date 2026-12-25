@@ -437,7 +437,6 @@ class ListSessionMessagesResource(Resource):
         session_id = serializers.CharField(required=False)
         trace_id = serializers.CharField(required=False)
         span_id = serializers.CharField(required=False)
-        model_span_id = serializers.CharField(required=False)
 
         def validate(self, attrs):
             required = {"session": ("session_id",), "process": ("trace_id",), "tool": ("trace_id", "span_id")}
@@ -483,30 +482,18 @@ class ListSessionMessagesResource(Resource):
         return messages.build_session([s for s in first if in_session(s)], [s for s in last if in_session(s)])
 
     @staticmethod
-    def _tool(query: LLMQuery, entity_set: EntitySet, products: set[str], params: dict[str, Any]) -> dict[str, Any]:
-        trace_id = params["trace_id"]
-
-        def read(span_id: str, mode: str) -> list[dict[str, Any]]:
-            rows = query.query_by_group_ids(
-                OtlpKey.SPAN_ID,
-                [span_id],
-                extra_filter=Q(trace_id__eq=[trace_id]),
-                fields=message_fields.query_fields(products, mode),
-                limit=1,
-            )
-            return message_fields.adapt_messages(
-                [s for s in rows if s["trace_id"] == trace_id and s["span_id"] == span_id], entity_set
-            )
-
-        tools = read(params["span_id"], "tool")
-        models: list[dict[str, Any]] = []
-        if tools and tools[0].get("span_type") == SpanType.TOOL and (model_id := params.get("model_span_id")):
-            attrs = tools[0]["attributes"]
-            if attrs.get("gen_ai.tool.call.id") and (
-                not attrs.get("gen_ai.tool.name") or "gen_ai.tool.call.arguments" not in attrs
-            ):
-                models = read(model_id, "output")
-        return messages.build_tool(tools, models)
+    def _tool(
+        query: LLMQuery, entity_set: EntitySet, products: set[str], trace_id: str, span_id: str
+    ) -> dict[str, Any]:
+        rows = query.query_by_group_ids(
+            OtlpKey.SPAN_ID,
+            [span_id],
+            extra_filter=Q(trace_id__eq=[trace_id]),
+            fields=message_fields.query_fields(products, "tool"),
+            limit=1,
+        )
+        tools = [s for s in rows if s["trace_id"] == trace_id and s["span_id"] == span_id]
+        return messages.build_tool(message_fields.adapt_messages(tools, entity_set))
 
     @staticmethod
     def _process(query: LLMQuery, entity_set: EntitySet, trace_id: str) -> dict[str, Any]:
@@ -551,7 +538,7 @@ class ListSessionMessagesResource(Resource):
         if mode == "session":
             return self._session(query, entity_set, products, params["session_id"])
         if mode == "tool":
-            return self._tool(query, entity_set, products, params)
+            return self._tool(query, entity_set, products, params["trace_id"], params["span_id"])
         return self._process(query, entity_set, params["trace_id"])
 
 

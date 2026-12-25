@@ -19,7 +19,6 @@
 | session_id | string | `session` | 是 | 会话 ID |
 | trace_id | string | `process`、`tool` | 是 | 本轮的 Trace ID，取自上一步响应的 `links[].trace_id` |
 | span_id | string | `tool` | 是 | 工具执行的 Span ID，取自 `process` 响应的 `links[].tool_span_id` |
-| model_span_id | string | `tool` | 否 | 取自同一条 `links` 记录的 `span_id`，用于从发起模型的输出中补齐工具名称或参数 |
 
 ### 请求参数示例
 
@@ -51,9 +50,7 @@
 
 #### 查看工具详情（tool）
 
-**用工具的 `span_id` 查询详情。** 示例中，模型 `model-1` 发起调用，工具 `tool-1` 执行调用。
-
-`model_span_id` 可选。仅当工具记录有调用 ID 且缺少名称或参数时，接口才会查询指定模型的输出，按调用 ID 匹配并补齐缺失字段。
+**展开工具时只查询这一次执行。** 从 `process` 响应的同一条 `links` 记录取出 `trace_id` 和 `tool_span_id`，将后者作为 `span_id` 传入。
 
 ```json
 {
@@ -61,8 +58,7 @@
   "app_name": "demo",
   "mode": "tool",
   "trace_id": "t1",
-  "span_id": "tool-1",
-  "model_span_id": "model-1"
+  "span_id": "tool-1"
 }
 ```
 
@@ -113,7 +109,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | type | string | 固定为 `function` |
 | function | object | 工具名称、参数和可选的描述信息 |
 | function.name | string | 工具名称 |
-| function.arguments | string | 调用参数。待加载时为空字符串，对象参数按 JSON 序列化 |
+| function.arguments | string | 调用参数。待加载或未上报时为空字符串，对象参数按 JSON 序列化 |
 | function.description | string | 工具描述，采集到时返回 |
 | function.function_type | string | 工具类型，可取 `function`、`skill`、`mcp` 或 `subagent` |
 

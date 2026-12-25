@@ -699,7 +699,7 @@ def test_session_message_examples_follow_the_same_turn():
     assert params[1]["trace_id"] == params[2]["trace_id"] == session["links"][0]["trace_id"]
     call = next(link for link in process["links"] if link.get("content_state") == "deferred")
     assert params[2]["span_id"] == call["tool_span_id"]
-    assert params[2]["model_span_id"] == call["span_id"]
+    assert set(params[2]) == {"bk_biz_id", "app_name", "mode", "trace_id", "span_id"}
     assert [m["message_id"] for m in tool["messages"]] == [call["message_id"], call["tool_message_id"]]
 
 
