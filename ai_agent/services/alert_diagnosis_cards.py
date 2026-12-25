@@ -1816,7 +1816,11 @@ def sanitize_apply_url(url: Any) -> str:
     if not candidate or len(candidate) > 2048 or _UNSAFE_APPLY_URL_CHAR_RE.search(candidate):
         return ""
     candidate = candidate.replace("(", "%28").replace(")", "%29").replace("[", "%5B").replace("]", "%5D")
-    parsed = urlsplit(candidate)
+    try:
+        parsed = urlsplit(candidate)
+        _ = parsed.port
+    except ValueError:
+        return ""
     if (
         parsed.scheme not in {"http", "https"}
         or not candidate.lower().startswith(("http://", "https://"))

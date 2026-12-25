@@ -1008,6 +1008,10 @@ def _project_diagnosis(
             msg = "权限服务暂不可用，暂时无法核验诊断面板权限。"
         elif "denied" in reasons:
             msg = "诊断面板因权限或资源范围不足已省略展示。"
+        elif reasons == {"unsupported"}:
+            msg = "当前不支持展示该类型日志索引集的分析数据。"
+        elif "unsupported" in reasons:
+            msg = "部分诊断面板暂不支持该类型日志索引集或缺少可核验的资源范围，已省略展示。"
         else:
             msg = "诊断面板缺少可核验的资源范围，已省略展示。"
         return {

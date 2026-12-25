@@ -2208,6 +2208,8 @@ def test_restricted_panel_notices_apply_links_cross_space_redaction_and_no_data(
         "https://user:secret@iam.example.test/apply",
         "https://iam.example.test/apply\n[inject](https://evil.example.test)",
         "https://iam.example.test/<script>",
+        "https://iam.example.test：443/apply",
+        "https://iam.example.test:99999/apply",
     ):
         assert sanitize_apply_url(bad_url) == ""
 
@@ -2556,3 +2558,63 @@ def test_restricted_panel_notices_apply_links_cross_space_redaction_and_no_data(
         f["label"] for f in stored_empty["spec"]["elements"][stored_empty["spec"]["root"]]["props"]["data"]["fields"]
     ]
     assert "受限证据：" not in empty_labels
+
+    # 6. Malformed NFKC / out-of-range-port IAM apply_url in fallback_permission MUST NOT abort projection:
+    #    conclusion & authorized trace cards still render, restricted log notice degrades to plain text without link.
+    monkeypatch.setitem(
+        sys.modules,
+        "core.drf_resource",
+        SimpleNamespace(
+            api=SimpleNamespace(bk_incident=SimpleNamespace(get_alert_analysis_result=lambda **kw: deepcopy(base_raw)))
+        ),
+    )
+
+    def perm_malformed_nfkc_apply_url(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name in {"get_alert_info", "search_spans"}:
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        return {
+            "state": "missing",
+            "authorized": False,
+            "resource": {"bk_biz_id": "101", "index_set_id": "9101"},
+            "fallback_permission": {
+                "system_id": "bk_log_search",
+                "action_id": "search_log_v2",
+                "resource_type": "indices",
+                "apply_url": "https://iam.example.test：443/apply",
+            },
+        }
+
+    monkeypatch.setattr(permissions, "session_permission_state", perm_malformed_nfkc_apply_url)
+    collector_malformed = TurnPublicationCollector(
+        session_code="sess-perm-5", username="synth-reader", bk_biz_id=101, turn_id="t-5", tenant_id="default"
+    )
+    diag_tool_malformed = next(
+        t for t in build_generative_ui_tools(collector_malformed) if t.name == "publish_alert_diagnosis"
+    )
+    malformed_events = list(
+        direct_diagnosis.diagnosis_events(
+            diag_tool_malformed,
+            {"alert_id": "17000000101", "components": ["report"]},
+            "帮我分析告警ID为17000000101的告警事件",
+            None,
+        )
+    )
+    malformed_text = malformed_events[-1]["content"]
+    assert malformed_text.startswith(REPORT_REPLY)
+    assert "日志分析另有 2 类聚类结果（日志索引集 #9101）" in malformed_text
+    assert "[申请权限]" not in malformed_text and "iam.example.test" not in malformed_text
+    assert [r["card_type"] for r in collector_malformed.refs] == ["alert_conclusion", "alert_trace"]
+    collector_malformed.bind(assistant_message_id="msg-perm-5")
+    stored_malformed = GenerativeUIPublicationStore.get_authorized(
+        collector_malformed.refs[0]["publication_id"],
+        session_code="sess-perm-5",
+        username="synth-reader",
+        bk_biz_id=101,
+    )
+    validate_ui_spec(stored_malformed["spec"])
+    malformed_fields = stored_malformed["spec"]["elements"][stored_malformed["spec"]["root"]]["props"]["data"]["fields"]
+    assert malformed_fields[-1] == {
+        "label": "受限证据：",
+        "value": "日志分析另有 2 类聚类结果（日志索引集 #9101），当前用户无权查看该日志索引集的分析数据（缺少日志检索（search_log_v2）权限）。",
+    }
+    _assert_no_private_leak(json.dumps(stored_malformed, ensure_ascii=False) + malformed_text)

@@ -2964,3 +2964,54 @@ def test_mcp_diagnosis_omitted_panel_details_native_apply_guide_and_cross_space_
         alert_id="17000000101",
     )
     assert "omitted_panels" not in no_data_proj and "omitted_panel_details" not in no_data_proj
+
+    # 4. Malformed NFKC apply_url in fallback_permission MUST NOT downgrade MCP denial to unavailable
+    def fake_perm_malformed_nfkc_url(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name in {"get_alert_traces", "get_alert_log_relations", "search_spans"}:
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        return {
+            "state": "missing",
+            "authorized": False,
+            "resource": {"bk_biz_id": str(biz), "index_set_id": "9101"},
+            "fallback_permission": {
+                "action_id": "search_log_v2",
+                "apply_url": "https://iam.example.test：443/apply",
+            },
+        }
+
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", fake_perm_malformed_nfkc_url)
+    malformed_proj = _project_diagnosis(synthetic_report, actor=_actor(), bk_biz_id=101, alert_id="17000000101")
+    assert malformed_proj["status"] == "available"
+    assert malformed_proj["conclusion"] == "下游存储响应延迟升高"
+    assert malformed_proj["omitted_panels"] == ["alert_log"]
+    assert malformed_proj["omitted_panel_details"] == {
+        "alert_log": {
+            "reason": "permission_denied",
+            "action_id": "search_log_v2",
+            "resource": {"index_set_id": 9101},
+            "apply_url": "",
+        }
+    }
+
+    # 5. All-omitted report with only UnsupportedLogIndexSet returns explicit unsupported index-set message
+    from kernel_api.unified_mcp.permissions import UnsupportedLogIndexSet
+
+    def fake_perm_unsupported_index(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        if tool_def.name == "get_alert_log_relations":
+            return {"state": "granted", "authorized": True, "authorization_source": "legacy"}
+        raise UnsupportedLogIndexSet("grouped index set unsupported")
+
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", fake_perm_unsupported_index)
+    only_log_card = {"status": "ready", "source_type": "alert_analysis", "cards": [synthetic_report["cards"][2]]}
+    unsupported_proj = _project_diagnosis(only_log_card, actor=_actor(), bk_biz_id=101, alert_id="17000000101")
+    assert unsupported_proj["status"] == "unavailable"
+    assert unsupported_proj["omitted_panels"] == ["alert_log"]
+    assert unsupported_proj["omitted_panel_details"] == {
+        "alert_log": {
+            "reason": "unsupported_log_index_set",
+            "action_id": "",
+            "resource": {},
+            "apply_url": "",
+        }
+    }
+    assert unsupported_proj["message"] == "当前不支持展示该类型日志索引集的分析数据。"
