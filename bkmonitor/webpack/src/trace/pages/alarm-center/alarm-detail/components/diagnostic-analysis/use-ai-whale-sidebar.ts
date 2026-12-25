@@ -5,12 +5,11 @@ import { storeToRefs } from 'pinia';
 import { getAiWhale, getExistingAiWhale, subscribeAiWhaleEntryEnabled } from '@/components/ai-whale/handle';
 import { useAlarmCenterDetailStore } from '@/store/modules/alarm-center-detail';
 
-import type { AiWhaleSidebarHandle } from 'monitor-pc/components/ai-whale/types';
+import type { AiWhaleHandle, AiWhaleSidebarHandle } from 'monitor-pc/components/ai-whale/types';
 
 /**
- * 告警详情与 AI 小鲸的联动：
- * - 详情打开期间向小鲸注册侧边栏位置，用户在小鲸里选「侧边栏」后才内嵌到详情右侧；
- * - 「AI 诊断」只在当前会话发送诊断提问，不内嵌。
+ * 详情页和抽屉共用侧栏位置。「AI 诊断」和手动停靠都通过 onOpen 渲染占位节点，
+ * 只有点击诊断入口才提问，切换告警或手动停靠不触发诊断。
  */
 export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
   const { alarmId, bizId } = storeToRefs(useAlarmCenterDetailStore());
@@ -29,17 +28,8 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
     registration = null;
   };
 
-  /** 小鲸还没加载时不注册，等首次诊断加载完再补 */
-  const register = async () => {
-    unregister();
-    if (!entryEnabled.value || !toValue(enabled) || !alarmId.value) {
-      docked.value = false;
-      return;
-    }
-    const current = ++version;
-    const whale = await getExistingAiWhale()?.catch(() => null);
-    if (!whale || current !== version) return;
-    registration = whale.registerSidebar({
+  const ensureSidebar = (whale: AiWhaleHandle) => {
+    registration ??= whale.registerSidebar({
       alarmId: alarmId.value,
       bizId: bizId.value,
       onOpen: () => {
@@ -48,13 +38,26 @@ export const useAiWhaleSidebar = (enabled: MaybeRefOrGetter<boolean>) => {
     });
   };
 
+  /** 打开详情时只注册已有的小鲸实例，不提前加载。 */
+  const register = async () => {
+    unregister();
+    if (!entryEnabled.value || !toValue(enabled) || !alarmId.value) {
+      docked.value = false;
+      return;
+    }
+    const current = version;
+    const whale = await getExistingAiWhale()?.catch(() => null);
+    if (whale && current === version) ensureSidebar(whale);
+  };
+
   const diagnose = async () => {
     if (!entryEnabled.value || !toValue(enabled) || !alarmId.value) return;
     const current = version;
     const whale = await getAiWhale();
     if (!whale || current !== version || !entryEnabled.value || !toValue(enabled)) return;
-    whale.diagnoseAlert({ alarmId: alarmId.value, bizId: bizId.value });
-    if (!registration) register();
+    // 独立详情页可能在首次诊断时才加载小鲸，必须先提供本次告警的停靠位置。
+    ensureSidebar(whale);
+    whale.diagnoseAlert({ alarmId: alarmId.value, bizId: bizId.value, openInSidebar: true });
   };
 
   const closeSidebar = () => {

@@ -28,7 +28,11 @@ import type { h, VNode } from 'vue';
 import type { ChatContainer, MessageSlotProps } from '@blueking/chat-x';
 import type { AiWhaleInstance, AiWhaleMountOptions } from 'monitor-pc/components/ai-whale/types';
 
-export type AiWhaleAppOptions = AiWhaleMountOptions & { renderers?: AiWhaleRenderers };
+export type AiWhaleAppOptions = AiWhaleMountOptions & {
+  renderers?: AiWhaleRenderers;
+  /** 独立告警详情只提供划词和页面诊断入口。全局悬浮球和快捷键由主站管理。 */
+  standalone?: boolean;
+};
 
 /** 仅可信挂载方持有渲染钩子。通过 h 构造 Vue3 节点，不让 Vue2 壳和微前端共享组件实例。 */
 export type AiWhaleRenderers = Pick<

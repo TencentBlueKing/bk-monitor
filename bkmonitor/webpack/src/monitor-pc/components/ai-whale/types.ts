@@ -83,18 +83,25 @@ export type AiWhaleDraft =
 
 export type AiWhaleErrorAction =
   | 'createSession'
+  | 'deleteFile'
   | 'deleteMessages'
   | 'deleteSession'
+  | 'downloadFile'
   | 'feedback'
+  | 'forkSession'
   | 'init'
   | 'loadHistory'
+  | 'loadModels'
   | 'renameSession'
   | 'selection'
   | 'send'
+  | 'steer'
   | 'stop'
   | 'switchSession'
   | 'syncMessageIds'
-  | 'updateAgentInfo';
+  | 'updateAgentInfo'
+  | 'updateModel'
+  | 'upload';
 
 /** 只转发生命周期和操作结果，避免跨应用广播提问、诊断数据、请求或异常原文。 */
 export type AiWhaleEvent = { bizId: null | number; sessionCode: string } & (
@@ -118,8 +125,8 @@ export type AiWhaleFrameEvent = {
 export interface AiWhaleHandle {
   addNewSession: (options?: { force?: boolean; isTemporary?: boolean; name?: string }) => Promise<void>;
   close: () => void;
-  /** 打开小鲸，在当前会话发送告警诊断提问；正在回复时只填入输入框 */
-  diagnoseAlert: (options: AiWhaleAlertOptions) => void;
+  /** 正在回复时只填入输入框。告警详情指定侧栏时，仅在该告警的侧栏仍有效时发起诊断。 */
+  diagnoseAlert: (options: AiWhaleAlertOptions & { openInSidebar?: boolean }) => void;
   dock: (options: AiWhaleDockOptions) => AiWhaleDockHandle;
   focusInput: () => void;
   open: (options?: AiWhaleSessionOptions) => Promise<void>;
@@ -170,6 +177,19 @@ export type AiWhaleLifecycle =
   | 'session-change'
   | 'stop';
 
+/** 宿主只能收紧智能体允许的操作，分支和生成中补充指令仍需后台声明能力。 */
+export interface AiWhaleMessageFeatures {
+  fileUpload?: boolean;
+  messageCopy?: MessageSides;
+  messageDelete?: MessageSides;
+  messageEdit?: boolean;
+  messageFeedback?: boolean | { like?: boolean; unlike?: boolean };
+  messageRebuild?: boolean;
+  modelSelector?: boolean;
+  sessionFork?: boolean;
+  sessionSteer?: boolean;
+}
+
 /** 挂载小鲸时由宿主提供的上下文 */
 export interface AiWhaleMountOptions {
   /** 挂载时是否已展示小鲸入口 */
@@ -184,15 +204,21 @@ export interface AiWhaleMountOptions {
   getBizId: () => number | string;
   /** 当前路由名 */
   getRouteName?: () => string;
+  /** 仅挂载方按业务协议解析详情引用，不通过共享实例的订阅事件广播卡片数据。 */
+  onCardDrawer?: (event: {
+    blockId: string;
+    blockType: string;
+    interaction: { detailRef: unknown; payload?: unknown; type: 'drawer' };
+  }) => Promise<void> | void;
   onVisibleChange?: (visible: boolean) => void;
 }
-
 export interface AiWhaleNimbusPosition {
   bottom?: number | string;
   left?: number | string;
   right?: number | string;
   top?: number | string;
 }
+
 export interface AiWhaleRect {
   height: number;
   left: number;
@@ -214,17 +240,6 @@ export interface AiWhaleSessionOptions {
   loadRecentSessionOnMount?: boolean;
 }
 
-type MessageSides = boolean | { assistant?: boolean; user?: boolean };
-
-/** 宿主只能收紧智能体允许的操作。分支、分享没有监控接口，不能由宿主开启。 */
-export interface AiWhaleMessageFeatures {
-  messageCopy?: MessageSides;
-  messageDelete?: MessageSides;
-  messageEdit?: boolean;
-  messageFeedback?: boolean | { like?: boolean; unlike?: boolean };
-  messageRebuild?: boolean;
-}
-
 export interface AiWhaleSettings extends AiWhaleSessionOptions {
   defaultMinimize?: boolean;
   dropdownMenuConfig?: { showAutoGenerate?: boolean; showRename?: boolean };
@@ -237,12 +252,12 @@ export interface AiWhaleSettings extends AiWhaleSessionOptions {
   nimbusPosition?: AiWhaleNimbusPosition;
   nimbusSize?: 'large' | 'normal' | 'small' | number;
   prompts?: string[];
-  showHistoryIcon?: boolean;
-  showMoreIcon?: boolean;
-  showNewChatIcon?: boolean;
   shortcutLimit?: number;
   /** 默认合并监控与站点指令，同 ID 优先监控。显式列表覆盖默认值，[] 仅使用站点指令。 */
   shortcuts?: AIBluekingShortcuts;
+  showHistoryIcon?: boolean;
+  showMoreIcon?: boolean;
+  showNewChatIcon?: boolean;
   beforeNimbusClick?: () => boolean | Promise<boolean | void> | void;
   shortcutFilter?: (shortcut: AIBluekingShortcut, text: string) => boolean;
 }
@@ -253,7 +268,7 @@ export interface AiWhaleSidebarHandle {
 
 /** 告警详情提供的侧边栏位置：注册后小鲸的模式菜单才出现「侧边栏」 */
 export interface AiWhaleSidebarTarget extends AiWhaleAlertOptions {
-  /** 用户选择侧边栏模式，宿主渲染占位节点后调用 dock */
+  /** 诊断或手动选择侧边栏模式时，宿主渲染占位节点后调用 dock */
   onOpen: () => void;
 }
 
@@ -279,6 +294,8 @@ export interface ComponentOption {
   label: string;
   value: string;
 }
+
+type MessageSides = boolean | { assistant?: boolean; user?: boolean };
 export const AI_BLUEKING_SHORTCUTS_ID = {
   EXPLANATION: 'explanation',
   TRANSLATE: 'translate',

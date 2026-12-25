@@ -32,7 +32,7 @@ import {
 } from '@blueking/chat-helper';
 import { getCookie, random } from 'monitor-common/utils/utils';
 
-import type { AgentMessageCapabilities } from './selection-tools';
+import type { AgentResources } from './agent-resources';
 
 export type AiWhaleChatHelper = ReturnType<typeof useChatHelper>;
 
@@ -43,10 +43,10 @@ export interface AiWhaleRequestContext {
   getBizId: () => null | number;
   /** 当前页面路由名，后端用它区分提问来源 */
   getRouteName?: () => string;
-  isActive?: () => boolean;
-  onCapabilities?: (capabilities: AgentMessageCapabilities) => void;
-  onUserMessageSaved?: (code: string, id: number | string) => void;
+  isActive?: (request: IRequestConfig) => boolean;
+  onAgentInfo?: (data: AgentResources) => void;
   onStreamRequest?: (code: string, messageId?: string) => void;
+  onUserMessageSaved?: (code: string, id: number | string) => void;
 }
 
 type Payload = Record<string, any>;
@@ -96,11 +96,43 @@ const omitSessionStatus = (session: unknown) => {
   return rest;
 };
 
+// 后台按站点根目录签发会话附件地址，微前端和非根路径部署需与会话 API 共用前缀。
+const fileUrl = (url: unknown) => {
+  if (typeof url !== 'string') return undefined;
+  const prefix = '/ai_whale/chat/';
+  if (url.startsWith(prefix)) return getAiWhaleUrlPrefix() + url.slice(prefix.length);
+  return /^(?:https?:\/\/|\/(?![/\\]))/i.test(url) ? url : undefined;
+};
+
 const normalizeResponseData = (body: Payload, config: IRequestConfig) => {
   const method = (config.method || 'GET').toUpperCase();
   const { url = '', data: requestData, params } = config;
   const { data } = body;
+  if (url === 'llms/' && Array.isArray(data)) {
+    // chat-helper 只保留 icon，图片地址需在进入 SDK 前归一化。
+    return data.map(model => {
+      if (!isRecord(model)) return model;
+      const icon = [model.icon, model.image].find(value => typeof value === 'string' && value.trim());
+      return { ...model, icon: icon?.trim() || '' };
+    });
+  }
+  if (url === 'session_content/content/' && Array.isArray(data)) {
+    return data.map(row =>
+      row?.role === 'user' && Array.isArray(row.content)
+        ? {
+            ...row,
+            content: row.content.map(item => (item?.type === 'binary' ? { ...item, url: fileUrl(item.url) } : item)),
+          }
+        : row
+    );
+  }
   if (url.startsWith(SESSION_URL)) {
+    if (url.endsWith('/pv_files/upload/') && Array.isArray(data?.results)) {
+      return { ...data, results: data.results.map(file => ({ ...file, download_url: fileUrl(file.download_url) })) };
+    }
+    if (url.endsWith('/pv_files/download_url/') && isRecord(data)) {
+      return { ...data, download_url: fileUrl(data.download_url), preview_url: fileUrl(data.preview_url) };
+    }
     if (method === 'GET' && url === SESSION_URL && Array.isArray(data)) {
       const count = body._meta?.count ?? data.length;
       const pageSize = Number(params?.page_size);
@@ -166,7 +198,7 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
 
   const handleRequest = (config: IRequestConfig): IRequestConfig => {
     const bizId = normalizeBizId(context.getBizId());
-    if (bizId === null || context.isActive?.() === false) throw new Error('Invalid AI chat request context');
+    if (bizId === null || context.isActive?.(config) === false) throw new Error('Invalid AI chat request context');
     const url = config.url || '';
     const method = (config.method || 'GET').toUpperCase();
     const runtime = window as RuntimeWindow;
@@ -183,6 +215,22 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
     if (token) headers.Authorization = `Bearer ${token}`;
 
     let data = config.data as Payload | undefined;
+    // helper 通用会话 DTO 也会序列化标题。切换模型只能写该字段，避免并发自动命名被冲掉。
+    if (method === 'PUT' && SESSION_DETAIL_PATTERN.test(url) && data?.model) data = { model: data.model };
+    if (
+      (url === CHAT_COMPLETION_URL || url === 'chat_steer/') &&
+      data &&
+      !data.model &&
+      data.reasoning_effort === null
+    ) {
+      const { reasoning_effort: _effort, ...rest } = data;
+      data = rest;
+    }
+    if (url === 'chat_steer/' && data) {
+      // steer 是普通 JSON 回执，不能要求后端开新流或重复保存 input。
+      const { execute_kwargs: _execution, ...payload } = data;
+      data = payload;
+    }
     if (method === 'POST' && url === SESSION_CONTENT_URL && data?.role === 'user') {
       data = { ...data, message_id: data.message_id || `monitor-${random(32, HEX)}` };
       pendingMessageIds.set(data.session_code, data.message_id);
@@ -207,11 +255,8 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
     const { url = '', method = 'GET', data: requestData, params } = response.config;
     // helper 在 chooseSession 返回前就会写 current，必须在进入 SDK 前拦截错配的详情和保存回执。
     if (body.code === 0 || body.code === 'success') {
-      // 当前 helper 的智能体转换只保留已知字段。在转换前读取三项消息权限，刷新时同步清除撤掉的配置。
-      if (url === AGENT_INFO_URL) {
-        const { msg_edit, msg_delete, msg_rebuild } = body.data?.capabilities || {};
-        context.onCapabilities?.({ msg_edit, msg_delete, msg_rebuild });
-      }
+      // 转换前提取 BKOP 的资源绑定和能力，刷新时同步移除已撤销的授权。
+      if (url === AGENT_INFO_URL) context.onAgentInfo?.(body.data || {});
       const detailCode = url.match(SESSION_DETAIL_PATTERN)?.[1];
       const writing = method === 'POST' && (url === SESSION_URL || url === SESSION_CONTENT_URL);
       const expected = detailCode || (writing && isRecord(requestData) && requestData.session_code);
@@ -219,7 +264,13 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
       if (expected && (actual || method === 'GET') && actual !== expected)
         throw new Error(context.invalidSessionMessage);
       // SDK 随后会替换临时提问，在此之前把已校验的保存回执交给当前轮次。
-      if (writing && url === SESSION_CONTENT_URL && isRecord(requestData) && requestData.role === 'user' && body.data?.id != null)
+      if (
+        writing &&
+        url === SESSION_CONTENT_URL &&
+        isRecord(requestData) &&
+        requestData.role === 'user' &&
+        body.data?.id != null
+      )
         context.onUserMessageSaved?.(requestData.session_code, body.data.id);
       if (
         url === 'session_content/content/' &&
@@ -230,6 +281,14 @@ export const createAiWhaleChatHelper = (context: AiWhaleRequestContext): AiWhale
       }
     }
     const data = normalizeResponseData(body, response.config);
+    // BKOP 发布能力名列表，helper 在真正发出排队指令时还会按布尔字段复核权限。
+    if (url === AGENT_INFO_URL && Array.isArray(data?.capabilities)) {
+      const capabilities = {
+        session_fork: data.capabilities.includes('session_fork'),
+        session_steer: data.capabilities.includes('session_steer'),
+      };
+      return { ...response, data: { ...body, data: { ...data, capabilities } } };
+    }
     return data === body.data ? response : { ...response, data: { ...body, data } };
   };
 
