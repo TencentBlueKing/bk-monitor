@@ -32,13 +32,15 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { computed, defineComponent, onMounted, ref } from 'vue';
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref } from 'vue';
 
 
 import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import MaskingField from '@/features/masking/components/masking-field';
 import useLocale from '@/shared/composables/use-locale';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
+import { hasChangesSince } from '@/shared/lib/change-detector';
 
 import { useRoute, useRouter } from "vue-router";
 
@@ -62,9 +64,19 @@ export default defineComponent({
     const maskingFieldRef = ref<any>(null);
     const loading = ref(true);
     const submitLoading = ref(false);
+    let disposed = false;
+    onBeforeUnmount(() => { disposed = true; });
     const collectData = ref<IMaskingCollectData>({});
     // MaskingField 在 created 阶段请求数据且不监听 collectData，需等待真实 index_set_id 就绪后再挂载。
     const isCollectDataReady = ref(false);
+    let baseline: ReturnType<MaskingField['getQueryConfigParams']> | undefined;
+    usePageChangeDetector({
+      hasChanges: () => {
+        const field = maskingFieldRef.value;
+        return submitLoading.value || !!field?.isShowRuleSideslider ||
+          (baseline !== undefined && hasChangesSince(baseline, field.getQueryConfigParams()));
+      },
+    });
 
     const typeKey = computed(() => String(route.query.typeKey || ''));
     const isCollectMaskingRoute = computed(() => route.name === 'collectMasking');
@@ -116,7 +128,7 @@ export default defineComponent({
         const res = await ServicesInstance.collect.details({
           params: { collector_config_id: collectorId },
         });
-        if (!res?.data?.index_set_id) return;
+        if (disposed || !res?.data?.index_set_id) return;
 
         collectData.value = res.data;
         isCollectDataReady.value = true;
@@ -144,7 +156,7 @@ export default defineComponent({
     };
 
     const submitSelectRule = async (stepChange = false) => {
-      if (loading.value || submitLoading.value || !isCollectDataReady.value) return;
+      if (loading.value || submitLoading.value || !isCollectDataReady.value || !baseline) return;
 
       const data = maskingFieldRef.value?.getQueryConfigParams?.();
       const isUpdate = maskingFieldRef.value?.isUpdate;
@@ -164,7 +176,10 @@ export default defineComponent({
           params: { index_set_id: collectData.value?.index_set_id },
           data,
         });
-        if (res.result && stepChange) {
+        if (disposed || !res.result) return;
+        baseline = data;
+        if (stepChange) {
+          submitLoading.value = false;
           TDesignMessage("success", { content: t('操作成功') });
           goBack();
         }
@@ -193,6 +208,7 @@ export default defineComponent({
               collectData={collectData.value}
               isHiddenSyncNum={isHiddenSyncNum.value}
               isIndexSetMasking={isCollectMasking.value}
+              onInitEditComparedData={() => { baseline = maskingFieldRef.value.getQueryConfigParams(); }}
               onChangeData={() => submitSelectRule()}
             />
           )}

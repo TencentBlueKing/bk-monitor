@@ -351,6 +351,7 @@
     "features/collection/current/components/create-operation/step3-clean.tsx",
     "features/collection/current/components/create-operation/step4-storage.scss",
     "features/collection/current/components/create-operation/step4-storage.tsx",
+    "features/collection/current/components/create-operation/storage-submit-params.ts",
     "features/collection/current/components/list-main/add-existing-collect-dialog.scss",
     "features/collection/current/components/list-main/add-existing-collect-dialog.tsx",
     "features/collection/current/components/list-main/data-processing-dialog.scss",
@@ -1238,6 +1239,7 @@
     "shared/composables/use-log-query-compiler.ts",
     "shared/composables/use-mutation-observer.ts",
     "shared/composables/use-nav-menu.ts",
+    "shared/composables/use-page-change-detector.ts",
     "shared/composables/use-resize-observe.ts",
     "shared/composables/use-retrieve-event.ts",
     "shared/composables/use-retrieve-params.ts",
@@ -1323,6 +1325,7 @@
     "shared/lib/authority-map.ts",
     "shared/lib/bkmagic.ts",
     "shared/lib/bus.ts",
+    "shared/lib/change-detector.ts",
     "shared/lib/clone-reactive-data.ts",
     "shared/lib/collector-api-error.parser.ts",
     "shared/lib/collector-api-error.ts",
@@ -2541,6 +2544,21 @@
     {
       "from": "app/shell/app.tsx",
       "to": "app/bootstrap/shell-gate.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/shell/app.tsx",
+      "to": "shared/composables/use-nav-menu.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/shell/app.tsx",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/shell/app.tsx",
+      "to": "shared/ui/dialog/show-confirmation.ts",
       "kind": "module"
     },
     {
@@ -3955,6 +3973,11 @@
     },
     {
       "from": "features/archive/current/archive-list/list-slider.tsx",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-list/list-slider.tsx",
       "to": "shared/composables/use-locale.ts",
       "kind": "module"
     },
@@ -4185,6 +4208,11 @@
     },
     {
       "from": "features/archive/current/archive-repository/repository-slider.tsx",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-repository/repository-slider.tsx",
       "to": "shared/composables/use-locale.ts",
       "kind": "module"
     },
@@ -4336,6 +4364,11 @@
     {
       "from": "features/archive/current/archive-restore/restore-slider.tsx",
       "to": "shared/lib/authority-map.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/archive/current/archive-restore/restore-slider.tsx",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -4845,12 +4878,12 @@
     },
     {
       "from": "features/cleaning/classic/clean-manage/create.vue",
-      "to": "shared/ui/dialog/show-confirmation.ts",
+      "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
     {
       "from": "features/cleaning/classic/clean-manage/create.vue",
-      "to": "app/state/domains/application-store.ts",
+      "to": "shared/composables/use-page-change-detector.ts",
       "kind": "module"
     },
     {
@@ -4975,12 +5008,7 @@
     },
     {
       "from": "features/cleaning/classic/clean-template/create.vue",
-      "to": "shared/ui/dialog/show-confirmation.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/cleaning/classic/clean-template/create.vue",
-      "to": "app/state/domains/application-store.ts",
+      "to": "shared/composables/use-page-change-detector.ts",
       "kind": "module"
     },
     {
@@ -5746,6 +5774,11 @@
     {
       "from": "features/client-logs/management/collection-slider/index.tsx",
       "to": "shared/composables/use-locale.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/client-logs/management/collection-slider/index.tsx",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -7635,6 +7668,11 @@
     },
     {
       "from": "features/collection/access/index.vue",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/index.vue",
       "to": "shared/lib/authority-map.ts",
       "kind": "module"
     },
@@ -7816,6 +7854,16 @@
     {
       "from": "features/collection/access/step-add.vue",
       "to": "shared/lib/util.js",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-add.vue",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-add.vue",
+      "to": "shared/lib/clone-reactive-data.ts",
       "kind": "module"
     },
     {
@@ -8010,7 +8058,12 @@
     },
     {
       "from": "features/collection/access/step-field.vue",
-      "to": "shared/lib/util.js",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-field.vue",
+      "to": "shared/lib/clone-reactive-data.ts",
       "kind": "module"
     },
     {
@@ -8150,7 +8203,7 @@
     },
     {
       "from": "features/collection/access/step-masking.tsx",
-      "to": "shared/lib/util.js",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -8216,6 +8269,16 @@
     {
       "from": "features/collection/access/step-storage.vue",
       "to": "platform/services/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-storage.vue",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/access/step-storage.vue",
+      "to": "shared/lib/clone-reactive-data.ts",
       "kind": "module"
     },
     {
@@ -9630,6 +9693,21 @@
     },
     {
       "from": "features/collection/current/components/create-operation/index.tsx",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/index.tsx",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/index.tsx",
+      "to": "shared/lib/clone-reactive-data.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/index.tsx",
       "to": "shared/ui/loading/route-view-skeleton.tsx",
       "kind": "module"
     },
@@ -9770,6 +9848,11 @@
     },
     {
       "from": "features/collection/current/components/create-operation/step2-bk-data-collection.tsx",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step2-bk-data-collection.tsx",
       "to": "shared/composables/use-locale.ts",
       "kind": "module"
     },
@@ -9886,6 +9969,11 @@
     {
       "from": "features/collection/current/components/create-operation/step2-configuration.tsx",
       "to": "shared/composables/use-locale.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step2-configuration.tsx",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -10040,7 +10128,7 @@
     },
     {
       "from": "features/collection/current/components/create-operation/step2-custom-report.tsx",
-      "to": "shared/lib/clone-reactive-data.ts",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -10051,11 +10139,6 @@
     {
       "from": "features/collection/current/components/create-operation/step2-custom-report.tsx",
       "to": "shared/composables/use-locale.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/step2-custom-report.tsx",
-      "to": "shared/lib/util.js",
       "kind": "module"
     },
     {
@@ -10185,6 +10268,11 @@
     },
     {
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "to": "features/collection/current/components/create-operation/storage-submit-params.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
       "to": "features/collection/current/components/create-operation/preload.ts",
       "kind": "module"
     },
@@ -10221,6 +10309,16 @@
     {
       "from": "features/collection/current/components/create-operation/step3-clean.tsx",
       "to": "shared/lib/util.js",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step3-clean.tsx",
+      "to": "shared/composables/use-page-change-detector.ts",
       "kind": "module"
     },
     {
@@ -10415,6 +10513,11 @@
     },
     {
       "from": "features/collection/current/components/create-operation/step4-storage.tsx",
+      "to": "features/collection/current/components/create-operation/storage-submit-params.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/create-operation/step4-storage.tsx",
       "to": "shared/composables/use-locale.ts",
       "kind": "module"
     },
@@ -10460,7 +10563,7 @@
     },
     {
       "from": "features/collection/current/components/create-operation/step4-storage.tsx",
-      "to": "shared/lib/util.js",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -10491,16 +10594,6 @@
     {
       "from": "features/collection/current/components/create-operation/step4-storage.tsx",
       "to": "features/collection/services/collect.ts",
-      "kind": "service-call"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/step4-storage.tsx",
-      "to": "features/index-sets/services/custom.ts",
-      "kind": "service-call"
-    },
-    {
-      "from": "features/collection/current/components/create-operation/step4-storage.tsx",
-      "to": "features/index-sets/services/custom.ts",
       "kind": "service-call"
     },
     {
@@ -10931,6 +11024,16 @@
     {
       "from": "features/collection/current/components/masking-operation/index.tsx",
       "to": "shared/composables/use-locale.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/masking-operation/index.tsx",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/collection/current/components/masking-operation/index.tsx",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -11700,6 +11803,11 @@
     },
     {
       "from": "features/extraction/current/extract-config/config-slider.tsx",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-config/config-slider.tsx",
       "to": "features/extraction/current/extract-config/module-select.tsx",
       "kind": "module"
     },
@@ -11885,7 +11993,17 @@
     },
     {
       "from": "features/extraction/current/extract-link/link-create.tsx",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-link/link-create.tsx",
       "to": "shared/composables/use-router.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-link/link-create.tsx",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -12026,6 +12144,21 @@
     {
       "from": "features/extraction/current/extract-task/task-create/index.tsx",
       "to": "platform/services/index.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-task/task-create/index.tsx",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-task/task-create/index.tsx",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/extraction/current/extract-task/task-create/index.tsx",
+      "to": "shared/lib/clone-reactive-data.ts",
       "kind": "module"
     },
     {
@@ -12925,11 +13058,6 @@
     },
     {
       "from": "features/index-sets/components/index-set/create/index.vue",
-      "to": "shared/ui/dialog/show-confirmation.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/index-sets/components/index-set/create/index.vue",
       "to": "app/state/domains/globals-store.ts",
       "kind": "module"
     },
@@ -12961,6 +13089,21 @@
     {
       "from": "features/index-sets/components/index-set/create/index.vue",
       "to": "shared/ui/loading/management-list-loading.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/index.vue",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/index.vue",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/components/index-set/create/index.vue",
+      "to": "shared/lib/clone-reactive-data.ts",
       "kind": "module"
     },
     {
@@ -13515,11 +13658,6 @@
     },
     {
       "from": "features/index-sets/custom-report/create.vue",
-      "to": "shared/ui/dialog/show-confirmation.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/index-sets/custom-report/create.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -13556,6 +13694,16 @@
     {
       "from": "features/index-sets/custom-report/create.vue",
       "to": "shared/composables/use-intro-resize.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/custom-report/create.vue",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/index-sets/custom-report/create.vue",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -14700,6 +14848,11 @@
     },
     {
       "from": "features/management/manage/index.vue",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/management/manage/index.vue",
       "to": "features/navigation/manage-nav.vue",
       "kind": "module"
     },
@@ -15126,6 +15279,16 @@
     {
       "from": "features/masking/index.tsx",
       "to": "shared/utils/typed-record.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/masking/index.tsx",
+      "to": "shared/composables/use-page-change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/masking/index.tsx",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -15901,6 +16064,11 @@
     {
       "from": "features/retrieval/workbench/components/result-cell-element/operator-tools.vue",
       "to": "app/state/domains/application-store.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/components/result-cell-element/operator-tools.vue",
+      "to": "features/retrieval/retrieve-helper.tsx",
       "kind": "module"
     },
     {
@@ -20096,6 +20264,11 @@
     {
       "from": "features/retrieval/workbench/setting-modal/log-cluster.vue",
       "to": "shared/ui/dialog/show-confirmation.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/setting-modal/log-cluster.vue",
+      "to": "shared/lib/change-detector.ts",
       "kind": "module"
     },
     {
@@ -24740,6 +24913,11 @@
     },
     {
       "from": "features/retrieval/workspace/use-app-init.tsx",
+      "to": "shared/composables/use-nav-menu.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workspace/use-app-init.tsx",
       "to": "app/state/default-values.ts",
       "kind": "module"
     },
@@ -26029,6 +26207,11 @@
       "kind": "module"
     },
     {
+      "from": "shared/composables/use-page-change-detector.ts",
+      "to": "shared/composables/use-route.ts",
+      "kind": "module"
+    },
+    {
       "from": "shared/composables/use-retrieve-event.ts",
       "to": "features/retrieval/retrieve-helper.tsx",
       "kind": "type"
@@ -26075,17 +26258,12 @@
     },
     {
       "from": "shared/composables/use-sidebar-diff.ts",
+      "to": "shared/lib/change-detector.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/composables/use-sidebar-diff.ts",
       "to": "shared/ui/dialog/show-confirmation.ts",
-      "kind": "module"
-    },
-    {
-      "from": "shared/composables/use-sidebar-diff.ts",
-      "to": "shared/lib/util.js",
-      "kind": "module"
-    },
-    {
-      "from": "shared/composables/use-sidebar-diff.ts",
-      "to": "shared/lib/worker-message.ts",
       "kind": "module"
     },
     {
@@ -26471,6 +26649,11 @@
     {
       "from": "shared/global/bk-space-choice/list.tsx",
       "to": "shared/global/bk-space-choice/list.scss",
+      "kind": "module"
+    },
+    {
+      "from": "shared/global/bk-space-choice/space-switch-route.ts",
+      "to": "app/state/url-resolver.ts",
       "kind": "module"
     },
     {

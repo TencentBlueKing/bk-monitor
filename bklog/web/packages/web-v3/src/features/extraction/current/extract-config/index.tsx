@@ -55,7 +55,7 @@ export default defineComponent({
   setup() {
     const store = useApplicationStore();
     const { t } = useLocale();
-    const directoryRef = ref<any>(null);
+    const directoryRef = ref<{ hasChanges: () => boolean } | null>(null);
 
     const isLoading = ref(true); // 页面加载状态
     const strategyList = ref<any[]>([]); // 策略列表
@@ -265,6 +265,10 @@ export default defineComponent({
 
     // 处理关闭侧边栏
     const handleCloseSidebar = () => {
+      if (directoryRef.value?.hasChanges() === false) {
+        showManageDialog.value = false;
+        return;
+      }
       showConfirmation({
         title: t('确认离开当前页？'),
         subTitle: t('离开将会导致未保存信息丢失'),

@@ -517,8 +517,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       prevHandler() {
         if (this.operateType === 'add') {
-          useApplicationStore().updateState({ showRouterLeaveTip: true });
-          this.$router.replace({
+          const target = {
             name: 'collectEdit',
             params: {
               collectorId: this.curCollect.collector_config_id,
@@ -527,7 +526,8 @@ import { ServicesInstance } from '@/platform/services';
             query: {
               spaceUid: useApplicationStore().spaceUid,
             },
-          });
+          };
+          this.$router.replace(target);
         }
         this.$emit('step-change', 1);
       },

@@ -64,6 +64,7 @@ export default defineComponent({
   setup(props, { emit, expose }) {
     const store = useApplicationStore();
     const { t } = useLocale();
+    const filesInputRef = ref<{ showValue: string } | null>(null);
     const isLoading = ref(false);
     const previewIp = ref<any[]>([]);
     const timeRange = ref('1w');
@@ -340,6 +341,7 @@ export default defineComponent({
       file_path: downloadFiles,
     }: any) => {
       extractionDirection.value = 'forward';
+      const initialSelection = selectedFilePathSet.value;
       timeRange.value = timeRangeVal;
       timeValue.value = [formatDate(new Date(startTime), false), formatDate(new Date(endTime), false)];
       isSearchChild.value = isSearchChildVal;
@@ -360,8 +362,10 @@ export default defineComponent({
         rows => {
           historyStack.value = [{ exploreList: [], fileOrPath: path }];
           explorerList.value = rows;
-          setSelectedFilePaths(downloadFiles);
-          emitSelectedFiles();
+          if (selectedFilePathSet.value === initialSelection) {
+            setSelectedFilePaths(downloadFiles);
+            emitSelectedFiles();
+          }
         },
       );
     };
@@ -407,6 +411,9 @@ export default defineComponent({
       handleClone,
       getFindIpList,
       getDownloadFiles,
+      previewIp,
+      // 未通过目录校验时，父级拿到的是空串，仍需保留实际输入的变更。
+      directoryInput: computed(() => filesInputRef.value?.showValue),
       extractionDirection,
       timeRange,
       timeStringValue,
@@ -467,6 +474,7 @@ export default defineComponent({
                 />
               </div>
               <FilesInput
+                ref={filesInputRef}
                 availablePaths={props.availablePaths}
                 value={props.fileOrPath}
                 {...{

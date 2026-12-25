@@ -17,6 +17,16 @@ class AiAssitantHelper {
     return () => { if (this.loadInstance === loader) this.loadInstance = undefined; };
   }
 
+  /**
+   * 空闲/悬停时幂等预加载 AI 助手异步组件与 SDK，消除首次点击等待
+   */
+  preloadAiAssitant() {
+    if (this.aiAssitantRef.value || !this.loadInstance) {
+      return Promise.resolve();
+    }
+    return this.loadInstance().catch(() => {});
+  }
+
   constructor() {
     this.aiAssitantRef = ref<IAssitantInstance>(null);
     this.activePosition = 'search-bar';

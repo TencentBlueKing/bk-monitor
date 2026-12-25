@@ -92,6 +92,7 @@
         <button
           class="handle-item ai-assistant bklog-row-ai"
           type="button"
+          @mouseenter="handlePreloadAi"
           @click.stop="e => handleCheckClick('ai', true, e)"
           @mouseup.stop
         >
@@ -180,6 +181,7 @@ import { mapState as mapPiniaState } from 'pinia';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
+import RetrieveHelper from '@/features/retrieval/retrieve-helper';
 
   import nativeAsset0 from '@/shared/assets/images/rowAiNew.svg';
 
@@ -283,6 +285,9 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
       },
     },
     methods: {
+      handlePreloadAi() {
+        RetrieveHelper.aiAssitantHelper.preloadAiAssitant();
+      },
       normalizeTraceSearchText(value) {
         return String(value).replace(/<[^>]*>/g, '');
       },
