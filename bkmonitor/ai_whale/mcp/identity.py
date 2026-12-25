@@ -23,6 +23,25 @@ class AuthorizationUnavailable(APIException):
     default_detail = "权限服务暂不可用，本次请求未获授权，请稍后重试。"
 
 
+class ObservabilityPermissionDenied(PermissionDenied):
+    """PermissionDenied carrying verified resource scope and native IAM apply guide."""
+
+    def __init__(
+        self,
+        detail: Any = None,
+        *,
+        reason: str = "permission_denied",
+        action_id: str = "",
+        resource: dict[str, Any] | None = None,
+        apply_url: str = "",
+    ):
+        super().__init__(detail)
+        self.reason = reason
+        self.action_id = action_id
+        self.resource = dict(resource) if isinstance(resource, dict) else {}
+        self.apply_url = apply_url
+
+
 @dataclass(frozen=True)
 class WhaleActor:
     username: str
@@ -249,9 +268,10 @@ def authorize_observability_tool(
     resource_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Recheck underlying resources, independently of standalone MCP business grants."""
+    from ai_agent.services.alert_diagnosis_cards import sanitize_apply_url
     from ai_agent.services.observability_tools import CapturedUserContext, inprocess_request_scope
     from kernel_api.unified_mcp.permissions import AuthorizationUnavailable as UnifiedAuthUnavailable
-    from kernel_api.unified_mcp.permissions import session_permission_state
+    from kernel_api.unified_mcp.permissions import UnsupportedLogIndexSet, session_permission_state
     from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, get_tool_registry
 
     try:
@@ -263,6 +283,11 @@ def authorize_observability_tool(
     ctx = dict(resource_context or {})
     ctx.setdefault("bk_biz_id", bk_biz_id)
     resource = NATIVE_PERMISSIONS.get(tool_name, {}).get("resource_type")
+    default_action = (
+        "search_log_v2"
+        if resource == "indices"
+        else ("view_apm_application_v2" if resource == "apm_application" else "")
+    )
     if resource == "indices":
         index = ctx.get("index_set_id")
         if type(index) is not int or index <= 0 or ctx.get("target_type", "index_set") != "index_set":
@@ -275,9 +300,29 @@ def authorize_observability_tool(
     captured = CapturedUserContext(user=actor.user, username=actor.username, tenant_id=actor.tenant_id)
     try:
         with inprocess_request_scope(captured, bk_biz_id) as scoped_request:
-            state = session_permission_state(tool, scoped_request, bk_biz_id, ctx, native_only=native_only)
+            try:
+                state = session_permission_state(
+                    tool,
+                    scoped_request,
+                    bk_biz_id,
+                    ctx,
+                    include_apply_guide=True,
+                    native_only=native_only,
+                )
+            except TypeError as type_err:
+                if "include_apply_guide" not in str(type_err):
+                    raise
+                state = session_permission_state(
+                    tool,
+                    scoped_request,
+                    bk_biz_id,
+                    ctx,
+                    native_only=native_only,
+                )
+    except UnsupportedLogIndexSet as exc:
+        raise ObservabilityPermissionDenied(reason="unsupported_log_index_set", resource={}) from exc
     except (PermissionDenied, ValidationError) as exc:
-        raise PermissionDenied() from exc
+        raise ObservabilityPermissionDenied(reason="permission_denied", action_id=default_action, resource={}) from exc
     except UnifiedAuthUnavailable as exc:
         raise AuthorizationUnavailable() from exc
     except Exception as exc:
@@ -296,7 +341,25 @@ def authorize_observability_tool(
         return state
     if decision in {"unavailable", "error"}:
         raise AuthorizationUnavailable()
-    raise PermissionDenied(f"当前账号缺少访问该观测数据所需的权限（{tool_name}）")
+    guide = (
+        state if not native_only or getattr(tool, "native_only", False) else (state.get("fallback_permission") or {})
+    )
+    guide = guide if isinstance(guide, dict) else {}
+    res_meta = state.get("resource") if isinstance(state, dict) and isinstance(state.get("resource"), dict) else {}
+    verified_resource: dict[str, Any] = {}
+    if resource == "indices":
+        idx_str = str(res_meta.get("index_set_id") or "").strip()
+        if idx_str:
+            verified_resource["index_set_id"] = int(idx_str) if idx_str.isdigit() else idx_str
+    elif resource == "apm_application":
+        verified_resource["app_name"] = app
+    raise ObservabilityPermissionDenied(
+        f"当前账号缺少访问该观测数据所需的权限（{tool_name}）",
+        reason="permission_denied",
+        action_id=str(guide.get("action_id") or default_action).strip(),
+        resource=verified_resource,
+        apply_url=sanitize_apply_url(guide.get("apply_url")),
+    )
 
 
 def authorize_log_index_sets_batch(

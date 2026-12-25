@@ -7,6 +7,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
@@ -1796,6 +1797,142 @@ def _project_incident_context(raw: dict, alert_id: str, components: list[str]) -
     }
 
 
+_SAFE_APPLY_NETLOC_RE = re.compile(r"^[A-Za-z0-9.-]+(?::[0-9]{1,5})?$")
+_UNSAFE_APPLY_URL_CHAR_RE = re.compile(r"[\x00-\x20\x7f<>\"'`]")
+_SAFE_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_SAFE_INDEX_SET_ID_RE = re.compile(r"^[1-9][0-9]{0,18}$")
+_SAFE_APP_NAME_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,50}$")
+_PANEL_NOTICE_META = {
+    "log": ("日志分析", "类聚类结果", "日志索引集", "关联日志索引集", "日志检索", "search_log_v2"),
+    "trace": ("Trace 分析", "条调用链线索", "Trace 应用", "关联 Trace 应用", "APM 应用查看", "view_apm_application_v2"),
+}
+
+
+def sanitize_apply_url(url: Any) -> str:
+    """Allow only clean http/https IAM apply URLs safe for card links and Markdown."""
+    if not isinstance(url, str):
+        return ""
+    candidate = url.strip()
+    if not candidate or len(candidate) > 2048 or _UNSAFE_APPLY_URL_CHAR_RE.search(candidate):
+        return ""
+    candidate = candidate.replace("(", "%28").replace(")", "%29").replace("[", "%5B").replace("]", "%5D")
+    try:
+        parsed = urlsplit(candidate)
+        _ = parsed.port
+    except ValueError:
+        return ""
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not candidate.lower().startswith(("http://", "https://"))
+        or not parsed.netloc
+        or parsed.username
+        or parsed.password
+        or not _SAFE_APPLY_NETLOC_RE.fullmatch(parsed.netloc)
+    ):
+        return ""
+    return f"{parsed.scheme}://{candidate.split('://', 1)[1]}"
+
+
+def _normalize_panel_permission_notice(
+    panel_name: str,
+    raw_decision: Any,
+    *,
+    omitted_count: int = 0,
+) -> tuple[str, dict[str, Any] | None]:
+    _, _, _, default_resource_label, _, default_action_id = _PANEL_NOTICE_META.get(
+        panel_name, ("面板分析", "条结果", "观测资源", "关联观测资源", "观测数据查看", "")
+    )
+    resource_verified = False
+    raw_resource_id = ""
+    raw_action_id = ""
+    raw_apply_url = ""
+    if isinstance(raw_decision, dict):
+        decision_val = raw_decision.get("decision")
+        resource_verified = raw_decision.get("resource_verified") is True
+        raw_resource_id = str(raw_decision.get("resource_id") or "").strip()
+        raw_action_id = str(raw_decision.get("action_id") or "").strip()
+        raw_apply_url = raw_decision.get("apply_url")
+    else:
+        decision_val = raw_decision
+
+    if decision_val == "granted":
+        return "granted", None
+
+    reason = (
+        decision_val
+        if decision_val in {"permission_denied", "unsupported_log_index_set"}
+        else "authorization_unavailable"
+    )
+    resource_label = default_resource_label
+    if resource_verified and raw_resource_id:
+        if panel_name == "log" and _SAFE_INDEX_SET_ID_RE.fullmatch(raw_resource_id):
+            resource_label = f"日志索引集 #{raw_resource_id}"
+        elif panel_name == "trace" and _SAFE_APP_NAME_ID_RE.fullmatch(raw_resource_id):
+            resource_label = f"Trace 应用 {raw_resource_id}"
+
+    action_id = ""
+    apply_url = ""
+    if reason == "permission_denied":
+        action_id = raw_action_id if _SAFE_ACTION_ID_RE.fullmatch(raw_action_id) else default_action_id
+        apply_url = sanitize_apply_url(raw_apply_url)
+
+    safe_count = (
+        omitted_count
+        if isinstance(omitted_count, int) and not isinstance(omitted_count, bool) and omitted_count > 0
+        else 0
+    )
+    return reason, {
+        "panel": panel_name,
+        "reason": reason,
+        "omitted_count": safe_count,
+        "resource_label": resource_label,
+        "action_id": action_id,
+        "apply_url": apply_url,
+    }
+
+
+def format_panel_notice_card_text(notice: dict[str, Any], *, clickable: bool = False) -> str:
+    panel_name = str(notice.get("panel") or "")
+    panel_title, unit, target_noun, default_res, action_title, _ = _PANEL_NOTICE_META.get(
+        panel_name, ("面板分析", "条结果", "观测资源", "关联观测资源", "观测数据查看", "")
+    )
+    count = notice.get("omitted_count")
+    count_part = (
+        f"另有 {count} {unit}"
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0
+        else "另有分析结果"
+    )
+    res_label = str(notice.get("resource_label") or default_res).strip() or default_res
+    reason = str(notice.get("reason") or "")
+    if reason == "unsupported_log_index_set":
+        return f"{panel_title}{count_part}（{res_label}），当前不支持展示该类型日志索引集的分析数据"
+    if reason == "authorization_unavailable":
+        return f"{panel_title}{count_part}（{res_label}），暂时无法核实{target_noun}的查看权限，请稍后重试"
+    raw_action = str(notice.get("action_id") or "").strip()
+    action_id = raw_action if _SAFE_ACTION_ID_RE.fullmatch(raw_action) else ""
+    action_desc = f"{action_title}（{action_id}）" if action_id else action_title
+    suffix = "，点击申请权限" if clickable else ""
+    return f"{panel_title}{count_part}（{res_label}），当前用户无权查看该{target_noun}的分析数据（缺少{action_desc}权限）{suffix}"
+
+
+def format_panel_permission_reply(panel_notices: Any = None, panel_errors: Any = None) -> str:
+    if isinstance(panel_notices, list):
+        lines = []
+        for item in panel_notices:
+            if not isinstance(item, dict) or item.get("panel") not in _PANEL_NOTICE_META:
+                continue
+            base = format_panel_notice_card_text(item, clickable=False)
+            url = sanitize_apply_url(item.get("apply_url")) if item.get("reason") == "permission_denied" else ""
+            lines.append(f"{base}，[申请权限]({url})。" if url else f"{base}。")
+        if len(lines) == 1:
+            return lines[0]
+        if len(lines) > 1:
+            return "\n".join(f"- {line}" for line in lines)
+    if isinstance(panel_errors, dict) and panel_errors:
+        return panel_permission_hint(panel_errors)
+    return ""
+
+
 def panel_permission_hint(panel_errors: dict[str, str]) -> str:
     messages = []
     for panel, label in (("log", "日志索引集"), ("trace", "Trace 应用")):
@@ -1883,17 +2020,25 @@ def project_alert_analysis_result(
     cards: list[dict[str, Any]] = []
     missing_panels: list[str] = []
     panel_errors: dict[str, str] = {}
+    panel_notices: list[dict[str, Any]] = []
 
-    def readable(panel_name, scope):
+    def readable(panel_name, scope, *, omitted_count: int = 0):
         if resource_permission is None and not incident:
             return True
         tool = "search_logs" if panel_name == "log" else "search_spans"
-        decision = resource_permission(tool, scope) if resource_permission is not None else "authorization_unavailable"
-        if decision == "granted":
-            return True
-        panel_errors[panel_name] = (
-            decision if decision in {"permission_denied", "unsupported_log_index_set"} else "authorization_unavailable"
+        raw_decision = (
+            resource_permission(tool, scope) if resource_permission is not None else "authorization_unavailable"
         )
+        reason, notice = _normalize_panel_permission_notice(
+            panel_name,
+            raw_decision,
+            omitted_count=omitted_count,
+        )
+        if reason == "granted":
+            return True
+        panel_errors[panel_name] = reason
+        if notice is not None:
+            panel_notices.append(notice)
         return False
 
     if members:
@@ -2045,7 +2190,7 @@ def project_alert_analysis_result(
             if not items and not summary:
                 missing_panels.append("trace")
                 continue
-            if not readable(comp, scope):
+            if not readable(comp, scope, omitted_count=len(items) or 1):
                 continue
             data: dict[str, Any] = {"items": items}
             if summary := _evidence_summary(summary, panel, summary_notes.get("incident_id")):
@@ -2085,7 +2230,7 @@ def project_alert_analysis_result(
             if not items:
                 missing_panels.append("log")
                 continue
-            if not readable(comp, scope):
+            if not readable(comp, scope, omitted_count=len(items)):
                 continue
             data = {"items": items}
             if summary := _evidence_summary(analysis.get("logs_summary"), panel, summary_notes.get("incident_id")):
@@ -2153,7 +2298,15 @@ def project_alert_analysis_result(
             cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
             summary_notes["event_groups"] = len(groups)
 
-    errors = {"panel_errors": panel_errors, "hint": panel_permission_hint(panel_errors)} if panel_errors else {}
+    errors = (
+        {
+            "panel_errors": panel_errors,
+            "panel_notices": panel_notices,
+            "hint": format_panel_permission_reply(panel_notices, panel_errors) or panel_permission_hint(panel_errors),
+        }
+        if panel_errors
+        else {}
+    )
     if not cards and panel_errors:
         # 资源权限失败时不能按无分析结果处理，否则直查会错误触发原始数据补查。
         # 仅有不支持的索引集时不续查。混合报告仍允许用户恢复其他面板的权限后重试。
@@ -2176,6 +2329,25 @@ def project_alert_analysis_result(
             "running_panels": [],
             "hint": "分析结果中不包含所选面板数据，请调用监控查询工具实时查证。",
         }
+    if components == ["report"] and panel_notices:
+        conclusion_card = next((c for c in cards if c.get("card_type") == "alert_conclusion"), None)
+        fields = (conclusion_card.get("data") or {}).get("fields") if isinstance(conclusion_card, dict) else None
+        if isinstance(fields, list):
+            single_url = (
+                sanitize_apply_url(panel_notices[0].get("apply_url"))
+                if len(panel_notices) == 1 and panel_notices[0].get("reason") == "permission_denied" and not is_mock
+                else ""
+            )
+            if single_url:
+                restricted_value: Any = {
+                    "content": format_panel_notice_card_text(panel_notices[0], clickable=True),
+                    "interaction": {"type": "link", "target": single_url},
+                }
+            else:
+                restricted_value = (
+                    "；".join(format_panel_notice_card_text(item, clickable=False) for item in panel_notices) + "。"
+                )
+            fields.append({"label": "受限证据：", "value": restricted_value})
     rows = [row for row in related.values() if row is not None]
     if rows and components == ["report"] and len(cards) < MAX_CARDS_PER_TURN:
         cards.insert(1, {"card_type": "alert_list", "title": "关联告警", "data": {"result": {"alerts": rows}}})
