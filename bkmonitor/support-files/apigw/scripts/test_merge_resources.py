@@ -10,6 +10,7 @@ apigateway 要求 operationId 全局唯一，重复会在部署阶段被网关�
 
 import ast
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -679,6 +680,27 @@ def test_llm_observability_apigw_contract() -> None:
             "matchSubpath": False,
         }
         assert (_DOCS_DIR / f"{operation_id}.md").is_file()
+
+
+def test_session_message_examples_follow_the_same_turn():
+    doc = (_DOCS_DIR / "list_llm_session_messages.md").read_text()
+
+    def examples(title):
+        section = doc.split(f"### {title}\n", 1)[1].split("\n### ", 1)[0]
+        parts = section.split("\n#### ")[1:]
+        assert len(parts) == 3
+        return [json.loads(part.split("```json\n", 1)[1].split("\n```", 1)[0]) for part in parts]
+
+    params = examples("请求参数示例")
+    results = [item["data"] for item in examples("响应示例")]
+    modes = ["session", "process", "tool"]
+    assert [row["mode"] for row in params] == [row["mode"] for row in results] == modes
+    session, process, tool = results
+    assert params[1]["trace_id"] == params[2]["trace_id"] == session["links"][0]["trace_id"]
+    call = next(link for link in process["links"] if link.get("content_state") == "deferred")
+    assert params[2]["span_id"] == call["tool_span_id"]
+    assert params[2]["model_span_id"] == call["span_id"]
+    assert [m["message_id"] for m in tool["messages"]] == [call["message_id"], call["tool_message_id"]]
 
 
 def test_repository_resources_have_unique_operation_ids():
