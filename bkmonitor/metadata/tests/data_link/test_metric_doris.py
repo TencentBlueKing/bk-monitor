@@ -167,6 +167,19 @@ def original_table(setup_links):
     return "original.__default__"
 
 
+def test_metric_ingest_custom_flush_timeout(setup_links):
+    ds, _ = setup_links
+    create(RAW)
+    modify(
+        RAW,
+        option={"metric_ingest": INGEST},
+        external_storage={"doris": {"doris_storage_config": {"flush_timeout": 5}}},
+    )
+    raw = pipeline(RAW)
+    _, _, binding, _ = compose_metric_configs(raw.data_link, data_source=ds, table_id=RAW)
+    assert binding["spec"]["storage_config"]["flush_timeout"] == 5
+
+
 def test_independent_ingest_and_multiple_aggregates(setup_links, original_table, mocker):
     ds, remote = setup_links
     conn = mocker.patch("metadata.service.doris_job.connect_cluster")
@@ -190,6 +203,7 @@ def test_independent_ingest_and_multiple_aggregates(setup_links, original_table,
     }
     assert rt["metadata"]["name"].startswith("bkm_mdr_123456_")
     assert binding["spec"]["storage_config"]["table_type"] == "duplicate_table"
+    assert binding["spec"]["storage_config"]["flush_timeout"] == 10
     assert (bus["spec"]["subTaskNum"], bus["spec"]["autoOffsetReset"]) == (4, "latest")
     assert bus["spec"]["sources"][0]["name"] == alias["metadata"]["name"]
     clean = bus["spec"]["transforms"][0]
@@ -213,6 +227,8 @@ def test_independent_ingest_and_multiple_aggregates(setup_links, original_table,
         modify(name, option={"metric_aggregate": {**AGGREGATE, "without": without}})
         agg = pipeline(name)
         assert agg.source_id == raw.pk and agg.output.name.startswith("bkm_mda_")
+        _, agg_binding = compose_metric_configs(agg.data_link, data_source=ds, table_id=name)
+        assert agg_binding["spec"]["storage_config"]["flush_timeout"] is None
         assert not DataBusConfig.objects.filter(data_link_name=agg.data_link_id).exists()
     create("wrong.__default__", cluster=43)
     with pytest.raises(ValueError, match="同一个 Doris 集群"):
@@ -426,6 +442,32 @@ def test_retry_and_cluster_selection_keep_the_consumer(setup_links, mocker):
     assert find_registered_bkdata_data_id_name(ds, "bkmonitor") == "primary_metrics"
 
 
+def test_aggregate_schedule_offset(setup_links, mocker):
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    create(AGG)
+    modify(AGG, option={"metric_aggregate": AGGREGATE})
+    agg = pipeline(AGG)
+    storage = models.DorisStorage.objects.get(table_id=AGG)
+    mocker.patch.object(metric_doris_reconcile, "published_source", return_value=binding_for(pipeline(RAW).output))
+    mocker.patch.object(metric_doris_reconcile, "component_ready", return_value=True)
+    metric_doris_reconcile.ensure_running(agg, storage, binding_for(agg.output))
+    job = agg.data_link.doris_jobs.get()
+    assert job.template_inputs["params"]["schedule_offset_seconds"] == 20
+    assert job.template_inputs["params"]["lookback_minutes"] == 5
+    assert "dtEventTimeStamp >= end_ms - 300000" in job.insert_sql
+    job.reconcile_status = "ready"
+    job.pending_action = ""
+    job.remote_id = 7
+    job.save()
+    modify(AGG, option={"metric_aggregate": {**AGGREGATE, "schedule_offset_seconds": 0}})
+    updated = pipeline(AGG)
+    assert updated.output_id == agg.output_id
+    metric_doris_reconcile.ensure_running(updated, storage, binding_for(updated.output))
+    job.refresh_from_db()
+    assert job.pending_action == "drop"
+
+
 def test_candidate_keeps_published_target_until_success(setup_links):
     create(RAW)
     modify(RAW, option={"metric_ingest": INGEST})
@@ -495,6 +537,8 @@ def test_cutover_requires_successful_full_window():
     cursor.fetchone.return_value = {"started": 495, "finished": 496}
     # B=360 是 2/3 分钟的共同边界，最后一个旧点为 360，新窗口 (360,480]。
     assert successful_cutover(cursor, job, old, 300) == 361
+    job.template_inputs["params"]["window_alignment"] = "start"
+    assert successful_cutover(cursor, job, old, 300) == 360
     assert successful_cutover(cursor, job, old, 400) is None
     cursor.fetchone.return_value = {"started": 495, "finished": 1250}
     assert successful_cutover(cursor, job, old, 300) is None
@@ -571,9 +615,9 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
                     (day, ts, val, ip, f"/{index}/_doc/{ip}"),
                 )
 
-            insert(end - 60000, 11, "ip1", index="sample-v1")
+            insert(end - 120000, 11, "ip1", index="sample-v1")
             insert(end - 59999, 3, "ip1")
-            insert(end, 4, "ip2")
+            insert(end - 1, 4, "ip2")
             create(AGG)
             first = mod_and_track(aggregate)
             other = "independent_rollup.__default__"
@@ -588,7 +632,7 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
             old_table = qualified(physical_ref(binding_for(first.output)))
             cur.execute(
                 f"SELECT metric_value,source_sample_count,callee_method,le,target,dtEventTime FROM {old_table} WHERE dtEventTimeStamp=%s",
-                (end,),
+                (end - 60000,),
             )
             row = cur.fetchone()
             assert row == {
@@ -597,11 +641,13 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
                 "callee_method": "/sample.v1/_doc/:id",
                 "le": "+Inf",
                 "target": "",
-                "dtEventTime": datetime.fromtimestamp(end / 1000, ZoneInfo("Asia/Shanghai")).strftime(
+                "dtEventTime": datetime.fromtimestamp((end - 60000) / 1000, ZoneInfo("Asia/Shanghai")).strftime(
                     "%Y-%m-%d %H:%M:%S"
                 ),
             }
-            cur.execute(f"SELECT metric_value,callee_method FROM {old_table} WHERE dtEventTimeStamp=%s", (end - 60000,))
+            cur.execute(
+                f"SELECT metric_value,callee_method FROM {old_table} WHERE dtEventTimeStamp=%s", (end - 120000,)
+            )
             assert cur.fetchone() == {"metric_value": 11.0, "callee_method": "/sample-v1/_doc/ip1"}
             insert(end - 1000, 5, "ip3")
             mod_and_track({**aggregate, "lookback_minutes": 15})
@@ -612,7 +658,8 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
             deadline = time.monotonic() + 115
             while time.monotonic() < deadline:
                 cur.execute(
-                    f"SELECT metric_value,source_sample_count FROM {old_table} WHERE dtEventTimeStamp=%s", (end,)
+                    f"SELECT metric_value,source_sample_count FROM {old_table} WHERE dtEventTimeStamp=%s",
+                    (end - 60000,),
                 )
                 if cur.fetchone() == {"metric_value": 12.0, "source_sample_count": 3}:
                     break
@@ -633,7 +680,7 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
             assert old_mapping == first.output.bkbase_table_id
             # 在交接边界两侧都有输入；共同边界当天的分区均已创建。
             start = int(second.output.create_time.timestamp() // 60 * 60000)
-            for i in range(1, 5):
+            for i in range(5):
                 insert(start + i * 60000, 10 + i, "ip1")
                 insert(start + i * 60000, 20 + i, "ip2")
             converge(AGG, timeout=250)
@@ -649,10 +696,10 @@ def test_fe_job_and_historical_minutes(setup_links, mocker):
                        WHERE dtEventTimeStamp < %s) a UNION ALL SELECT dtEventTimeStamp,metric_value,source_sample_count
                        FROM {tables[-1]} WHERE dtEventTimeStamp >= %s) b
                    WHERE dtEventTimeStamp BETWEEN %s AND %s GROUP BY t ORDER BY t""",
-                (boundary, boundary, boundary - 1000, boundary + 59000),
+                (boundary, boundary, boundary - 60000, boundary),
             )
             assert [(r["t"], r["v"], r["n"]) for r in cur.fetchall()] == [
-                (ts, 30 + 2 * ((ts - start) // 60000), 2) for ts in (boundary - 1000, boundary + 59000)
+                (ts, 30 + 2 * ((ts - start) // 60000), 2) for ts in (boundary - 60000, boundary)
             ]
             modify(AGG, is_enable=False)
             converge(AGG)
@@ -786,7 +833,7 @@ def test_counter_windows_preserve_series_until_after_increase(counter_samples):
             ],
         )
         values = db.execute(
-            "WITH bounds AS (SELECT 120000 AS end_ms)"
+            "WITH bounds AS (SELECT 180000 AS end_ms)"
             + sql
             + " SELECT instance, SUM(metric_value) FROM increments WHERE dtEventTimeStamp > 60000 GROUP BY instance"
         )
@@ -802,10 +849,10 @@ def test_counter_skips_empty_windows_but_keeps_real_zero(counter_samples):
     rows = db.execute(
         "WITH bounds AS (SELECT 240000 AS end_ms)"
         + sql
-        + " SELECT ((dtEventTimeStamp - 1) / 60000 + 1) * 60000 AS window_end, SUM(metric_value), COUNT(*)"
-        " FROM increments WHERE dtEventTimeStamp > 60000 GROUP BY window_end ORDER BY window_end"
+        + " SELECT (dtEventTimeStamp / 60000) * 60000 AS window_start, SUM(metric_value), COUNT(*)"
+        " FROM increments WHERE dtEventTimeStamp >= 60000 GROUP BY window_start ORDER BY window_start"
     ).fetchall()
-    assert rows == [(180000, 10, 1), (240000, 0, 1)]
+    assert rows == [(120000, 10, 1), (180000, 0, 1)]
 
 
 def test_counter_route_lifecycle(original_table, mocker):
@@ -1026,7 +1073,7 @@ def test_mixed_job_filters_before_windows_and_groups_once(mocker, fallback, expe
         ],
     )
     mocker.patch.object(metric_aggregate, "day_number", return_value="1")
-    mocker.patch.object(metric_aggregate, "window_date", return_value="window_end")
+    mocker.patch.object(metric_aggregate, "window_date", return_value="window_time")
     (job,) = render_configs(
         {
             "template_key": "sum_without",
@@ -1048,10 +1095,19 @@ def test_mixed_job_filters_before_windows_and_groups_once(mocker, fallback, expe
         )
         db.executemany(
             "INSERT INTO raw VALUES ('requests', 'x', ?, ?, ?, 1)",
-            [("a'b", 60000, 100), ("a'b", 120000, 107), ("b", 70000, 10), ("b", 120000, 11), ("skip", 90000, 99)],
+            [
+                ("a'b", 59999, 100),
+                ("a'b", 60000, 107),
+                ("b", 60000, 10),
+                ("b", 119999, 11),
+                ("b", 120000, 99),
+                ("skip", 90000, 99),
+            ],
         )
         db.execute(sql)
-        assert db.execute("SELECT metric_value, source_sample_count FROM agg").fetchall() == [expected]
+        assert db.execute("SELECT dtEventTimeStamp, metric_value, source_sample_count FROM agg").fetchall() == [
+            (60000, *expected)
+        ]
 
 
 def test_mixed_rules_reject_top_level_time_function():
@@ -1117,3 +1173,38 @@ def test_mixed_routes_replace_both_candidates(original_table, mocker):
     assert updated.output_id != agg.output_id
     metric_rollup.register(updated)
     assert metric_rollup.source_options(updated).get().get_value() == [before, after, candidates[1]]
+
+
+def test_auto_route_waits_for_unique_source(original_table, mocker):
+    from metadata.service import metric_rollup
+
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    create(AGG)
+    modify(AGG, option={"metric_aggregate": {**AGGREGATE, "query_table_id": "auto"}})
+    agg = pipeline(AGG)
+    mocker.patch.object(metric_rollup, "_stage_ready", return_value=True)
+    original = models.ResultTable.objects.get(table_id=original_table)
+    other = "other_source.__default__"
+    models.ResultTable.objects.create(
+        table_id=other,
+        bk_tenant_id="system",
+        bk_biz_id=2,
+        default_storage="influxdb",
+        is_enable=True,
+        is_custom_table=True,
+        schema_type="free",
+    )
+    models.DataSourceResultTable.objects.create(
+        table_id=other, bk_tenant_id="system", bk_data_id=agg.data_link.bk_data_id
+    )
+    assert metric_rollup.register(agg) == "retire"
+    assert not metric_rollup.source_options(agg).exists()
+    models.ResultTable.objects.filter(table_id__in=[original_table, other]).update(is_enable=False)
+    assert metric_rollup.register(agg) == "retire"
+    original.is_enable = True
+    original.save(update_fields=["is_enable"])
+    assert metric_rollup.register(agg) == "publish"
+    stored = metric_rollup.source_options(agg).get()
+    assert stored.table_id == original_table
+    assert stored.get_value()[0]["window_alignment"] == "start"

@@ -48,19 +48,35 @@ class VMShortLinkRecord(BaseModel):
         unique_together = (("bk_tenant_id", "table_id"), ("bk_tenant_id", "vm_result_table_id"))
 
     # 保留短链路创建和更新入口使用的模型方法。
-    normalize_query_router_config = staticmethod(normalize_query_router_config)
+    @staticmethod
+    def normalize_query_router_config(config, default_space_type: str):
+        if isinstance(config, list):
+            if not config or not all(isinstance(rule, dict) for rule in config):
+                raise ValueError("query_router_config must be a non-empty list of objects")
+            return [normalize_query_router_config(rule, default_space_type) for rule in config]
+        return normalize_query_router_config(config, default_space_type)
 
     @property
-    def normalized_query_router_config(self) -> dict[str, Any]:
+    def normalized_query_router_config(self) -> dict[str, Any] | list[dict[str, Any]]:
         return self.normalize_query_router_config(self.query_router_config, self.space_type)
 
+    def query_router_for_space(self, space_type: str, *, is_owner: bool = False) -> dict[str, Any] | None:
+        """按顺序取第一条匹配规则。归属空间未命中时沿用首条规则的豁免设置。"""
+        config = self.normalized_query_router_config
+        rules = config if isinstance(config, list) else [config]
+        for rule in rules:
+            if rule["space_type"] in (SpaceTypes.ALL.value, space_type):
+                return rule
+        return rules[0] if is_owner else None
+
     def match_query_router_space_type(self, space_type: str) -> bool:
-        router_space_type = self.normalized_query_router_config[self.QUERY_ROUTER_SPACE_TYPE]
-        return router_space_type in [SpaceTypes.ALL.value, space_type]
+        return self.query_router_for_space(space_type) is not None
 
     def get_query_router_filter(self, space_type: str, space_id: str) -> dict[str, Any] | None:
         """按配置生成非归属空间访问全局短链路时的过滤条件。"""
-        config = self.normalized_query_router_config
+        config = self.query_router_for_space(space_type)
+        if config is None:
+            return None
         filter_value_type = config[self.QUERY_ROUTER_FILTER_VALUE]
         if filter_value_type == self.FILTER_VALUE_SPACE_ID:
             filter_value = space_id

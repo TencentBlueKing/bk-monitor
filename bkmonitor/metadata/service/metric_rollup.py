@@ -31,20 +31,26 @@ def build_rules(pipeline, option):
             "target_table_id": pipeline.result_table.table_id,
             "metrics": ingest.metrics,
             "window": f"{option.window_minutes}m",
+            **({"window_alignment": "start"} if pipeline.layout.get("window_alignment") == "start" else {}),
             "retention_days": retention,
             "exclude_dimensions": [key for key in ingest.dimensions if key not in dimensions],
             "rewrite": {"metrics": metrics, "dimensions": {"mapping": dimensions}},
         }
 
 
-def source_options(pipeline):
+def primary_tables(pipeline):
     # 旧声明可能已被替换或删除。只在本租户、同 DataID 的原表中查找候选。
     tenant = pipeline.result_table.bk_tenant_id
-    sources = DataSourceResultTable.get_primary_relations(
+    return DataSourceResultTable.get_primary_relations(
         bk_tenant_id=tenant, bk_data_id=pipeline.data_link.bk_data_id
     ).values("table_id")
+
+
+def source_options(pipeline):
     return ResultTableOption.objects.filter(
-        bk_tenant_id=tenant, table_id__in=sources, name=ResultTableOption.OPTION_METRIC_ROLLUP_QUERY
+        bk_tenant_id=pipeline.result_table.bk_tenant_id,
+        table_id__in=primary_tables(pipeline),
+        name=ResultTableOption.OPTION_METRIC_ROLLUP_QUERY,
     )
 
 
@@ -69,7 +75,21 @@ def register(pipeline) -> str:
     source_pipeline = getattr(pipeline.source, "metricdorispipeline", None)
     if source_pipeline is None or not _stage_ready(source_pipeline, tenant):
         return "retire"
-    original = ResultTable.objects.select_for_update().get(bk_tenant_id=tenant, table_id=option.query_table_id)
+    originals = ResultTable.objects.select_for_update().filter(bk_tenant_id=tenant)
+    if option.query_table_id == "auto":
+        candidates = list(
+            originals.filter(
+                table_id__in=primary_tables(pipeline),
+                bk_biz_id__in=(0, pipeline.result_table.bk_biz_id),
+                is_deleted=False,
+                is_enable=True,
+            ).exclude(default_storage="doris")[:2]
+        )
+        if len(candidates) != 1:
+            return "retire"
+        original = candidates[0]
+    else:
+        original = originals.get(table_id=option.query_table_id)
     name = ResultTableOption.OPTION_METRIC_ROLLUP_QUERY
     stored = (
         ResultTableOption.objects.select_for_update()
