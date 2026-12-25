@@ -1656,6 +1656,38 @@ def _incident_metadata(raw: dict) -> dict | None:
     return {"incident_id": incident_id, "workspace_version_id": version}
 
 
+def _workspace_conclusion(analysis, incident_id, alert_id):
+    """只引用当前成员所属分组，旧版处置建议明确标注故障范围。"""
+    summary = analysis.get("alert_summary")
+    groups = analysis.get("alert_impact_severity")
+    if not isinstance(summary, dict) or not isinstance(groups, dict):
+        return None
+    impacts = [
+        group.get("impact_severity")
+        for group in groups.values()
+        if isinstance(group, dict)
+        and isinstance(group.get("alert_ids"), list)
+        and alert_id in map(str, group["alert_ids"])
+    ]
+    if len(impacts) != 1 or impacts[0] != summary.get("alert_impact_severity"):
+        return None
+    fields = []
+    for label, value in (("告警原因：", analysis.get("alert_cause_reason")), ("告警影响：", impacts[0])):
+        if not isinstance(value, str) or not value.strip():
+            return None
+        fields.append({"label": label, "value": {"content": value.strip(), "format": "markdown"}})
+    for key, label in (("handling_suggestions", "处理建议："), ("incident_handling_suggestions", "故障处理建议：")):
+        advice = analysis.get(key)
+        if isinstance(advice, str) and advice.strip():
+            fields.append({"label": label, "value": {"content": advice.strip(), "format": "markdown"}})
+            break
+    return {
+        "card_type": "alert_conclusion",
+        "title": f"告警 {alert_id} · 关联故障 #{incident_id}",
+        "data": {"variant": "linked", "fields": fields},
+    }
+
+
 # 实体引用和行内代码原样保留，只取配对粗体的正文，避免改写转义符和幂运算。
 _INCIDENT_INLINE = re.compile(
     r"\$\{[^{}\r\n]+\}|`[^`\r\n]+`"
@@ -2097,7 +2129,15 @@ def project_alert_analysis_result(
             break
         if comp == "conclusion":
             if incident:
-                if card := _incident_conclusion(analysis, summary_notes["incident_id"], alert_id):
+                # 成员摘要只影响结论卡。归属不明确时保留故障级结论及其范围，不阻断独立面板。
+                card = None
+                if source.get("reuse_method") == "workspace":
+                    card = _workspace_conclusion(analysis, summary_notes["incident_id"], alert_id)
+                if card:
+                    summary_notes["reuse_method"] = "workspace"
+                else:
+                    card = _incident_conclusion(analysis, summary_notes["incident_id"], alert_id)
+                if card:
                     cards.append(card)
                 else:
                     missing_panels.append("conclusion")
@@ -2646,31 +2686,37 @@ def _fetch_standalone_alert_analysis(
 
 def _verified_members(members, document, biz, tenant):
     """只公开同租户、同业务的告警。恢复中状态只展示文字，不伪造列表状态。"""
-    ids = [item for item in members if len(item) > 10 and not item.startswith("0")][:10]
+    ids = [item for item in members if len(item) > 10 and not item.startswith("0")]
     if not ids:
         return {}
     try:
-        docs = document.mget(
-            ids=ids,
-            fields=[
-                "id",
-                "bk_tenant_id",
-                "event.bk_biz_id",
-                "alert_name",
-                "severity",
-                "status",
-                "extra_info.is_recovering",
-                "begin_time",
-            ],
-        )
+        docs = []
+        for start in range(0, len(ids), 100):
+            docs.extend(
+                document.mget(
+                    ids=ids[start : start + 100],
+                    fields=[
+                        "id",
+                        "bk_tenant_id",
+                        "event.bk_biz_id",
+                        "alert_name",
+                        "severity",
+                        "status",
+                        "extra_info.is_recovering",
+                        "begin_time",
+                    ],
+                )
+                or []
+            )
     except Exception as error:
         logger.info("Related alert details unavailable: %s", type(error).__name__)
         return {}
+    requested = set(ids)
     verified = {}
-    for doc in docs or []:
+    for doc in docs:
         try:
             aid = str(doc.id)
-            if aid not in ids or not _matches_scope(doc, biz, tenant):
+            if aid not in requested or not _matches_scope(doc, biz, tenant):
                 continue
             status = getattr(doc, "status_detail", None) or doc.status
             if str(status).lower() in _UNSUPPORTED_STATUSES:
