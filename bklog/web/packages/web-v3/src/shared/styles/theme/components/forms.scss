@@ -15,6 +15,11 @@
     --td-border-level-2-color: var(--bklog-standard-control-border-disabled);
   }
 
+  .t-input:not(:is(.t-input--borderless, .t-input--focused, .t-is-disabled, .t-is-error, .t-is-warning, .t-is-success, :focus-within)):hover,
+  .t-range-input:not(:is(.t-range-input--borderless, .t-is-focused, .t-is-disabled, .t-is-error, .t-is-warning, .t-is-success, :focus-within)):hover {
+    border-color: var(--bklog-standard-control-border-hover);
+  }
+
   // Standalone readonly text/number inputs should look clearly non-editable without affecting Select/Picker triggers.
   :where(.t-input.t-is-readonly:not(.t-input--borderless)):not(.t-select-input .t-input, .t-date-picker .t-input, .t-time-picker .t-input, .t-cascader .t-input),
   .t-input-number.t-is-readonly .t-input.t-is-readonly {
@@ -29,11 +34,6 @@
       border-color: var(--bklog-standard-control-border-disabled);
       box-shadow: none;
     }
-  }
-
-  .t-input:not(:is(.t-input--borderless, .t-input--focused, .t-is-disabled, .t-is-readonly, .t-is-error, .t-is-warning, .t-is-success, :focus-within)):hover,
-  .t-range-input:not(:is(.t-range-input--borderless, .t-is-focused, .t-is-disabled, .t-is-readonly, .t-is-error, .t-is-warning, .t-is-success, :focus-within)):hover {
-    border-color: var(--bklog-standard-control-border-hover);
   }
 }
 
