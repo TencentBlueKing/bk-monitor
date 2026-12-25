@@ -121,7 +121,7 @@ class MetricAggregateOption(BaseModel):
     template_key: Literal["sum_without"] = "sum_without"
     time_function: Literal["increase"] | None = None
     rules: list[MetricAggregateRule] = Field(default_factory=list)
-    query_table_id: str = ""  # 可选，自动登记候选的原始 VM 指标表
+    query_table_id: str = ""  # 留空不登记，auto 按 DataID 发现唯一原表，也可指定原表 ID
     without: list[str] = Field(default_factory=list)
     window_minutes: int = Field(default=1, gt=0)
     interval_minutes: int = Field(default=1, gt=0)
@@ -162,6 +162,7 @@ class MetricAggregateOption(BaseModel):
             **({"time_function": self.time_function} if self.time_function else {}),
             **({"series_labels": source.labels} if "increase" in self.time_functions else {}),
             "window_minutes": self.window_minutes,
+            "window_alignment": "start",
             "output_prefix": self.output_prefix,
             "normalize_callee_method": self.normalize_callee_method,
             **({"callee_method_index": self.callee_method_index} if self.normalize_callee_method else {}),
