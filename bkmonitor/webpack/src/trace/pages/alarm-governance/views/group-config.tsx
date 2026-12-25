@@ -228,7 +228,7 @@ export default defineComponent({
             </Button>
             <Button
               disabled={busy}
-              onClick={() => flow.navigate('alarm-governance')}
+              onClick={() => flow.navigate('alarm-governance', this.id)}
             >
               {t('取消')}
             </Button>

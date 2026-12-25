@@ -27,7 +27,7 @@ import { computed, defineComponent, onBeforeUnmount, watch } from 'vue';
 
 import { Button } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 
 import BatchEdit from './components/batch-edit';
 import ResultsDrawer from './components/results-drawer';
@@ -50,6 +50,7 @@ export default defineComponent({
     const { t } = useI18n();
     /** 当前路由信息，用于判断页面类型并读取规则组 ID */
     const route = useRoute();
+    const router = useRouter();
     /** 应用级 store，提供当前业务标识 */
     const app = useAppStore();
     /** 应用级只读状态注入，未注入时按可编辑处理 */
@@ -63,15 +64,39 @@ export default defineComponent({
     /** 编辑态的规则组 ID，新建时为 undefined */
     const id = computed(() => (route.name === 'alarm-governance-edit' ? Number(route.params.id) : undefined));
     /**
+     * 按地址中的 groupId 定位规则组
+     * @description 从告警详情跳转时使用；目标组不存在时由目录刷新回退到全部规则组
+     */
+    function selectQueryGroup() {
+      if (route.name !== 'alarm-governance') return;
+      const groupId = Number(route.query.groupId);
+      const next = Number.isSafeInteger(groupId) && groupId > 0 ? groupId : 0;
+      if (store.filter.group !== next) store.filter = { ...store.filter, group: next };
+    }
+    /**
      * 重新初始化治理数据源
      * @description 先清理当前编辑流程，再按当前业务与只读态加载权限和规则
      */
     function start() {
       flow.reset();
       void store.start(Number(app.bizId), t, readonly);
+      // 切换业务会同步清空筛选，需要在其后重新应用地址中的规则组。
+      selectQueryGroup();
     }
     // 列表和配置页共用数据源。切换业务时重新初始化，模块内导航只清理当前编辑流程。
     watch(() => app.bizId, start, { immediate: true });
+    watch(() => route.query.groupId, selectQueryGroup);
+    watch(
+      () => store.filter.group,
+      group => {
+        if (route.name !== 'alarm-governance') return;
+        const next = group > 0 ? String(group) : undefined;
+        const current = typeof route.query.groupId === 'string' ? route.query.groupId : undefined;
+        if (next === current) return;
+        const { groupId: _, ...rest } = route.query;
+        void router.replace({ query: next ? { ...rest, groupId: next } : rest });
+      }
+    );
     watch(
       () => route.fullPath,
       () => flow.reset()

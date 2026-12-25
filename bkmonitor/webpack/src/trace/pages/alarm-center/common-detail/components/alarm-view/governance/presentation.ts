@@ -38,6 +38,7 @@ export function matchTime(seconds: number | undefined, timezone: string) {
   return date.isValid() ? date.tz(timezone).format('YYYY-MM-DD HH:mm:ss [UTC]Z') : '';
 }
 
-export function editorUrl(bizId: number, groupId: number) {
-  return `${location.origin}${location.pathname}?bizId=${bizId}#/trace/alarm-governance/edit/${groupId}`;
+export function governanceUrl(bizId: number, path = '') {
+  const prefix = globalThis.window?.__POWERED_BY_BK_WEWEB__ || location.hash.startsWith('#/trace/') ? '/trace' : '';
+  return `${location.origin}${location.pathname}?bizId=${bizId}#${prefix}/alarm-governance${path}`;
 }

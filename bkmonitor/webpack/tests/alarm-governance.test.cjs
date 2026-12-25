@@ -3181,3 +3181,47 @@ test('host retry installs fresh guards and a late mount tears down only its own 
   assert.deepEqual(calls.unmounted, [failed.id, current.id]);
   assert.deepEqual(calls.unloaded, [failed.url, current.url]);
 });
+
+test('realSource 按当前空间生成 BKFARA 资源管理地址，缺失 host 或空间信息时返回 undefined', () => {
+  const spaces = [
+    { id: 11, bk_biz_id: 11, space_type_id: 'bkcc', space_id: '11' },
+    { id: -2, bk_biz_id: -2, space_type_id: 'bkci', space_id: 'demo/a b' },
+    { id: 99, bk_biz_id: 99, space_type_id: 'bkcc', space_id: '' },
+  ];
+  const { bkfaraResourceUrl, realSource } = load(
+    'services/real',
+    {
+      window: {
+        bk_incident_saas_host: 'https://paas.example.com/o/bk_incident/',
+        space_list: spaces,
+      },
+      'monitor-api/modules/assign': {},
+      'monitor-api/modules/iam': {},
+      'monitor-api/modules/model': {},
+    },
+    new Map()
+  );
+
+  assert.equal(
+    bkfaraResourceUrl(11, 'https://paas.example.com/o/bk_incident/', spaces),
+    'https://paas.example.com/o/bk_incident/bkcc_11/space/resource'
+  );
+  assert.equal(
+    bkfaraResourceUrl(-2, 'https://paas.example.com/o/bk_incident///', spaces),
+    'https://paas.example.com/o/bk_incident/bkci_demo%2Fa%20b/space/resource'
+  );
+  assert.equal(bkfaraResourceUrl(99, 'https://paas.example.com/o/bk_incident/', spaces), undefined);
+  assert.equal(bkfaraResourceUrl(11, '', spaces), undefined);
+  assert.equal(bkfaraResourceUrl(404, 'https://paas.example.com/o/bk_incident/', spaces), undefined);
+
+  const controller = new AbortController();
+  assert.equal(
+    realSource(11, t, controller.signal).resourceUrl,
+    'https://paas.example.com/o/bk_incident/bkcc_11/space/resource'
+  );
+  assert.equal(
+    realSource(-2, t, controller.signal).resourceUrl,
+    'https://paas.example.com/o/bk_incident/bkci_demo%2Fa%20b/space/resource'
+  );
+  assert.equal(realSource(99, t, controller.signal).resourceUrl, undefined);
+});

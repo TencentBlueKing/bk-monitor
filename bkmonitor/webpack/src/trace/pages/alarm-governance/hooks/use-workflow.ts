@@ -120,6 +120,9 @@ export function useWorkflow() {
    * @returns 路由跳转的 Promise
    */
   function navigate(name: string, id?: number) {
+    if (name === 'alarm-governance') {
+      return router.push({ name, query: id && id > 0 ? { groupId: String(id) } : {} });
+    }
     return router.push({ name, params: id ? { id } : {} });
   }
 
@@ -203,10 +206,11 @@ export function useWorkflow() {
    */
   async function complete() {
     const wasConfig = route.name !== 'alarm-governance';
+    const targetId = route.name === 'alarm-governance-edit' ? Number(route.params?.id) : undefined;
     reset();
     Message({ theme: 'success', message: t('保存成功') });
     await store.refresh();
-    if (active && wasConfig) await navigate('alarm-governance');
+    if (active && wasConfig) await navigate('alarm-governance', targetId);
   }
 
   /**
