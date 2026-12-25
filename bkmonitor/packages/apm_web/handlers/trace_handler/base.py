@@ -573,28 +573,33 @@ class TraceHandler:
             "type": "error",
             "filter_key": "status.code",
             "filter_value": StatusCode.ERROR.value,
-            "name": _("错误"),
+            "name": _("总错误"),
             "count": count,
             "icon": "mind-fill",
             "color": "",
+            "children": [],
         }
         if llm_errors is not None:
-            # 子项均以父级错误条件为前提，模型执行错误是当前 Trace 错误的子集。
+            llm_count = sum(llm_errors.values())
+            # 在父项的错误范围内互补筛选，缺少执行类型的 Span 也属于其他调用。
+            span_types = list(llm_errors)
             error["children"] = [
-                {
-                    "type": "trace_error",
-                    "name": _("当前 Trace 错误"),
-                    "count": count,
-                    "filter_key": error["filter_key"],
-                    "filter_value": error["filter_value"],
-                },
                 {
                     "type": "llm_error",
                     "name": _("模型执行错误"),
-                    "count": sum(llm_errors.values()),
+                    "count": llm_count,
                     "filter_key": "llm_detail.span_type",
-                    "filter_value": list(llm_errors),
+                    "filter_operator": "in",
+                    "filter_value": span_types,
                     "distribution": llm_errors,
+                },
+                {
+                    "type": "other_error",
+                    "name": _("其他调用错误"),
+                    "count": count - llm_count,
+                    "filter_key": "llm_detail.span_type",
+                    "filter_operator": "not_in",
+                    "filter_value": span_types,
                 },
             ]
         return error
