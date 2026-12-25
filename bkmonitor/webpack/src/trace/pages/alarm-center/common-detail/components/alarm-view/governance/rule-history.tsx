@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n';
 import { scopeLabels } from './action-result';
 import Conditions from './conditions';
 import { useDetailGovernance } from './hooks/use-governance';
-import { actionLabels, editorUrl, effectLabels, groupTitle, matchTime, ruleReasons } from './presentation';
+import { actionLabels, effectLabels, governanceUrl, groupTitle, matchTime, ruleReasons } from './presentation';
 import ActionSummary from '@/pages/alarm-governance/components/action-summary';
 import PriorityBadge from '@/pages/alarm-governance/components/priority-badge';
 
@@ -80,7 +80,7 @@ export default defineComponent({
             <span>{now.name} (#{now.id})</span>
             {!rule.enabled && <span>{t('已停用')}</span>}
             {editable ? (
-              <a href={editorUrl(now.bizId, now.id)} target='_blank' rel='noopener noreferrer'>{t('编辑规则组')}</a>
+              <a href={governanceUrl(now.bizId, `/edit/${now.id}`)} target='_blank' rel='noopener noreferrer'>{t('编辑规则组')}</a>
             ) : <span class='adg-muted'>{t('只读')}</span>}
           </div>
           <RuleConfiguration rule={rule} />

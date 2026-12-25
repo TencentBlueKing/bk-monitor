@@ -498,3 +498,21 @@ test('缺少命中行仍可展示最终属性，不根据旧 AI 标记单独造�
   assert.equal(legacy.analysis, 'legacy');
   assert.equal(legacy.visibleCards.length, 0);
 });
+
+test('governanceUrl 按独立入口与微前端宿主生成列表页和编辑页地址', () => {
+  const prevLocation = globalThis.location;
+  try {
+    const { governanceUrl } = loader({ dayjs: { default: () => ({}) } })('./presentation');
+    globalThis.location = { origin: 'http://127.0.0.1:7002', pathname: '/', hash: '#/alarm-center' };
+    assert.equal(governanceUrl(11), 'http://127.0.0.1:7002/?bizId=11#/alarm-governance');
+    assert.equal(governanceUrl(11, '?groupId=497'), 'http://127.0.0.1:7002/?bizId=11#/alarm-governance?groupId=497');
+    assert.equal(governanceUrl(11, '/edit/497'), 'http://127.0.0.1:7002/?bizId=11#/alarm-governance/edit/497');
+
+    globalThis.location = { origin: 'http://127.0.0.1:7001', pathname: '/', hash: '#/trace/alarm-center' };
+    assert.equal(governanceUrl(11, '?groupId=497'), 'http://127.0.0.1:7001/?bizId=11#/trace/alarm-governance?groupId=497');
+    assert.equal(governanceUrl(11, '/edit/497'), 'http://127.0.0.1:7001/?bizId=11#/trace/alarm-governance/edit/497');
+  } finally {
+    if (prevLocation === undefined) delete globalThis.location;
+    else globalThis.location = prevLocation;
+  }
+});

@@ -29,9 +29,9 @@ export default defineComponent({
     const { group, t } = this;
     const name = groupTitle(group, t);
     const result = group.rows.length === 1 && this.current.get(group.rows[0].hit.rule_id);
-    // 多条历史规则可能已经分属不同组，需要从具体规则进入现配置。
-    const showLink = this.access?.view && this.access.manage && group.rows.length === 1 &&
-      (!result || result.state === 'loading' || (result.state === 'ready' && result.editable));
+    // 多条历史规则可能已经分属不同组，需要从具体规则定位到当前所属组。
+    const showLink = this.access?.view && group.rows.length === 1 &&
+      (!result || result.state === 'loading' || result.state === 'ready');
     return (
       <span class={['adg-group', { 'is-multiline': this.multiline }]}>
         {group.priority != null && <PriorityBadge value={group.priority} />}

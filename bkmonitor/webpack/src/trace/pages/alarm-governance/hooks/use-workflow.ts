@@ -120,6 +120,11 @@ export function useWorkflow() {
    * @returns 路由跳转的 Promise
    */
   function navigate(name: string, id?: number) {
+    if (name === 'alarm-governance') {
+      // 新建页没有组 ID，返回列表时沿用进入前选中的规则组。
+      const groupId = id ?? store.filter.group;
+      return router.push({ name, query: groupId > 0 ? { groupId: String(groupId) } : {} });
+    }
     return router.push({ name, params: id ? { id } : {} });
   }
 
@@ -189,7 +194,7 @@ export function useWorkflow() {
     });
     window.addEventListener('beforeunload', beforeUnload);
   });
-  onBeforeRouteUpdate((to, from) => to.fullPath === from.fullPath || beforeLeave());
+  onBeforeRouteUpdate((to, from) => to.path === from.path || beforeLeave());
   onBeforeRouteLeave(() => beforeLeave());
   onBeforeUnmount(() => {
     active = false;
@@ -199,14 +204,16 @@ export function useWorkflow() {
 
   /**
    * 完成整批写入后的收尾
-   * @description 重置工作流、提示成功并刷新列表；配置页入口在仍挂载时返回列表页
+   * @description 重置工作流、提示成功并刷新列表；配置页入口在仍挂载时返回列表页并定位到保存的规则组
+   * @param {number} [createdId] - 本次新建成功的规则组 ID
    */
-  async function complete() {
+  async function complete(createdId?: number) {
     const wasConfig = route.name !== 'alarm-governance';
+    const targetId = createdId ?? (route.name === 'alarm-governance-edit' ? Number(route.params?.id) : undefined);
     reset();
     Message({ theme: 'success', message: t('保存成功') });
     await store.refresh();
-    if (active && wasConfig) await navigate('alarm-governance');
+    if (active && wasConfig) await navigate('alarm-governance', targetId);
   }
 
   /**
@@ -245,7 +252,7 @@ export function useWorkflow() {
         await settleFailure(pending, failed);
         return failed;
       }
-      await complete();
+      await complete(pending.find(entry => entry.createdGroup)?.createdGroup.id);
       return pending[pending.length - 1];
     } catch (e) {
       if (active && ctx.active()) {
