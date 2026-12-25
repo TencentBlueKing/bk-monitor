@@ -55,8 +55,8 @@
                 <td>{{ pattern.count }}</td>
                 <td>{{ pattern.percentage | round(2) }}%</td>
                 {% if show_year_on_year %}
-                    <td>{{ pattern.year_on_year_count }}</td>
-                    <td>{{ pattern.year_on_year_percentage | round(2) }}%</td>
+                    <td>{{ pattern.year_on_year_count if pattern.year_on_year_count is not none else "--" }}</td>
+                    <td>{{ (pattern.year_on_year_percentage | round(2)) ~ "%" if pattern.year_on_year_percentage is not none else "--" }}</td>
                 {% endif %}
                 <td>{{ pattern.pattern }}</td>
                 {% for group in pattern.group %}
@@ -94,8 +94,8 @@
                 <td>{{ pattern.count }}</td>
                 <td>{{ pattern.percentage | round(2) }}%</td>
                 {% if show_year_on_year %}
-                    <td>{{ pattern.year_on_year_count }}</td>
-                    <td>{{ pattern.year_on_year_percentage | round(2) }}%</td>
+                    <td>{{ pattern.year_on_year_count if pattern.year_on_year_count is not none else "--" }}</td>
+                    <td>{{ (pattern.year_on_year_percentage | round(2)) ~ "%" if pattern.year_on_year_percentage is not none else "--" }}</td>
                 {% endif %}
                 <td>{{ pattern.pattern }}</td>
                 {% for group in pattern.group %}

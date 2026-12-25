@@ -244,6 +244,10 @@ def get_clustering_log(
         logger.exception(f"get alert[{alert.id}] log clustering new class log error: {e}")
 
     record["bklog_link"] = bklog_link
+    is_group = f"LogClustering/Group/{index_set_id}" in (alert.strategy.get("labels") or [])
+    if is_group:
+        # 组内子集的聚类字段可能不同，普通 log 字段不能作为兜底样例。
+        record["log"] = ""
 
     if log_signature:
         try:
@@ -257,7 +261,7 @@ def get_clustering_log(
                 ]
             )
             pattern_params = {
-                "bizId": alert.event.bk_biz_id,
+                "bk_biz_id": alert.event.bk_biz_id,
                 "addition": addition,
                 "start_time": start_time_str,
                 "end_time": end_time_str,
@@ -273,8 +277,12 @@ def get_clustering_log(
                 pattern_params["group_by"] = group_by
                 record["group_by"] = group_by
 
+            if is_group:
+                pattern_params["include_origin_log"] = True
             patterns = api.log_search.search_pattern(pattern_params)
             log_pattern = patterns[0]
+            if is_group:
+                record["log"] = log_pattern.get("origin_log") or ""
             record["pattern"] = log_pattern["pattern"]
             record["owners"] = ",".join(log_pattern["owners"])
             if log_pattern["remark"]:

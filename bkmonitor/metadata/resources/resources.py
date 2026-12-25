@@ -63,6 +63,7 @@ from metadata.models.constants import (
     DataIdCreatedFromSystem,
 )
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR
+from metadata.models.data_link.log_clustering import parse_clustering_virtual_table_id
 from metadata.models.data_link.utils import (
     find_registered_bkdata_data_id_name,
     get_bkbase_raw_data_name_for_v3_datalink,
@@ -549,11 +550,17 @@ class ModifyResultTableResource(Resource):
         virtual_table_ids = set(chain(es_virtual_table_ids, doris_virtual_table_ids))
         # 默认回写时 clustered 直接引用源表。已交给聚类异步发布的路由不能再同步等待 BMW。
         if result_table.is_enable and any(t.endswith("_clustered.__default__") for t in virtual_table_ids):
-            for sink in models.LogClusteringSinkConfig.objects.filter(
-                bk_tenant_id=bk_tenant_id, table_id=result_table.table_id, attached=True
-            ):
-                if sink.result.get("mode") != "append":
-                    virtual_table_ids.discard(f"bklog_index_set_{sink.binding['index_id']}_clustered.__default__")
+            child_ids = {
+                str(sink.binding["index_id"])
+                for sink in models.LogClusteringSinkConfig.objects.filter(
+                    bk_tenant_id=bk_tenant_id, table_id=result_table.table_id, attached=True
+                )
+                if sink.result.get("mode") != "append"
+            }
+            for table_id in list(virtual_table_ids):
+                route = parse_clustering_virtual_table_id(table_id)
+                if route and route.kind == "clustered" and route.child_id in child_ids:
+                    virtual_table_ids.discard(table_id)
         table_ids = [result_table.table_id, *sorted(virtual_table_ids)]
 
         logger.info(

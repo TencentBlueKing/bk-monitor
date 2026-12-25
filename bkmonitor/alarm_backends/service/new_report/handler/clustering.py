@@ -50,10 +50,11 @@ class ClusteringReportHandler(BaseReportHandler):
             f" index_set_id: {self.report.scenario_config['index_set_id']}"
         )
 
-    def query_patterns(self, time_config: dict) -> list:
+    def query_patterns(self, time_config: dict, *, include_origin_log: bool = False) -> list:
         config = self.report.scenario_config
         query_params = {
             "index_set_id": config["index_set_id"],
+            "bk_biz_id": self.report.bk_biz_id,
             "start_time": time_config["start_time"],
             "end_time": time_config["end_time"],
             "keyword": config.get("query_string", "*"),
@@ -65,9 +66,11 @@ class ClusteringReportHandler(BaseReportHandler):
             "year_on_year_hour": config["year_on_year_hour"],
             "group_by": config.get("group_by", []),
         }
+        if include_origin_log:
+            query_params["include_origin_log"] = True
         logger.info(f"{self.log_prefix} search pattern params: {query_params}")
         result = api.log_search.search_pattern(query_params)
-        logger.info(f"{self.log_prefix} search pattern result: {result}")
+        logger.info(f"{self.log_prefix} search pattern count: {len(result or [])}")
         return result
 
     def clean_pattern(self, config: dict, time_config: dict, data: list, clustering_config: dict) -> dict:
@@ -80,13 +83,11 @@ class ClusteringReportHandler(BaseReportHandler):
 
             _data["signature_url"] = self.generate_log_search_url(config, time_config, signature=_data["signature"])
 
-            # 按同比进行过滤
-            if (
-                config["year_on_year_change"] == YearOnYearChangeEnum.RISE.value
-                and _data["year_on_year_percentage"] < 0
-                or config["year_on_year_change"] == YearOnYearChangeEnum.DECLINE.value
-                and _data["year_on_year_percentage"] > 0
-            ):
+            change = _data.get("year_on_year_percentage")
+            direction = config["year_on_year_change"]
+            if direction == YearOnYearChangeEnum.RISE.value and (change is None or change < 0):
+                continue
+            if direction == YearOnYearChangeEnum.DECLINE.value and (change is None or change > 0):
                 continue
 
             # 区分是否为新增
@@ -118,21 +119,23 @@ class ClusteringReportHandler(BaseReportHandler):
         if config.get("log_col_show_type", LogColShowTypeEnum.PATTERN.value) == LogColShowTypeEnum.LOG.value and (
             patterns or new_patterns
         ):
-            # 查询pattern对应的log, 将pattern替换为log
+            rows = result["new_patterns"]["data"] + result["patterns"]["data"]
+            if clustering_config.get("is_group"):
+                # 子集的原文字段可能不同，同一签名在不同分组中也应使用各自的样例。
+                for row in rows:
+                    row["pattern"] = row.get("origin_log") or row["pattern"]
+                return result
+
             log_map = {}
             with ThreadPoolExecutor() as ex:
                 tasks = [
                     ex.submit(self.query_logs, config, time_config, pattern, clustering_config["clustering_fields"])
-                    for pattern in result["new_patterns"]["data"] + result["patterns"]["data"]
+                    for pattern in rows
                 ]
                 for feature in as_completed(tasks):
                     log_map.update(feature.result())
 
-            # 将pattern替换为log
-            for _data in result["patterns"]["data"]:
-                _data["pattern"] = log_map.get(_data["signature"]) or _data["pattern"]
-
-            for _data in result["new_patterns"]["data"]:
+            for _data in rows:
                 _data["pattern"] = log_map.get(_data["signature"]) or _data["pattern"]
 
         return result
@@ -148,6 +151,7 @@ class ClusteringReportHandler(BaseReportHandler):
         )
         params = {
             "index_set_id": config["index_set_id"],
+            "bk_biz_id": self.report.bk_biz_id,
             "start_time": time_config["start_time"],
             "end_time": time_config["end_time"],
             "keyword": config.get("query_string", "*"),
@@ -157,7 +161,6 @@ class ClusteringReportHandler(BaseReportHandler):
         }
         logger.info(f"{self.log_prefix} Query signature log params: {params}")
         result = api.log_search.search_index_set_log(params)
-        logger.info(f"{self.log_prefix} Query signature log result: {result}")
         if not result.get("list", []):
             return {}
 
@@ -179,7 +182,7 @@ class ClusteringReportHandler(BaseReportHandler):
                     "pattern_level": config.get("pattern_level", "09"),
                     "year_on_year_hour": config.get("year_on_year_hour", 0),
                     "show_new_pattern": config.get("is_show_new_pattern", False),
-                    "group_by": [],
+                    "group_by": config.get("group_by", []),
                     "size": 10000,
                 },
             },
@@ -257,15 +260,21 @@ class ClusteringReportHandler(BaseReportHandler):
         获取渲染参数
         """
         time_config = get_data_range(self.report.frequency, self.report.bk_biz_id)
+        scenario_config = self.report.scenario_config
+        clustering_config = api.log_search.get_clustering_config(index_set_id=scenario_config["index_set_id"])
+        log_col_show_type = scenario_config.get("log_col_show_type", LogColShowTypeEnum.PATTERN.value)
         try:
-            result = self.query_patterns(time_config)
+            result = self.query_patterns(
+                time_config,
+                include_origin_log=clustering_config.get("is_group", False)
+                and log_col_show_type == LogColShowTypeEnum.LOG.value,
+            )
             if not result:
                 logger.info(f"[{self.log_prefix}] Query pattern is empty.")
         except Exception as e:
             logger.exception(f"{self.log_prefix} query pattern error: {e}")
             raise e
         content_config = self.report.content_config
-        scenario_config = self.report.scenario_config
 
         # 获取索引集信息
         index_set_name = ""
@@ -273,15 +282,11 @@ class ClusteringReportHandler(BaseReportHandler):
         for index_set in log_index_sets:
             if index_set["index_set_id"] == scenario_config["index_set_id"]:
                 index_set_name = index_set["index_set_name"]
-        # 获取cluster信息
-        clustering_config = api.log_search.get_clustering_config(index_set_id=scenario_config["index_set_id"])
         try:
             all_patterns = self.clean_pattern(scenario_config, time_config, result, clustering_config)
-            logger.info(f"{self.log_prefix} clean pattern result: {all_patterns}")
         except Exception as e:
             logger.exception(f"{self.log_prefix} clean pattern error: {e}")
             raise e
-        log_col_show_type = scenario_config.get("log_col_show_type", LogColShowTypeEnum.PATTERN.value).capitalize()
 
         space_name = ""
         try:
@@ -300,17 +305,16 @@ class ClusteringReportHandler(BaseReportHandler):
             "index_set_name": index_set_name,
             "log_search_url": self.generate_log_search_url(scenario_config, time_config),
             "all_patterns": all_patterns,
-            "log_col_show_type": log_col_show_type,
+            "log_col_show_type": log_col_show_type.capitalize(),
             "group_by": scenario_config.get("group_by", []),
             "percentage": 1 or round(max([i["percentage"] for i in result]), 2),
-            "clustering_fields": clustering_config["clustering_fields"],
+            "clustering_fields": clustering_config.get("clustering_fields", ""),
             "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "is_link_enabled": content_config.get("is_link_enabled", True),
             "generate_attachment": scenario_config.get("generate_attachment", False),
             "is_show_new_pattern": scenario_config.get("is_show_new_pattern", False),
         }
 
-        logger.info(f"{self.log_prefix} Before sending notification params: {render_params}")
         return render_params
 
     def render(self, render_params: dict) -> dict:

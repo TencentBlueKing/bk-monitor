@@ -28,11 +28,13 @@ import arrow
 from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone
+from django.utils.translation import gettext as _
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apps.api import TransferApi, UnifyQueryApi
 from apps.api.constants import CACHE_TIME_FIVE_MINUTES
 from apps.log_clustering.constants import (
+    DEFAULT_TIME_FIELD,
     QUIX_SIGNATURE_FIELD,
     SIGNATURE_FIELD,
     ClusteringOperationStatusEnum,
@@ -44,11 +46,13 @@ from apps.log_clustering.handlers.quix.config import pattern_full_lookup_enabled
 from apps.log_clustering.models import LogClusteringOperation, LogClusteringRuntime
 from apps.log_clustering.utils.pattern import to_placeholder_pattern
 from apps.log_search.handlers.index_set import BaseIndexSetHandler
+from apps.log_search.metrics import GROUP_LOOKUP_INCOMPLETE
 from apps.log_search.models import LogIndexSet
 from apps.log_search.utils import get_search_request_scope
 from apps.log_unifyquery.constants import BASE_OP_MAP
 from apps.log_unifyquery.handler.base import UnifyQueryHandler
 from apps.log_unifyquery.handler.pattern import UnifyQueryPatternHandler
+from apps.log_unifyquery.partial import is_partial_result
 from apps.utils.function import get_field_value
 from apps.utils.local import get_local_param, get_request_tenant_id
 from apps.utils.time_handler import generate_time_range
@@ -111,7 +115,12 @@ def signature_condition(field):
     return field in (SIGNATURE_FIELD, QUIX_SIGNATURE_FIELD) or field.startswith("__dist_")
 
 
-def result_query(index_set_id, config, params):
+def get_signature_fields(addition):
+    fields = (item.get("field", "") for item in addition)
+    return {field for field in fields if signature_condition(field)}
+
+
+def result_query(index_set_id, config, params, *, allow_partial_results=False):
     threshold = config["distance_threshold"]
     params = deepcopy(params)
     params["addition"] = params.get("addition") or []
@@ -122,10 +131,16 @@ def result_query(index_set_id, config, params):
                 raise ValidationError("签名过滤条件与生效的聚类档位不一致")
         if signature_condition(field):
             condition["field"] = SIGNATURE_FIELD
-    return ClusteredLogQuery({**params, "index_set_ids": [index_set_id]})
+    return ClusteredLogQuery({**params, "index_set_ids": [index_set_id]}, allow_partial_results=allow_partial_results)
 
 
 class ClusteredLogQuery(UnifyQueryPatternHandler):
+    def _query_time_field(self, index_set_id):
+        # 组聚类路由只包含自采表，普通组的首个成员可能使用其他时间字段。
+        if self.index_set["index_set_obj"].is_group:
+            return DEFAULT_TIME_FIELD
+        return super()._query_time_field(index_set_id)
+
     def init_base_dict(self):
         query = super().init_base_dict()
         query["query_list"][0]["table_id"] = BaseIndexSetHandler.get_data_label(
@@ -146,7 +161,63 @@ class ClusteredLogQuery(UnifyQueryPatternHandler):
         )
 
 
+def _pattern_storage_policies(runtimes: list[LogClusteringRuntime]):
+    tenant = runtimes[0].bk_tenant_id
+    tables = [clustering_table_id(rt, "pattern") for rt in runtimes]
+    keys = {table: f"log_clustering:pattern_storage:{tenant}:{table}" for table in tables}
+    try:
+        policies = cache.get_many(list(keys.values()))
+    except Exception:
+        logger.warning("读取聚类模板存储缓存失败，回源查询", exc_info=True)
+        policies = {}
+
+    missing = [table for table, key in keys.items() if key not in policies]
+    if missing:
+        storage = TransferApi.get_result_table_storage(
+            {"result_table_list": ",".join(missing), "storage_type": "elasticsearch"},
+            timeout=3,
+            bk_tenant_id=tenant,
+        )
+        # 存储接口还包含集群认证信息，只缓存计算查询窗口所需的天数。
+        fresh = {}
+        for table in missing:
+            config = storage[table]["storage_config"]
+            days = int(config["retention"])
+            warm_days = config["warm_phase_days"]
+            if days <= 0 or not isinstance(warm_days, int) or warm_days < 0:
+                raise ValueError(_("聚类模板保留期或转暖天数无效"))
+            fresh[keys[table]] = (days, warm_days)
+        policies.update(fresh)
+        try:
+            cache.set_many(fresh, timeout=CACHE_TIME_FIVE_MINUTES)
+        except Exception:
+            logger.warning("写入聚类模板存储缓存失败", exc_info=True)
+    return policies.values()
+
+
+def pattern_lookup_start(runtimes: list[LogClusteringRuntime], query: dict) -> arrow.Arrow:
+    # 组路由共用一个时间窗口，只有全部模板表都已开启全周期反查且全热时才扩大范围。
+    ids = [rt.index_set_id for rt in runtimes]
+    if ids and not any(rt.active_config.get("pattern_rt") for rt in runtimes) and pattern_full_lookup_enabled(*ids):
+        try:
+            policies = _pattern_storage_policies(runtimes)
+            if all(warm_days == 0 for _, warm_days in policies):
+                return arrow.get(timezone.now()).shift(days=-max(days for days, _ in policies))
+        except Exception:
+            logger.warning("读取聚类模板保留期失败，沿用页面窗口 index_set_ids=%s", ids, exc_info=True)
+
+    page_start, _ = generate_time_range(
+        "customized",
+        query["start_time"],
+        query["end_time"],
+        get_local_param("time_zone", settings.TIME_ZONE),
+    )
+    return page_start.shift(days=-1)
+
+
 class QuixPatternHandler(PatternHandler):
+    strict_query = True
+
     def __init__(self, runtime, query):
         super().__init__(runtime.index_set_id, query)
         self.runtime = runtime
@@ -165,30 +236,8 @@ class QuixPatternHandler(PatternHandler):
         return rows
 
     def _fill_origin_logs(self, rows):
-        # 同组内按签名折叠，避免每个 Pattern 都发一次原文请求。
-        groups = defaultdict(list)
-        for row in rows:
-            groups[tuple(row["group"])].append(row)
         config = self.runtime.active_config
-        for group, group_rows in groups.items():
-            for batch in self._chunk_values(group_rows, 500):
-                addition = [
-                    {"field": key, "operator": "is", "value": [value]} for key, value in zip(self._group_by, group)
-                ]
-                addition.append(
-                    {"field": SIGNATURE_FIELD, "operator": "is one of", "value": [r["signature"] for r in batch]}
-                )
-                params = {**self._query, "addition": self._query.get("addition", []) + addition}
-                query = result_query(self._index_set_id, config, params)
-                request = {**query.base_dict, "limit": len(batch)}
-                request["query_list"][0]["collapse"] = {"field": SIGNATURE_FIELD}
-                hits = query._deal_query_result(query.query_ts_raw(request))["origin_log_list"]
-                samples = {}
-                for hit in hits:
-                    key = hit.get(QUIX_SIGNATURE_FIELD) or hit.get(SIGNATURE_FIELD)
-                    samples[key] = get_field_value(hit, config["input_mapping"]["log"])
-                for row in batch:
-                    row["origin_log"] = samples.get(row["signature"], "")
+        fill_origin_logs(self, rows, config, lambda hit: get_field_value(hit, config["input_mapping"]["log"]))
 
     def _get_pattern_aggs_result(self, index_set_id, query):
         query = self._limit_to_current_access(query)
@@ -232,61 +281,8 @@ class QuixPatternHandler(PatternHandler):
         limited["time_range"] = "customized"
         return limited
 
-    def _run_multi_execute(self, multi_execute_func):
-        results = multi_execute_func.run(return_exception=True)
-        for result in results.values():
-            if isinstance(result, Exception):
-                raise result
-        return results
-
-    def _pattern_storage_policy(self) -> tuple[int, int]:
-        tenant = self.runtime.bk_tenant_id
-        table_id = clustering_table_id(self.runtime, "pattern")
-        key = f"log_clustering:pattern_storage:{tenant}:{table_id}"
-        try:
-            cached = cache.get(key)
-            if cached is not None:
-                return cached
-        except Exception:
-            logger.warning("读取聚类模板存储缓存失败，回源查询 index_set_id=%s", self._index_set_id, exc_info=True)
-
-        # 存储接口还包含集群认证信息，只缓存计算查询窗口所需的天数。
-        storage = TransferApi.get_result_table_storage(
-            {"result_table_list": table_id, "storage_type": "elasticsearch"},
-            timeout=3,
-            bk_tenant_id=tenant,
-        )[table_id]["storage_config"]
-        days = int(storage["retention"])
-        warm_days = storage["warm_phase_days"]
-        if days <= 0 or not isinstance(warm_days, int) or warm_days < 0:
-            raise ValueError("聚类模板保留期或转暖天数无效")
-
-        policy = (days, warm_days)
-        try:
-            cache.set(key, policy, timeout=CACHE_TIME_FIVE_MINUTES)
-        except Exception:
-            logger.warning("写入聚类模板存储缓存失败 index_set_id=%s", self._index_set_id, exc_info=True)
-        return policy
-
     def _pattern_lookup_start(self):
-        # 独立 BKBase 表没有自采链路派生的监控表名，沿用页面窗口。
-        if not self.runtime.active_config.get("pattern_rt") and pattern_full_lookup_enabled(self._index_set_id):
-            try:
-                days, warm_days = self._pattern_storage_policy()
-                if warm_days == 0:
-                    return arrow.get(timezone.now()).shift(days=-days)
-            except Exception:
-                logger.warning(
-                    "读取聚类模板保留期失败，沿用页面窗口 index_set_id=%s", self._index_set_id, exc_info=True
-                )
-
-        page_start, _ = generate_time_range(
-            "customized",
-            self._query["start_time"],
-            self._query["end_time"],
-            get_local_param("time_zone", settings.TIME_ZONE),
-        )
-        return page_start.shift(days=-1)
+        return pattern_lookup_start([self.runtime], self._query)
 
     def _signature_patterns(self, signatures):
         if not signatures:
@@ -300,50 +296,148 @@ class QuixPatternHandler(PatternHandler):
         cutoff = self._reaccess_cutoff()
         if cutoff is not None and lookup_start < arrow.get(cutoff):
             lookup_start = arrow.get(cutoff)
-        start = str(int(lookup_start.timestamp() * 1000))
-        records = {}
-        for batch in self._chunk_values(signatures, 500):
-            while batch:
-                # 模板覆盖写会移动文档时间。每批刷新上界，覆盖查询期间更新的模板。
-                end = str(int((timezone.now() + PATTERN_LOOKUP_GRACE).timestamp() * 1000))
-                fields = [
-                    {"field_name": "index_set_id", "op": "eq", "value": [str(self._index_set_id)]},
-                    {"field_name": "signature", "op": "eq", "value": batch},
-                ]
-                result = UnifyQueryApi.query_ts_raw(
-                    {
-                        "bk_biz_id": self._query["bk_biz_id"],
-                        "start_time": start,
-                        "end_time": end,
-                        "limit": len(batch),
-                        "order_by": ["-dtEventTimeStamp"],
-                        "metric_merge": "a",
-                        "query_list": [
-                            {
-                                "table_id": label,
-                                "data_source": settings.UNIFY_QUERY_DATA_SOURCE,
-                                "field_name": "signature",
-                                "reference_name": "a",
-                                "conditions": {"field_list": fields, "condition_list": ["and"]},
-                                "keep_columns": ["signature", "pattern", "dtEventTimeStamp"],
-                                "collapse": {"field": "signature"},
-                            }
-                        ],
-                    },
-                    bk_tenant_id=self.runtime.bk_tenant_id,
-                )
-                hits = result["list"]
-                for hit in hits:
-                    # 跨集群可能分别折叠后返回同一签名，保留时间最新的一条。
-                    key = hit["signature"]
-                    if key not in records or int(hit.get("dtEventTimeStamp") or 0) > int(
-                        records[key].get("dtEventTimeStamp") or 0
-                    ):
-                        records[key] = {**hit, "pattern": to_placeholder_pattern(hit.get("pattern"))}
-                found = {row["signature"] for row in hits}
-                missing = [signature for signature in batch if signature not in found]
-                # 跨历史集群的重复签名可能占满总条数，只补查被截断的签名。
-                if len(hits) < len(batch) or len(missing) == len(batch):
+        return lookup_patterns(
+            signatures,
+            label,
+            lookup_start,
+            [str(self._index_set_id)],
+            self._query["bk_biz_id"],
+            self.runtime.bk_tenant_id,
+        )
+
+
+class GroupLookupBudget:
+    """一次索引组查询内，模板和各分组样例共享反查次数上限。"""
+
+    MAX_REQUESTS = 80
+    MAX_ATTEMPTS = 4
+    MAX_HITS = 2000
+
+    def __init__(self, child_count):
+        self.child_count = child_count
+        # 同一签名在每个子集都命中时，一批也应能在允许的轮次内查完。
+        self.batch_size = min(500, max(1, self.MAX_HITS // child_count) * self.MAX_ATTEMPTS)
+        self.remaining = self.MAX_REQUESTS
+        self.incomplete = set()
+
+    def mark_incomplete(self, kind, reason):
+        if (kind, reason) not in self.incomplete:
+            self.incomplete.add((kind, reason))
+            GROUP_LOOKUP_INCOMPLETE.labels(kind=kind, reason=reason).inc()
+            logger.warning("索引组聚类反查不完整 kind=%s reason=%s", kind, reason)
+
+    def take(self, kind, batch_size, attempt):
+        if not self.remaining or attempt >= self.MAX_ATTEMPTS:
+            self.mark_incomplete(kind, "request_limit" if not self.remaining else "batch_limit")
+            return 0
+        self.remaining -= 1
+        # 各子表独立折叠后再合并裁剪，补查保持首轮窗口，避免重复签名持续挤占名额。
+        return min(batch_size * self.child_count, self.MAX_HITS)
+
+
+def lookup_patterns(signatures, label, lookup_start, child_ids, bk_biz_id, tenant_id, *, budget=None):
+    start = str(int(lookup_start.timestamp() * 1000))
+    records = {}
+    for batch in PatternHandler._chunk_values(signatures, budget.batch_size if budget else 500):
+        batch_size = len(batch)
+        attempt = 0
+        while batch:
+            limit = budget.take("pattern", batch_size, attempt) if budget else len(batch)
+            if not limit:
+                break
+            attempt += 1
+            # 模板覆盖写会移动文档时间。每批刷新上界，覆盖查询期间更新的模板。
+            end = str(int((timezone.now() + PATTERN_LOOKUP_GRACE).timestamp() * 1000))
+            fields = [
+                {"field_name": "index_set_id", "op": "eq", "value": child_ids},
+                {"field_name": "signature", "op": "eq", "value": batch},
+            ]
+            result = UnifyQueryApi.query_ts_raw(
+                {
+                    "bk_biz_id": bk_biz_id,
+                    "start_time": start,
+                    "end_time": end,
+                    "limit": limit,
+                    "order_by": ["-dtEventTimeStamp"],
+                    "metric_merge": "a",
+                    "query_list": [
+                        {
+                            "table_id": label,
+                            "data_source": settings.UNIFY_QUERY_DATA_SOURCE,
+                            "field_name": "signature",
+                            "reference_name": "a",
+                            "conditions": {"field_list": fields, "condition_list": ["and"]},
+                            "keep_columns": ["signature", "pattern", "dtEventTimeStamp"],
+                            "collapse": {"field": "signature"},
+                        }
+                    ],
+                },
+                bk_tenant_id=tenant_id,
+            )
+            if budget and is_partial_result(result):
+                budget.mark_incomplete("pattern", "partial")
+            hits = result["list"]
+            for hit in hits:
+                # 跨集群可能分别折叠后返回同一签名，保留时间最新的一条。
+                key = hit["signature"]
+                if key not in records or int(hit.get("dtEventTimeStamp") or 0) > int(
+                    records[key].get("dtEventTimeStamp") or 0
+                ):
+                    records[key] = {**hit, "pattern": to_placeholder_pattern(hit.get("pattern"))}
+            found = {row["signature"] for row in hits}
+            missing = [signature for signature in batch if signature not in found]
+            # 跨历史集群的重复签名可能占满总条数，只补查被截断的签名。
+            if len(hits) < limit:
+                break
+            if len(missing) == len(batch):
+                if budget:
+                    budget.mark_incomplete("pattern", "no_progress")
+                break
+            batch = missing
+    return list(records.values())
+
+
+def fill_origin_logs(handler, rows, config, extract, *, budget=None):
+    # 同组内按签名折叠，避免每个 Pattern 都发一次原文请求。
+    groups = defaultdict(list)
+    for row in rows:
+        groups[tuple(row["group"])].append(row)
+    for group, group_rows in groups.items():
+        filters = handler._query.get("addition", []) + [
+            {"field": key, "operator": "is", "value": [value]} for key, value in zip(handler._group_by, group)
+        ]
+        for batch in handler._chunk_values(group_rows, budget.batch_size if budget else 500):
+            samples = {}
+            pending = [row["signature"] for row in batch]
+            attempt = 0
+            while pending:
+                limit = budget.take("origin_log", len(batch), attempt) if budget else len(pending)
+                if not limit:
                     break
-                batch = missing
-        return list(records.values())
+                attempt += 1
+                condition = {"field": SIGNATURE_FIELD, "operator": "is one of", "value": pending}
+                params = {**handler._query, "addition": [*filters, condition]}
+                query = result_query(handler._index_set_id, config, params)
+                request = {**query.base_dict, "limit": limit}
+                request["query_list"][0]["collapse"] = {"field": SIGNATURE_FIELD}
+                result = query.query_ts_raw(request)
+                if budget and is_partial_result(result):
+                    budget.mark_incomplete("origin_log", "partial")
+                hits = query._deal_query_result(result)["origin_log_list"]
+                found = set()
+                for hit in hits:
+                    key = hit.get(QUIX_SIGNATURE_FIELD) or hit.get(SIGNATURE_FIELD)
+                    found.add(key)
+                    if key not in samples and (sample := extract(hit)):
+                        samples[key] = sample
+                # 各路分别折叠后，重复签名可能挤掉其他签名。仅补查本轮未返回的签名。
+                missing = [key for key in pending if key not in found]
+                if len(hits) < limit:
+                    break
+                if len(missing) == len(pending):
+                    if budget:
+                        budget.mark_incomplete("origin_log", "no_progress")
+                    break
+                pending = missing
+            for row in batch:
+                row["origin_log"] = samples.get(row["signature"], "")

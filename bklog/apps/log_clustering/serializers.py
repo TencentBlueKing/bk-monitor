@@ -25,6 +25,7 @@ from rest_framework import serializers
 from apps.log_clustering.constants import (
     AGGS_FIELD_PREFIX,
     DEFULT_FILTER_NOT_CLUSTERING_OPERATOR,
+    LogColShowTypeEnum,
     OwnerConfigEnum,
     PatternEnum,
     RemarkConfigEnum,
@@ -251,6 +252,8 @@ class ScenarioConfigSerializer(serializers.Serializer):
     is_show_new_pattern = serializers.BooleanField()
     pattern_level = serializers.CharField()
     log_display_count = serializers.IntegerField()
+    log_col_show_type = serializers.ChoiceField(choices=LogColShowTypeEnum.get_choices(), required=False)
+    group_by = serializers.ListField(child=serializers.CharField(), required=False, default=list)
     year_on_year_change = serializers.CharField()
     year_on_year_hour = serializers.IntegerField()
     generate_attachment = serializers.BooleanField()

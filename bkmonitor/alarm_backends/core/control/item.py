@@ -18,6 +18,7 @@ from django.utils.functional import cached_property
 
 from alarm_backends.core.control.mixins import CheckMixin, DetectMixin, DoubleCheckMixin
 from alarm_backends.core.detect_result import CONST_MAX_LEN_CHECK_RESULT
+from bkmonitor.data_source import data_source as data_sources
 from bkmonitor.data_source import load_data_source
 from bkmonitor.data_source.unify_query.query import UnifyQuery
 from bkmonitor.utils.common_utils import safe_int
@@ -117,6 +118,10 @@ class Item(DetectMixin, CheckMixin, DoubleCheckMixin):
         return point_remain * interval
 
     def query_record(self, start_time: int, end_time: int) -> list:
+        # 过渡期组策略仍启用，缺少聚类路由时不能回落到普通组查询。
+        group_id = self.item_config.get("group_clustering_index_set_id")
+        if group_id and not data_sources.has_log_clustered_route(group_id):
+            return []
         records = self.query.query_data(start_time * 1000, end_time * 1000)
         for record in records:
             record["_time_"] //= 1000

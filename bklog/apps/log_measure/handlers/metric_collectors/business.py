@@ -183,13 +183,10 @@ class BusinessMetricCollector(object):
 
     @staticmethod
     def function_biz_usage(function_name: str):
-        groups = (
-            FUNCTION_MODEL[function_name]
-            .objects.all()
-            .values("bk_biz_id")
-            .annotate(count=Count("bk_biz_id"))
-            .order_by("bk_biz_id")
-        )
+        queryset = FUNCTION_MODEL[function_name].objects.all()
+        if function_name == "log_clustering":
+            queryset = queryset.filter(is_group=False)
+        groups = queryset.values("bk_biz_id").annotate(count=Count("bk_biz_id")).order_by("bk_biz_id")
         metrics = [
             Metric(
                 metric_name="count",

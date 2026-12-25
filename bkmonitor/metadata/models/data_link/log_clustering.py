@@ -3,11 +3,13 @@
 import json
 import logging
 import re
+from typing import NamedTuple
 
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from metadata import models
 from metadata.config import DATABASE_CONNECTION_NAME
 
 logger = logging.getLogger("metadata")
@@ -25,6 +27,31 @@ PATTERN_FIELDS = {
 }
 PATTERN_KEYS = ["index_set_id", "distance_threshold", "signature"]
 
+_CLUSTERING_ROUTE = re.compile(r"bklog_index_set_(?:(\d+)_c_)?(\d+)_(pattern|clustered)\.__default__")
+
+
+class ClusteringVirtualTableId(NamedTuple):
+    group_id: str | None
+    child_id: str
+    kind: str
+
+
+def parse_clustering_virtual_table_id(table_id: str) -> ClusteringVirtualTableId | None:
+    match = _CLUSTERING_ROUTE.fullmatch(table_id)
+    return ClusteringVirtualTableId(*match.groups()) if match else None
+
+
+def clustering_route_origin(sink, kind: str) -> str:
+    """按路由类型获取当前聚类对应的物理结果表。"""
+    if kind == "pattern":
+        return (sink.pattern_store or {}).get("table_id") or ""
+    if kind == "clustered":
+        result = sink.result or {}
+        if result.get("mode") == "append":
+            return result.get("table_id") or ""
+        return sink.table_id or ""
+    return ""
+
 
 RESULT_FIELDS = {
     "__log_signature": "string",
@@ -34,8 +61,6 @@ RESULT_FIELDS = {
 
 def register_result_fields(table_id, tenant):
     """登记 BKBase 回写的聚类字段，不覆盖业务字段选项；查询别名由日志平台随路由下发。"""
-    from metadata import models
-
     for field, kind in RESULT_FIELDS.items():
         models.ResultTableField.objects.update_or_create(
             bk_tenant_id=tenant,
@@ -62,25 +87,53 @@ def clustering_routes(sink):
     """只跟随当前聚类的虚拟表，普通检索和第三方路由由原调用方维护。"""
     prefix = f"bklog_index_set_{sink.binding['index_id']}"
     return {
-        f"{prefix}_pattern.__default__": sink.pattern_store["table_id"],
-        f"{prefix}_clustered.__default__": sink.result["table_id"]
-        if sink.result.get("mode") == "append"
-        else sink.table_id,
+        f"{prefix}_pattern.__default__": clustering_route_origin(sink, "pattern"),
+        f"{prefix}_clustered.__default__": clustering_route_origin(sink, "clustered"),
     }
 
 
-def _sync_clustering_routes(sink, cluster_id):
-    from metadata import models
-
-    routes = []
-    for route, origin in clustering_routes(sink).items():
-        storage = models.ESStorage.objects.filter(
-            bk_tenant_id=sink.bk_tenant_id, table_id=route, origin_table_id=origin
+def active_clustering_route_table_ids(sink) -> list[str]:
+    """返回当前 Sink 对应子集的单集及父组聚类虚拟表。"""
+    index_id = str(sink.binding["index_id"])
+    origins = clustering_routes(sink)
+    storages = models.ESStorage.objects.filter(
+        bk_tenant_id=sink.bk_tenant_id, origin_table_id__in=origins.values()
+    ).values_list("table_id", "origin_table_id")
+    # 单集沿用原有存储绑定，父组只同步仍启用的成员路由。
+    single, groups = set(), set()
+    for table_id, origin in storages:
+        if origins.get(table_id) == origin:
+            single.add(table_id)
+            continue
+        parsed = parse_clustering_virtual_table_id(table_id)
+        if (
+            parsed
+            and parsed.group_id
+            and parsed.child_id == index_id
+            and clustering_route_origin(sink, parsed.kind) == origin
+        ):
+            groups.add(table_id)
+    active_groups = (
+        models.ResultTable.objects.filter(
+            bk_tenant_id=sink.bk_tenant_id,
+            table_id__in=groups,
+            is_enable=True,
+            is_deleted=False,
         )
-        # update 返回匹配行数。即使集群未变，也要补发上次提交后可能失败的路由。
-        if storage.update(storage_cluster_id=cluster_id):
-            routes.append(route)
-    if routes:
+        .order_by("table_id")
+        .values_list("table_id", flat=True)
+    )
+    return [route for route in origins if route in single] + list(active_groups)
+
+
+def _sync_clustering_routes(sink, cluster_id):
+    routes = active_clustering_route_table_ids(sink)
+    if not routes:
+        return
+    # update 返回匹配行数。即使集群未变，也要补发上次提交后可能失败的路由。
+    if models.ESStorage.objects.filter(bk_tenant_id=sink.bk_tenant_id, table_id__in=routes).update(
+        storage_cluster_id=cluster_id
+    ):
         transaction.on_commit(
             lambda: _enqueue_clustering_routes(sink.bk_tenant_id, routes), using=DATABASE_CONNECTION_NAME
         )
@@ -126,7 +179,6 @@ def _derived_index_settings(source, cluster):
 
 def prepare_clustering_stores(sink, source=None):
     """完整下发与 Sink 单独重试都从原表读取同一份当前存储，忽略历史请求中的集群。"""
-    from metadata import models
     from metadata.models.data_link.utils import generate_result_table_field_list
 
     if not (sink.pattern_store or {}).get("table_id"):
@@ -190,8 +242,6 @@ def _resolve_es_binding_name(tenant, namespace, name, table_id, target):
     storage 配置而非按 cluster_id 换名；同时兼容存量已建成的 ``{name}_{cluster_id}`` 绑定名。
     优先取本表最早落库的 Binding，使旧代码切集群失败并已改写 target 引用的存量配置重新保存即可恢复。
     """
-    from metadata import models
-
     declared_name = (target.get("es_binding") or {}).get("name")
     existing_binding = (
         models.ESStorageBindingConfig.objects.filter(
@@ -235,8 +285,6 @@ def _prepare_store(sink, suffix, fields, target, source, cluster, *, es_config=N
     资源单独归组，避免被原日志链路的单 RT/Binding 认领和清理逻辑误处理。
     不创建 DataID、Databus 或源数据关联，只有聚类算子向该表写入。
     """
-    from metadata import models
-
     tenant = sink.bk_tenant_id
     table_id = target["table_id"]
     name = f"bklog_{table_id.rsplit('.', 1)[-1]}"

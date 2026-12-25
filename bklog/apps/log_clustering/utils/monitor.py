@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -19,6 +18,9 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
+
+import logging
+
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _  # noqa
 
@@ -35,7 +37,10 @@ from apps.log_databus.constants import EMPTY_REQUEST_USER
 from apps.log_search.models import LogIndexSet
 
 
-class MonitorUtils(object):
+logger = logging.getLogger(__name__)
+
+
+class MonitorUtils:
     @classmethod
     def save_notice_group(cls, bk_biz_id: int, name: str, notice_way: dict, notice_receiver: list, message: str = ""):
         if settings.USE_NEW_MONITOR_APIGATEWAY:
@@ -56,6 +61,33 @@ class MonitorUtils(object):
                 "notice_receiver": notice_receiver,
             }
         return MonitorApi.save_notice_group(params=params)
+
+    @staticmethod
+    def sync_notice_owners(notice_group_id, bk_biz_id, owners):
+        if settings.USE_NEW_MONITOR_APIGATEWAY:
+            user_groups = MonitorApi.search_user_groups({"bk_biz_ids": [bk_biz_id], "ids": [notice_group_id]})
+            if not user_groups:
+                logger.warning("聚类通知组不存在，跳过负责人同步 notice_group_id=%s", notice_group_id)
+                return
+            user_group = user_groups[0]
+            MonitorApi.save_notice_group(
+                params={
+                    "id": notice_group_id,
+                    "name": user_group["name"],
+                    "bk_biz_id": user_group["bk_biz_id"],
+                    "duty_arranges": [{"users": [{"type": "user", "id": name} for name in owners]}],
+                    "alert_notice": DEFAULT_ALERT_NOTICE,
+                    "action_notice": DEFAULT_ACTION_NOTICE,
+                }
+            )
+        else:
+            MonitorApi.save_notice_group(
+                params={
+                    "id": notice_group_id,
+                    "notice_receiver": [{"type": "user", "id": name} for name in owners],
+                    "bk_biz_id": bk_biz_id,
+                }
+            )
 
     @classmethod
     def generate_notice_receiver(cls, receivers, notice_tye: str):

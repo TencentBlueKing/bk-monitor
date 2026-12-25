@@ -147,7 +147,7 @@ def _apply_clustering_filters(qs, params):
             "has_clustering_config=false cannot be combined with signature_enable or access_finished_stored"
         )
 
-    config_qs = ClusteringConfig.objects.all()
+    config_qs = ClusteringConfig.objects.filter(is_group=False)
     if params.get("signature_enable") not in (None, ""):
         config_qs = config_qs.filter(signature_enable=params["signature_enable"])
     if params.get("access_finished_stored") not in (None, ""):

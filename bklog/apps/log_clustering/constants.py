@@ -182,12 +182,14 @@ _CLUSTERING_NOTICE_HEADER = """
 {{content.detail}}
 """
 
-DEFAULT_PATTERN_MONITOR_MSG = (
-    _CLUSTERING_NOTICE_HEADER
-    + """
+_COUNT_NOTICE_CONTENT = """
 **内容:** 日志聚类检测到异常, 异常类型: {{alarm.bkm_info.alert_msg}}, 近 {{ (strategy.items[0].query_configs[0]["agg_interval"]\
  / 60) | int }} 分钟出现次数 ({{alarm.current_value | int }})
-**负责人:** {{ json.loads(alarm.related_info)["owners"] or '无' }}
+"""
+DEFAULT_PATTERN_MONITOR_MSG = (
+    _CLUSTERING_NOTICE_HEADER
+    + _COUNT_NOTICE_CONTENT
+    + """**负责人:** {{ json.loads(alarm.related_info)["owners"] or '无' }}
 **备注:** {% if "remark_text" in json.loads(alarm.related_info) %}{{ json.loads(alarm.related_info)["remark_text"] }}\
 【{{ json.loads(alarm.related_info)["remark_time"] }}】({{ json.loads(alarm.related_info)["remark_user"] }} ){% else %}\
  无 {% endif %}
@@ -196,19 +198,22 @@ DEFAULT_PATTERN_MONITOR_MSG = (
 """
 )
 
-# NewSeries 事件没有 BKData 异常类型。解析完整关联信息，避免长日志截断后续的备注和跳转链接。
-NEW_SERIES_NOTICE_TEMPLATE = (
-    _CLUSTERING_NOTICE_HEADER
-    + """
-**内容:** 日志聚类检测到新类，近 {{ (strategy.items[0].query_configs[0]["agg_interval"] / 60) | int }} 分钟出现次数 ({{alarm.current_value | int }})
-**负责人:** {{ alarm.log_related_fields.owners or '无' }}
+# 使用完整关联信息，避免长日志截断后续的备注和跳转链接。
+_CLUSTERING_NOTICE_FIELDS = """**负责人:** {{ alarm.log_related_fields.owners or '无' }}
 **备注:** {% if alarm.log_related_fields.remark_text %}{{ alarm.log_related_fields.remark_text }}【{{ alarm.log_related_fields.remark_time }}】({{ alarm.log_related_fields.remark_user }} ){% else %}无{% endif %}
 **日志示例:** {{ (alarm.log_related_fields.log or '无') | truncate(1024, true, '...', 0) }}
 {% if alarm.log_related_fields.bklog_link %}[更多日志]({{ alarm.log_related_fields.bklog_link }}){% endif %}
 """
+NEW_SERIES_NOTICE_TEMPLATE = (
+    _CLUSTERING_NOTICE_HEADER
+    + """
+**内容:** 日志聚类检测到新类，近 {{ (strategy.items[0].query_configs[0]["agg_interval"] / 60) | int }} 分钟出现次数 ({{alarm.current_value | int }})
+"""
+    + _CLUSTERING_NOTICE_FIELDS
 )
+GROUP_COUNT_NOTICE_TEMPLATE = _CLUSTERING_NOTICE_HEADER + _COUNT_NOTICE_CONTENT + _CLUSTERING_NOTICE_FIELDS
 
-PATTERN_MONITOR_MSG_BY_SWITCH = """
+_PATTERN_NOTICE_HEADER = """
 {{content.level}}
 {{content.begin_time}}
 {{content.time}}
@@ -222,13 +227,17 @@ PATTERN_MONITOR_MSG_BY_SWITCH = """
 {{content.dimension}}
 {{content.detail}}
 {{content.assign_detail}}
-{{content.related_info}}
 """
+PATTERN_MONITOR_MSG_BY_SWITCH = _PATTERN_NOTICE_HEADER + "{{content.related_info}}\n"
+GROUP_PATTERN_NOTICE_TEMPLATE = (
+    _PATTERN_NOTICE_HEADER + "**Pattern:** {{ alarm.log_related_fields.pattern or '无' }}\n" + _CLUSTERING_NOTICE_FIELDS
+)
 
 
 class StrategiesType:
     NEW_CLS_strategy = "new_cls_strategy"
     NORMAL_STRATEGY = "normal_strategy"
+    PATTERN_STRATEGY = "pattern_strategy"
 
 
 class StrategiesAlarmLevelEnum(ChoicesEnum):

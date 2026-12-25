@@ -534,6 +534,9 @@ return dropped
         # 未配置或清除覆盖时保留原有身份，不将全局默认值注入旧策略的分组。
         if item.get("access_lookback_periods") is not None:
             query_identity["access_lookback_periods"] = item["access_lookback_periods"]
+        # 同组共用首个监控项的查询，聚类路由缺失时不能复用普通日志查询。
+        if item.get("group_clustering_index_set_id"):
+            query_identity["group_clustering_index_set_id"] = item["group_clustering_index_set_id"]
         return count_md5(query_identity)
 
     @classmethod
@@ -556,6 +559,11 @@ return dropped
             query_config = item["query_configs"][0]
             data_source_label = query_config["data_source_label"]
             data_type_label = query_config["data_type_label"]
+
+            if data_source_label == DataSourceLabel.BK_LOG_SEARCH:
+                index_set_id = query_config.get("index_set_id")
+                if index_set_id and f"LogClustering/Group/{index_set_id}" in (strategy.get("labels") or []):
+                    item["group_clustering_index_set_id"] = str(index_set_id)
 
             # 修改监控目标字段为ip的情况
             cls.transform_targets(item)

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -8,9 +7,10 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+
 from rest_framework import serializers
 
-from constants.new_report import StaffEnum
+from constants.new_report import LogColShowTypeEnum, StaffEnum
 
 
 class SubscriberSerializer(serializers.Serializer):
@@ -32,6 +32,8 @@ class ScenarioConfigSerializer(serializers.Serializer):
     is_show_new_pattern = serializers.BooleanField()
     pattern_level = serializers.CharField()
     log_display_count = serializers.IntegerField()
+    log_col_show_type = serializers.ChoiceField(choices=LogColShowTypeEnum.get_choices(), required=False)
+    group_by = serializers.ListField(child=serializers.CharField(), required=False, default=list)
     year_on_year_change = serializers.CharField()
     year_on_year_hour = serializers.IntegerField()
     generate_attachment = serializers.BooleanField()

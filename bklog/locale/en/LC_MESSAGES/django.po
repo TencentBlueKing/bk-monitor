@@ -1767,6 +1767,14 @@ msgstr "join signature cache"
 msgid "回流数据({})"
 msgstr "reflow data ({})"
 
+#: apps/log_clustering/handlers/group.py:98
+msgid "索引组暂无可用于聚类下钻的同空间非平台级子集"
+msgstr "No non-platform index set in this space is available for clustering drill-down in this group."
+
+#: apps/log_clustering/handlers/quix/query.py:188
+msgid "聚类模板保留期或转暖天数无效"
+msgstr "Invalid retention period or warm phase start time for clustering templates."
+
 #: apps/log_clustering/handlers/regex_template.py:49
 msgid "系统默认"
 msgstr "System default"

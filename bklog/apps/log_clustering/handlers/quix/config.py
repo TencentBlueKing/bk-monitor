@@ -28,12 +28,14 @@ from apps.log_clustering.exceptions import QuixClusteringConfigInvalidException
 QUIX_FEATURE_CONFIG_KEY = "bkbase_quix"
 
 
-def pattern_full_lookup_enabled(index_set_id: int) -> bool:
+def pattern_full_lookup_enabled(index_set_id: int, *other_ids: int) -> bool:
     """仅在 Pattern 存量索引全热验收后将索引集加入灰度名单。"""
     feature = FeatureToggleObject.toggle(MINI_CLUSTERING_CONFIG)
     config = ((feature.feature_config if feature else None) or {}).get(QUIX_FEATURE_CONFIG_KEY) or {}
     enabled = config.get("pattern_full_lookup", [])
-    return enabled is True or (isinstance(enabled, list) and str(index_set_id) in map(str, enabled))
+    if not isinstance(enabled, list):
+        return enabled is True
+    return {str(pk) for pk in (index_set_id, *other_ids)}.issubset(map(str, enabled))
 
 
 def get_quix_config() -> dict:

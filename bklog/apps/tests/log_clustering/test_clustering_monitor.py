@@ -6,7 +6,7 @@ from django.test import TestCase
 from jinja2 import Environment
 
 from apps.exceptions import ValidationError
-from apps.log_clustering.constants import NEW_SERIES_ALGORITHM_TYPE, StrategiesType
+from apps.log_clustering.constants import NEW_SERIES_ALGORITHM_TYPE, PATTERN_MONITOR_MSG_BY_SWITCH, StrategiesType
 from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHandler
 from apps.log_clustering.serializers import NewClsStrategySerializer
 
@@ -522,7 +522,11 @@ class TestPatternStrategySignatureField(TestCase):
                 table_id="2_bklog.rt_create",
                 params={"signature": "abc", "groups": {}, "strategy_enabled": True},
             )
-        return monitor_api.save_alarm_strategy_v3.call_args.kwargs["params"]["items"][0]["query_configs"][0]
+        params = monitor_api.save_alarm_strategy_v3.call_args.kwargs["params"]
+        self.assertEqual(
+            [t["message_tmpl"] for t in params["notice"]["config"]["template"]], [PATTERN_MONITOR_MSG_BY_SWITCH] * 3
+        )
+        return params["items"][0]["query_configs"][0]
 
     def test_quix_pattern_strategy_uses_signature(self):
         query_config = self._save_pattern_strategy(is_quix=True)

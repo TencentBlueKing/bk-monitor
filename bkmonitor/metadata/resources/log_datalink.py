@@ -10,7 +10,6 @@ specific language governing permissions and limitations under the License.
 
 import datetime
 import logging
-import re
 from typing import Any
 
 from django.db.models import Q
@@ -27,6 +26,7 @@ from core.drf_resource import Resource
 from core.errors.alarm_backends import LockError
 from metadata import config, models
 from metadata.models.constants import BULK_CREATE_BATCH_SIZE, BULK_UPDATE_BATCH_SIZE, EsSourceType
+from metadata.models.data_link.log_clustering import clustering_route_origin, parse_clustering_virtual_table_id
 from metadata.models.space.space_table_id_redis import (
     LOG_VIRTUAL_TABLE_PREFIX,
     SpaceTableIDRedis,
@@ -555,9 +555,9 @@ def _clustering_route_sink_ids(tenant, table_info_list):
             or info.get("is_enable") is False
         ):
             continue
-        match = re.fullmatch(r"bklog_index_set_(\d+)_(?:pattern|clustered)\.__default__", info["table_id"])
-        if match:
-            index_ids[info["table_id"]] = match.group(1)
+        parsed = parse_clustering_virtual_table_id(info["table_id"])
+        if parsed:
+            index_ids[info["table_id"]] = parsed.child_id
     if not index_ids:
         return {}
 
@@ -590,12 +590,17 @@ def _lock_clustering_route_sinks(tenant, sink_ids):
     return {table_id: locked[pk] for table_id, pk in sink_ids.items()}
 
 
-def _clustering_route_cluster(tenant, table_info, sink):
+def _clustering_route_cluster(tenant, table_info, sink, data_label=""):
     """旧版重放会携带历史集群，仅接管当前聚类拥有的路由。"""
-    from metadata.models.data_link.log_clustering import clustering_routes
-
     if sink:
-        origin = clustering_routes(sink).get(table_info["table_id"])
+        parsed = parse_clustering_virtual_table_id(table_info["table_id"])
+        if (
+            not parsed
+            or parsed.child_id != str((sink.binding or {}).get("index_id") or "")
+            or (parsed.group_id and data_label != f"bklog_index_set_{parsed.group_id}_{parsed.kind}")
+        ):
+            raise serializers.ValidationError("log clustering route is no longer current")
+        origin = clustering_route_origin(sink, parsed.kind)
         if not sink.attached or not origin or origin != table_info.get("origin_table_id"):
             raise serializers.ValidationError("log clustering route is no longer current")
         return models.ESStorage.objects.get(bk_tenant_id=tenant, table_id=origin).storage_cluster_id
@@ -674,7 +679,7 @@ class BulkCreateOrUpdateLogRouter(Resource):
                 is_enable = table_info.get("is_enable")
                 requested_origin_table_id = table_info.get("origin_table_id")
                 requested_cluster_id = (
-                    _clustering_route_cluster(bk_tenant_id, table_info, sinks.get(table_id))
+                    _clustering_route_cluster(bk_tenant_id, table_info, sinks.get(table_id), data_label)
                     if storage_type == models.ClusterInfo.TYPE_ES and is_enable is not False
                     else table_info.get("cluster_id")
                 )

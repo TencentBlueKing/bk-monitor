@@ -941,10 +941,15 @@ def test_source_refresh_does_not_wait_for_derived_routes(active_clustering_link,
     sink, submit = active_clustering_link
     route = f"bklog_index_set_{BINDING['index_id']}_pattern.__default__"
     clustered = f"bklog_index_set_{BINDING['index_id']}_clustered.__default__"
+    group_route = f"bklog_index_set_7_c_{BINDING['index_id']}_clustered.__default__"
+    models.ResultTable.objects.create(
+        table_id=group_route, bk_tenant_id="system", default_storage="elasticsearch", is_custom_table=True
+    )
     ordinary = "demo_search.__default__"
     for table_id, origin in [
         (route, sink.pattern_store["table_id"]),
         (clustered, LOG_TABLE_ID),
+        (group_route, LOG_TABLE_ID),
         (ordinary, LOG_TABLE_ID),
     ]:
         models.ESStorage.objects.create(
@@ -973,14 +978,14 @@ def test_source_refresh_does_not_wait_for_derived_routes(active_clustering_link,
     submit.assert_called_once()
     assert models.ESStorage.objects.get(table_id=route).storage_cluster_id == 710102
     publish.assert_called_once_with(bk_tenant_id="system", table_ids=[LOG_TABLE_ID, ordinary], is_publish=True)
-    enqueue.assert_called_once_with(args=("system", [route, clustered]), retry=False)
+    enqueue.assert_called_once_with(args=("system", [route, clustered, group_route]), retry=False)
     publish.reset_mock()
     retry_clustering_routes(*enqueue.call_args.kwargs["args"])
-    publish.assert_called_once_with(bk_tenant_id="system", table_ids=[route, clustered], is_publish=True)
-    assert len(route_locks.call_args_list) == 2
+    publish.assert_called_once_with(bk_tenant_id="system", table_ids=[route, clustered, group_route], is_publish=True)
+    assert len(route_locks.call_args_list) == 3
     assert all(
         call.args[0].endswith(f":system:{table_id}")
-        for call, table_id in zip(route_locks.call_args_list, sorted([route, clustered]))
+        for call, table_id in zip(route_locks.call_args_list, sorted([route, clustered, group_route]))
     )
 
 
