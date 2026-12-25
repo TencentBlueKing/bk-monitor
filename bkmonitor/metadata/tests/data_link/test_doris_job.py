@@ -1,3 +1,4 @@
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import pymysql
@@ -64,10 +65,37 @@ def test_three_rounds(job, fe):
     job.refresh_from_db()
     assert (job.reconcile_status, job.remote_id, job.pending_action) == ("ready", 77, "")
     sql = [call.args[0] for call in fe.execute.call_args_list]
-    assert len([statement for statement in sql if statement.startswith("CREATE JOB")]) == 1
+    assert [statement for statement in sql if statement.startswith("CREATE JOB")] == [
+        f"CREATE JOB `rollup` ON SCHEDULE EVERY 5 MINUTE DO {job.insert_sql}"
+    ]
     fe.reset_mock()
     reconcile_doris_jobs.run()
     fe.execute.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "window,offset,now,expected",
+    [
+        (1, 20, "12:01:05", "2025-01-01 12:01:20"),
+        (1, 20, "12:01:20", "2025-01-01 12:02:20"),
+        (5, 15, "12:02:08", "2025-01-01 12:05:15"),
+        (5, 0, "23:59:30", "2025-01-02 00:00:00"),
+    ],
+)
+def test_schedule_after_window_end(job, fe, window, offset, now, expected):
+    ResultTableConfig.objects.update(status="Ok")
+    job.template_key = "sum_without"
+    job.interval_minutes = window
+    job.template_inputs = {"params": {"window_minutes": window, "schedule_offset_seconds": offset}}
+    job.save()
+    request_action("system", job.pk, "create")
+    local = datetime.fromisoformat(f"2025-01-01 {now}")
+    epoch = int(datetime.fromisoformat(f"2025-01-01T{now}+08:00").timestamp())
+    fe.fetchone.side_effect = [None, {"1": 1}, {"fe_now": local, "epoch": epoch}, {"Id": 77}]
+    reconcile_job(job.pk)
+    fe.execute.assert_any_call(
+        f"CREATE JOB `rollup` ON SCHEDULE EVERY {window} MINUTE STARTS '{expected}' DO {job.insert_sql}"
+    )
 
 
 def test_conflict_and_transient_error(job, fe):

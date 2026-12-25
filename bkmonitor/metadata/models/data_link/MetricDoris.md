@@ -10,16 +10,18 @@
 
 ## 明细 RT
 
+Metadata 为指标明细表下发的 Doris 批量提交间隔默认为 10 秒。创建时可通过 `default_storage_config.doris_storage_config.flush_timeout` 指定秒数，修改时通过 `external_storage.doris.doris_storage_config` 提交完整存储配置。汇总表不使用该默认值。
+
 ```python
 from django.db import transaction
 from core.drf_resource import resource
 from metadata.config import DATABASE_CONNECTION_NAME
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
-def configure_raw(tenant, data_id, biz_id, cluster_id, operator, data_label, *, table_id=None, create=False, tasks=4, days=7):
+def configure_raw(tenant, data_id, biz_id, cluster_id, operator, data_label, *, table_id=None, create=False, tasks=4, days=7, flush_timeout=10):
     table_id = table_id or f"timeseries_raw_apm_rpc_{data_id}.__default__"
     identity = dict(bk_tenant_id=tenant, table_id=table_id, operator=operator)
-    storage = dict(storage_cluster_id=cluster_id, expire_days=days, doris_storage_config={"flush_timeout": 30})
+    storage = dict(storage_cluster_id=cluster_id, expire_days=days, doris_storage_config={"flush_timeout": flush_timeout})
     if create:
         resource.metadata.create_result_table(
             **identity, bk_data_id=data_id, bk_biz_id=biz_id, table_name_zh="APM RPC 明细",
@@ -54,7 +56,7 @@ def configure_raw(tenant, data_id, biz_id, cluster_id, operator, data_label, *, 
 
 # 首次配置，替换为实际值。重复修改时省略 create=True。
 # raw = configure_raw(tenant, data_id, biz_id, cluster_id, operator, raw_label, create=True)
-# configure_raw(tenant, data_id, biz_id, cluster_id, operator, raw_label, tasks=8)
+# configure_raw(tenant, data_id, biz_id, cluster_id, operator, raw_label, tasks=8, flush_timeout=5)
 # resource.metadata.modify_result_table(bk_tenant_id=tenant, table_id=raw, operator=operator, is_enable=False)
 # resource.metadata.modify_result_table(bk_tenant_id=tenant, table_id=raw, operator=operator, is_enable=True)
 ```
@@ -68,7 +70,7 @@ from metadata.config import DATABASE_CONNECTION_NAME
 
 @transaction.atomic(using=DATABASE_CONNECTION_NAME)
 def configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, source_table_id, data_label, *,
-                        table_id=None, create=False, lookback=10, days=30, callee_method_index=""):
+                        table_id=None, create=False, lookback=5, schedule_offset_seconds=20, days=30, callee_method_index=""):
     table_id = table_id or f"timeseries_agg_apm_rpc_{data_id}_swip1m.__default__"
     identity = dict(bk_tenant_id=tenant, table_id=table_id, operator=operator)
     storage = dict(storage_cluster_id=cluster_id, expire_days=days, doris_storage_config={"buckets": 16})
@@ -83,6 +85,7 @@ def configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, source_ta
             "source_table_id": source_table_id, "template_key": "sum_without",
             "without": ["callee_ip", "caller_ip", "instance"],
             "window_minutes": 1, "interval_minutes": 1, "lookback_minutes": lookback,
+            "schedule_offset_seconds": schedule_offset_seconds,
             "output_prefix": "sum_without_ip_", "normalize_callee_method": bool(callee_method_index),
             "callee_method_index": callee_method_index,
         },
@@ -99,7 +102,7 @@ def configure_aggregate(tenant, data_id, biz_id, cluster_id, operator, source_ta
 # resource.metadata.modify_result_table(bk_tenant_id=tenant, table_id=agg, operator=operator, is_enable=True)
 ```
 
-`without` 使用明细的输出列名。每个窗口按 `(T-window, T]` 对区间值求和，空维度按空字符串分组。`le` 是字符串，可保留 `+Inf`。设置 `normalize_callee_method=True` 时，通过 `callee_method_index` 指定索引。完整匹配 `/<索引>/_doc/<id>` 的方法归入 `/<索引>/_doc/:id`，其他路径保留原值。汇总表默认 16 桶，副本沿用 Doris 默认值。单副本测试集群可在汇总表的 `doris_storage_config` 显式传 `replication_num=1`。
+`without` 使用明细的输出列名。新建汇总表按 `[T, T+window)` 对区间值求和并标记为 `T`，空维度按空字符串分组。`le` 是字符串，可保留 `+Inf`。设置 `normalize_callee_method=True` 时，通过 `callee_method_index` 指定索引。完整匹配 `/<索引>/_doc/<id>` 的方法归入 `/<索引>/_doc/:id`，其他路径保留原值。汇总表默认 16 桶，副本沿用 Doris 默认值。单副本测试集群可在汇总表的 `doris_storage_config` 显式传 `replication_num=1`。
 
 `table_id` 和 `data_label` 由调用方选择。传入 `option` 时按 RT 的完整清洗配置提交。省略 `option` 可以只调整保留期或启停。传入空对象会停止该 RT 的任务。已配置的源 RT 和汇总 RT 各自维护启用状态。
 
@@ -115,7 +118,11 @@ print(list(p.data_link.doris_jobs.values("name", "remote_id", "reconcile_status"
 
 `phase` 为空表示本次配置动作已收敛。用实际集群的 `tasks("type"="insert")` 按已登记的 `JobId` 查看执行结果。查询物理表时使用 `DorisStorage.physical_tables["main"]`。按相同事件窗口、输出维度比对明细的 `SUM(metric_value)`、`COUNT(*)` 与汇总的 `metric_value`、`source_sample_count`。
 
-调整回看或周期会自动替换同名 Job。调整分类规则、分组、归一化或窗口粒度会准备新的物理表和 Job。成功任务覆盖切换窗口后发布历史路由，旧表按原保留期提供原口径的数据。使用逻辑 RT 跨切点查询时只选取各自生效的时间段。
+`schedule_offset_seconds` 指定窗口结束后等待的秒数（0～59，默认 20）。首次调度对齐窗口结束时间加该偏移，之后每隔 `interval_minutes` 分钟执行。默认每分钟调度，窗口 `[12:00:00, 12:01:00)` 计划在 12:01:20 开始预计算，结果标记为 12:00:00。若希望每个窗口结束后只触发一次，将调度周期设为窗口长度。实际启动时间受 Doris 调度影响，延后启动不能保证明细全部到齐。
+
+`lookback_minutes` 默认 5，每轮重新计算最近 5 分钟，覆盖迟到样本。回看时长必须是窗口长度的整数倍，且不小于调度周期。例如窗口为 2 分钟时，可显式设置回看 6 分钟。累计指标还会多读 5 分钟前驱。回看越长，每轮扫描、聚合和写回的数据通常越多。
+
+调整回看、调度周期或秒数会自动替换同名 Job。调整分类规则、分组、归一化或窗口粒度会准备新的物理表和 Job。成功任务覆盖切换窗口后发布历史路由，旧表按原保留期提供原口径的数据。使用逻辑 RT 跨切点查询时只选取各自生效的时间段。
 
 ## 累计指标与查询分流
 
@@ -128,7 +135,7 @@ print(list(p.data_link.doris_jobs.values("name", "remote_id", "reconcile_status"
   "without": ["instance"],
   "window_minutes": 1,
   "interval_minutes": 1,
-  "lookback_minutes": 10,
+  "lookback_minutes": 5,
   "output_prefix": "inc_",
   "query_table_id": "example_vm.__default__"
 }
