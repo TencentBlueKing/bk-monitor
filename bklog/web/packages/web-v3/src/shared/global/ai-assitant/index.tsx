@@ -184,8 +184,22 @@ export default defineComponent({
       }
     };
 
-    /** 清空前端残留的引用文本与消息展示态，避免再次打开时闪现旧内容 */
+    const hasVisibleSessionMessages = () => {
+      const instance = aiBlueking.value as (NativeAiInstance & { sessionContents?: unknown }) | null;
+      const contents = instance?.sessionContents as { value?: unknown[] } | unknown[] | undefined;
+      const list = Array.isArray(contents)
+        ? contents
+        : contents && typeof contents === 'object' && Array.isArray(contents.value)
+          ? contents.value
+          : [];
+      return list.length > 0;
+    };
+
+    /** 清空前端残留的引用文本与消息展示态，清空前先记录是否已有历史消息以保障新建独立会话 */
     const clearTransientState = () => {
+      if (hasVisibleSessionMessages()) {
+        needsNewSession = true;
+      }
       try {
         aiBlueking.value?.setCiteText?.('');
       } catch {
@@ -215,15 +229,12 @@ export default defineComponent({
       return shortcut;
     };
 
-    const hasVisibleSessionMessages = () => {
-      const instance = aiBlueking.value as (NativeAiInstance & { sessionContents?: unknown }) | null;
-      const contents = instance?.sessionContents as { value?: unknown[] } | unknown[] | undefined;
-      const list = Array.isArray(contents)
-        ? contents
-        : contents && typeof contents === 'object' && Array.isArray(contents.value)
-          ? contents.value
-          : [];
-      return list.length > 0;
+    const canShortcutAutoSubmit = (
+      shortcut: (typeof AI_BLUEKING_SHORTCUTS)[number] | (typeof AI_BLUEKING_QUERY_STRING)[number],
+    ) => {
+      return shortcut.components.every(
+        comp => !comp.required || (comp.default !== undefined && comp.default !== null && comp.default !== ''),
+      );
     };
 
     /**
@@ -231,8 +242,9 @@ export default defineComponent({
      * 避免 handleShow(undefined, { isTemporary: true }) 把面板显示压在 7 个串行接口之后导致 5s+ 白等。
      * 若当前会话已有过对话或历史消息，则在面板已可见状态下新建独立空会话，确保上下文 0 污染。
      */
-    const safeHandleShow = async (requireFreshSession = true) => {
+    const safeHandleShow = async (requireFreshSession = true, isStale?: () => boolean) => {
       await ensureApiUrlReady();
+      if (isStale?.()) return;
       try {
         await Promise.resolve(aiBlueking.value?.handleShow?.());
       } catch (error) {
@@ -240,10 +252,13 @@ export default defineComponent({
           throw error;
         }
       }
+      if (isStale?.()) return;
       if (requireFreshSession && (needsNewSession || hasVisibleSessionMessages())) {
         try {
           await aiBlueking.value?.addNewSession?.();
-          needsNewSession = false;
+          if (!isStale?.()) {
+            needsNewSession = false;
+          }
         } catch (error) {
           if (!isIgnorableAiBluekingError(error)) {
             console.warn('[bklog-ai-assistant] addNewSession failed', error);
@@ -254,6 +269,7 @@ export default defineComponent({
 
     const hiddenAiAssistant = () => {
       openSeq += 1;
+      isAutoSubmitting.value = false;
       aiBlueking.value?.handleClose?.();
     };
 
@@ -269,6 +285,10 @@ export default defineComponent({
       isAutoSubmitting.value = false;
     };
 
+    const markSessionUsed = () => {
+      needsNewSession = true;
+    };
+
     const handleShow = () => {
       isShow.value = true;
       emit('show');
@@ -281,21 +301,35 @@ export default defineComponent({
      */
     const showAiAssistant = async (sendMsg = false, args: IRowSendData) => {
       const seq = ++openSeq;
+      const isStale = () => seq !== openSeq;
       if (isShow.value) {
         await handleStop();
-        if (seq !== openSeq) return;
+        if (isStale()) return;
       }
       clearTransientState();
-      if (!sendMsg) return;
+      if (!sendMsg) {
+        isAutoSubmitting.value = false;
+        return;
+      }
       isAutoSubmitting.value = true;
-      await safeHandleShow();
-      if (seq !== openSeq) return;
-      const shortcut = buildShortcut(AI_BLUEKING_SHORTCUTS[0], args as Record<string, any>);
-      needsNewSession = true;
-      aiBlueking.value?.handleShortcutClick?.({
-        shortcut,
-        source: 'popup',
-      });
+      try {
+        await safeHandleShow(true, isStale);
+        if (isStale()) return;
+        const shortcut = buildShortcut(AI_BLUEKING_SHORTCUTS[0], args as Record<string, any>);
+        if (!canShortcutAutoSubmit(shortcut)) {
+          isAutoSubmitting.value = false;
+        }
+        needsNewSession = true;
+        aiBlueking.value?.handleShortcutClick?.({
+          shortcut,
+          source: 'popup',
+        });
+      } catch (error) {
+        if (!isStale()) {
+          isAutoSubmitting.value = false;
+        }
+        throw error;
+      }
     };
 
     const handleShortcutFilter = () => {
@@ -307,10 +341,12 @@ export default defineComponent({
      * @param msg
      */
     const sendMessage = (msg: string) => {
+      isAutoSubmitting.value = false;
       if (!isShow.value) {
         const seq = ++openSeq;
-        safeHandleShow().then(() => {
-          if (seq !== openSeq) return;
+        const isStale = () => seq !== openSeq;
+        safeHandleShow(true, isStale).then(() => {
+          if (isStale()) return;
           needsNewSession = true;
           aiBlueking.value?.handleSendMessage(msg);
         });
@@ -326,10 +362,12 @@ export default defineComponent({
      * @param text
      */
     const setCiteText = (text: string) => {
+      isAutoSubmitting.value = false;
       if (!isShow.value) {
         const seq = ++openSeq;
-        safeHandleShow().then(() => {
-          if (seq !== openSeq) return;
+        const isStale = () => seq !== openSeq;
+        safeHandleShow(true, isStale).then(() => {
+          if (isStale()) return;
           aiBlueking.value?.setCiteText(text);
         });
         return;
@@ -408,13 +446,15 @@ export default defineComponent({
      */
     const queryStringShowAiAssistant = async (args: IQueryStringSendData) => {
       const seq = ++openSeq;
+      const isStale = () => seq !== openSeq;
+      isAutoSubmitting.value = false;
       if (isShow.value) {
         await handleStop();
-        if (seq !== openSeq) return;
+        if (isStale()) return;
       }
       clearTransientState();
-      await safeHandleShow();
-      if (seq !== openSeq) return;
+      await safeHandleShow(true, isStale);
+      if (isStale()) return;
       const shortcut = buildShortcut(AI_BLUEKING_QUERY_STRING[0], args as Record<string, any>);
       try {
         needsNewSession = true;
@@ -432,7 +472,11 @@ export default defineComponent({
       close: hiddenAiAssistant,
       sendMessage,
       setCiteText,
-      show: () => safeHandleShow(),
+      show: () => {
+        const seq = ++openSeq;
+        isAutoSubmitting.value = false;
+        return safeHandleShow(true, () => seq !== openSeq);
+      },
       updateOptions,
       getOptions: () => aiAssitantOptions.value,
       isShown: () => isShow.value,
@@ -456,10 +500,12 @@ export default defineComponent({
           url={activeApiUrl.value}
           onClose={handleClose}
           onShow={handleShow}
+          onSendMessage={markSessionUsed}
           onReceiveStart={clearAutoSubmitting}
           onReceiveText={clearAutoSubmitting}
           onReceiveEnd={clearAutoSubmitting}
           onStop={clearAutoSubmitting}
+          onSdkError={clearAutoSubmitting}
           extCls={`bklog-ai-blueking-container${isAutoSubmitting.value ? ' is-auto-submitting' : ''}`}
           defaultWidth={aiAssitantOptions.value.defaultWidth}
           defaultHeight={aiAssitantOptions.value.defaultHeight}

@@ -202,3 +202,89 @@ test('BklogAiAssitant reuses SDK instance, isolates context, blocks stale clicks
   await p3;
   assert.ok(events.some(([type]) => type === 'addNewSession'));
 });
+
+test('stale handleShow cannot wipe newer session, manual messages trigger addNewSession, and isAutoSubmitting resets on interruption/error/missing-required', async () => {
+  globalThis.window ??= { innerWidth: 1440, innerHeight: 900, AJAX_URL_PREFIX: '/api/v1/' };
+  const events = [];
+  const sessionContents = Vue.ref(['manual-user-message']);
+  const showResolvers = [];
+  let shouldRejectShow = false;
+
+  const mockSdk = {
+    name: 'MockAIBlueking',
+    props: ['requestOptions', 'shortcuts', 'extCls'],
+    setup(_props, { expose }) {
+      const api = {
+        sessionContents,
+        handleStop: async () => {},
+        handleShow: () => {
+          if (shouldRejectShow) return Promise.reject(new Error('network down'));
+          return new Promise(resolve => showResolvers.push(resolve));
+        },
+        handleClose: () => {},
+        setCiteText: text => events.push(['cite', text]),
+        addNewSession: async () => events.push(['addNewSession']),
+        handleShortcutClick: payload => events.push(['shortcut', payload.shortcut.id]),
+        updatePositionAndSize: () => {},
+      };
+      expose(api);
+      return () => null;
+    },
+  };
+
+  const Component = loadAiComponent(mockSdk);
+  const exposed = {};
+  const renderFn = Component.setup({}, { expose: obj => Object.assign(exposed, obj), emit: () => {} });
+  let sdkInstance;
+  mockSdk.setup({}, { expose: api => (sdkInstance = api) });
+  exposed.aiBluekingInstance.value = sdkInstance;
+
+  // 1) Manual message exists before clicking row AI (needsNewSession is initially false).
+  // clearTransientState clears sessionContents, yet addNewSession MUST still be called.
+  const pManual = exposed.open(true, { index_set_id: '100', index: 0, log: { msg: 'after-manual' } });
+  await Vue.nextTick();
+  await Promise.resolve();
+  showResolvers.shift()();
+  await pManual;
+  assert.equal(events.filter(([t]) => t === 'addNewSession').length, 1);
+
+  // 2) Out-of-order race: rowA enters handleShow first, then rowB starts and resolves FIRST.
+  // When stale rowA resolves later, it must NOT call addNewSession and wipe rowB's session.
+  events.length = 0;
+  const pA = exposed.open(true, { index_set_id: '100', index: 1, log: { msg: 'rowA' } });
+  await Promise.resolve();
+  const pB = exposed.open(true, { index_set_id: '100', index: 2, log: { msg: 'rowB' } });
+  await Vue.nextTick();
+  await Promise.resolve();
+  assert.equal(showResolvers.length, 2);
+  const [resolveA, resolveB] = showResolvers.splice(0, 2);
+  resolveB();
+  await pB;
+  const addCountAfterB = events.filter(([t]) => t === 'addNewSession').length;
+  assert.equal(addCountAfterB, 1);
+  resolveA();
+  await pA;
+  assert.equal(events.filter(([t]) => t === 'addNewSession').length, addCountAfterB);
+
+  // 3) Interruption by setCiteText resets isAutoSubmitting immediately.
+  const pInterrupted = exposed.open(true, { index_set_id: '100', index: 3, log: { msg: 'rowC' } });
+  await Vue.nextTick();
+  assert.match(renderFn().children[0].props.extCls, /is-auto-submitting/);
+  exposed.setCiteText('selected text');
+  assert.doesNotMatch(renderFn().children[0].props.extCls, /is-auto-submitting/);
+  while (showResolvers.length) showResolvers.shift()();
+  await pInterrupted;
+
+  // 4) Missing required field resets isAutoSubmitting (SDK renders form instead of streaming).
+  const pMissing = exposed.open(true, { index_set_id: '100', index: 4 });
+  await Vue.nextTick();
+  await Promise.resolve();
+  while (showResolvers.length) showResolvers.shift()();
+  await pMissing;
+  assert.doesNotMatch(renderFn().children[0].props.extCls, /is-auto-submitting/);
+
+  // 5) Non-ignorable handleShow rejection resets isAutoSubmitting.
+  shouldRejectShow = true;
+  await assert.rejects(() => exposed.open(true, { index_set_id: '100', index: 5, log: { msg: 'err' } }), /network down/);
+  assert.doesNotMatch(renderFn().children[0].props.extCls, /is-auto-submitting/);
+});
