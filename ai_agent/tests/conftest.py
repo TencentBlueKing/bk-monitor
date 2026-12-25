@@ -39,7 +39,7 @@ def isolated_cache():
 def authorized_web_history(monkeypatch):
     """隔离宿主的 Web 轮次鉴权，卡片引用和权限仍由真实的回放逻辑校验。"""
 
-    def authorized(session_code, username, biz, session, records, protected):
+    def authorized(session_code, username, biz, session, records, protected, *, cards_only=None):
         assert session_code and username and biz
         return protected.copy()
 

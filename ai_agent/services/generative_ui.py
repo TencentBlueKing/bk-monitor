@@ -16,7 +16,9 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import close_old_connections, router, transaction
 
+from ai_agent.services.alert_links import restore_group_links
 from ai_agent.services.alert_questions import is_diagnosis_scope_reply
+from ai_agent.services.incident_card_replay import PANELS, IncidentCardReplay
 
 try:
     from jsonschema import Draft202012Validator
@@ -1215,7 +1217,9 @@ class GenerativeUIPublicationStore:
         return str(aliased_id) if isinstance(aliased_id, str) and aliased_id else ""
 
     @classmethod
-    def get_authorized(cls, publication_id: str, *, session_code: str, username: str, bk_biz_id=None) -> dict | None:
+    def get_authorized(
+        cls, publication_id: str, *, session_code: str, username: str, bk_biz_id=None, replay=None
+    ) -> dict | None:
         """Fail-closed lookup: only returns bound records matching exact (session, user, signed bk_biz_id)."""
         if not publication_id or not session_code or not username:
             return None
@@ -1242,6 +1246,11 @@ class GenerativeUIPublicationStore:
         stored_biz = normalize_bk_biz_id(record.get("bk_biz_id"))
         if stored_biz is None or stored_biz != req_biz:
             return None
+        context = record.get("query_context")
+        if record.get("card_type") in PANELS and (
+            requires_incident_view(record) or (isinstance(context, dict) and "member_evidence" in context)
+        ):
+            return (replay or IncidentCardReplay(_can_replay_diagnosis)).verified(record)
         return record
 
     @classmethod
@@ -1256,16 +1265,23 @@ class GenerativeUIPublicationStore:
         turn_id: str = "",
         assistant_message_id: str = "",
         include_resource_context: bool = False,
+        web_check=None,
     ) -> dict | None:
         """Fail-closed MCP artifact lookup verifying tenant, owner, biz, turn, message, and digest."""
         if not publication_id or not tenant_id or not session_code or not username:
             return None
+        if web_check is not None:
+            web_check.mismatch = None
         record = cls.get_authorized(
             publication_id,
+            replay=web_check,
             session_code=session_code,
             username=username,
             bk_biz_id=bk_biz_id,
         )
+        stale = web_check is not None and web_check.mismatch is not None
+        if stale:
+            record, web_check.mismatch = web_check.mismatch, None
         if not isinstance(record, dict):
             return None
         actual_pub_id = str(record.get("publication_id") or "")
@@ -1351,6 +1367,11 @@ class GenerativeUIPublicationStore:
                 )
                 if key in query_context
             }
+        if stale:
+            # Metadata is required to recheck the original resource, never to render its contents.
+            for field in ("spec", "title", "fallback_text"):
+                artifact.pop(field)
+            artifact["_stale_panel"] = True
         return artifact
 
     @classmethod
@@ -1366,6 +1387,7 @@ class GenerativeUIPublicationStore:
         assistant_message_id: str = "",
         limit: int = MAX_CARDS_PER_TURN,
         include_resource_context: bool = False,
+        web_check=None,
     ) -> list[dict]:
         """Check binding and integrity before providing optional resource identifiers for IAM."""
         if not publication_refs or limit <= 0:
@@ -1386,6 +1408,7 @@ class GenerativeUIPublicationStore:
                 turn_id=turn_id,
                 assistant_message_id=assistant_message_id,
                 include_resource_context=include_resource_context,
+                web_check=web_check,
             )
             if artifact is not None:
                 artifacts.append(artifact)
@@ -1620,6 +1643,7 @@ class HistoryPublicationAccess:
     def __init__(self, session_code, username, bk_biz_id):
         self.scope = {"session_code": session_code, "username": username, "bk_biz_id": bk_biz_id}
         self.can_replay = lru_cache(maxsize=8)(_can_replay_diagnosis)
+        self.replay = IncidentCardReplay(self.can_replay)
         self.can_replay_trace = lru_cache(maxsize=32)(_can_replay_apm_trace)
         self.can_replay_apm_event = lru_cache(maxsize=32)(_can_replay_apm_event)
 
@@ -1632,7 +1656,7 @@ class HistoryPublicationAccess:
             pub_id = item.get("publication_id") if isinstance(item, dict) else item
             if not isinstance(pub_id, str) or not pub_id:
                 return [], diagnosis
-            stored = GenerativeUIPublicationStore.get_authorized(pub_id, **self.scope)
+            stored = GenerativeUIPublicationStore.get_authorized(pub_id, replay=self.replay, **self.scope)
             if stored is None or (turn_id and stored.get("turn_id") and stored["turn_id"] != turn_id):
                 return [], diagnosis
             incident = requires_incident_view(stored)
@@ -1733,6 +1757,7 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
             continue
 
         visible_pubs, fences = [], []
+        linked_conclusion = None
         diagnosis = has_diagnosis_publication(pubs)
         for item in pubs:
             authorized, sensitive = access.authorized([item], turn_id=prop.get("turn_id"))
@@ -1743,6 +1768,8 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
                 if not (isinstance(item, dict) and item.get("text_only")):
                     fences.append(format_generative_ui_fence(authorized[0]["spec"]))
                 visible_pubs.append(item)
+                if authorized[0].get("card_type") == "alert_conclusion" and requires_incident_view(authorized[0]):
+                    linked_conclusion = authorized[0]
             except ValueError as error:
                 logger.warning("Skip invalid stored generative_ui publication: %s", error)
 
@@ -1751,8 +1778,10 @@ def hydrate_history_records(records: list[dict], *, session_code: str, username:
             visible_extra = extra
             if len(visible_pubs) != len(pubs):
                 # 撤权后只回放仍可见的卡片，不保留可能引用受限结论的正文和追问。
-                base_text, footer = "", ""
+                base_text, footer = access.replay.retained_scope(linked_conclusion, base_text), ""
                 visible_extra = {GENERATIVE_UI_EXTRA_KEY: visible_pubs}
+            elif diagnosis:
+                base_text = restore_group_links(base_text, normalize_bk_biz_id(bk_biz_id))
             if footer:
                 fences.append(footer)
             hydrated.append(

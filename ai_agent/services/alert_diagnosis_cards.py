@@ -1653,7 +1653,42 @@ def _incident_metadata(raw: dict) -> dict | None:
         or version <= 0
     ):
         return None
-    return {"incident_id": incident_id, "workspace_version_id": version}
+    metadata = {"incident_id": incident_id, "workspace_version_id": version}
+    if source.get("reuse_method") == "workspace":
+        metadata["reuse_method"] = "workspace"
+    return metadata
+
+
+def _workspace_conclusion(analysis, incident_id, alert_id):
+    """只引用当前成员所属分组，旧版处置建议明确标注故障范围。"""
+    summary = analysis.get("alert_summary")
+    groups = analysis.get("alert_impact_severity")
+    if not isinstance(summary, dict) or not isinstance(groups, dict):
+        return None
+    impacts = [
+        group.get("impact_severity")
+        for group in groups.values()
+        if isinstance(group, dict)
+        and isinstance(group.get("alert_ids"), list)
+        and alert_id in map(str, group["alert_ids"])
+    ]
+    if len(impacts) != 1 or impacts[0] != summary.get("alert_impact_severity"):
+        return None
+    fields = []
+    for label, value in (("告警原因：", analysis.get("alert_cause_reason")), ("告警影响：", impacts[0])):
+        if not isinstance(value, str) or not value.strip():
+            return None
+        fields.append({"label": label, "value": {"content": value.strip(), "format": "markdown"}})
+    for key, label in (("handling_suggestions", "处理建议："), ("incident_handling_suggestions", "故障处理建议：")):
+        advice = analysis.get(key)
+        if isinstance(advice, str) and advice.strip():
+            fields.append({"label": label, "value": {"content": advice.strip(), "format": "markdown"}})
+            break
+    return {
+        "card_type": "alert_conclusion",
+        "title": f"告警 {alert_id} · 关联故障 #{incident_id}",
+        "data": {"variant": "linked", "fields": fields},
+    }
 
 
 # 实体引用和行内代码原样保留，只取配对粗体的正文，避免改写转义符和幂运算。
@@ -2054,6 +2089,12 @@ def project_alert_analysis_result(
             "hint": "独立告警分析已完成但暂无可展示内容，请调用监控查询工具实时查证。",
         }
 
+    workspace_card = None
+    if summary_notes.get("reuse_method") == "workspace":
+        workspace_card = _workspace_conclusion(analysis, summary_notes["incident_id"], alert_id)
+        if not workspace_card:
+            return _analysis_upstream_error()
+
     # 复用故障时只投影该版本已返回的面板，不按告警分组扩查成员。
     members = [] if is_mock or incident else _alert_members(analysis, alert_id)
     related = member_lookup(members) if members and member_lookup else {}
@@ -2097,7 +2138,7 @@ def project_alert_analysis_result(
             break
         if comp == "conclusion":
             if incident:
-                if card := _incident_conclusion(analysis, summary_notes["incident_id"], alert_id):
+                if card := workspace_card or _incident_conclusion(analysis, summary_notes["incident_id"], alert_id):
                     cards.append(card)
                 else:
                     missing_panels.append("conclusion")
@@ -2157,6 +2198,9 @@ def project_alert_analysis_result(
 
         elif comp == "dimension":
             panel = tools.get("alerts_analysis") if isinstance(tools.get("alerts_analysis"), dict) else {}
+            if panel.get("is_show") is False:
+                missing_panels.append(comp)
+                continue
             drill_rows = panel.get("dimension_drill") if isinstance(panel.get("dimension_drill"), list) else []
             items = []
             for idx, row in enumerate(drill_rows[:5]):
@@ -2198,6 +2242,9 @@ def project_alert_analysis_result(
 
         elif comp == "trace":
             panel = tools.get("trace_analysis") if isinstance(tools.get("trace_analysis"), dict) else {}
+            if panel.get("is_show") is False:
+                missing_panels.append(comp)
+                continue
             rows = (
                 panel.get("trace_messages_analysis") if isinstance(panel.get("trace_messages_analysis"), list) else []
             )
@@ -2253,6 +2300,9 @@ def project_alert_analysis_result(
 
         elif comp == "log":
             panel = tools.get("logs_analysis") if isinstance(tools.get("logs_analysis"), dict) else {}
+            if panel.get("is_show") is False:
+                missing_panels.append(comp)
+                continue
             rows = panel.get("logs_from_alerts") if isinstance(panel.get("logs_from_alerts"), list) else []
             scope = _panel_scope(panel, rows, "index_set_id")
             if not scope:
@@ -2298,6 +2348,9 @@ def project_alert_analysis_result(
 
         elif comp == "event":
             panel = tools.get("events_analysis") if isinstance(tools.get("events_analysis"), dict) else {}
+            if panel.get("is_show") is False:
+                missing_panels.append(comp)
+                continue
             groups = []
             for grp_idx, (grp_key, grp_val) in enumerate(panel.items()):
                 rows = grp_val.get("items") if isinstance(grp_val, dict) else grp_val
@@ -2646,31 +2699,37 @@ def _fetch_standalone_alert_analysis(
 
 def _verified_members(members, document, biz, tenant):
     """只公开同租户、同业务的告警。恢复中状态只展示文字，不伪造列表状态。"""
-    ids = [item for item in members if len(item) > 10 and not item.startswith("0")][:10]
+    ids = [item for item in members if len(item) > 10 and not item.startswith("0")]
     if not ids:
         return {}
     try:
-        docs = document.mget(
-            ids=ids,
-            fields=[
-                "id",
-                "bk_tenant_id",
-                "event.bk_biz_id",
-                "alert_name",
-                "severity",
-                "status",
-                "extra_info.is_recovering",
-                "begin_time",
-            ],
-        )
+        docs = []
+        for start in range(0, len(ids), 100):
+            docs.extend(
+                document.mget(
+                    ids=ids[start : start + 100],
+                    fields=[
+                        "id",
+                        "bk_tenant_id",
+                        "event.bk_biz_id",
+                        "alert_name",
+                        "severity",
+                        "status",
+                        "extra_info.is_recovering",
+                        "begin_time",
+                    ],
+                )
+                or []
+            )
     except Exception as error:
         logger.info("Related alert details unavailable: %s", type(error).__name__)
         return {}
+    requested = set(ids)
     verified = {}
-    for doc in docs or []:
+    for doc in docs:
         try:
             aid = str(doc.id)
-            if aid not in ids or not _matches_scope(doc, biz, tenant):
+            if aid not in requested or not _matches_scope(doc, biz, tenant):
                 continue
             status = getattr(doc, "status_detail", None) or doc.status
             if str(status).lower() in _UNSUPPORTED_STATUSES:

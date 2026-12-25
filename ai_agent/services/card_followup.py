@@ -8,6 +8,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.agent_trace import valid_trace_id
 from ai_agent.services.generative_ui import (
+    HistoryPublicationAccess,
     GENERATIVE_UI_EXTRA_KEY,
     GenerativeUIPublicationStore,
     normalize_bk_biz_id,
@@ -189,10 +190,13 @@ def resolve_recent_trace_targets(
     multi_tenant = bool(getattr(settings, "ENABLE_MULTI_TENANT_MODE", False))
     user_tenant = getattr(user, "tenant_id", "")
 
+    access = HistoryPublicationAccess(session_code, username, biz_id)
     for pub_id in trace_pub_ids[:10]:
         record = GenerativeUIPublicationStore.get_authorized(
-            pub_id, session_code=session_code, username=username, bk_biz_id=biz_id
+            pub_id, session_code=session_code, username=username, bk_biz_id=biz_id, replay=access.replay
         )
+        if access.replay.denied:
+            return {"mode": "permission_denied"}
         if record is None:
             continue
         record_tenant = record.get("tenant_id") or ""
@@ -415,6 +419,7 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
         context["alert_id"] = record["source_alert_id"]
     with inprocess_request_scope(user, bk_biz_id) as request:
         authenticated_session_user(request, bk_biz_id)
+        context.pop("member_evidence", None)
         context.pop("requires_incident_view", None)
         if linked:
             ensure_session_monitor_business_permission(request, bk_biz_id, (ActionEnum.VIEW_BUSINESS.id,))

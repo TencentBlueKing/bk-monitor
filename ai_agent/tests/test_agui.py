@@ -388,3 +388,214 @@ def test_publication_retry_resumes_normal_stream(storage):
     ]
     stream, _, _, _ = setup(storage, chunks)
     assert any(item.get("delta") == "事件卡片已展示。" for item in events(stream))
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_hermes_failed_done_is_not_an_answer_or_suggestions(storage, partial):
+    diagnostic = "HTTP 400: 'tool_calls' must be followed by tool messages responding to each 'tool_call_id': secret-id"
+    result = SimpleNamespace(text=diagnostic, raw={"completed": False, "failed": True, "error": diagnostic})
+    agent = Mock()
+    chunks = [SimpleNamespace(type="text_delta", delta="查询中")] if partial else []
+    agent.stream.return_value = iter([*chunks, SimpleNamespace(type="done", result=result)])
+    executor = HermesChatExecutor(Mock(), "session-a", "agent-a", "alice", [], Mock())
+    stream, _, _, errors = setup(storage, executor._stream(agent, None, [], "问题"))
+    output = events(stream)
+    assert errors and output[-1]["type"] == "RUN_ERROR"
+    assert "新建会话" in output[-1]["message"]
+    assert not any(row["type"] in {"RUN_FINISHED", "CUSTOM"} for row in output)
+    assert "secret-id" not in str((output, storage.records))
+    assert all(row["status"] == "error" for row in storage.records if row["role"] == "assistant")
+    agent.close.assert_called_once()
+
+
+@pytest.mark.parametrize("failed", [True, False])
+def test_sdk_failure_flag_not_answer_keywords_controls_stream(failed):
+    text = "HTTP 400: synthetic provider detail"
+    result = SimpleNamespace(text=text, raw={"failed": failed, "error": text if failed else None})
+    agent = Mock()
+    agent.stream.return_value = iter([SimpleNamespace(type="done", result=result)])
+    executor = HermesChatExecutor(Mock(), "session-a", "agent-a", "alice", [], Mock())
+    output = "".join(executor._stream(agent, None, [], "问题"))
+    assert (text in output) is not failed
+    assert ('"event": "error"' in output) is failed
+
+
+@pytest.mark.parametrize("mode", ["verified", "cross_turn", "strict", "incomplete", "invalid", "unverified"])
+def test_read_seal_keeps_same_turn_text_covered_by_final_attestation(mode):
+    from ai_agent.services.agui_api import seal_unattested_followups
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, UNVERIFIED_EVIDENCE_KEY
+
+    final = {EVIDENCE_SCOPES_KEY: "[]" if mode != "invalid" else "invalid"}
+    if mode == "unverified":
+        final[UNVERIFIED_EVIDENCE_KEY] = True
+    rows = [
+        {"role": "user", "content": "告警 ID: 42", "property": {"turn_id": "a", "extra": {"alert_id": "42"}}},
+        {"role": "assistant", "id": "mid", "content": "查询中", "property": {"turn_id": "a"}},
+        {
+            "role": "assistant",
+            "id": "answer",
+            "content": "报告",
+            "status": "error" if mode == "incomplete" else "complete",
+            "property": {"turn_id": "b" if mode == "cross_turn" else "a", "extra": final},
+        },
+    ]
+    api = SimpleNamespace(update_chat_session_content=Mock(return_value={"result": True}))
+    assert seal_unattested_followups(api, "session-a", "alice", rows, strict=mode == "strict")
+    assert api.update_chat_session_content.call_count == (0 if mode == "verified" else 1)
+    assert bool(rows[1]["property"].get("extra", {}).get(UNVERIFIED_EVIDENCE_KEY)) is (mode != "verified")
+
+
+@pytest.mark.parametrize("mode", ["legacy", "partial", "cards_only", "no_user", "scoped"])
+def test_hidden_legacy_answer_explains_missing_content_only_once(monkeypatch, mode):
+    import sys
+
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, UNVERIFIED_EVIDENCE_KEY
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY
+
+    def deny(*args, cards_only):
+        if mode == "cards_only":
+            cards_only[id(rows[1])] = {"role": "assistant", "content": "独立核验卡片"}
+        return set()
+
+    monkeypatch.setitem(sys.modules, "ai_whale.mcp.sessions", SimpleNamespace(authorized_web_turns=deny))
+    extra = {GENERATIVE_UI_EXTRA_KEY: [{"publication_id": "private-id"}], "agent_trace_id": "private-trace"}
+    if mode == "scoped":
+        extra[EVIDENCE_SCOPES_KEY] = []
+    rows = [
+        {"role": "user", "id": 1, "content": "问题", "property": {"turn_id": "a"}},
+        {
+            "role": "assistant",
+            "id": 2,
+            "content": "private-step",
+            "property": {"turn_id": "a", "extra": {UNVERIFIED_EVIDENCE_KEY: True}},
+        },
+        {"role": "tool", "id": 3, "content": "private-tool", "property": {"turn_id": "a"}},
+        {
+            "role": "assistant",
+            "id": 4,
+            "content": "private-answer",
+            "status": "error" if mode == "partial" else "complete",
+            "property": {"turn_id": "a", "extra": extra},
+        },
+    ]
+    if mode == "no_user":
+        rows = rows[1:]
+    original = deepcopy(rows)
+    output = frontend_history({"data": rows}, session_code="session-a", username="alice", bk_biz_id=7)
+    assert "private" not in str(output) and rows == original
+    assert str(output).count("证据无法核验") == int(mode == "legacy")
+    assert ("独立核验卡片" in str(output)) is (mode == "cards_only")
+    assert output[-1]["id"] == 4 and output[-1]["property"] == {"turn_id": "a"}
+    assert output[-1]["role"] == ("assistant" if mode == "legacy" else "hidden")
+
+
+@pytest.mark.parametrize("mode", ["text", "intermediate", "stopped", "scoped", "tool", "empty", "missing", "later"])
+def test_unverified_text_notice_only_for_terminal_legacy_answer(monkeypatch, mode):
+    import sys
+
+    from ai_agent.services.agui_history import (
+        EVIDENCE_SCOPES_KEY,
+        INTERMEDIATE_TEXT_KEY,
+        UNVERIFIED_EVIDENCE_KEY,
+        WEB_STOPPED_KEY,
+    )
+
+    monkeypatch.setitem(
+        sys.modules, "ai_whale.mcp.sessions", SimpleNamespace(authorized_web_turns=Mock(return_value=set()))
+    )
+    extra = {UNVERIFIED_EVIDENCE_KEY: True}
+    if mode == "intermediate":
+        extra[INTERMEDIATE_TEXT_KEY] = True
+    elif mode == "stopped":
+        extra[WEB_STOPPED_KEY] = True
+    elif mode == "scoped":
+        extra[EVIDENCE_SCOPES_KEY] = [{"resource": "private"}]
+    elif mode == "missing":
+        extra.clear()
+    answer = {
+        "role": "assistant",
+        "id": 2,
+        "content": " " if mode == "empty" else "private",
+        "status": "complete",
+        "property": {"turn_id": "a", "extra": extra},
+    }
+    if mode == "tool":
+        answer["tool_calls"] = [{"id": "private"}]
+    rows = [
+        {
+            "role": "user",
+            "id": 1,
+            "content": "问题" if mode == "missing" else "告警 id: 42",
+            "property": {"turn_id": "a"},
+        },
+        answer,
+    ]
+    if mode == "later":
+        rows.append({"role": "tool", "id": 3, "content": "private", "property": {"turn_id": "a"}})
+    original = deepcopy(rows)
+    output = frontend_history({"data": rows}, session_code="session-a", username="alice", bk_biz_id=7)
+    assert rows == original and output[1]["id"] == 2
+    if mode == "missing":
+        assert output[1]["content"] == "private"
+        return
+    assert "private" not in str(output)
+    assert output[1]["role"] == ("assistant" if mode == "text" else "hidden")
+    assert str(output).count("证据无法核验") == int(mode == "text")
+
+
+def test_sealed_text_notice_starts_at_alert_question_and_covers_followups(monkeypatch):
+    import sys
+
+    from ai_agent.services.agui_history import UNVERIFIED_EVIDENCE_KEY
+
+    monkeypatch.setitem(
+        sys.modules, "ai_whale.mcp.sessions", SimpleNamespace(authorized_web_turns=Mock(return_value=set()))
+    )
+    rows = []
+    for i, question in enumerate(["查询日志", "诊断告警，告警 id: 42", "解释一下超时"]):
+        rows.extend(
+            [
+                {"role": "user", "id": i * 2, "content": question, "property": {"turn_id": str(i)}},
+                {
+                    "role": "assistant",
+                    "id": i * 2 + 1,
+                    "status": "complete",
+                    "content": "private",
+                    "property": {"turn_id": str(i), "extra": {UNVERIFIED_EVIDENCE_KEY: True}},
+                },
+            ]
+        )
+    output = frontend_history({"data": rows}, session_code="session-a", username="alice", bk_biz_id=7)
+    assert "private" not in str(output)
+    assert [row["role"] for row in output[1::2]] == ["hidden", "assistant", "assistant"]
+    assert str(output).count("证据无法核验") == 2
+
+
+def test_read_during_stream_does_not_seal_pending_fragment(storage, monkeypatch):
+    import sys
+
+    from ai_agent.services.agui_api import seal_unattested_followups
+    from ai_agent.services.agui_history import INTERMEDIATE_TEXT_KEY
+
+    chunks = [
+        frame("text", content="先查询"),
+        frame("think", tool_call=tool()),
+        frame("think", tool_call=tool("end")),
+        frame("text", content="结论"),
+        frame("done", content="先查询结论"),
+    ]
+    stream, _, _, _ = setup(storage, chunks)
+    events(stream)
+    rows = [{"role": "user", "content": "告警 ID: 42", "property": {"turn_id": "turn-a"}}, *storage.records[:-1]]
+    assert rows[1]["property"]["extra"][INTERMEDIATE_TEXT_KEY] is True
+    api = SimpleNamespace(update_chat_session_content=Mock(return_value={"result": True}))
+    assert seal_unattested_followups(api, "session-a", "alice", rows)
+    api.update_chat_session_content.assert_not_called()
+    policy = Mock(return_value=set())
+    monkeypatch.setitem(sys.modules, "ai_whale.mcp.sessions", SimpleNamespace(authorized_web_turns=policy))
+    output = frontend_history({"data": rows}, session_code="session-a", username="alice", bk_biz_id=7)
+    assert "先查询" not in str(output)
+    policy.return_value = {"turn-a"}
+    rows.append(storage.records[-1])
+    output = frontend_history({"data": rows}, session_code="session-a", username="alice", bk_biz_id=7)
+    assert "结论" in str(output) and INTERMEDIATE_TEXT_KEY not in str(output)

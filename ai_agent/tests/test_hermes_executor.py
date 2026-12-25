@@ -534,3 +534,13 @@ def test_direct_diagnosis_respects_message_capture(monkeypatch, enabled):
         assert json.loads(attrs["gen_ai.output.messages"])[0]["parts"][0]["content"] == "已读取分析"
     else:
         assert attrs == {}
+
+
+def test_invoke_does_not_return_failed_result_text(executor):
+    agent = Mock()
+    agent.run.return_value = SimpleNamespace(raw={"failed": True}, text="private-error", usage={})
+    executor.prepare = Mock(return_value=(agent, None, [], "问题"))
+    with pytest.raises(RuntimeError, match="智能体执行失败") as exc:
+        executor.execute_invoke()
+    assert "private-error" not in str(exc.value)
+    agent.close.assert_called_once()

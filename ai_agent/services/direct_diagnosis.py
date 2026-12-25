@@ -18,6 +18,7 @@ from ai_agent.services.agui_history import MANUAL_READONLY_REPLY, history_list
 from ai_agent.services.alert_instances import InstanceQuery, instance_alert_id
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.alert_metric_query import graph_unit, threshold_alert_id, threshold_comparison, trend_alert_id
+from ai_agent.services.alert_links import alert_detail_path
 from ai_agent.services.alert_questions import alert_question_key, progress_alert_id, start_alert_id, suggestion_question
 from ai_agent.services.alert_timeline import alert_status, alert_timeline, timeline_alert_id
 from ai_agent.services.direct_trace import direct_tool_span
@@ -246,14 +247,13 @@ def _scope_reply(receipt):
                 label = (
                     f"[{label}]({host}/{quote(scope, safe='')}/record/fault/{incident}?workspace_version_id={version})"
                 )
+        if summary.get("reuse_method") == "workspace":
+            return f"已复用{label}的分析结果。"
         return f"已复用{label}的分析结果。以下结论适用于整个故障。"
     if count := summary.get("alert_group_count"):
         members = summary.get("related_alert_ids") or []
-        host = getattr(settings, "BK_MONITOR_HOST", "").rstrip("/")
         links = [
-            f"[{item}]({host}/?bizId={biz}#/trace/alarm-center/detail/{item})"
-            if host and type(biz) is int and biz not in (0, -1, -2)
-            else item
+            f"[{item}]({alert_detail_path(biz, item)})" if type(biz) is int and biz not in (0, -1, -2) else item
             for item in members[:5]
         ]
         scope = (

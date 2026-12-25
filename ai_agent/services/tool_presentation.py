@@ -950,6 +950,13 @@ def build_generative_ui_tools(
             followup_context["trusted_trace_source"] = "alert_diagnosis"
         if linked:
             followup_context["requires_incident_view"] = True
+            summary = result.get("summary") or {}
+            if result.get("source_type") == "incident_analysis" and summary.get("reuse_method") == "workspace":
+                followup_context["member_evidence"] = {
+                    "alert_id": resolved_alert_id,
+                    "incident_id": summary["incident_id"],
+                    "workspace_version_id": summary["workspace_version_id"],
+                }
 
         def _diagnosis_card_window(card: dict) -> dict | None:
             if card.get("card_type") != "alert_list":

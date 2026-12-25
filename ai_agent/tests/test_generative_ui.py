@@ -2075,7 +2075,7 @@ def test_unbound_diagnosis_never_replays_scope_text(settings, stop):
     for line in stream:
         event = json.loads(line[6:])
         if event["type"] == "TEXT_MESSAGE_CONTENT":
-            assert "https://" in event["delta"]
+            assert event["delta"] == answer and "](" in answer
             break
     else:
         pytest.fail("Missing scope text")
@@ -2412,3 +2412,102 @@ def test_rebuild_signature_binds_exact_question_and_user_scope(monkeypatch):
     user.tenant_id = "tenant"
     rebuilt["property"]["extra"]["manual_alert_origin"] += "invalid"
     assert manual_alert.manual_message(rebuilt, **scope)[1] == "new"
+
+
+def test_workspace_projection_preserves_shared_evidence_and_member_advice():
+    source = {
+        "type": "incident_analysis",
+        "incident_id": "8",
+        "mode": 1,
+        "reuse_incident": True,
+        "workspace_version_id": 3,
+        "reuse_method": "workspace",
+    }
+    groups = {
+        "a": {"alert_ids": ["42"], "impact_severity": "影响 A"},
+        "b": {"alert_ids": ["43"], "impact_severity": "影响 B"},
+    }
+    tools = {
+        "trace_analysis": {
+            "evidence_scope": "incident",
+            "trace_messages_analysis": [{"app_name": "demo", "trace_id": "a" * 32}],
+        },
+        "logs_analysis": {
+            "evidence_scope": "incident",
+            "logs_from_alerts": [{"index_set_id": 7, "pattern": "timeout"}],
+        },
+        "events_analysis": {"is_show": False, "events": [{"message": "hidden"}]},
+    }
+    analysis = {
+        "alert_cause_reason": "原因 A",
+        "alert_summary": {"alert_impact_severity": "影响 A"},
+        "alert_impact_severity": groups,
+        "handling_suggestions": "建议 A",
+        "incident_handling_suggestions": "故障建议",
+        "incident_summary": "故障全文",
+        "trace_summary": "链路摘要",
+        "logs_summary": "日志摘要",
+        "tool_call_results": tools,
+    }
+    raw = {
+        "schema_version": "1.0",
+        "subject": {"type": "alert", "alert_id": "42"},
+        "status": "succeeded",
+        "is_mock": False,
+        "source": source,
+        "analysis": analysis,
+    }
+
+    def project():
+        return project_alert_analysis_result(
+            raw, components=["report"], alert_id="42", resource_permission=lambda tool, scope: "granted"
+        )
+
+    result = project()
+    assert result["summary"]["reuse_method"] == "workspace"
+    cards = {c["card_type"]: c["data"] for c in result["cards"]}
+    assert set(cards) == {"alert_conclusion", "alert_trace", "alert_log"}
+    assert [f["value"]["content"] for f in cards["alert_conclusion"]["fields"]] == ["原因 A", "影响 A", "建议 A"]
+    assert "链路摘要" in str(cards["alert_trace"]) and "日志摘要" in str(cards["alert_log"])
+    assert "共享" in str(cards["alert_trace"]) and "共享" in str(cards["alert_log"])
+    del analysis["handling_suggestions"]
+    assert project()["cards"][0]["data"]["fields"][-1]["label"] == "故障处理建议："
+    groups["b"]["alert_ids"].append("42")
+    assert project()["status"] == "alert_analysis_upstream_error"
+    groups["b"]["alert_ids"].pop()
+    analysis["alert_summary"]["alert_impact_severity"] = "影响 B"
+    assert project()["status"] == "alert_analysis_upstream_error"
+
+
+def test_verified_members_keep_order_and_site_prefix(settings):
+    from ai_agent.services.alert_diagnosis_cards import _verified_members
+    from ai_agent.services.alert_links import restore_group_links
+    from ai_agent.services.direct_diagnosis import _scope_reply
+
+    settings.SITE_URL = "/monitor/"
+    settings.BK_MONITOR_HOST = "https://monitor.example.test"
+    ids = [str(12000000000 + i) for i in range(21)]
+
+    def mget(ids, fields):
+        return [
+            SimpleNamespace(
+                id=i,
+                event=SimpleNamespace(bk_biz_id=7),
+                bk_tenant_id="tenant",
+                begin_time=1700000000,
+                alert_name="合成",
+                severity=2,
+                status="ABNORMAL",
+            )
+            for i in reversed(ids)
+        ]
+
+    members = _verified_members(ids, SimpleNamespace(mget=mget), 7, "tenant")
+    assert list(members) == ids
+    reply = _scope_reply(
+        {"alert_id": "42", "bk_biz_id": 7, "evidence_summary": {"alert_group_count": 22, "related_alert_ids": ids}}
+    )
+    assert f"](/monitor/?bizId=7#/trace/alarm-center/detail/{ids[0]})" in reply
+    old = reply.replace("/monitor/?", settings.BK_MONITOR_HOST + "/?")
+    assert restore_group_links(old, 7) == reply
+    assert restore_group_links(old, 8) == old
