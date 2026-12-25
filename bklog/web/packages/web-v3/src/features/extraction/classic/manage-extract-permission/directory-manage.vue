@@ -221,7 +221,7 @@
               style="width: 256px; margin-right: 10px"
               :class="!manageStrategyData.operator && 'is-input-error'"
               :value="manageStrategyData.operator"
-              readonly
+              disabled
             >
             </t-input>
             <t-button
