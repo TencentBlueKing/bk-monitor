@@ -39,7 +39,16 @@ from apps.log_search.exceptions import IndexSetDorisQueryException
 from apps.log_search.handlers.index_set import BaseIndexSetHandler, IndexSetHandler
 from apps.log_search.handlers.search.chart_handlers import ChartHandler
 from apps.log_search.handlers.search.mapping_handlers import MappingHandlers
-from apps.log_search.models import BizProperty, IndexSetTag, LogIndexSet, LogIndexSetData, Scenario, TAG_TYPE_INNER
+from apps.log_search.models import (
+    BizProperty,
+    IndexSetFieldsConfig,
+    IndexSetTag,
+    LogIndexSet,
+    LogIndexSetData,
+    Scenario,
+    TAG_TYPE_INNER,
+    UserIndexSetFieldsConfig,
+)
 from apps.log_unifyquery.handler.chart import UnifyQueryChartHandler
 from apps.tests.utils import FakeRedis
 from bkm_space.define import Space
@@ -2440,6 +2449,68 @@ class TestSqlAndGrepApi(TestCase):
             "bk_biz_id": 2,
         }
 
+    def _build_grep_snapshot_index_set(
+        self,
+        fields_snapshot,
+        name="grep_snapshot",
+        scenario_id=Scenario.LOG,
+        route_snapshot=None,
+        **extra,
+    ) -> LogIndexSet:
+        """构造支持 Grep 的索引集，并按实际路由写入逐表确认的字段快照。"""
+        index_set = LogIndexSet.objects.create(
+            index_set_name=name,
+            space_uid="bkcc__2",
+            scenario_id=scenario_id,
+            support_doris=True,
+            doris_table_id="db.doris_table_1",
+            fields_snapshot=fields_snapshot,
+            **extra,
+        )
+        if route_snapshot is None:
+            snapshot_fields = fields_snapshot.get("fields", []) if isinstance(fields_snapshot, dict) else []
+            time_field = fields_snapshot.get("time_field", "") if isinstance(fields_snapshot, dict) else ""
+            route_snapshot = {
+                "route_data_label": LogIndexSet.get_analysis_data_label(index_set.index_set_id),
+                "route_signature": index_set.get_grep_route_signature(),
+                "table_ids_hash": LogIndexSet._stable_sha256([]),
+                "table_count": 1,
+                "time_field": time_field,
+                "fields": snapshot_fields,
+            }
+        base_snapshot = dict(fields_snapshot) if isinstance(fields_snapshot, dict) else {}
+        base_snapshot[LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY] = route_snapshot
+        index_set.fields_snapshot = base_snapshot
+        index_set.save(update_fields=["fields_snapshot"])
+        return index_set
+
+    def _grep_params(self, index_set: LogIndexSet, sort_list=None, begin=0, size=100) -> dict:
+        params = self._base_params(index_set)
+        params.update(
+            {
+                "grep_query": "error",
+                "grep_field": "log",
+                "sort_list": [["level", "asc"]] if sort_list is None else sort_list,
+                "size": size,
+                "begin": begin,
+            }
+        )
+        return params
+
+    @staticmethod
+    def _grep_fields_snapshot() -> dict:
+        return {
+            "time_field": "dtEventTimeStamp",
+            "fields": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "gseIndex", "field_type": "long", "es_doc_values": True},
+                {"field_name": "iterationIndex", "field_type": "integer", "es_doc_values": True},
+                {"field_name": "serverIp", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "path", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "log", "field_type": "text", "es_doc_values": False},
+            ],
+        }
+
     def _build_uq_handler(self, index_set: LogIndexSet, **overrides) -> UnifyQueryChartHandler:
         """构造 UnifyQueryChartHandler 并 patch 掉网络调用。
 
@@ -2642,6 +2713,393 @@ class TestSqlAndGrepApi(TestCase):
         """普通 ES：空 sort_list 回退到默认时间倒序"""
         index_set = self._build_plain_es_index_set()
         self._assert_default_sort_after_fallback(index_set)
+
+    # ==================================================================
+    # Grep 分页稳定排序
+    # ==================================================================
+
+    def test_grep_pagination_sql_exact_and_consistent_across_begin(self):
+        """分页 Grep SQL 精确包含稳定次级排序，且跨实例不同 begin 的 ORDER BY 一致。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot())
+        expected_template = (
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET {begin}"
+        )
+        first_handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+        second_handler = ChartHandler.get_instance(
+            index_set_id=LogIndexSet.objects.get(index_set_id=index_set.index_set_id).index_set_id,
+            mode="sql",
+        )
+
+        first_sql = first_handler.generate_grep_query_sql(self._grep_params(index_set, begin=0))
+        second_sql = second_handler.generate_grep_query_sql(self._grep_params(index_set, begin=100))
+
+        self.assertEqual(first_sql, expected_template.format(begin=0))
+        self.assertEqual(second_sql, expected_template.format(begin=100))
+        self.assertEqual(first_sql.split(" LIMIT ")[0], second_sql.split(" LIMIT ")[0])
+
+    def test_grep_pagination_sql_filters_unsortable_snapshot_fields(self):
+        """text / es_doc_values=False 的字段不会进入次级排序。"""
+        fields_snapshot = {
+            "time_field": "dtEventTimeStamp",
+            "fields": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "gseIndex", "field_type": "long", "es_doc_values": True},
+                {"field_name": "iterationIndex", "field_type": "integer", "es_doc_values": False},
+                {"field_name": "serverIp", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "path", "field_type": "text", "es_doc_values": False},
+            ],
+        }
+        index_set = self._build_grep_snapshot_index_set(fields_snapshot, name="grep_filter_fields")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, serverIp DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_excludes_missing_sort_metadata(self):
+        """field_type 缺失或 es_doc_values 非明确 True 的字段不进入次级排序。"""
+        fields_snapshot = {
+            "time_field": "dtEventTimeStamp",
+            "fields": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "gseIndex", "field_type": "", "es_doc_values": True},
+                {"field_name": "iterationIndex", "field_type": "integer"},
+                {"field_name": "serverIp", "field_type": "keyword", "es_doc_values": False},
+                {"field_name": "path", "field_type": "keyword", "es_doc_values": True},
+            ],
+        }
+        index_set = self._build_grep_snapshot_index_set(fields_snapshot, name="grep_missing_sort_metadata")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "path DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_uses_actual_snapshot_field_names(self):
+        """BKDATA 小写命名场景使用快照中的真实字段名拼 SQL。"""
+        fields_snapshot = {
+            "time_field": "dtEventTimeStamp",
+            "fields": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "gseindex", "field_type": "long", "es_doc_values": True},
+                {"field_name": "_iteration_idx", "field_type": "integer", "es_doc_values": True},
+                {"field_name": "ip", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "logfile", "field_type": "keyword", "es_doc_values": True},
+            ],
+        }
+        index_set = self._build_grep_snapshot_index_set(fields_snapshot, name="grep_bkdata_fields")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseindex DESC, _iteration_idx DESC, ip DESC, logfile DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_route_snapshot_missing_does_not_append(self):
+        """路由快照缺失/为空时不追加任何次级字段。"""
+        expected_sql = "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC LIMIT 100 OFFSET 0"
+        cases = (
+            ("grep_no_snapshot", None),
+            ("grep_empty_snapshot", {}),
+            ("grep_empty_fields", {"fields": []}),
+        )
+        for name, fields_snapshot in cases:
+            with self.subTest(fields_snapshot=fields_snapshot):
+                index_set = self._build_grep_snapshot_index_set(fields_snapshot, name=name)
+                handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+                sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+                self.assertEqual(sql, expected_sql)
+
+    def test_grep_pagination_sql_snapshot_without_candidates_does_not_append(self):
+        """快照存在但无候选字段命中时不追加次级字段。"""
+        fields_snapshot = {
+            "time_field": "custom_time",
+            "fields": [
+                {"field_name": "log", "field_type": "text", "es_doc_values": False},
+                {"field_name": "other_field", "field_type": "keyword", "es_doc_values": True},
+            ],
+        }
+        index_set = self._build_grep_snapshot_index_set(fields_snapshot, name="grep_no_candidates")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(sql, "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC LIMIT 100 OFFSET 0")
+
+    def test_grep_pagination_sql_no_time_field_fallback_no_append(self):
+        """快照缺失且索引集取不到时间字段时不追加未经验证字段。"""
+        index_set = self._build_grep_snapshot_index_set(
+            None,
+            name="grep_no_time_field",
+            scenario_id=Scenario.ES,
+        )
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(sql, "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC LIMIT 100 OFFSET 0")
+
+    def test_grep_pagination_sql_empty_sort_list_uses_default_sort_plus_tiebreakers(self):
+        """空 sort_list 回退默认排序后追加未覆盖的次级排序字段。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_default_sort_sql")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set, sort_list=[]))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY dtEventTimeStamp DESC, gseIndex DESC, "
+            "iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_preserves_user_alias_and_direction(self):
+        """用户别名映射和排序方向保持不变。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_alias_sort")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+        params = self._grep_params(index_set, sort_list=[["alias_level", "desc"]])
+        params["alias_mappings"] = {"alias_level": "level"}
+
+        sql = handler.generate_grep_query_sql(params)
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level DESC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_total_sql_unchanged(self):
+        """总数查询不含 ORDER BY / LIMIT / OFFSET 与次级排序字段。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_total_sql")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(
+            self._grep_params(index_set),
+            select_clause="COUNT(*) AS total",
+            with_order_by=False,
+            with_pagination=False,
+        )
+
+        self.assertEqual(sql, "SELECT COUNT(*) AS total WHERE log LIKE '%error%'")
+
+    def test_grep_non_pagination_sql_does_not_append_order_fields(self):
+        """非分页路径保持原 ORDER BY，不追加次级排序字段。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_non_pagination")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(
+            self._grep_params(index_set),
+            with_order_by=True,
+            with_pagination=False,
+        )
+
+        self.assertEqual(sql, "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC")
+
+    def test_grep_pagination_sql_does_not_fetch_field_metadata(self):
+        """分页 SQL 生成不调用 UQ 字段元数据接口，覆盖快照与兜底两条路径。"""
+        snapshot_sql = (
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET 0"
+        )
+        fallback_sql = "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC LIMIT 100 OFFSET 0"
+        cases = (
+            ("grep_no_metadata_snapshot", self._grep_fields_snapshot(), snapshot_sql),
+            ("grep_no_metadata_fallback", None, fallback_sql),
+        )
+        for name, fields_snapshot, expected_sql in cases:
+            with self.subTest(fields_snapshot=fields_snapshot):
+                index_set = self._build_grep_snapshot_index_set(fields_snapshot, name=name)
+                handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+                with (
+                    patch(
+                        "apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map",
+                        side_effect=AssertionError("分页 SQL 生成不应调用 UQ 字段元数据接口"),
+                    ) as mock_query_field_map,
+                    patch(
+                        "apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_all_fields_by_index_id",
+                        side_effect=AssertionError("分页 SQL 生成不应拉取字段列表"),
+                    ) as mock_get_all_fields,
+                ):
+                    sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+                mock_query_field_map.assert_not_called()
+                mock_get_all_fields.assert_not_called()
+                self.assertEqual(sql, expected_sql)
+
+    def test_grep_pagination_sql_query_count(self):
+        """路由快照与快照缺失路径在 SQL 生成阶段均不额外查库。"""
+        snapshot_index_set = self._build_grep_snapshot_index_set(
+            self._grep_fields_snapshot(),
+            name="grep_query_count_snapshot",
+        )
+        snapshot_handler = ChartHandler.get_instance(index_set_id=snapshot_index_set.index_set_id, mode="sql")
+        with self.assertNumQueries(0):
+            snapshot_handler.generate_grep_query_sql(self._grep_params(snapshot_index_set))
+
+        log_index_set = self._build_grep_snapshot_index_set(None, name="grep_query_count_log_fallback")
+        log_handler = ChartHandler.get_instance(index_set_id=log_index_set.index_set_id, mode="sql")
+        with self.assertNumQueries(0):
+            log_handler.generate_grep_query_sql(self._grep_params(log_index_set))
+
+        es_index_set = self._build_grep_snapshot_index_set(
+            None,
+            name="grep_query_count_es_fallback",
+            scenario_id=Scenario.ES,
+        )
+        es_handler = ChartHandler.get_instance(index_set_id=es_index_set.index_set_id, mode="sql")
+        with self.assertNumQueries(0):
+            es_handler.generate_grep_query_sql(self._grep_params(es_index_set))
+
+    def test_fetch_grep_query_data_sends_paginated_sql(self):
+        """fetch_grep_query_data 实际下发的 SQL 包含分页稳定次级排序。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_fetch_data_sql")
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_grep_fetch_data",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        with (
+            patch(
+                "apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map",
+                return_value={
+                    "data": [
+                        {"field_name": "dtEventTimeStamp", "field_type": "date", "is_agg": True},
+                        {"field_name": "serverIp", "field_type": "keyword", "is_agg": True},
+                    ]
+                },
+            ),
+            patch(
+                "apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_meta_schema",
+                return_value=[],
+            ),
+            patch(
+                "apps.log_unifyquery.handler.chart.UnifyQueryApi.query_ts_raw",
+                return_value={"list": [], "total": 0},
+            ) as mock_query_ts_raw,
+        ):
+            result = handler.fetch_grep_query_data(self._grep_params(index_set))
+
+        mock_query_ts_raw.assert_called_once()
+        request_body = mock_query_ts_raw.call_args[0][0]
+        self.assertEqual(
+            request_body["query_list"][0]["sql"],
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC LIMIT 100 OFFSET 0",
+        )
+        self.assertEqual(result["list"], [])
+        self.assertEqual(result["total"], 0)
+        self.assertIsInstance(result["took"], float)
+
+    def test_fetch_grep_query_data_route_mismatch_fallback(self):
+        """路由不一致时重生成无次级排序 SQL、同步 trace，并用重建 handler 执行。"""
+        index_set = self._build_grep_snapshot_index_set(
+            self._grep_fields_snapshot(), name="grep_fetch_route_mismatch"
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_grep_fetch_route_mismatch",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+        params = self._grep_params(index_set)
+        fallback_sql = "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC LIMIT 100 OFFSET 0"
+
+        with (
+            patch(
+                "apps.log_search.models.LogIndexSet.resolve_sql_query_data_label",
+                return_value="wrong_route_label",
+            ) as mock_resolve,
+            patch(
+                "apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map",
+                return_value={"data": [{"field_name": "dtEventTimeStamp", "field_type": "date", "is_agg": True}]},
+            ),
+            patch("apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_meta_schema", return_value=[]),
+            patch(
+                "apps.log_unifyquery.handler.chart.UnifyQueryApi.query_ts_raw",
+                return_value={"list": [], "total": 0},
+            ) as mock_query_ts_raw,
+            patch.object(handler, "add_unify_doris_query_trace") as mock_trace,
+            patch("apps.log_search.handlers.search.chart_handlers.logger") as mock_logger,
+        ):
+            result = handler.fetch_grep_query_data(params)
+
+        self.assertEqual(mock_resolve.call_count, 2)
+        mock_logger.warning.assert_called_once()
+        mock_logger.debug.assert_not_called()
+        mock_logger.error.assert_not_called()
+        mock_query_ts_raw.assert_called_once()
+        request_body = mock_query_ts_raw.call_args[0][0]
+        self.assertEqual(request_body["query_list"][0]["sql"], fallback_sql)
+        self.assertEqual(request_body["query_list"][0]["table_id"], "wrong_route_label")
+        self.assertEqual(params["sql"], fallback_sql)
+        self.assertEqual(result["list"], [])
+        self.assertEqual(result["total"], 0)
+        self.assertIsInstance(result["took"], float)
+        mock_trace.assert_called_once()
+        trace_kwargs = mock_trace.call_args.kwargs
+        self.assertEqual(trace_kwargs["sql"], fallback_sql)
+        self.assertEqual(trace_kwargs["data_label"], "wrong_route_label")
+
+    def test_fetch_grep_query_total_sends_count_sql_without_order_or_pagination(self):
+        """fetch_grep_query_total 实际下发的 SQL 不含 ORDER BY / LIMIT / OFFSET 与次级字段。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_fetch_total_sql")
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_grep_fetch_total",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        with (
+            patch(
+                "apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map",
+                return_value={
+                    "data": [
+                        {"field_name": "dtEventTimeStamp", "field_type": "date", "is_agg": True},
+                        {"field_name": "serverIp", "field_type": "keyword", "is_agg": True},
+                    ]
+                },
+            ),
+            patch(
+                "apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_meta_schema",
+                return_value=[],
+            ),
+            patch(
+                "apps.log_unifyquery.handler.chart.UnifyQueryApi.query_ts_raw",
+                return_value={"list": [{"total": 7}], "total": 1},
+            ) as mock_query_ts_raw,
+        ):
+            result = handler.fetch_grep_query_total(self._grep_params(index_set))
+
+        mock_query_ts_raw.assert_called_once()
+        request_body = mock_query_ts_raw.call_args[0][0]
+        self.assertEqual(
+            request_body["query_list"][0]["sql"],
+            "SELECT COUNT(*) AS total WHERE log LIKE '%error%'",
+        )
+        self.assertEqual(result["total"], 7)
+        self.assertIsInstance(result["took"], float)
 
     # ==================================================================
     # 生成 SQL 不含 FROM
@@ -3150,6 +3608,112 @@ class TestSqlAndGrepApi(TestCase):
         # 校验在 View 层处理，generator 构造应不抛
         gen = handler.export_chart_data()
         self.assertTrue(hasattr(gen, "__next__"), "export_chart_data 应返回生成器")
+
+    # ==================================================================
+    # 回归场景：Grep 分页只使用实际路由逐表确认的字段
+    # ==================================================================
+
+    @staticmethod
+    def _set_route_snapshot(index_set, fields, **overrides):
+        snapshot = {
+            "route_data_label": LogIndexSet.get_analysis_data_label(index_set.index_set_id),
+            "route_signature": index_set.get_grep_route_signature(),
+            "table_ids_hash": LogIndexSet._stable_sha256([]),
+            "table_count": 1,
+            "time_field": "dtEventTimeStamp",
+            "fields": fields,
+        }
+        snapshot.update(overrides)
+        base_snapshot = dict(index_set.fields_snapshot) if isinstance(index_set.fields_snapshot, dict) else {}
+        base_snapshot[LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY] = snapshot
+        index_set.fields_snapshot = base_snapshot
+        index_set.save(update_fields=["fields_snapshot"])
+
+    def test_grep_pagination_sql_excludes_es_only_fields(self):
+        """ES 默认快照有字段但分析表缺失时，分页 SQL 不追加这些字段。"""
+        es_fields = [
+            {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+            {"field_name": "serverIp", "field_type": "keyword", "es_doc_values": True},
+            {"field_name": "path", "field_type": "keyword", "es_doc_values": True},
+        ]
+        index_set = self._build_grep_snapshot_index_set(
+            {"time_field": "dtEventTimeStamp", "fields": es_fields},
+            name="grep_es_only_fields",
+        )
+        route_fields = [
+            {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+            {"field_name": "gseIndex", "field_type": "long", "es_doc_values": True},
+            {"field_name": "iterationIndex", "field_type": "integer", "es_doc_values": True},
+        ]
+        self._set_route_snapshot(index_set, route_fields)
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseIndex DESC, iterationIndex DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_route_signature_mismatch_does_not_append(self):
+        """快照签名与当前内存配置不一致时不追加任何次级字段。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_bad_signature")
+        self._set_route_snapshot(index_set, self._grep_fields_snapshot()["fields"], route_signature="invalid")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(sql, "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC LIMIT 100 OFFSET 0")
+
+    def test_grep_pagination_sql_container_id_candidate(self):
+        """容器日志在目标路由确认可排序时追加 container_id，且位于路径字段之后。"""
+        fields = [
+            {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+            {"field_name": "gseindex", "field_type": "long", "es_doc_values": True},
+            {"field_name": "_iteration_idx", "field_type": "integer", "es_doc_values": True},
+            {"field_name": "logfile", "field_type": "keyword", "es_doc_values": True},
+            {"field_name": "container_id", "field_type": "keyword", "es_doc_values": True},
+        ]
+        index_set = self._build_grep_snapshot_index_set(None, name="grep_container_fields")
+        self._set_route_snapshot(index_set, fields)
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(self._grep_params(index_set))
+
+        self.assertEqual(
+            sql,
+            "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC, dtEventTimeStamp DESC, "
+            "gseindex DESC, _iteration_idx DESC, logfile DESC, container_id DESC LIMIT 100 OFFSET 0",
+        )
+
+    def test_grep_pagination_sql_without_order_fields_keeps_pagination(self):
+        """路由不一致兜底只关闭次级排序字段，保留 LIMIT/OFFSET。"""
+        index_set = self._build_grep_snapshot_index_set(self._grep_fields_snapshot(), name="grep_no_order_fields")
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        sql = handler.generate_grep_query_sql(
+            self._grep_params(index_set),
+            include_pagination_order_fields=False,
+        )
+
+        self.assertEqual(sql, "SELECT * WHERE log LIKE '%error%' ORDER BY level ASC LIMIT 100 OFFSET 0")
+
+    def test_light_field_enum_matches_full_mode_table_ids(self):
+        """轻量枚举与完整模式的 table_id 集合一致，且不触发集群解析。"""
+        from apps.log_search.handlers.index_set import BaseIndexSetHandler
+
+        index_set = self._build_es_doris_index_set()
+        full = BaseIndexSetHandler.get_index_set_table_info_list(index_set, is_analysis=True)
+        with patch(
+            "apps.log_search.handlers.index_set.DorisClusterHandler.get_cluster_id",
+            side_effect=AssertionError("轻量枚举不应查询 Doris 集群"),
+        ) as mock_get_cluster_id:
+            light = BaseIndexSetHandler.get_index_set_table_info_list(index_set, is_analysis=True, for_field_enum=True)
+
+        self.assertEqual({info["table_id"] for info in full}, {info["table_id"] for info in light})
+        self.assertEqual(len(full), len(light))
+        mock_get_cluster_id.assert_not_called()
 
 
 class TestPlatformIndexListAndRouter(TestCase):
@@ -4633,3 +5197,741 @@ class TestSyncFieldsSnapshot(TestCase):
         # 快照仍为空，后续 get_fields 会继续回源而不是锁死在空字段上
         with self.assertRaises(GetAllFieldsException):
             index_set.get_fields(use_snapshot=True)
+
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_meta_schema")
+    def test_snapshot_generation_chain_to_grep_sql(self, mock_get_meta_schema, mock_query_field_map):
+        """真实生成链路：sync_fields_snapshot -> UnifyQueryHandler.fields -> Grep SQL 使用快照真实字段名。"""
+        mock_get_meta_schema.return_value = []
+        mock_query_field_map.return_value = {
+            "data": [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "is_agg": True},
+                {"field_name": "gseIndex", "field_type": "long", "is_agg": True},
+                {"field_name": "iterationIndex", "field_type": "integer", "is_agg": True},
+                {"field_name": "serverIp", "field_type": "keyword", "is_agg": True},
+                {"field_name": "path", "field_type": "keyword", "is_agg": True},
+                {"field_name": "log", "field_type": "text", "is_agg": False, "is_analyzed": True},
+            ]
+        }
+        index_set = self._build_index_set(DORIS_CLUSTER_TYPE)
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_snapshot",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+
+        fields = index_set.sync_fields_snapshot()
+
+        snapshot_fields = {field["field_name"]: field for field in fields["fields"]}
+        self.assertEqual(snapshot_fields["dtEventTimeStamp"]["field_type"], "date")
+        self.assertTrue(snapshot_fields["dtEventTimeStamp"]["es_doc_values"])
+        self.assertTrue(snapshot_fields["gseIndex"]["es_doc_values"])
+        self.assertFalse(snapshot_fields["log"]["es_doc_values"])
+        index_set.refresh_from_db()
+        self.assertEqual(index_set.fields_snapshot["fields"], fields["fields"])
+
+        route_snapshot = index_set.sync_grep_route_fields_snapshot()
+        self.assertEqual(route_snapshot["route_data_label"], f"bklog_index_set_{index_set.index_set_id}")
+        self.assertEqual(route_snapshot["table_count"], 1)
+        self.assertEqual(
+            {field["field_name"] for field in route_snapshot["fields"]},
+            {"dtEventTimeStamp", "gseIndex", "iterationIndex", "serverIp", "path"},
+        )
+        self.assertIn(
+            LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY,
+            index_set.fields_snapshot,
+        )
+        public_fields_snapshot = index_set.get_fields(use_snapshot=True)
+        self.assertNotIn(LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, public_fields_snapshot)
+        preserved_route_snapshot = index_set.fields_snapshot[LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY]
+        index_set.sync_fields_snapshot()
+        index_set.refresh_from_db()
+        self.assertEqual(
+            index_set.fields_snapshot[LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY],
+            preserved_route_snapshot,
+        )
+
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+        params = {
+            "alias_mappings": {},
+            "addition": [],
+            "sort_list": [["level", "asc"]],
+            "size": 100,
+            "begin": 0,
+            "grep_query": "",
+            "grep_field": "log",
+        }
+        sql = handler.generate_grep_query_sql(params)
+        self.assertEqual(
+            sql,
+            "SELECT * ORDER BY level ASC, dtEventTimeStamp DESC, gseIndex DESC, iterationIndex DESC, "
+            "serverIp DESC, path DESC LIMIT 100 OFFSET 0",
+        )
+
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+    def test_route_snapshot_intersects_multi_tables_and_handles_failures(self, mock_query_field_map):
+        """多表只保留类型一致的交集字段；同表失败保留旧快照，表集合变化后失败清空旧快照。"""
+        from apps.log_search.handlers.index_set import BaseIndexSetHandler
+
+        index_set = self._build_index_set(DORIS_CLUSTER_TYPE)
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_a",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_b",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        table_a = BaseIndexSetHandler.get_rt_id(index_set.index_set_id, "591_a")
+        table_b = BaseIndexSetHandler.get_rt_id(index_set.index_set_id, "591_b")
+        field_map = {
+            table_a: [
+                {"field_name": "dtEventTimeStamp", "field_type": "bigint", "is_agg": False},
+                {"field_name": "shared", "field_type": "varchar(64)", "is_agg": False},
+                {"field_name": "only_a", "field_type": "long", "is_agg": False},
+                {"field_name": "mismatch", "field_type": "bigint", "is_agg": False},
+                {"field_name": "plain_text", "field_type": "text", "is_agg": False},
+            ],
+            table_b: [
+                {"field_name": "dtEventTimeStamp", "field_type": "bigint", "is_agg": False},
+                {"field_name": "shared", "field_type": "varchar(32)", "is_agg": False},
+                {"field_name": "only_b", "field_type": "keyword", "is_agg": False},
+                {"field_name": "mismatch", "field_type": "keyword", "is_agg": False},
+                {"field_name": "plain_text", "field_type": "text", "is_agg": False},
+            ],
+        }
+        mock_query_field_map.side_effect = lambda params: {"data": field_map[params["table_id"]]}
+
+        snapshot = index_set.sync_grep_route_fields_snapshot()
+
+        self.assertEqual(mock_query_field_map.call_count, 2)
+        self.assertEqual(
+            {call.args[0]["table_id"] for call in mock_query_field_map.call_args_list},
+            {table_a, table_b},
+        )
+        self.assertEqual(snapshot["route_data_label"], f"bklog_index_set_{index_set.index_set_id}")
+        self.assertEqual(snapshot["table_count"], 2)
+        self.assertEqual(snapshot["time_field"], "dtEventTimeStamp")
+        self.assertEqual(
+            snapshot["fields"],
+            [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "plain_text", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "shared", "field_type": "keyword", "es_doc_values": True},
+            ],
+        )
+
+        mock_query_field_map.side_effect = lambda params: {"data": []}
+        with self.assertRaises(ValueError):
+            index_set.sync_grep_route_fields_snapshot()
+        index_set.refresh_from_db()
+        self.assertEqual(
+            index_set.fields_snapshot[LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY]["fields"],
+            snapshot["fields"],
+        )
+
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_c",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        with self.assertRaises(ValueError):
+            index_set.sync_grep_route_fields_snapshot()
+        index_set.refresh_from_db()
+        self.assertNotIn(LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, index_set.fields_snapshot or {})
+
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+    @patch("apps.log_search.handlers.index_set.DorisClusterHandler.get_cluster_id", return_value=77)
+    def test_route_snapshot_uses_analysis_table_id_for_legacy_es_doris(
+        self, mock_cluster_id, mock_query_field_map
+    ):
+        """存量 ES+Doris 必须按分析路由逐表确认，不能使用默认路由字段快照。"""
+        from apps.log_search.handlers.index_set import BaseIndexSetHandler
+
+        index_set = self._build_index_set(STORAGE_CLUSTER_TYPE)
+        index_set.support_doris = True
+        index_set.doris_table_id = "db.tbl"
+        index_set.save(update_fields=["support_doris", "doris_table_id"])
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_legacy",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        mock_query_field_map.return_value = {
+            "data": [
+                {"field_name": "dtEventTimeStamp", "field_type": "datetime", "is_agg": False},
+                {"field_name": "container_id", "field_type": "varchar(64)", "is_agg": False},
+            ]
+        }
+
+        snapshot = index_set.sync_grep_route_fields_snapshot()
+
+        expected_table_id = BaseIndexSetHandler.get_index_set_table_info_list(
+            index_set, is_analysis=True
+        )[0]["table_id"]
+        self.assertEqual(snapshot["route_data_label"], f"bklog_index_set_{index_set.index_set_id}_analysis")
+        self.assertTrue(expected_table_id.endswith(".__analysis__"))
+        mock_query_field_map.assert_called_once()
+        request_params = mock_query_field_map.call_args[0][0]
+        self.assertEqual(request_params["table_id"], expected_table_id)
+        self.assertEqual(request_params["bk_biz_id"], 2)
+        self.assertEqual(
+            snapshot["fields"],
+            [
+                {"field_name": "container_id", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+            ],
+        )
+
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+    def test_route_snapshot_group_uses_parent_space_for_field_map(self, mock_query_field_map):
+        """跨空间索引组逐表查字段时应使用路由注册空间（父索引组 space_uid）。"""
+        from bkm_space.utils import space_uid_to_bk_biz_id
+
+        group = LogIndexSet.objects.create(
+            index_set_name="cross_space_group",
+            space_uid="bkcc__10",
+            scenario_id=Scenario.LOG,
+            is_group=True,
+            support_doris=True,
+            doris_table_id="db.group_tbl",
+        )
+        child = LogIndexSet.objects.create(
+            index_set_name="cross_space_child",
+            space_uid="bkcc__2",
+            scenario_id=Scenario.LOG,
+            support_doris=True,
+            doris_table_id="db.child_tbl",
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=group.index_set_id,
+            result_table_id=str(child.index_set_id),
+            type=IndexSetDataType.INDEX_SET.value,
+            scenario_id=Scenario.LOG,
+            bk_biz_id=space_uid_to_bk_biz_id(group.space_uid),
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        mock_query_field_map.return_value = {
+            "data": [
+                {"field_name": "dtEventTimeStamp", "field_type": "bigint", "is_agg": False},
+                {"field_name": "container_id", "field_type": "varchar(64)", "is_agg": False},
+            ]
+        }
+
+        snapshot = group.sync_grep_route_fields_snapshot()
+
+        expected_parent_biz_id = space_uid_to_bk_biz_id(group.space_uid)
+        self.assertNotEqual(expected_parent_biz_id, space_uid_to_bk_biz_id(child.space_uid))
+        self.assertEqual(snapshot["route_data_label"], f"bklog_index_set_{group.index_set_id}_analysis")
+        mock_query_field_map.assert_called_once()
+        request_params = mock_query_field_map.call_args[0][0]
+        self.assertEqual(request_params["bk_biz_id"], expected_parent_biz_id)
+        self.assertEqual(
+            request_params["table_id"],
+            f"bklog_index_set_{group.index_set_id}_db.__analysis__",
+        )
+        self.assertEqual(
+            snapshot["fields"],
+            [
+                {"field_name": "container_id", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+            ],
+        )
+
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+    def test_route_snapshot_cross_space_group_default_uses_parent_space(self, mock_query_field_map):
+        """跨空间索引组默认路由逐表查字段时同样使用父索引组 space_uid。"""
+        from bkm_space.utils import space_uid_to_bk_biz_id
+
+        group = LogIndexSet.objects.create(
+            index_set_name="cross_space_default_group",
+            space_uid="bkcc__10",
+            scenario_id=Scenario.LOG,
+            is_group=True,
+        )
+        child = self._build_index_set(DORIS_CLUSTER_TYPE)
+        child.space_uid = "bkcc__2"
+        child.save(update_fields=["space_uid"])
+        LogIndexSetData.objects.create(
+            index_set_id=group.index_set_id,
+            result_table_id=str(child.index_set_id),
+            type=IndexSetDataType.INDEX_SET.value,
+            scenario_id=Scenario.LOG,
+            bk_biz_id=space_uid_to_bk_biz_id(group.space_uid),
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=child.index_set_id,
+            result_table_id="591_cross_child",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=space_uid_to_bk_biz_id(child.space_uid),
+            storage_cluster_id=STORAGE_CLUSTER_ID,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        mock_query_field_map.return_value = {
+            "data": [{"field_name": "dtEventTimeStamp", "field_type": "bigint", "is_agg": False}]
+        }
+
+        snapshot = group.sync_grep_route_fields_snapshot()
+
+        expected_parent_biz_id = space_uid_to_bk_biz_id(group.space_uid)
+        self.assertNotEqual(expected_parent_biz_id, space_uid_to_bk_biz_id(child.space_uid))
+        self.assertEqual(snapshot["route_data_label"], f"bklog_index_set_{group.index_set_id}")
+        mock_query_field_map.assert_called_once()
+        request_params = mock_query_field_map.call_args[0][0]
+        self.assertEqual(request_params["bk_biz_id"], expected_parent_biz_id)
+        self.assertEqual(
+            request_params["table_id"],
+            f"bklog_index_set_{group.index_set_id}_591_cross_child.__default__",
+        )
+        self.assertEqual(
+            snapshot["fields"],
+            [{"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True}],
+        )
+
+    def test_update_index_invalidates_route_snapshot(self):
+        """结果表更新后清空旧路由快照，避免 SQL 阶段继续使用旧交集。"""
+        from apps.log_search.handlers.index_set import IndexSetHandler
+
+        index_set = self._build_index_set(DORIS_CLUSTER_TYPE)
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_a",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        index_set.fields_snapshot = {
+            LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY: {
+                "route_data_label": f"bklog_index_set_{index_set.index_set_id}",
+                "route_signature": index_set.get_grep_route_signature(),
+                "table_ids_hash": LogIndexSet._stable_sha256([]),
+                "table_count": 1,
+                "time_field": "dtEventTimeStamp",
+                "fields": [{"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True}],
+            }
+        }
+        index_set.save(update_fields=["fields_snapshot"])
+
+        IndexSetHandler(index_set_id=index_set.index_set_id).update_index(
+            2, "591_a", {"time_field": "dtEventTimeStamp"}
+        )
+
+        index_set.refresh_from_db()
+        self.assertNotIn(LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, index_set.fields_snapshot or {})
+
+    @patch("apps.log_unifyquery.handler.mapping.UnifyQueryApi.query_field_map")
+    def test_route_snapshot_does_not_touch_field_configs(self, mock_query_field_map):
+        """路由快照刷新不得创建/改写 IndexSetFieldsConfig 或 UserIndexSetFieldsConfig。"""
+        index_set = self._build_index_set(DORIS_CLUSTER_TYPE)
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_a",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        config = IndexSetFieldsConfig.objects.create(
+            name="custom_config",
+            index_set_id=index_set.index_set_id,
+            display_fields=["dtEventTimeStamp", "log"],
+            sort_list=[["dtEventTimeStamp", "desc"]],
+        )
+        user_config = UserIndexSetFieldsConfig.objects.create(
+            index_set_id=index_set.index_set_id,
+            config_id=config.id,
+            username="tester",
+        )
+        mock_query_field_map.return_value = {
+            "data": [{"field_name": "dtEventTimeStamp", "field_type": "bigint", "is_agg": False}]
+        }
+
+        with patch(
+            "apps.log_unifyquery.handler.mapping.UnifyQueryMappingHandler.get_all_fields_by_index_id",
+            side_effect=AssertionError("路由快照刷新不应走 UI 字段配置链路"),
+        ) as mock_get_all_fields:
+            snapshot = index_set.sync_grep_route_fields_snapshot()
+
+        mock_get_all_fields.assert_not_called()
+        self.assertEqual(
+            snapshot["fields"],
+            [{"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True}]
+        )
+        config.refresh_from_db()
+        self.assertEqual(config.display_fields, ["dtEventTimeStamp", "log"])
+        self.assertEqual(config.sort_list, [["dtEventTimeStamp", "desc"]])
+        self.assertEqual(IndexSetFieldsConfig.objects.filter(index_set_id=index_set.index_set_id).count(), 1)
+        self.assertEqual(UserIndexSetFieldsConfig.objects.filter(index_set_id=index_set.index_set_id).count(), 1)
+        self.assertEqual(
+            UserIndexSetFieldsConfig.objects.get(pk=user_config.pk).config_id,
+            config.id,
+        )
+
+    def test_light_field_enum_includes_nano_migrate_tables_same_as_full(self):
+        """轻量枚举必须保留 FeatureToggle 驱动的纳秒迁移补表，与完整模式 table_id 一致。"""
+        from apps.feature_toggle.models import FeatureToggle
+
+        FeatureToggle.objects.create(
+            name="nano_migrate_list",
+            status="debug",
+            feature_config={"nano_migrate_map": {"591_a": "2_bklog.old_nano"}},
+        )
+        index_set = self._build_index_set(DORIS_CLUSTER_TYPE)
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_a",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+
+        full = BaseIndexSetHandler.get_index_set_table_info_list(index_set, is_analysis=False)
+        light = BaseIndexSetHandler.get_index_set_table_info_list(index_set, is_analysis=False, for_field_enum=True)
+
+        expected_new = f"bklog_index_set_{index_set.index_set_id}_591_a.__default__"
+        expected_old = f"bklog_index_set_{index_set.index_set_id}_2_bklog_old_nano.__default__"
+        self.assertEqual([info["table_id"] for info in full], [expected_new, expected_old])
+        self.assertEqual([info["table_id"] for info in light], [expected_new, expected_old])
+
+    def test_pagination_order_disabled_when_native_check_and_batch_disagree(self):
+        """能力判定与 batch native 判定分歧时，能力判定不变但次级排序 fail-closed。"""
+        index_set = self._build_index_set(DORIS_CLUSTER_TYPE)
+        index_set.fields_snapshot = {
+            LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY: {
+                "route_data_label": LogIndexSet.get_analysis_data_label(index_set.index_set_id),
+                "route_signature": index_set.get_grep_route_signature(),
+                "table_ids_hash": LogIndexSet._stable_sha256([]),
+                "table_count": 1,
+                "time_field": "dtEventTimeStamp",
+                "fields": [
+                    {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                    {"field_name": "gseIndex", "field_type": "long", "es_doc_values": True},
+                ],
+            }
+        }
+        index_set.save(update_fields=["fields_snapshot"])
+
+        with patch(
+            "apps.log_search.models.LogIndexSet.batch_get_is_native_doris",
+            return_value={index_set.index_set_id: False},
+        ):
+            handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        self.assertTrue(handler.is_support_sql_and_grep)
+        self.assertTrue(handler.pagination_order_disabled)
+        self.assertEqual(handler.grep_query_data_label, LogIndexSet.get_analysis_data_label(index_set.index_set_id))
+        sql = handler.generate_grep_query_sql(
+            {
+                "alias_mappings": {},
+                "sort_list": [["level", "asc"]],
+                "size": 100,
+                "begin": 0,
+            }
+        )
+        self.assertEqual(sql, "SELECT * ORDER BY level ASC LIMIT 100 OFFSET 0")
+
+    def test_missing_route_snapshot_logs_debug_not_warning_per_page(self):
+        """路由快照缺失时逐页只产生 debug 日志，不逐页打 warning/error。"""
+        index_set = self._build_index_set(DORIS_CLUSTER_TYPE)
+        handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+        params = {
+            "alias_mappings": {},
+            "sort_list": [["level", "asc"]],
+            "size": 100,
+            "begin": 0,
+        }
+
+        with patch("apps.log_search.handlers.search.chart_handlers.logger") as mock_logger:
+            for __ in range(3):
+                sql = handler.generate_grep_query_sql(params)
+                self.assertEqual(sql, "SELECT * ORDER BY level ASC LIMIT 100 OFFSET 0")
+
+        self.assertEqual(mock_logger.debug.call_count, 3)
+        mock_logger.warning.assert_not_called()
+        mock_logger.error.assert_not_called()
+
+    def test_for_field_enum_false_preserves_full_output_and_admin_routes(self):
+        """for_field_enum=False 与不传参数输出一致，且管理端预期路由展示完整信息。"""
+        from apps.log_admin_resource.handlers.index_set_route import _build_expected_routes
+
+        index_set = self._build_index_set(STORAGE_CLUSTER_TYPE)
+        alias = {"field_name": "log", "query_alias": "message"}
+        index_set.query_alias_settings = [alias]
+        index_set.save(update_fields=["query_alias_settings"])
+        LogIndexSetData.objects.create(
+            index_set_id=index_set.index_set_id,
+            result_table_id="591_xx",
+            scenario_id=Scenario.LOG,
+            bk_biz_id=2,
+            storage_cluster_id=STORAGE_CLUSTER_ID,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+
+        with (
+            patch("apps.log_search.handlers.index_set.StorageHandler") as mock_storage,
+            patch(
+                "apps.log_admin_resource.handlers.index_set_route.IndexSetHandler.get_rt_alias_settings",
+                return_value=({"591_xx": [alias]}, {}),
+            ) as mock_alias_settings,
+        ):
+            mock_storage.return_value.get_cluster_info_by_id.return_value = {"cluster_type": "elasticsearch"}
+            default_full = BaseIndexSetHandler.get_index_set_table_info_list(index_set, is_analysis=False)
+            explicit_false = BaseIndexSetHandler.get_index_set_table_info_list(
+                index_set, is_analysis=False, for_field_enum=False
+            )
+            routes = _build_expected_routes(index_set)
+
+        self.assertEqual(default_full, explicit_false)
+        info = explicit_false[0]
+        self.assertEqual(info["storage_type"], "elasticsearch")
+        self.assertEqual(info["query_alias_settings"], [alias])
+        self.assertEqual([option["name"] for option in info["options"]], ["time_field", "need_add_time"])
+        self.assertEqual(len(routes), 1)
+        self.assertEqual(routes[0]["data_label"], f"bklog_index_set_{index_set.index_set_id}")
+        route_info = routes[0]["table_info"][0]
+        self.assertEqual(route_info["table_id"], info["table_id"])
+        self.assertEqual(route_info["storage_type"], info["storage_type"])
+        self.assertEqual(route_info["query_alias_settings"], info["query_alias_settings"])
+        self.assertEqual(route_info["options"], info["options"])
+        mock_alias_settings.assert_called_once_with(index_set.index_set_id, [alias])
+
+
+class TestReviewRouteSnapshotFixes(TestCase):
+    """路由重建、成员移除与构造阶段的快照失效行为。"""
+
+    def _build_group_and_child(self):
+        group = LogIndexSet.objects.create(
+            index_set_name="review_snapshot_group",
+            space_uid=SPACE_UID,
+            scenario_id=Scenario.ES,
+            is_group=True,
+        )
+        child = LogIndexSet.objects.create(
+            index_set_name="review_snapshot_child",
+            space_uid=SPACE_UID,
+            scenario_id=Scenario.ES,
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=group.index_set_id,
+            result_table_id=str(child.index_set_id),
+            scenario_id=Scenario.ES,
+            bk_biz_id=2,
+            type=IndexSetDataType.INDEX_SET.value,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        LogIndexSetData.objects.create(
+            index_set_id=child.index_set_id,
+            result_table_id=f"rt_{child.index_set_id}",
+            scenario_id=Scenario.ES,
+            bk_biz_id=2,
+            apply_status=LogIndexSetData.Status.NORMAL,
+        )
+        return group, child
+
+    @staticmethod
+    def _set_route_snapshot(index_set):
+        index_set.fields_snapshot = {
+            LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY: {
+                "route_data_label": f"bklog_index_set_{index_set.index_set_id}",
+                "route_signature": index_set.get_grep_route_signature(),
+                "table_ids_hash": "review",
+                "table_count": 1,
+                "time_field": "dtEventTimeStamp",
+                "fields": [{"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}],
+            }
+        }
+        index_set.save(update_fields=["fields_snapshot"])
+
+    @staticmethod
+    def _has_route_snapshot(index_set):
+        index_set.refresh_from_db()
+        return LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY in (index_set.fields_snapshot or {})
+
+    @staticmethod
+    def _sync_router(index_set):
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ),
+            patch("apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}),
+        ):
+            BaseIndexSetHandler.sync_router(index_set)
+
+    def test_sync_router_group_rebuild_keeps_child_route_snapshot(self):
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+        self._set_route_snapshot(child)
+
+        self._sync_router(group)
+
+        self.assertFalse(self._has_route_snapshot(group))
+        self.assertTrue(self._has_route_snapshot(child))
+        self.assertIsNone(group.get_grep_route_fields_snapshot(f"bklog_index_set_{group.index_set_id}"))
+        self.assertEqual(
+            child.get_grep_route_fields_snapshot(f"bklog_index_set_{child.index_set_id}")["fields"],
+            [{"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}],
+        )
+
+    def test_sync_router_child_rebuild_invalidates_parent_route_snapshot(self):
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+        self._set_route_snapshot(child)
+
+        self._sync_router(child)
+
+        self.assertFalse(self._has_route_snapshot(group))
+        self.assertFalse(self._has_route_snapshot(child))
+        self.assertIsNone(group.get_grep_route_fields_snapshot(f"bklog_index_set_{group.index_set_id}"))
+        self.assertIsNone(child.get_grep_route_fields_snapshot(f"bklog_index_set_{child.index_set_id}"))
+
+    def test_sync_router_child_without_parent_keeps_other_snapshots(self):
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+        self._set_route_snapshot(child)
+        other = LogIndexSet.objects.create(
+            index_set_name="review_snapshot_other", space_uid=SPACE_UID, scenario_id=Scenario.ES
+        )
+        self._set_route_snapshot(other)
+
+        LogIndexSetData.objects.filter(index_set_id=group.index_set_id).delete()
+        self._sync_router(child)
+
+        self.assertFalse(self._has_route_snapshot(child))
+        self.assertIsNone(child.get_grep_route_fields_snapshot(f"bklog_index_set_{child.index_set_id}"))
+        self.assertTrue(self._has_route_snapshot(other))
+        self.assertEqual(
+            other.get_grep_route_fields_snapshot(f"bklog_index_set_{other.index_set_id}")["fields"],
+            [{"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}],
+        )
+
+    def test_remove_child_index_sets_clears_parent_snapshot_before_commit(self):
+        from apps.log_search.handlers.index_group import IndexGroupHandler
+
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ),
+            patch("apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}),
+            patch.object(
+                BaseIndexSetHandler,
+                "sync_router",
+                side_effect=AssertionError("on_commit callback should not run before commit"),
+            ),
+        ):
+            IndexGroupHandler(index_set_id=group.index_set_id).remove_child_index_sets([child.index_set_id])
+
+        group.refresh_from_db()
+        self.assertNotIn(LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, group.fields_snapshot)
+        self.assertIsNone(group.get_grep_route_fields_snapshot(f"bklog_index_set_{group.index_set_id}"))
+
+    def test_remove_child_index_sets_on_commit_callback_is_idempotent(self):
+        from apps.log_search.handlers.index_group import IndexGroupHandler
+
+        group, child = self._build_group_and_child()
+        self._set_route_snapshot(group)
+        original_bulk_update = LogIndexSet.objects.bulk_update
+
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router", return_value={}
+            ),
+            patch("apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}),
+            patch.object(LogIndexSet.objects, "bulk_update", wraps=original_bulk_update) as mock_bulk_update,
+            patch.object(
+                LogIndexSet,
+                "invalidate_grep_route_fields_snapshots",
+                wraps=LogIndexSet.invalidate_grep_route_fields_snapshots,
+            ) as mock_invalidate,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                IndexGroupHandler(index_set_id=group.index_set_id).remove_child_index_sets([child.index_set_id])
+
+        group.refresh_from_db()
+        self.assertNotIn(LogIndexSet.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, group.fields_snapshot)
+        self.assertEqual(mock_bulk_update.call_count, 1)
+        self.assertEqual(mock_invalidate.call_count, 2)
+        self.assertEqual(
+            [call_item.args[0] for call_item in mock_invalidate.call_args_list],
+            [[group.index_set_id], {group.index_set_id}],
+        )
+
+    def _build_native_doris_index_set(self):
+        collector_config = CollectorConfig.objects.create(
+            table_id="591_review_native",
+            bk_biz_id=2,
+            collector_config_name="review_native",
+            collector_scenario_id="log",
+            category_id="other_rt",
+            storage_cluster_type=DORIS_CLUSTER_TYPE,
+        )
+        index_set = LogIndexSet.objects.create(
+            index_set_name="review_native",
+            space_uid=SPACE_UID,
+            scenario_id=Scenario.LOG,
+            collector_config_id=collector_config.collector_config_id,
+        )
+        collector_config.index_set_id = index_set.index_set_id
+        collector_config.save(update_fields=["index_set_id"])
+        return index_set
+
+    def test_chart_handler_skips_native_doris_batch_when_manual_doris(self):
+        index_set = LogIndexSet.objects.create(
+            index_set_name="review_manual_doris",
+            space_uid=SPACE_UID,
+            scenario_id=Scenario.ES,
+            support_doris=True,
+            doris_table_id="591_review.__doris__",
+        )
+
+        with patch(
+            "apps.log_search.models.LogIndexSet.batch_get_is_native_doris", side_effect=AssertionError("unexpected")
+        ):
+            handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        self.assertEqual(handler.grep_query_data_label, LogIndexSet.get_analysis_data_label(index_set.index_set_id))
+        self.assertIs(handler.pagination_order_disabled, False)
+
+    def test_chart_handler_skips_native_doris_batch_when_unsupported(self):
+        index_set = LogIndexSet.objects.create(
+            index_set_name="review_plain_es", space_uid=SPACE_UID, scenario_id=Scenario.ES
+        )
+
+        with patch(
+            "apps.log_search.models.LogIndexSet.batch_get_is_native_doris", side_effect=AssertionError("unexpected")
+        ):
+            handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        self.assertIs(handler.is_support_sql_and_grep, False)
+        self.assertIs(handler.pagination_order_disabled, False)
+        with self.assertRaises(IndexSetDorisQueryException):
+            handler.fetch_grep_query_data({})
+        with self.assertRaises(IndexSetDorisQueryException):
+            handler.fetch_grep_query_total({})
+
+    def test_chart_handler_keeps_native_doris_batch_for_supported_index_set(self):
+        index_set = self._build_native_doris_index_set()
+
+        with patch(
+            "apps.log_search.models.LogIndexSet.batch_get_is_native_doris",
+            return_value={index_set.index_set_id: True},
+        ) as mock_native:
+            handler = ChartHandler.get_instance(index_set_id=index_set.index_set_id, mode="sql")
+
+        mock_native.assert_called_once_with([index_set.index_set_id])
+        self.assertEqual(handler.grep_query_data_label, f"bklog_index_set_{index_set.index_set_id}")
+        self.assertIs(handler.pagination_order_disabled, False)

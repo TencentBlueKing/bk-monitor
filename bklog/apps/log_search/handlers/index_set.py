@@ -726,6 +726,9 @@ class IndexSetHandler(APIModel):
             result_table_id=result_table_id,
             bk_biz_id=bk_biz_id,
         ).update(**update_params)
+        LogIndexSet.invalidate_grep_route_fields_snapshots(
+            [self.index_set_id, *self.data.get_parent_index_set_ids()]
+        )
 
     def bizs(self):
         if self.data.scenario_id in [Scenario.ES]:
@@ -1758,6 +1761,9 @@ class IndexSetHandler(APIModel):
         ]
         if to_create:
             LogIndexSetData.objects.bulk_create(to_create)
+            LogIndexSet.invalidate_grep_route_fields_snapshots(
+                [parent.index_set_id for parent in parent_index_sets]
+            )
             if self.data.is_active:
                 BaseIndexSetHandler.sync_router(list(parent_index_sets))
 
@@ -1771,6 +1777,7 @@ class IndexSetHandler(APIModel):
             index_set_id__in=parent_index_set_ids,
             result_table_id=self.index_set_id,
         ).delete()
+        LogIndexSet.invalidate_grep_route_fields_snapshots(parent_index_set_ids)
         # 无论被移除子索引集是否处于启用状态，只要发生父组解绑就应在事务提交后按剩余成员重算父组路由
         BaseIndexSetHandler.schedule_sync_router_by_ids(parent_index_set_ids)
 
@@ -2098,13 +2105,22 @@ class BaseIndexSetHandler:
         is_analysis=False,
         parent_index_set: LogIndexSet = None,
         rt_alias_mappings=None,
+        for_field_enum=False,
     ):
+        """
+        生成路由表信息。
+
+        ``for_field_enum=True`` 时仅保留决定 ``table_id`` 集合的分支，跳过集群解析、
+        别名与 options 拼装等无关处理，供后端字段快照刷新使用。
+        """
         table_info_list = []
         # 索引组场景下使用索引组ID生成table_id，否则使用当前索引集ID
         effective_index_set_id = parent_index_set.index_set_id if parent_index_set else index_set.index_set_id
         # 路由过滤条件必须取和 table_id 同一个主体：索引组场景下表是挂在组上的，
         # 读子索引集会让组的表被子索引集的配置左右
-        query_router_config_option = cls.build_query_router_config_option(parent_index_set or index_set)
+        query_router_config_option = (
+            None if for_field_enum else cls.build_query_router_config_option(parent_index_set or index_set)
+        )
         # 索引组场景下使用索引组别名配置
         effective_alias_settings = (
             parent_index_set.query_alias_settings if parent_index_set else index_set.query_alias_settings
@@ -2129,10 +2145,12 @@ class BaseIndexSetHandler:
                 # 首次创建路由时不带 cluster_id 会落到默认 Doris 集群，查询会打到错误的集群；
                 # 集群解析不出来时也不能把这张表从下发列表里摘掉，否则 metadata 会清空它的 data_label，
                 # 已建好的路由反而失效，此时交给 metadata 沿用路由上已有的集群
-                cluster_id = DorisClusterHandler.get_cluster_id(bkbase_table_id=bkbase_table_id)
+                cluster_id = None
+                if not for_field_enum:
+                    cluster_id = DorisClusterHandler.get_cluster_id(bkbase_table_id=bkbase_table_id)
                 if cluster_id:
                     doris_table_info["cluster_id"] = cluster_id
-                else:
+                elif not for_field_enum:
                     logger.warning(
                         "create doris router of index set(%s) without cluster id: storage cluster of %s is unknown",
                         index_set.index_set_id,
@@ -2142,23 +2160,26 @@ class BaseIndexSetHandler:
                     doris_table_info["table_id"] = (
                         f"bklog_index_set_{effective_index_set_id}_{bkbase_table_id}.__analysis__"
                     )
-                if effective_alias_settings:
-                    doris_table_info["query_alias_settings"] = copy.deepcopy(effective_alias_settings)
-                if query_router_config_option:
-                    doris_table_info["options"] = [copy.deepcopy(query_router_config_option)]
+                if not for_field_enum:
+                    if effective_alias_settings:
+                        doris_table_info["query_alias_settings"] = copy.deepcopy(effective_alias_settings)
+                    if query_router_config_option:
+                        doris_table_info["options"] = [copy.deepcopy(query_router_config_option)]
                 table_info_list.append(doris_table_info)
             return table_info_list
         # ES路由
         objs = LogIndexSetData.objects.filter(index_set_id=index_set.index_set_id)
         for obj in objs:
-            time_field = obj.time_field or index_set.time_field
-            time_field_type = obj.time_field_type or index_set.time_field_type
             table_info = {
                 "table_id": cls.get_rt_id(effective_index_set_id, obj.result_table_id),
                 "index_set": obj.result_table_id.replace(".", "_"),
                 "source_type": obj.scenario_id,
                 "cluster_id": obj.storage_cluster_id,
-                "options": [
+            }
+            if not for_field_enum:
+                time_field = obj.time_field or index_set.time_field
+                time_field_type = obj.time_field_type or index_set.time_field_type
+                table_info["options"] = [
                     {
                         "name": "time_field",
                         "value_type": "dict",
@@ -2177,37 +2198,36 @@ class BaseIndexSetHandler:
                         "value_type": "bool",
                         "value": json.dumps(obj.scenario_id != Scenario.ES),
                     },
-                ],
-            }
+                ]
+                if query_router_config_option:
+                    table_info["options"].append(copy.deepcopy(query_router_config_option))
 
-            if query_router_config_option:
-                table_info["options"].append(copy.deepcopy(query_router_config_option))
-
-            if obj.storage_cluster_id:
+            if obj.storage_cluster_id and not for_field_enum:
                 cluster_info = StorageHandler(cluster_id=obj.storage_cluster_id).get_cluster_info_by_id()
                 table_info["storage_type"] = cluster_info["cluster_type"]
 
-            # 只有确认拿到该 RT 的字段信息后，才显式下发别名配置；
-            # 查询失败的 RT 省略该字段，避免 metadata 清理已有别名。
             alias_settings_resolved = rt_alias_mappings is None or obj.result_table_id in rt_alias_mappings
-            if rt_alias_mappings is None:
-                table_info["query_alias_settings"] = copy.deepcopy(effective_alias_settings or [])
-            elif alias_settings_resolved:
-                table_info["query_alias_settings"] = copy.deepcopy(rt_alias_mappings[obj.result_table_id])
+            if not for_field_enum:
+                # 只有确认拿到该 RT 的字段信息后，才显式下发别名配置；
+                # 查询失败的 RT 省略该字段，避免 metadata 清理已有别名。
+                if rt_alias_mappings is None:
+                    table_info["query_alias_settings"] = copy.deepcopy(effective_alias_settings or [])
+                elif alias_settings_resolved:
+                    table_info["query_alias_settings"] = copy.deepcopy(rt_alias_mappings[obj.result_table_id])
 
-            if table_info["source_type"] == Scenario.LOG:
-                table_info["origin_table_id"] = obj.result_table_id
-                collector_config = CollectorConfig.objects.filter(table_id=obj.result_table_id).first()
-                # 为纳秒字段新增别名
-                if collector_config and collector_config.is_nanos and alias_settings_resolved:
-                    table_info.setdefault("query_alias_settings", []).append(
-                        {"field_name": "dtEventTimeStampNanos", "query_alias": "dtEventTimeStamp"}
-                    )
-                # 轻量化聚类默认回写原表时，普通检索同样通过 signature 查询 BKBase 写入的字段。
-                if alias_settings_resolved and cls._writes_signature_to_source(index_set.index_set_id):
-                    table_info.setdefault("query_alias_settings", []).append(
-                        {"field_name": QUIX_SIGNATURE_FIELD, "query_alias": SIGNATURE_FIELD}
-                    )
+                if table_info["source_type"] == Scenario.LOG:
+                    table_info["origin_table_id"] = obj.result_table_id
+                    collector_config = CollectorConfig.objects.filter(table_id=obj.result_table_id).first()
+                    # 为纳秒字段新增别名
+                    if collector_config and collector_config.is_nanos and alias_settings_resolved:
+                        table_info.setdefault("query_alias_settings", []).append(
+                            {"field_name": "dtEventTimeStampNanos", "query_alias": "dtEventTimeStamp"}
+                        )
+                    # 轻量化聚类默认回写原表时，普通检索同样通过 signature 查询 BKBase 写入的字段。
+                    if alias_settings_resolved and cls._writes_signature_to_source(index_set.index_set_id):
+                        table_info.setdefault("query_alias_settings", []).append(
+                            {"field_name": QUIX_SIGNATURE_FIELD, "query_alias": SIGNATURE_FIELD}
+                        )
             table_info_list.append(table_info)
 
             # 纳秒采集新旧链路迁移路由补充
@@ -2229,6 +2249,29 @@ class BaseIndexSetHandler:
                 )
                 table_info_list.append(old_nano_table_info)
         return table_info_list
+
+    @classmethod
+    def enumerate_grep_route_tables(cls, index_set: LogIndexSet, is_analysis: bool) -> list[str]:
+        """枚举 Grep 实际路由下的目标表，返回 ``table_id`` 列表。"""
+        table_ids = []
+        if index_set.is_group:
+            children = LogIndexSet.objects.filter(index_set_id__in=index_set.get_child_index_set_ids())
+            for child in children:
+                table_infos = cls.get_index_set_table_info_list(
+                    index_set=child,
+                    is_analysis=is_analysis,
+                    parent_index_set=index_set,
+                    for_field_enum=True,
+                )
+                table_ids.extend(table_info["table_id"] for table_info in table_infos)
+        else:
+            table_infos = cls.get_index_set_table_info_list(
+                index_set=index_set,
+                is_analysis=is_analysis,
+                for_field_enum=True,
+            )
+            table_ids.extend(table_info["table_id"] for table_info in table_infos)
+        return table_ids
 
     @staticmethod
     def _writes_signature_to_source(index_set_id) -> bool:
@@ -2253,9 +2296,13 @@ class BaseIndexSetHandler:
         # data_label -> index_set，用于把并发写入的失败归因回具体索引集
         routed_index_sets = {}
         failed_platform_index_set_ids = set()
+        affected_snapshot_index_set_ids = set()
         multi_execute_func = MultiExecuteFunc()
         for index_set in index_sets:
             try:
+                affected_snapshot_index_set_ids.add(index_set.index_set_id)
+                if not index_set.is_group:
+                    affected_snapshot_index_set_ids.update(index_set.get_parent_index_set_ids())
                 base_data_label = cls.get_data_label(index_set.index_set_id)
                 analysis_data_label = f"{base_data_label}_analysis"
                 # 统一处理普通路由和图表分析路由
@@ -2359,6 +2406,10 @@ class BaseIndexSetHandler:
             failed_index_set = routed_index_sets.get(data_label)
             if failed_index_set is not None and (failed_index_set.is_platform_index or raise_exception):
                 failed_platform_index_set_ids.add(failed_index_set.index_set_id)
+
+        # 路由重建后目标表集合可能变化，清空本次处理索引集及其归属索引组的旧路由字段快照。
+        if affected_snapshot_index_set_ids:
+            LogIndexSet.invalidate_grep_route_fields_snapshots(affected_snapshot_index_set_ids)
 
         if failed_platform_index_set_ids:
             raise PlatformIndexRouterSyncException(
@@ -2762,6 +2813,9 @@ class LogIndexSetDataHandler:
             result_table_id=self.result_table_id,
             is_deleted=False,
         )
+        LogIndexSet.invalidate_grep_route_fields_snapshots(
+            [self.index_set_data.index_set_id, *self.index_set_data.get_parent_index_set_ids()]
+        )
         return obj
 
     def delete_index(self):
@@ -2773,6 +2827,9 @@ class LogIndexSetDataHandler:
             result_table_id=self.result_table_id,
             bk_biz_id=self.bk_biz_id,
         ).delete()
+        LogIndexSet.invalidate_grep_route_fields_snapshots(
+            [self.index_set_data.index_set_id, *self.index_set_data.get_parent_index_set_ids()]
+        )
 
 
 class IndexSetFieldsConfigHandler:

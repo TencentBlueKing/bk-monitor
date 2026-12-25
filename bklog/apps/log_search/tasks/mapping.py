@@ -27,6 +27,7 @@ from celery.schedules import crontab
 
 from apps.exceptions import ApiResultError
 from apps.log_search.constants import BkDataErrorCode
+from apps.log_search.exceptions import GrepRouteTargetTableNotReadyException
 from apps.log_search.models import LogIndexSet, UserIndexSetSearchHistory
 from apps.utils.log import logger
 from apps.utils.task import high_priority_task
@@ -73,6 +74,24 @@ def sync_mapping_snapshot_subtask(index_set_id=None):
         )
     else:
         logger.info(f"[sync_single_index_set_mapping_snapshot] index_set({index_set_obj.index_set_id}) sync success")
+
+    if not LogIndexSet.is_support_sql_and_grep(index_set_id, index_set_obj):
+        return
+    try:
+        index_set_obj.sync_grep_route_fields_snapshot()
+    except GrepRouteTargetTableNotReadyException as e:
+        logger.warning(
+            f"[sync_single_index_set_mapping_snapshot] index_set({index_set_id}) "
+            f"grep route target tables unavailable: {e}"
+        )
+    except Exception as e:  # pylint: disable=broad-except
+        logger.exception(
+            f"[sync_single_index_set_mapping_snapshot] index_set({index_set_id}) sync grep route snapshot failed: {e}"
+        )
+    else:
+        logger.info(
+            f"[sync_single_index_set_mapping_snapshot] index_set({index_set_id}) sync grep route snapshot success"
+        )
 
 
 @app.task(ignore_result=True)
