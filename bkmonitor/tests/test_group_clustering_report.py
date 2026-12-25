@@ -62,6 +62,7 @@ def test_group_mail_with_partial_comparison_and_distinct_samples(group_report, s
         pattern("c", change=0),
     ]
     params = handler.render(handler.get_render_params())
+    assert search.search_pattern.call_args.args[0]["bk_biz_id"] == handler.report.bk_biz_id
     assert search.search_pattern.call_args.args[0]["include_origin_log"] is True
     assert search.search_pattern.call_args.args[0]["group_by"] == params["group_by"] == ["host"]
     route = parse_qs(params["log_search_url"].split("?", 1)[1])["clusterRouteParams"][0]
@@ -102,4 +103,6 @@ def test_single_index_keeps_original_log_lookup(group_report):
     search.search_index_set_log.return_value = {"list": [{"message": "single"}]}
     rows = handler.get_render_params()["all_patterns"]["patterns"]["data"]
     assert rows[0]["pattern"] == "single"
+    assert search.search_pattern.call_args.args[0]["bk_biz_id"] == handler.report.bk_biz_id
+    assert search.search_index_set_log.call_args.args[0]["bk_biz_id"] == handler.report.bk_biz_id
     assert "include_origin_log" not in search.search_pattern.call_args.args[0]

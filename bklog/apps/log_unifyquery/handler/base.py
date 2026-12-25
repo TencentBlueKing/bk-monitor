@@ -196,11 +196,13 @@ class UnifyQueryHandler:
         self.result_merge_base_dict = self.init_result_merge_base_dict(self.base_dict)
 
         if self.index_set_ids:
-            time_field_info = SearchHandler.init_time_field(self.index_set_ids[0])
-            if time_field_info:
-                self.time_field = time_field_info[0]
+            self.time_field = self._query_time_field(self.index_set_ids[0])
 
         self.log_bcs_cluster_name_dict = dict()
+
+    def _query_time_field(self, index_set_id):
+        time_field_info = SearchHandler.init_time_field(index_set_id)
+        return time_field_info[0] if time_field_info else None
 
     @staticmethod
     def query_ts(search_dict, raise_exception=True):
@@ -648,12 +650,7 @@ class UnifyQueryHandler:
                 clustered_rt = index_info["indices"]
             query_dict["table_id"] = BaseIndexSetHandler.get_data_label(index_info["index_set_id"], clustered_rt)
 
-            if self.agg_field:
-                query_dict["field_name"] = self.agg_field
-            else:
-                # 时间字段 & 类型 & 单位
-                time_field, time_field_type, time_field_unit = SearchHandler.init_time_field(index_info["index_set_id"])
-                query_dict["field_name"] = time_field
+            query_dict["field_name"] = self.agg_field or self._query_time_field(index_info["index_set_id"])
 
             query_list.append(query_dict)
 

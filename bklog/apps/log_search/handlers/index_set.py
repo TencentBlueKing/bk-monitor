@@ -2247,11 +2247,6 @@ class BaseIndexSetHandler:
         if not isinstance(index_sets, list):
             index_sets = [index_sets]
 
-        # 成员和别名的变更都经由组路由同步，聚类路由另在事务提交后刷新。
-        group_ids = [item.index_set_id for item in index_sets if item.is_group]
-        if group_ids:
-            schedule_group_clustering_route_sync(group_ids)
-
         # data_label -> index_set，用于把并发写入的失败归因回具体索引集
         routed_index_sets = {}
         failed_platform_index_set_ids = set()
@@ -2367,6 +2362,11 @@ class BaseIndexSetHandler:
             failed_index_set = routed_index_sets.get(data_label)
             if failed_index_set is not None and (failed_index_set.is_platform_index or raise_exception):
                 failed_platform_index_set_ids.add(failed_index_set.index_set_id)
+
+        # 先完成普通路由写入。已提交的成员移除即使写入失败也要刷新聚类路由，事务回滚则取消投递。
+        group_ids = [item.index_set_id for item in index_sets if item.is_group]
+        if group_ids:
+            schedule_group_clustering_route_sync(group_ids)
 
         if failed_platform_index_set_ids:
             raise PlatformIndexRouterSyncException(

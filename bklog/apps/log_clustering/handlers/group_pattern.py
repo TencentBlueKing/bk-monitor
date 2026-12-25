@@ -1,6 +1,5 @@
 from functools import cached_property
 
-from django.conf import settings
 from django.db.transaction import atomic
 
 from apps.log_clustering.constants import SIGNATURE_FIELD, StrategiesType
@@ -8,13 +7,17 @@ from apps.log_clustering.exceptions import ClusteringGroupPartialResultException
 from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext, group_config
 from apps.log_clustering.handlers.pattern import PatternHandler
 from apps.log_clustering.handlers.quix.adapter import build_store_targets
-from apps.log_clustering.handlers.quix.query import GroupLookupBudget, fill_origin_logs, lookup_patterns, result_query
+from apps.log_clustering.handlers.quix.query import (
+    GroupLookupBudget,
+    fill_origin_logs,
+    lookup_patterns,
+    pattern_lookup_start,
+    result_query,
+)
 from apps.log_clustering.models import SignatureStrategySettings
 from apps.log_search.models import LogIndexSet
 from apps.log_unifyquery.partial import is_partial_result
 from apps.utils.function import get_field_value
-from apps.utils.local import get_local_param
-from apps.utils.time_handler import generate_time_range
 
 
 class GroupPatternHandler(PatternHandler):
@@ -91,16 +94,10 @@ class GroupPatternHandler(PatternHandler):
     def _signature_patterns(self, signatures):
         if not signatures:
             return []
-        start, _ = generate_time_range(
-            "customized",
-            self._query["start_time"],
-            self._query["end_time"],
-            get_local_param("time_zone", settings.TIME_ZONE),
-        )
         return lookup_patterns(
             signatures,
             f"bklog_index_set_{self._index_set_id}_pattern",
-            start.shift(days=-1),
+            pattern_lookup_start(list(self.context.runtimes.values()), self._query),
             [str(key) for key in self.context.runtimes],
             self._query["bk_biz_id"],
             self.context.tenant_id,

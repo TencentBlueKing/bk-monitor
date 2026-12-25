@@ -33,6 +33,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.api import TransferApi, UnifyQueryApi
 from apps.api.constants import CACHE_TIME_FIVE_MINUTES
 from apps.log_clustering.constants import (
+    DEFAULT_TIME_FIELD,
     QUIX_SIGNATURE_FIELD,
     SIGNATURE_FIELD,
     ClusteringOperationStatusEnum,
@@ -113,6 +114,11 @@ def signature_condition(field):
     return field in (SIGNATURE_FIELD, QUIX_SIGNATURE_FIELD) or field.startswith("__dist_")
 
 
+def get_signature_fields(addition):
+    fields = (item.get("field", "") for item in addition)
+    return {field for field in fields if signature_condition(field)}
+
+
 def result_query(index_set_id, config, params, *, allow_partial_results=False):
     threshold = config["distance_threshold"]
     params = deepcopy(params)
@@ -128,6 +134,12 @@ def result_query(index_set_id, config, params, *, allow_partial_results=False):
 
 
 class ClusteredLogQuery(UnifyQueryPatternHandler):
+    def _query_time_field(self, index_set_id):
+        # 组聚类路由只包含自采表，普通组的首个成员可能使用其他时间字段。
+        if self.index_set["index_set_obj"].is_group:
+            return DEFAULT_TIME_FIELD
+        return super()._query_time_field(index_set_id)
+
     def init_base_dict(self):
         query = super().init_base_dict()
         query["query_list"][0]["table_id"] = BaseIndexSetHandler.get_data_label(
@@ -146,6 +158,60 @@ class ClusteredLogQuery(UnifyQueryPatternHandler):
         return UnifyQueryPatternHandler.query_ts_reference(
             {**search_dict, "order_by": []}, raise_exception=raise_exception
         )
+
+
+def _pattern_storage_policies(runtimes: list[LogClusteringRuntime]):
+    tenant = runtimes[0].bk_tenant_id
+    tables = [clustering_table_id(rt, "pattern") for rt in runtimes]
+    keys = {table: f"log_clustering:pattern_storage:{tenant}:{table}" for table in tables}
+    try:
+        policies = cache.get_many(list(keys.values()))
+    except Exception:
+        logger.warning("读取聚类模板存储缓存失败，回源查询", exc_info=True)
+        policies = {}
+
+    missing = [table for table, key in keys.items() if key not in policies]
+    if missing:
+        storage = TransferApi.get_result_table_storage(
+            {"result_table_list": ",".join(missing), "storage_type": "elasticsearch"},
+            timeout=3,
+            bk_tenant_id=tenant,
+        )
+        # 存储接口还包含集群认证信息，只缓存计算查询窗口所需的天数。
+        fresh = {}
+        for table in missing:
+            config = storage[table]["storage_config"]
+            days = int(config["retention"])
+            warm_days = config["warm_phase_days"]
+            if days <= 0 or not isinstance(warm_days, int) or warm_days < 0:
+                raise ValueError("聚类模板保留期或转暖天数无效")
+            fresh[keys[table]] = (days, warm_days)
+        policies.update(fresh)
+        try:
+            cache.set_many(fresh, timeout=CACHE_TIME_FIVE_MINUTES)
+        except Exception:
+            logger.warning("写入聚类模板存储缓存失败", exc_info=True)
+    return policies.values()
+
+
+def pattern_lookup_start(runtimes: list[LogClusteringRuntime], query: dict) -> arrow.Arrow:
+    # 组路由共用一个时间窗口，只有全部模板表都已开启全周期反查且全热时才扩大范围。
+    ids = [rt.index_set_id for rt in runtimes]
+    if ids and not any(rt.active_config.get("pattern_rt") for rt in runtimes) and pattern_full_lookup_enabled(*ids):
+        try:
+            policies = _pattern_storage_policies(runtimes)
+            if all(warm_days == 0 for _, warm_days in policies):
+                return arrow.get(timezone.now()).shift(days=-max(days for days, _ in policies))
+        except Exception:
+            logger.warning("读取聚类模板保留期失败，沿用页面窗口 index_set_ids=%s", ids, exc_info=True)
+
+    page_start, _ = generate_time_range(
+        "customized",
+        query["start_time"],
+        query["end_time"],
+        get_local_param("time_zone", settings.TIME_ZONE),
+    )
+    return page_start.shift(days=-1)
 
 
 class QuixPatternHandler(PatternHandler):
@@ -214,54 +280,8 @@ class QuixPatternHandler(PatternHandler):
         limited["time_range"] = "customized"
         return limited
 
-    def _pattern_storage_policy(self) -> tuple[int, int]:
-        tenant = self.runtime.bk_tenant_id
-        table_id = clustering_table_id(self.runtime, "pattern")
-        key = f"log_clustering:pattern_storage:{tenant}:{table_id}"
-        try:
-            cached = cache.get(key)
-            if cached is not None:
-                return cached
-        except Exception:
-            logger.warning("读取聚类模板存储缓存失败，回源查询 index_set_id=%s", self._index_set_id, exc_info=True)
-
-        # 存储接口还包含集群认证信息，只缓存计算查询窗口所需的天数。
-        storage = TransferApi.get_result_table_storage(
-            {"result_table_list": table_id, "storage_type": "elasticsearch"},
-            timeout=3,
-            bk_tenant_id=tenant,
-        )[table_id]["storage_config"]
-        days = int(storage["retention"])
-        warm_days = storage["warm_phase_days"]
-        if days <= 0 or not isinstance(warm_days, int) or warm_days < 0:
-            raise ValueError("聚类模板保留期或转暖天数无效")
-
-        policy = (days, warm_days)
-        try:
-            cache.set(key, policy, timeout=CACHE_TIME_FIVE_MINUTES)
-        except Exception:
-            logger.warning("写入聚类模板存储缓存失败 index_set_id=%s", self._index_set_id, exc_info=True)
-        return policy
-
     def _pattern_lookup_start(self):
-        # 独立 BKBase 表没有自采链路派生的监控表名，沿用页面窗口。
-        if not self.runtime.active_config.get("pattern_rt") and pattern_full_lookup_enabled(self._index_set_id):
-            try:
-                days, warm_days = self._pattern_storage_policy()
-                if warm_days == 0:
-                    return arrow.get(timezone.now()).shift(days=-days)
-            except Exception:
-                logger.warning(
-                    "读取聚类模板保留期失败，沿用页面窗口 index_set_id=%s", self._index_set_id, exc_info=True
-                )
-
-        page_start, _ = generate_time_range(
-            "customized",
-            self._query["start_time"],
-            self._query["end_time"],
-            get_local_param("time_zone", settings.TIME_ZONE),
-        )
-        return page_start.shift(days=-1)
+        return pattern_lookup_start([self.runtime], self._query)
 
     def _signature_patterns(self, signatures):
         if not signatures:

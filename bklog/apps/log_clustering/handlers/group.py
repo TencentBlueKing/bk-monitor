@@ -61,14 +61,15 @@ class GroupClusteringContext:
             .order_by("index_set_id")
             .values_list("index_set_id", "index_set_name", "space_uid", "is_platform_index")
         )
-        # 聚类路由只注册在组空间，不继承平台级子集的行过滤。范围外成员仅计数。
+        # 聚类路由只注册在组空间，不继承平台级子集的行过滤。
         self.children = {
             pk: name for pk, name, space_uid, platform in members if space_uid == group.space_uid and not platform
         }
-        self.excluded_count = len(members) - len(self.children)
+        self._excluded_ids = {pk for pk, *_ in members if pk not in self.children}
+        self.excluded_count = len(self._excluded_ids)
         runtimes = LogClusteringRuntime.objects.filter(
             bk_tenant_id=self.tenant_id, index_set_id__in=self.children
-        ).only("index_set_id", "source_type", "table_id", "active_config", "phase")
+        ).only("index_set_id", "bk_tenant_id", "source_type", "table_id", "active_config", "phase")
         self.bkdata_ids = {rt.index_set_id for rt in runtimes if rt.is_bkdata}
         runtimes = [rt for rt in runtimes if rt.source_type == Scenario.LOG]
         self.runtimes = {
@@ -80,10 +81,20 @@ class GroupClusteringContext:
             rt.phase in (Phase.ENABLING.value, Phase.DISABLING.value, Phase.REOPENING.value) for rt in runtimes
         )
 
-    def can_drill_down(self):
-        if not self.runtimes and self.excluded_count:
-            raise ValidationError("索引组暂无可用于聚类下钻的同空间非平台级子集")
-        return bool(self.runtimes)
+    def can_drill_down(self, signature_fields: set[str]):
+        if self.runtimes or not self.excluded_count:
+            return bool(self.runtimes)
+
+        # 普通日志也可能有 signature 字段。仅判断范围外成员是否在运行聚类，不把它们加入查询。
+        excluded = LogClusteringRuntime.objects.filter(
+            bk_tenant_id=self.tenant_id,
+            index_set_id__in=self._excluded_ids,
+            source_type=Scenario.LOG,
+            phase__in=(Phase.RUNNING.value, Phase.UPDATING.value),
+        ).exclude(active_config={})
+        if signature_fields == {SIGNATURE_FIELD} and not excluded.exists():
+            return False
+        raise ValidationError("索引组暂无可用于聚类下钻的同空间非平台级子集")
 
     def summary(self):
         unsupported = self.bkdata_ids | set(

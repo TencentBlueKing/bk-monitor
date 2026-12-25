@@ -54,6 +54,7 @@ class ClusteringReportHandler(BaseReportHandler):
         config = self.report.scenario_config
         query_params = {
             "index_set_id": config["index_set_id"],
+            "bk_biz_id": self.report.bk_biz_id,
             "start_time": time_config["start_time"],
             "end_time": time_config["end_time"],
             "keyword": config.get("query_string", "*"),
@@ -150,6 +151,7 @@ class ClusteringReportHandler(BaseReportHandler):
         )
         params = {
             "index_set_id": config["index_set_id"],
+            "bk_biz_id": self.report.bk_biz_id,
             "start_time": time_config["start_time"],
             "end_time": time_config["end_time"],
             "keyword": config.get("query_string", "*"),
