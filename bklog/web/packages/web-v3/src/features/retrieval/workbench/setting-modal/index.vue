@@ -38,7 +38,7 @@
     :top="50"
     :attach="'body'"
     :visible="isOpenPage"
-    @close="() => { isOpenPage = false; }"
+    @close="closeSetting"
   >
     <div
       v-if="isOpenPage"
@@ -169,7 +169,7 @@ import { ServicesInstance } from '@/platform/services';
         isShowPage: true,
         currentChoice: '', // 当前nav选中
         showComponent: 'LogCluster', // 当前显示的组件
-        isSubmit: false, // 在当前设置页是否保存成功
+        pendingClose: null,
         isDebugRequest: false,
         currentList: [
           // {
@@ -251,6 +251,7 @@ import { ServicesInstance } from '@/platform/services';
     },
     watch: {
       value(val) {
+        this.pendingClose = null;
         val && this.handleMenuStatus();
       },
       'indexSetItem.scenario_id': {
@@ -278,10 +279,9 @@ import { ServicesInstance } from '@/platform/services';
       handleNavClick(item) {
         if (item.id === this.currentChoice) return;
 
-        if (this.isSubmit) {
+        if (this.$refs.clusterRef?.getIsChangeRule?.() === false) {
           this.currentChoice = item.id;
           this.showComponent = item.componentsName;
-          this.isSubmit = false;
           return;
         }
         showConfirmation({
@@ -344,13 +344,21 @@ import { ServicesInstance } from '@/platform/services';
         return true;
       },
       closeSetting() {
-        if (this.isSubmit || !this.$refs.clusterRef.getIsChangeRule()) {
+        if (!this.isOpenPage || this.pendingClose) return;
+        if (this.$refs.clusterRef?.getIsChangeRule?.() === false) {
           this.isOpenPage = false;
           return;
         }
+        const request = Symbol();
+        this.pendingClose = request;
         showConfirmation({
           title: this.$t('当前聚类规则有更改，退出无法保存，是否要要退出？'),
+          cancelFn: () => {
+            if (this.pendingClose === request) this.pendingClose = null;
+          },
           confirmFn: () => {
+            if (this.pendingClose !== request) return;
+            this.pendingClose = null;
             this.isOpenPage = false;
           },
         });
@@ -363,7 +371,6 @@ import { ServicesInstance } from '@/platform/services';
           this.showCurrentList[1].isEditable = false;
         }
         if (
-          !this.isSubmit &&
           this.currentChoice === 'extract' &&
           this.showCurrentList[0].isDisabled !== true &&
           !this.isExtractActive
@@ -375,9 +382,9 @@ import { ServicesInstance } from '@/platform/services';
         this.isDebugRequest = val;
       },
       updateLogFields() {
-        this.isSubmit = true;
+        this.pendingClose = null;
         this.$emit('update-log-fields');
-        this.closeSetting();
+        this.isOpenPage = false;
       },
       handleClickDetail() {
         const {

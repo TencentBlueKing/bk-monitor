@@ -1008,6 +1008,7 @@ import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/ru
   import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
   import { renderCodeSampleSkeleton, renderListRefreshSkeleton } from '@/shared/ui/loading/list-skeleton';
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
+import { cloneDeep } from 'lodash-es';
 import { mapState as mapPiniaState } from 'pinia';
 
 
@@ -1025,7 +1026,8 @@ import { ServicesInstance } from '@/platform/services';
   import useFullscreenLoading from '@/shared/composables/use-fullscreen-loading';
 
   import * as authorityMap from '../../../shared/lib/authority-map';
-  import { deepEqual } from '../../../shared/lib/util';
+  import { createChangeDetector } from '@/shared/lib/change-detector';
+  import { cloneReactiveData } from '@/shared/lib/clone-reactive-data';
   import {
     DEFAULT_EXPAND_DEPTH,
     EXT_JSON_EXPAND_DEPTH_TOGGLE,
@@ -1084,6 +1086,7 @@ import { ServicesInstance } from '@/platform/services';
         refresh: false,
         defaultRegex: '(?P<request_ip>[\\d.]+)[^[]+\\[(?P<request_time>[^]]+)\\]',
         isLoading: false,
+        disposed: false,
         basicLoading: false,
         logOriginalLoding: false,
         pathExampleLoading: false,
@@ -1262,11 +1265,11 @@ import { ServicesInstance } from '@/platform/services';
         catchEtlConfig: '',
         catchFields: [],
         isFinishCatchFrom: false,
-        /** 编辑时最后的参数判断 */
-        editComparedData: {
-          isLogOriginLast: false,
-          comparedVal: {},
-        },
+        changeDetector: createChangeDetector(() => this.getFieldChangeState()),
+        sampleBaseline: { log: '', path: '' },
+        collectorRequestId: 0,
+        sampleRequestId: 0,
+        previewRequestId: 0,
         enLabelWidth: 180,
         fieldNameList: [],
         templateKeyWord: '',
@@ -1517,7 +1520,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       // 切换可见范围时 恢复缓存或清空业务选择
       'formData.visible_type': {
         handler(val) {
-          this.visibleBkBiz = val !== 'multi_biz' ? [] : structuredClone(this.cacheVisibleList);
+          this.visibleBkBiz = val !== 'multi_biz' ? [] : cloneReactiveData(this.cacheVisibleList);
         },
       },
       'formData.etl_params.retain_original_text': {
@@ -1570,15 +1573,23 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         };
       }
     },
+    beforeUnmount() {
+      this.disposed = true;
+      this.collectorRequestId++;
+      this.sampleRequestId++;
+      this.previewRequestId++;
+    },
     async mounted() {
       // 清洗列表进入
       if (this.isCleanField) {
+        this.changeDetector.captureBaseline();
         this.initCleanItem();
         return;
       }
 
       // 清洗模板进入
       if (this.isTempField) {
+        this.changeDetector.captureBaseline();
         this.initCleanTemp();
         return;
       }
@@ -1597,7 +1608,10 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       }
 
       // 采集项编辑进入
+      this.basicLoading = true;
       this.getDetail();
+      await this.$nextTick();
+      this.changeDetector.captureBaseline();
       let collectorID;
       if (this.exportCollectObj.syncType.includes('field_clear_config')) {
         collectorID = this.exportCollectObj.collectID;
@@ -1607,8 +1621,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         const cloneCollectorID = collectorId || curConfigID;
         collectorID = type === 'clone' ? cloneCollectorID : curConfigID;
       }
-      await this.getCleanStash(collectorID);
-      this.getDataLog('init');
+      await this.loadCollectorConfig(collectorID, this.collectorRequestId);
     },
     methods: {
     runDialogConfirmation,
@@ -1660,11 +1673,13 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
             if (data.length) {
               this.cleanCollectorList = data;
               if (this.isEditCleanItem) {
+                const untouched = !this.changeDetector.hasChanges();
                 if (this.isSetEdit) {
                   this.cleanCollector = this.setId;
                 } else {
                   this.cleanCollector = this.$route.params.collectorId;
                 }
+                if (untouched) this.$nextTick(() => this.changeDetector.captureBaseline());
               } else this.basicLoading = false;
             } else this.basicLoading = false;
           })
@@ -1687,8 +1702,9 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
               },
             })
             .then(res => {
-              if (res.data) {
+              if (res.data && !this.changeDetector.hasChanges()) {
                 this.setTempDetail(res.data);
+                this.$nextTick(() => this.changeDetector.captureBaseline());
               }
             })
             .finally(() => {
@@ -1748,7 +1764,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
               enable_retain_content: true,
               metadata_fields: [],
             },
-            etlParams ? structuredClone(etlParams) : {},
+            etlParams ? cloneReactiveData(etlParams) : {},
           ),
           fields: etlFields,
           visible_type,
@@ -1843,7 +1859,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
           data.etl_fields = fieldTableData;
           // 添加内置字段
           if (!this.builtFieldShow) {
-            const copyBuiltField = structuredClone(this.copyBuiltField);
+            const copyBuiltField = cloneDeep(this.copyBuiltField);
             copyBuiltField.forEach(field => {
               if (field.hasOwnProperty('expand')) {
                 if (field.expand === false) {
@@ -1887,40 +1903,25 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
           requestUrl = (this.isEditTemp ? ServicesInstance.clean.updateTemplate : ServicesInstance.clean.createTemplate);
         }
         const updateData = { params: urlParams, data };
+        const markSaved = isCollect || this.isTempField ? this.prepareSave() : undefined;
         requestUrl(updateData)
           .then(res => {
-            if (res.code === 0) {
-              // 检索页弹窗的字段清洗
-              if (this.isSetEdit) {
-                this.messageSuccess(this.$t('保存成功'));
-                this.$emit('update-log-fields');
-              } else if (isCollect) {
-                // 下发页的字段清洗
-                if (this.isFinishCreateStep || this.isCleanField) {
-                  // 编辑的情况下要请求入库接口
-                  this.fieldCollectionRequest(res.data, callback);
-                } else {
-                  this.$emit('step-change');
-                }
-              } else {
-                // 新建/编辑清洗模板
-                this.messageSuccess(this.$t('保存成功'));
-                this.isLoading = false;
-                this.basicLoading = false;
-                // 清洗模板编辑则返回模板列表
-                if (this.isTempField) {
-                  this.$emit('change-submit', true);
-                  this.handleCancel();
-                }
-              }
+            if (res.code !== 0) {
+              callback?.(false);
+              return;
+            }
+            markSaved?.();
+            if (isCollect) {
+              this.$emit('step-change');
+            } else {
+              this.messageSuccess(this.$t('保存成功'));
+              if (this.isTempField) this.leaveAfterSave();
             }
           })
           .catch(() => callback?.(false))
           .finally(() => {
-            if (!this.isFinishCreateStep && !this.isCleanField) {
-              this.isLoading = false;
-              this.basicLoading = false;
-            }
+            this.isLoading = false;
+            this.basicLoading = false;
           });
       },
       /** 获取集群列表 */
@@ -1941,6 +1942,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       },
       /** 入库请求 */
       async fieldCollectionRequest(atLastFormData, callback) {
+        const markSaved = this.isSetEdit ? undefined : this.prepareSave();
         const { clean_type: etlConfig, etl_params: etlParams, etl_fields: etlFields } = atLastFormData;
         // 检索设置 直接入库
         const {
@@ -1976,7 +1978,9 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         };
         ServicesInstance.collect.fieldCollection(updateData)
           .then(res => {
+            if (this.disposed) return;
             if (res.code === 0) {
+              markSaved?.();
               const showedDepthSuccess = this.isChangingExpandDepth;
               // 仅后台确认索引轮转成功后，才提示层级已生效
               if (showedDepthSuccess) {
@@ -1995,12 +1999,14 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
                 this.$emit('update-log-fields');
               } else if (this.isFinishCreateStep || this.isCleanField) {
                 if (callback) {
-                  callback(true);
+                  callback(!this.getIsUpdateSubmitValue(true));
                   return;
                 }
                 // 编辑保存的情况下, 回退到列表
-                this.handleCancel();
+                this.leaveAfterSave();
               }
+            } else {
+              callback?.(false);
             }
           })
           .catch(() => {
@@ -2155,16 +2161,17 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         return this.$refs.fieldTable.validateFieldTable();
         // return this.formData.etl_config !== 'bk_log_text' ? this.$refs.fieldTable.validateFieldTable() : [];
       },
+      leaveAfterSave() {
+        if (this.disposed) return;
+        this.$emit('change-submit', true);
+        this.handleCancel();
+      },
       handleCancel() {
         if (this.isSetEdit) {
           this.$emit('reset-page');
           return;
         }
         let routeName;
-        // 保存, 回退到列表
-        if (this.isFinishCreateStep || this.isCleanField) {
-          this.$emit('change-submit', true);
-        }
         const { backRoute, ...reset } = this.$route.query;
         if (backRoute) {
           routeName = backRoute;
@@ -2226,11 +2233,11 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
           index_set_id,
         } = this.curCollect;
         const option = { time_zone: '', time_format: '' };
-        const copyFields = fields ? structuredClone(fields) : [];
+        const copyFields = fields ? cloneDeep(fields) : [];
         copyFields.forEach(row => {
           row.value = '';
           if (row.is_delete) {
-            const copyRow = Object.assign(structuredClone(this.rowTemplate), structuredClone(row));
+            const copyRow = Object.assign(cloneDeep(this.rowTemplate), row);
             Object.assign(row, copyRow);
           }
           if (row.option) {
@@ -2266,7 +2273,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
             },
             etlParams
               ? {
-                  ...structuredClone(etlParams),
+                  ...cloneDeep(etlParams),
                   metadata_fields: etlParams.metadata_fields || [],
                 }
               : {},
@@ -2317,7 +2324,9 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         if (!this.logOriginal || !etl_config || etl_config === 'bk_log_text') return;
         if (etl_config === 'bk_log_regexp' && !etl_params.separator_regexp) return;
         if (etl_config === 'bk_log_delimiter' && !etl_params.separator) return;
-        const newFields = this.$refs.fieldTable ? this.$refs.fieldTable.getData() : []; // 不能取原fileds，因字段修改后的信息保留在table组件里
+        const requestId = ++this.previewRequestId;
+        // 显式调试会先清空字段，需保留调试前的配置；自动预览则在返回时读取最新编辑。
+        const debugFields = type ? null : this.$refs.fieldTable?.getData();
         this.isExtracting = type === 'init' ? !type : true;
         const etlParams = {};
         if (etl_config === 'bk_log_delimiter') {
@@ -2345,6 +2354,8 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         const updateData = { params: urlParams, data };
         requestUrl(updateData)
           .then(res => {
+            if (requestId !== this.previewRequestId || this.logOriginal !== data.data || this.params.etl_config !== etl_config) return;
+            const newFields = debugFields ?? this.$refs.fieldTable?.getData() ?? [];
             // 以下为整个页面关键逻辑
             /**
              * 只有点击调试按钮，并且成功了，才会改变原有的fields列表，否则只是结果失败，不做任何操作
@@ -2366,7 +2377,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
                 if (!this.formData.etl_config || this.formData.etl_config !== etl_config || !newFields.length) {
                   // 如果没有提取方式 || 提取方式发生变化 || 不存在任何字段
                   const list = dataFields.reduce((arr, item) => {
-                    const field = Object.assign({}, structuredClone(this.rowTemplate), item);
+                    const field = Object.assign({}, cloneReactiveData(this.rowTemplate), item);
                     arr.push(field);
                     return arr;
                   }, []);
@@ -2381,7 +2392,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
                       });
                       item = child
                         ? Object.assign({}, child, item)
-                        : Object.assign(structuredClone(this.rowTemplate), item);
+                        : Object.assign(cloneReactiveData(this.rowTemplate), item);
                       arr.push(item);
                       return arr;
                     }, []);
@@ -2422,13 +2433,13 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
                       // 处理 dataFields 中超出 index 范围的部分
                       if (dataFields.length > index.length) {
                         dataFields.slice(index.length).forEach(item => {
-                          const newItem = Object.assign(structuredClone(this.rowTemplate), item);
+                          const newItem = Object.assign(cloneReactiveData(this.rowTemplate), item);
                           list.push(newItem);
                         });
                       }
                     } else {
                       dataFields.reduce((arr, item) => {
-                        const field = Object.assign(structuredClone(this.rowTemplate), item);
+                        const field = Object.assign(cloneReactiveData(this.rowTemplate), item);
                         arr.push(field);
                         return arr;
                       }, list);
@@ -2464,20 +2475,15 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
             }
           })
           .catch(() => {
-            if (!type) {
+            if (requestId === this.previewRequestId && !type) {
               // 原始日志内容修改不引发结果变更
               this.formatResult = false;
             }
           })
           .finally(() => {
+            if (requestId !== this.previewRequestId) return;
             this.isExtracting = false;
             this.catchEtlConfig = this.params.etl_config;
-            this.$nextTick(() => {
-              if (!this.editComparedData.isLogOriginLast && this.isFinishCreateStep) {
-                this.editComparedData.isLogOriginLast = true;
-                this.editComparedData.comparedVal = this.getSubmitParams();
-              }
-            });
           });
       },
       savaFormData() {
@@ -2486,28 +2492,34 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       },
       //  获取采样状态
       getDataLog(type) {
+        const requestId = ++this.sampleRequestId;
+        const log = this.logOriginal;
+        const path = this.pathExample;
+        const reset = this.isSetEdit && type === 'init';
+        const refreshLog = reset || type === 'logOriginRefresh' || log === this.sampleBaseline.log;
+        const refreshPath = reset || type === 'pathRefresh' || path === this.sampleBaseline.path;
         this.refresh = false;
-        if (type === 'init') {
-          this.basicLoading = true;
-        } else if (type === 'logOriginRefresh') {
-          this.logOriginalLoding = true;
-        } else if (type === 'pathRefresh') {
-          this.pathExampleLoading = true;
-        }
-        ServicesInstance.source.dataList({
+        this.basicLoading = type === 'init';
+        this.logOriginalLoding = type === 'logOriginRefresh';
+        this.pathExampleLoading = type === 'pathRefresh';
+        return ServicesInstance.source.dataList({
             params: {
               collector_config_id: this.curCollect.collector_config_id,
             },
           })
           .then(res => {
-            if (res.data?.length) {
+            if (requestId === this.sampleRequestId && res.data?.length) {
               this.copysText = Object.assign(res.data[0].etl, res.data[0].etl.items[0]) || {};
               const data = res.data[0];
               this.jsonText = data.origin || {};
-              this.pathExample = this.jsonText.filename;
-              this.logOriginal = data.etl.data || '';
-              if (this.logOriginal) {
-                this.requestEtlPreview(type);
+              if (refreshPath && this.pathExample === path) {
+                this.pathExample = this.jsonText.filename;
+                this.sampleBaseline.path = this.pathExample;
+              }
+              if (refreshLog && this.logOriginal === log) {
+                this.logOriginal = data.etl.data || '';
+                this.sampleBaseline.log = this.logOriginal;
+                if (this.logOriginal) this.requestEtlPreview(type);
               }
               this.copyBuiltField.forEach(item => {
                 const fieldName = item.field_name;
@@ -2523,13 +2535,10 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
           })
           .catch(() => {})
           .finally(() => {
-            if (type === 'init') {
-              this.basicLoading = false;
-            } else if (type === 'logOriginRefresh') {
-              this.logOriginalLoding = false;
-            } else if (type === 'pathRefresh') {
-              this.pathExampleLoading = false;
-            }
+            if (requestId !== this.sampleRequestId) return;
+            if (type === 'init') this.basicLoading = false;
+            this.logOriginalLoding = false;
+            this.pathExampleLoading = false;
             this.refresh = true;
           });
       },
@@ -2588,14 +2597,25 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         this.isSaveTempDialog = true;
         this.templateDialogVisible = true;
       },
+      async loadCollectorConfig(id, requestId) {
+        try {
+          await this.getCleanStash(id, requestId);
+        } finally {
+          // 即使没有拿到暂存配置，仍允许查看和刷新日志样例。
+          if (requestId === this.collectorRequestId) await this.getDataLog('init');
+        }
+      },
       // 获取采集项清洗基础配置缓存 用于存储入库提交
-      getCleanStash(id) {
-        ServicesInstance.clean.getCleanStash({
+      getCleanStash(id, requestId) {
+        const pending = this.captureConfig();
+        return ServicesInstance.clean.getCleanStash({
             params: {
               collector_config_id: id,
             },
           })
           .then(res => {
+            if (requestId !== this.collectorRequestId || pending.hasChanges()) return;
+            const untouched = !this.changeDetector.hasChanges();
             if (res.data) {
               const { clean_type: cleanType, etl_params: etlParams, etl_fields: etlFields } = res.data;
               this.formData.fields.splice(0, this.formData.fields.length);
@@ -2635,7 +2655,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
                   },
                   etlParams
                     ? {
-                        ...structuredClone(etlParams),
+                        ...cloneReactiveData(etlParams),
                         metadata_fields: etlParams.metadata_fields || [],
                       }
                     : {},
@@ -2649,36 +2669,44 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
                 this.defaultParticipleStr = etlParams.original_text_tokenize_on_chars;
               }
             }
-            // 暂存信息可能为空 对比项仍需赋值
-            if (this.isFinishCreateStep) {
-              this.editComparedData.comparedVal = this.getSubmitParams();
-            }
-          })
-          .finally(() => {
-            this.basicLoading = false;
+            if (untouched) return this.$nextTick(() => this.changeDetector.captureBaseline());
           });
       },
+      beginCollectorRequest() {
+        this.sampleRequestId++;
+        this.previewRequestId++;
+        this.logOriginalLoding = false;
+        this.pathExampleLoading = false;
+        this.isExtracting = false;
+        return ++this.collectorRequestId;
+      },
       // 新建、编辑采集项时获取更新详情
-      async setDetail(id) {
+      async setDetail(id, requestId = this.beginCollectorRequest()) {
         if (!id) return;
         this.basicLoading = true;
-        ServicesInstance.collect.details({
+        const pending = this.captureConfig();
+        return ServicesInstance.collect.details({
             params: { collector_config_id: id },
           })
           .then(async res => {
-            if (res.data) {
+            if (requestId === this.collectorRequestId && res.data) {
               useCollectionStore().setCurCollect(res.data);
+              if (pending.hasChanges()) return;
+              const untouched = !this.changeDetector.hasChanges();
               this.getDetail();
-              await this.getCleanStash(id);
-              this.getDataLog('init');
+              await this.$nextTick();
+              if (requestId !== this.collectorRequestId) return;
+              if (untouched) this.changeDetector.captureBaseline();
+              await this.loadCollectorConfig(id, requestId);
             }
           })
           .finally(() => {
-            this.basicLoading = false;
+            if (requestId === this.collectorRequestId) this.basicLoading = false;
           });
       },
       // 新增、编辑清洗选择采集项
       async handleCollectorChange(id) {
+        const requestId = this.beginCollectorRequest();
         this.basicLoading = true;
         // 先校验有无采集项管理权限
         const paramData = {
@@ -2691,6 +2719,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
           ],
         };
         const res = await useApplicationStore().checkAndGetData(paramData);
+        if (requestId !== this.collectorRequestId) return;
         if (res.isAllowed === false) {
           this.authPageInfo = res.data;
           this.basicLoading = false;
@@ -2703,7 +2732,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
           this.setAdvanceCleanTab(false);
 
           // 获取采集项详情
-          await this.setDetail(id);
+          await this.setDetail(id, requestId);
         } else {
           // 新增清洗且当前采集项已有基础清洗 则默认只能新增高级清洗
           useCollectionStore().setCurCollect(curCollect);
@@ -2755,7 +2784,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
       },
       /** json格式新增字段 */
       addNewField() {
-        const fields = structuredClone(this.formData.fields);
+        const fields = cloneReactiveData(this.formData.fields);
         const newBaseFieldObj = {
           ...this.baseFieldObj,
           field_index: this.formData.fields.length + 1,
@@ -2895,16 +2924,55 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         };
         return data;
       },
-      /** 判断是否有更改过值 */
-      getIsUpdateSubmitValue() {
-        // 如果还在初始化的时候快速切换其他导航则直接跳转 不进行数据修改判断
-        if (this.basicLoading) return false;
-        const fieldTableData = this.getNotParticipleFieldTableData();
-        const editParams = this.editComparedData.comparedVal;
-        const params = this.getSubmitParams(fieldTableData);
-        editParams.etl_fields = this.getFieldComparedKeys(editParams.etl_fields);
-        params.etl_fields = this.getFieldComparedKeys(params.etl_fields);
-        return !deepEqual(editParams, params);
+      // 表格内部持有编辑中的字段；只读取配置，不把异步预览值、内置字段或校验状态算作修改。
+      getFieldChangeState() {
+        const fields = this.$refs.fieldTable.tableList
+          .filter(field => !field.is_built_in && !field.is_objectKey)
+          .map(field => ({
+            field_name: field.field_name,
+            alias_name: field.alias_name,
+            field_type: field.field_type,
+            is_analyzed: field.is_analyzed,
+            tokenize_on_chars: field.tokenize_on_chars,
+            is_case_sensitive: field.is_case_sensitive,
+            is_delete: field.is_delete,
+            option: field.option,
+          }));
+        return {
+          formData: { ...this.formData, fields },
+          params: this.params,
+          cleanCollector: this.cleanCollector,
+          activePanel: this.activePanel,
+          enableMetaData: this.enableMetaData,
+          metaDataList: this.metaDataList,
+          expandDepthSelect: this.expandDepthSelect,
+          originParticipleState: this.originParticipleState,
+          visibleBkBiz: this.visibleBkBiz,
+          saveTempName: this.saveTempName,
+        };
+      },
+      captureConfig() {
+        const detector = createChangeDetector(() => this.getFieldChangeState());
+        detector.captureBaseline();
+        return detector;
+      },
+      prepareSave() {
+        const submitted = this.captureConfig();
+        const log = this.logOriginal;
+        const path = this.pathExample;
+        const previous = { ...this.sampleBaseline };
+        return () => {
+          this.changeDetector = submitted;
+          if (this.sampleBaseline.log === previous.log) this.sampleBaseline.log = log;
+          if (this.sampleBaseline.path === previous.path) this.sampleBaseline.path = path;
+          // 在通知父组件或跳转前解除加载保护，不能等到 finally。
+          this.basicLoading = false;
+        };
+      },
+      getIsUpdateSubmitValue(leavingPage = false) {
+        if (this.basicLoading) return leavingPage;
+        return this.changeDetector.hasChanges() ||
+          (leavingPage && (this.logOriginal !== this.sampleBaseline.log || this.pathExample !== this.sampleBaseline.path));
       },
       getNotParticipleFieldTableData() {
         const fieldsData = this.$refs.fieldTable.getData() || [];
@@ -2936,37 +3004,12 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
         Object.assign(fieldsData, result);
         return fieldsData;
       },
-      /** 最后字段对比的对象 */
-      getFieldComparedKeys(fields) {
-        const fieldComparedKeys = [
-          'field_name',
-          'field_type',
-          'is_analyzed',
-          'tokenize_on_chars',
-          'is_case_sensitive',
-          'is_delete',
-          'option',
-        ];
-        return fields.map(item =>
-          Object.entries(item).reduce((acc, [fKey, fVal]) => {
-            if (fieldComparedKeys.includes(fKey)) {
-              acc[fKey] = fVal;
-              if (fKey === 'option') {
-                acc[fKey] = {
-                  time_format: fKey.time_format,
-                  time_zone: fKey.time_zone,
-                };
-              }
-            }
-            return acc;
-          }, {}),
-        );
-      },
       /** 获取fields */
       async requestFields(indexSetId) {
         if (!indexSetId || this.curCollect.storage_cluster_id === -1 || this.curCollect.storage_cluster_id === null) {
           return;
         }
+        const requestId = this.collectorRequestId;
         const typeConversion = {
           keyword: 'string',
           long: 'string',
@@ -2977,6 +3020,7 @@ __ext_json.service.labels   ${this.$t('动态对象字段')}`;
               index_set_id: indexSetId,
             },
           });
+          if (requestId !== this.collectorRequestId) return;
           this.fieldsObjectData = res.data.fields.filter(item => item.field_name.includes('.'));
           this.fieldsObjectData.forEach(item => {
             const name = item.field_name.split('.')[0];

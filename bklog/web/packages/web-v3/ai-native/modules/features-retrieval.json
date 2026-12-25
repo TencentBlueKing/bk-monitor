@@ -125,6 +125,8 @@
     "tests/dashboard-source.test.mjs",
     "tests/indexeddb-diagnostic.test.mjs",
     "tests/result-settings-viewport.test.mjs",
+    "tests/retrieve-store-native.test.mjs",
+    "tests/sidebar-diff.test.mjs",
     "tests/table-sort-source.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",

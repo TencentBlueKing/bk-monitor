@@ -364,7 +364,9 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-  import { deepEqual, projectManages } from '@/shared/lib/util';
+  import { createChangeDetector } from '@/shared/lib/change-detector';
+  import { cloneReactiveData } from '@/shared/lib/clone-reactive-data';
+  import { projectManages } from '@/shared/lib/util';
   import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
   import { getCurrentInstance } from 'vue';
   import { useStorageClusterForm } from '@/features/collection/composables/use-storage-cluster-form';
@@ -407,6 +409,7 @@ import { ServicesInstance } from '@/platform/services';
         refresh: false,
 
         isLoading: false,
+        disposed: false,
         basicLoading: true,
         isUnmodifiable: false,
         isUnmodfyIndexName: false,
@@ -531,7 +534,12 @@ import { ServicesInstance } from '@/platform/services';
         shardsMax: 7,
         isForcedFillAssessment: false, // 是否必须容量评估
         editStorageClusterID: null, // 存储页进入时判断是否有选择过存储集群
-        editComparedData: {},
+        changeDetector: createChangeDetector(() => ({
+          formData: this.formData,
+          clusterType: this.clusterType,
+          customRetentionDay: this.customRetentionDay,
+          customHotDataDay: this.customHotDataDay,
+        })),
         isDorisMode: false, // 是否为doris集群模式
         clusterType: 'elasticsearch', // 当前集群类型
         clusterLoading: false, // 切换集群类型时的加载状态
@@ -581,9 +589,14 @@ import { ServicesInstance } from '@/platform/services';
         this.updateRouteClusterType('doris');
       }
       await this.getStorage();
+      if (this.disposed) return;
       await this.getCleanStash();
+      if (this.disposed) return;
       this.getDetail();
       this.exportStorage();
+    },
+    beforeUnmount() {
+      this.disposed = true;
     },
     created() {
       this.startStorageWatching();
@@ -650,6 +663,7 @@ import { ServicesInstance } from '@/platform/services';
       // 存储入库
       fieldCollection(callback) {
         const data = this.getSubmitData();
+        const markSaved = this.changeDetector.prepareBaseline();
 
         this.isLoading = true;
         ServicesInstance.collect.fieldCollection({
@@ -662,7 +676,9 @@ import { ServicesInstance } from '@/platform/services';
             },
           })
           .then(res => {
-            if (res.code === 0) {
+            if (!this.disposed && res.code === 0) {
+              markSaved();
+              if (this.changeDetector.hasChanges()) return callback?.(false);
               // this.storageList = res.data
               // this.formData.storage_cluster_id = this.storageList[0].storage_cluster_id
               if (res.data) {
@@ -684,14 +700,11 @@ import { ServicesInstance } from '@/platform/services';
                   callback(true);
                   return;
                 }
-                this.$emit('change-submit', true);
                 this.$emit('step-change', 'back');
                 return;
               }
-              // 只有在不展示日志脱敏的情况下才改变保存状态
-              if (!this.isShowMaskingTemplate) this.$emit('change-submit', true);
               this.$emit('step-change');
-            }
+            } else callback?.(false);
           })
           .catch(() => callback?.(false))
           .finally(() => {
@@ -715,6 +728,7 @@ import { ServicesInstance } from '@/platform/services';
             this.fieldCollection(callback);
           },
           validator => {
+            callback?.(false);
             console.warn('保存失败', validator);
           },
         );
@@ -758,11 +772,11 @@ import { ServicesInstance } from '@/platform/services';
           collector_config_name_en: collectorConfigNameEn,
         } = this.curCollect;
         const option = { time_zone: '', time_format: '' };
-        const copyFields = fields ? structuredClone(fields) : [];
+        const copyFields = fields ? cloneReactiveData(fields) : [];
         copyFields.forEach(row => {
           row.value = '';
           if (row.is_delete) {
-            const copyRow = Object.assign(structuredClone(this.rowTemplate), structuredClone(row));
+            const copyRow = Object.assign(cloneReactiveData(this.rowTemplate), row);
             Object.assign(row, copyRow);
           }
           if (row.option) {
@@ -806,7 +820,7 @@ import { ServicesInstance } from '@/platform/services';
               // separator_field_list: ''
             },
 
-            etlParams ? structuredClone(etlParams) : {},
+            etlParams ? cloneReactiveData(etlParams) : {},
           ),
           fields: copyFields.filter(item => !item.is_built_in),
           retention: retention ? `${retention}` : this.defaultRetention,
@@ -831,9 +845,6 @@ import { ServicesInstance } from '@/platform/services';
         this.basicLoading = false;
       },
       cancel() {
-        if (this.isFinishCreateStep) {
-          this.$emit('change-submit', true);
-        }
         let routeName;
         const { backRoute, ...reset } = this.$route.query;
         if (backRoute) {
@@ -904,11 +915,10 @@ import { ServicesInstance } from '@/platform/services';
         return this.isCanUseAssessment && (logAssessment !== '' || needApproval);
       },
       /** 判断提交信息是否有更改过值 */
-      getIsUpdateSubmitValue() {
-        // 如果还在初始化的时候快速切换其他导航则直接跳转 不进行数据修改判断
-        if (this.basicLoading) return false;
-        const params = this.getSubmitData();
-        return !deepEqual(this.editComparedData, params);
+      getIsUpdateSubmitValue(leavingPage = false) {
+        // 初始化时延续原切步放行，离页则保留确认。
+        if (this.basicLoading) return leavingPage;
+        return this.changeDetector.hasChanges();
       },
       getSubmitData() {
         const {
@@ -1032,7 +1042,7 @@ import { ServicesInstance } from '@/platform/services';
               retention,
             });
           }
-          this.editComparedData = this.getSubmitData();
+          this.$nextTick(() => this.changeDetector.captureBaseline());
         });
       },
     },

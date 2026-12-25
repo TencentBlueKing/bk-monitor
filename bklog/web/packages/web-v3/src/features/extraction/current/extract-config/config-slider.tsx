@@ -29,11 +29,12 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { defineComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { defineComponent, nextTick, onBeforeUnmount, onMounted, ref, toRaw } from 'vue';
 import { uniqueId } from 'lodash-es';
 
 import ValidateUserSelector from '@/shared/ui/user-selector/index';
 import useLocale from '@/shared/composables/use-locale';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 
 
 import ModuleSelect from './module-select.tsx';
@@ -84,7 +85,7 @@ export default defineComponent({
   },
   emits: ['handleUpdatedTable', 'handleCancelSlider'],
 
-  setup(props, { emit }) {
+  setup(props, { emit, expose }) {
     const store = useApplicationStore();
     const { t } = useLocale();
 
@@ -109,7 +110,7 @@ export default defineComponent({
 
     const isChangeOperatorLoading = ref(false); // 修改执行人加载状态
     const showSelectDialog = ref(false); // 是否显示选择对话框
-    const manageStrategyData = ref(structuredClone(props.strategyData)); // 管理策略数据
+    const manageStrategyData = ref(structuredClone(toRaw(props.strategyData))); // 管理策略数据
 
     // 将字符串数组转换为带 id 的对象数组
     const toListItems = (arr: string[], prefix: string): ListItem[] => {
@@ -130,6 +131,16 @@ export default defineComponent({
     } else {
       manageStrategyData.value.file_type = toListItems(manageStrategyData.value.file_type, 'type_');
     }
+
+    // 与提交共用取值逻辑，增删后恢复相同内容的行不比较临时 id。
+    const getSubmitData = () => ({
+      ...manageStrategyData.value,
+      visible_dir: manageStrategyData.value.visible_dir.map((item: ListItem) => item.value),
+      file_type: manageStrategyData.value.file_type.map((item: ListItem) => item.value),
+    });
+    const detector = createChangeDetector(() => ({ ...getSubmitData(), bk_biz_id: store.bkBizId }));
+    detector.captureBaseline();
+    expose({ hasChanges: detector.hasChanges });
 
     // 是否为编辑模式（通过 strategy_name 是否有值判断）
     const isEditMode = Boolean(props.strategyData.strategy_name);
@@ -229,13 +240,7 @@ export default defineComponent({
 
     // 处理确认
     const handleConfirm = () => {
-      // 将对象数组转换回字符串数组
-      const submitData = {
-        ...manageStrategyData.value,
-        visible_dir: manageStrategyData.value.visible_dir.map((item: ListItem) => item.value),
-        file_type: manageStrategyData.value.file_type.map((item: ListItem) => item.value),
-      };
-      emit('handleUpdatedTable', submitData);
+      emit('handleUpdatedTable', getSubmitData());
     };
 
     onMounted(() => {

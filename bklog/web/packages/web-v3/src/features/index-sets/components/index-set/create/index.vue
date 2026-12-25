@@ -348,7 +348,6 @@
   import { Table as TTable } from 'tdesign-vue-next';
   import { assertValidForm } from '@/shared/ui/form/validate';
   import { mapState as mapPiniaState } from 'pinia';
-import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
@@ -358,6 +357,10 @@ import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import { renderDrawerFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
+  import { getCurrentInstance } from 'vue';
+  import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
+  import { combineDetectors, createChangeDetector } from '@/shared/lib/change-detector';
+  import { cloneReactiveData } from '@/shared/lib/clone-reactive-data';
   import { projectManages } from '@/shared/lib/util';
   import AuthContainerPage from '@/shared/ui/common/auth-container-page';
   import VueDraggable from 'vuedraggable-vue3';
@@ -369,6 +372,25 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 
   export default {
     name: 'IndexSetCreate',
+    setup() {
+      const { proxy } = getCurrentInstance();
+      const formDetector = createChangeDetector(() => {
+        const { index_set_name, category_id, indexes, target_fields, sort_fields } = proxy.formData;
+        return {
+          index_set_name,
+          category_id,
+          indexes: indexes.map(item => item.result_table_id),
+          target_fields,
+          sort_fields,
+          timeIndex: proxy.timeIndex,
+        };
+      });
+      // URL 预选集群与详情并行加载，晚到的预选只更新集群基线。
+      const clusterDetector = createChangeDetector(() => proxy.formData.storage_cluster_id);
+      const detector = combineDetectors(formDetector, clusterDetector);
+      usePageChangeDetector({ hasChanges: () => !proxy.authPageInfo && detector.hasChanges() });
+      return { detector, clusterDetector };
+    },
     components: {
       SelectCollection,
       SelectEs,
@@ -381,11 +403,11 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
       const scenarioId = this.$route.name.split('-')[0];
       return {
         scenarioId,
+        disposed: false,
         isEdit: false, // 编辑索引集 or 新建索引集
         basicLoading: false,
         submitLoading: false,
         authPageInfo: null,
-        isSubmit: false,
         pageSkeletonZIndex: Z_INDEX_LAYERS.PAGE_TOP,
         clusterList: [], // 集群列表
         timeIndex: null,
@@ -426,7 +448,7 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
       };
     },
     computed: {
-      ...mapPiniaState(useApplicationStore, ['spaceUid', 'bkBizId', 'showRouterLeaveTip']),
+      ...mapPiniaState(useApplicationStore, ['spaceUid', 'bkBizId']),
       ...mapPiniaState(useCollectionStore, ['curIndexSet']),
       ...mapPiniaState(useGlobalsStore, ['globalsData']),
       authorityMap() {
@@ -452,19 +474,10 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
       this.fetchPageData();
       this.getIndexStorage();
     },
-
-    beforeRouteLeave(to, from, next) {
-      if (!this.isSubmit && !this.showRouterLeaveTip) {
-        showConfirmation({
-          title: this.$t('是否放弃本次操作？'),
-          confirmFn: () => {
-            next();
-          },
-        });
-        return;
-      }
-      next();
+    beforeUnmount() {
+      this.disposed = true;
     },
+
     methods: {
       renderPageFormSkeleton: renderDrawerFormSkeleton,
       // 检查权限、确认基本信息
@@ -473,6 +486,7 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
           this.basicLoading = true;
           const isEdit = this.$route.name.endsWith('edit');
           this.isEdit = isEdit;
+          this.detector.captureBaseline();
           const paramData = isEdit
             ? {
                 action_ids: [authorityMap.MANAGE_INDICES_AUTH],
@@ -493,12 +507,15 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
                 ],
               };
           const res = await useApplicationStore().checkAndGetData(paramData);
+          if (this.disposed) return;
           if (res.isAllowed === false) {
             this.authPageInfo = res.data;
+            return;
           }
           if (isEdit) {
             await this.fetchIndexSetData();
-            const data = this.curIndexSet;
+            if (this.disposed) return;
+            const data = cloneReactiveData(this.curIndexSet);
             Object.assign(this.formData, {
               index_set_name: data.index_set_name,
               category_id: data.category_id,
@@ -512,11 +529,12 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
               time_field_type: data.time_field_type,
               time_field_unit: data.time_field_unit,
             };
+            this.detector.captureBaseline();
             await this.handleChangeShowTableList(data.indexes[0].result_table_id, true);
           }
         } catch (err) {
           console.warn(err);
-          this.$nextTick(this.returnIndexList);
+          if (!this.disposed) this.returnIndexList();
         } finally {
           this.basicLoading = false;
         }
@@ -530,7 +548,7 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
               index_set_id: indexSetId,
             },
           });
-          useCollectionStore().updateCurIndexSet(indexSetData);
+          if (!this.disposed) useCollectionStore().updateCurIndexSet(indexSetData);
         }
       },
       // 初始化集群列表
@@ -556,8 +574,12 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
           this.clusterList = s1.concat(s2).filter(item => !item.is_platform);
           if (this.$route.query.cluster) {
             const clusterId = this.$route.query.cluster;
-            if (this.clusterList.some(item => item.storage_cluster_id === Number(clusterId))) {
+            if (
+              !this.clusterDetector.hasChanges() &&
+              this.clusterList.some(item => item.storage_cluster_id === Number(clusterId))
+            ) {
               this.formData.storage_cluster_id = Number(clusterId);
+              this.clusterDetector.captureBaseline();
             }
           }
         } catch (e) {
@@ -646,21 +668,20 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
           if (!this.formData.indexes.length) {
             return this.messageError(this.$t('请选择索引'));
           }
-          this.formData.indexes.forEach(item => {
-            item.scenarioId = this.scenarioId;
-          });
           const requestBody = Object.assign(
             {
               view_roles: [], // 兼容后端历史遗留代码
               space_uid: this.spaceUid,
             },
             this.formData,
+            { indexes: this.formData.indexes.map(item => ({ ...item, scenarioId: this.scenarioId })) },
           );
           if (this.scenarioId === 'es') {
             Object.assign(requestBody, this.timeIndex);
           } else {
             delete requestBody.storage_cluster_id;
           }
+          const markSaved = this.detector.prepareBaseline();
           const res = this.isEdit
             ? await ServicesInstance.indexSet.update({
                 params: {
@@ -669,7 +690,9 @@ import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
                 data: requestBody,
               })
             : await ServicesInstance.indexSet.create({ data: requestBody });
-          this.isSubmit = true;
+          if (this.disposed || res.result === false || !res.data) return;
+          markSaved();
+          if (this.detector.hasChanges()) return;
           this.handleCreatSuccess(res.data);
         } catch (e) {
           console.warn(e);

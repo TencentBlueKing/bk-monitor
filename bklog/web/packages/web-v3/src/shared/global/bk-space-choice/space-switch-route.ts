@@ -24,6 +24,9 @@
  * IN THE SOFTWARE.
  */
 
+import type { LocationQuery } from 'vue-router';
+import RouteUrlResolver from '@/app/state/url-resolver';
+
 /** 场景化检索默认场景（容器） */
 export const DEFAULT_SCENE_ACTIVE = 'k8s';
 
@@ -81,7 +84,7 @@ export const isSceneRetrieveSwitch = (options: {
 
 export const buildSpaceSwitchQuery = (options: {
   routeName?: string | null;
-  query?: Record<string, unknown>;
+  query?: LocationQuery;
   storeRetrieveType?: unknown;
   space: { bk_biz_id: unknown; space_uid: string };
 }): Record<string, unknown> => {
@@ -93,8 +96,12 @@ export const buildSpaceSwitchQuery = (options: {
       storeRetrieveType: options.storeRetrieveType,
     })
   ) {
+    // 导航成功后才更新 Store，不能再依赖 spaceUid watcher 二次清理旧检索条件。
+    const next = options.routeName === 'retrieve' && query.spaceUid !== options.space.space_uid
+      ? new RouteUrlResolver({ route: { query, params: {} } }).getDefUrlQuery(RETRIEVE_SPACE_SWITCH_KEEP_QUERY)
+      : query;
     return {
-      ...query,
+      ...next,
       bizId: options.space.bk_biz_id,
       spaceUid: options.space.space_uid,
     };

@@ -45,6 +45,7 @@ import { ServicesInstance } from '@/platform/services';
 
 import { defineComponent, ref, reactive, computed, watch, onMounted } from 'vue';
 import * as authorityMap from '@/shared/lib/authority-map';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import useLocale from '@/shared/composables/use-locale';
 
 
@@ -102,6 +103,11 @@ export default defineComponent({
       start_time: '',
       end_time: '',
     });
+    const detector = createChangeDetector(() => ({
+      ...formData,
+      archive_config_id: String(formData.archive_config_id ?? ''),
+      datePickerValue: formData.datePickerValue.length ? formData.datePickerValue : ['', ''],
+    }));
 
     // 表单验证规则
     const basicRules = reactive({});
@@ -172,6 +178,10 @@ export default defineComponent({
 
     // 取消处理
     const handleCancel = () => {
+      if (!detector.hasChanges()) {
+        emit('handleCancelSlider');
+        return;
+      }
       showConfirmation({
         title: t('确认离开当前页？'),
         subTitle: t('离开将会导致未保存信息丢失'),
@@ -249,6 +259,7 @@ export default defineComponent({
 
     const initializeSlider = async () => {
       const request = ++initializationRequest;
+      detector.reset();
       sliderLoading.value = true;
       initializationFailed.value = false;
       try {
@@ -287,6 +298,7 @@ export default defineComponent({
           // 从归档列表新建回溯
           formData.archive_config_id = props.archiveId.toString();
         }
+        detector.captureBaseline();
       } catch {
         if (request === initializationRequest) initializationFailed.value = true;
       } finally {

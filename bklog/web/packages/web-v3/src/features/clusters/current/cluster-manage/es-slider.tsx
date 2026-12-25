@@ -35,7 +35,7 @@ import { RadioGroup as TRadioGroup, Radio as TRadio, Switch as TSwitch } from 't
 import { MessagePlugin as TDesignMessage, Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { defineComponent, ref, computed, watch } from 'vue';
+import { defineComponent, ref, computed, watch, nextTick } from 'vue';
 import {
   Form as TForm,
   Input as TInput,
@@ -275,7 +275,14 @@ export default defineComponent({
     });
 
     // 侧边栏需要对比的formData
-    const watchFormData = computed(() => ({ formData: formData.value, basicFormData: basicFormData.value }));
+    const watchFormData = computed(() => ({
+      formData: formData.value,
+      basicFormData: basicFormData.value,
+      visibleBkBiz: visibleBkBiz.value,
+      labels: bkBizLabelsList.value.map(({ id, values }) => ({ id, values: values.map(item => item.id) })),
+      customRetentionDay: customRetentionDay.value,
+      customMaxDay: customMaxDay.value,
+    }));
 
     const { initSidebarFormData, handleCloseSidebar } = useSidebarDiff(watchFormData);
     const { nativeSpaceOptions } = useSpaceSelector(visibleBkBiz);
@@ -288,7 +295,8 @@ export default defineComponent({
     };
 
     // 编辑：获取集群信息并回填
-    const editDataSource = async () => {
+    let session = 0;
+    const editDataSource = async (current: number) => {
       try {
         sliderLoading.value = true;
         let clusterData = props.clusterData;
@@ -301,6 +309,7 @@ export default defineComponent({
           });
           clusterData = res.data;
         }
+        if (current !== session) return;
 
         // 回填 basicFormData.value
         Object.assign(basicFormData.value, {
@@ -324,6 +333,7 @@ export default defineComponent({
         // 确保 bizParentList 已经有值，如果没有则等待
         if (!bizParentList.value.length) {
           await getBizPropertyId();
+          if (current !== session) return;
         }
         const visibleConfig = clusterData.cluster_config.custom_option?.visible_config || {};
         bkBizLabelsList.value = Object.entries(visibleConfig.bk_biz_labels || {}).reduce((pre: any[], cur) => {
@@ -384,18 +394,21 @@ export default defineComponent({
         // 最后设置 visible_config，此时 bkBizLabelsList 和 cacheBkBizLabelsList 已经准备好
         formData.value.visible_config = visibleConfig;
 
+        // 可见范围的联动 watch 完成后，选中的业务和标签才是编辑初始值。
+        await nextTick();
+        if (current !== session) return;
         initSidebarFormData();
 
         // ES 编辑状态下直接进行连通性测试，通过后展开集群管理
         if (!isDoris.value) {
           setTimeout(() => {
-            handleTestConnect();
+            if (current === session) handleTestConnect();
           }, 0);
         }
       } catch (e) {
         console.warn(e);
       } finally {
-        sliderLoading.value = false;
+        if (current === session) sliderLoading.value = false;
       }
     };
 
@@ -804,19 +817,24 @@ export default defineComponent({
     watch(
       () => props.showSlider,
       async (val) => {
+        const current = ++session;
         if (val) {
-          // 先获取业务属性列表，确保在编辑模式下回填数据时 bizParentList 已经有值
-          await getBizPropertyId();
-
-          if (isEdit.value) {
-            isShowManagement.value = true;
-            editDataSource();
-          } else {
+          if (!isEdit.value) {
+            // 新建表单已经可输入，不能等业务属性请求返回后才记录初值。
             formData.value.admin = [userMeta.value.username];
             initSidebarFormData();
           }
+          // 先获取业务属性列表，确保在编辑模式下回填数据时 bizParentList 已经有值
+          await getBizPropertyId();
+          if (current !== session) return;
+
+          if (isEdit.value) {
+            isShowManagement.value = true;
+            editDataSource(current);
+          }
           updateDaysList();
         } else {
+          sliderLoading.value = false;
           defaultRetentionPopupVisible.value = false;
           maxRetentionPopupVisible.value = false;
           Object.assign(formData.value, {

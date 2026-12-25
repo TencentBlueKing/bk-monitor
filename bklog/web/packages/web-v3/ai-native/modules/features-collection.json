@@ -35,7 +35,11 @@
     "shared"
   ],
   "tests": [
-    "tests/ip-selector-layout-native.test.mjs"
+    "tests/cleaning-leave.test.mjs",
+    "tests/collection-step-leave.test.mjs",
+    "tests/extract-mask-leave.test.mjs",
+    "tests/ip-selector-layout-native.test.mjs",
+    "tests/sidebar-diff.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",
   "acceptance": "NEEDS_REVIEW",
