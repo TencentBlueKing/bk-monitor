@@ -216,8 +216,12 @@ class BaseRumQuery(APMQueryFilterMixin, BaseQuery):
 
     @classmethod
     def _trace_id_expression(cls, text: str) -> str:
-        trace_id = text.strip().lower()
-        if not cls.TRACE_ID_FIELDS or not re.fullmatch(r"[0-9a-f]{32}", trace_id):
+        if not cls.TRACE_ID_FIELDS or not text:
+            return ""
+        raw = text.strip().lower()
+        trace_id = RumQueryStringBuilder.extract_trace_id(raw)
+        # 父类也能提取带字段前缀或引号的 ID，只有裸 ID 才扩展到关联字段。
+        if not trace_id or trace_id != raw:
             return ""
         terms = " OR ".join(f'{field}:"{trace_id}"' for field in cls.TRACE_ID_FIELDS)
         return f"({terms})"

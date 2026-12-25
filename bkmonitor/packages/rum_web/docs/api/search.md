@@ -13,10 +13,6 @@
 | value    | Array  | 是  | 查询值列表，支持字符串、数值和布尔值  |
 | options  | Object | 否  | 操作符选项，见 Filter.options |
 
-全文检索默认跨字段模糊匹配。在 Span 模式下，直接粘贴 32 位十六进制 Trace ID 时，系统在所选时间范围内精确匹配 `trace_id` 或 `links.trace_id`。同一全文条件中的多个值按 OR 组合，普通关键词仍模糊匹配。
-
-在 `query_string` 中单独输入 Trace ID 也会匹配这两个字段。显式指定字段时只查询指定字段。要从后端 API 定位关联的 Resource Span，可在 Span 的「全部」视角使用「关联 Trace ID」常用筛选，再从结果进入会话。
-
 - Filter.options
 
 | 参数名称           | 类型      | 必填 | 描述                            |
