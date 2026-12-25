@@ -15,7 +15,7 @@
 |--------------------------------|----------------------------|-------------------------------------------|
 | `running`                      | 采集中                        | 继续轮询                                      |
 | `parsing`                      | 采集已结束，处于入库等待窗口（结束后 30 秒内显示该状态），此时查不到结果 | 继续轮询，`result` 为 null                      |
-| `succeed` / `partial_succeed`  | 采集成功                       | `result.data_types` 非空时读取 `result`，或调用 `apm_export_active_profiling_result` 导出；为空时见下方说明 |
+| `succeed` / `partial_succeed`  | 采集成功；`partial_succeed` 表示部分进程没有采到，原因见 `error_type` 与 `message` | `result.data_types` 非空时读取 `result`，或调用 `apm_export_active_profiling_result` 导出；为空时见下方说明 |
 | `failed` / `timeout` / `cancelled` / `unknown` | 采集未成功                | 终止轮询，原因见 `error_type` 与 `message`               |
 | `outdate`                      | 结果已超过 Profiling 数据保留期       | 终止轮询，数据已不可查                               |
 
@@ -49,7 +49,7 @@
 | bk_host_id    | int | 否    | 要查看结果的主机 ID                                                        |
 | ip            | str | 否    | 要查看结果的主机 IP，取返回的 `hosts[].ip`                                       |
 | data_type     | str | 否    | 采样类型，如 `cpu/nanoseconds`、`inuse_space/bytes`，默认取第一个可用类型                |
-| pid           | int | 否    | 进程 PID，取自 `hosts[].processes`，只看该进程；多进程的 Perf 采集默认合并全部进程                 |
+| pid           | int | 否    | 进程 PID，取自 `hosts[].processes`，只看该进程；多进程的采集默认合并全部进程                 |
 | sort_by       | str | 否    | 排序字段：`self` 为函数自身耗用，`total` 含被调用函数，默认 `self`                          |
 | limit         | int | 否    | 返回的函数数，最大 500，默认 50                                                 |
 

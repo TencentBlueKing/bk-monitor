@@ -156,6 +156,20 @@ GOLANG_TASK_SUBMIT_REQUEST = {
     "resource_guard_config": RESOURCE_GUARD_CONFIG,
 }
 
+JAVA_TASK_SUBMIT_REQUEST = {
+    **TASK_SUBMIT_REQUEST,
+    "collection_method": "java",
+    "collection_type": "java_cpu",
+    "collector_config": {"duration_sec": 30},
+}
+
+PYTHON_TASK_SUBMIT_REQUEST = {
+    **TASK_SUBMIT_REQUEST,
+    "collection_method": "python",
+    "collection_type": "python_cpu",
+    "collector_config": {"duration_sec": 30},
+}
+
 EVENT_LIST_REQUEST = {
     "bk_biz_id": 2,
     "start_time": 1787706000000,
@@ -245,8 +259,9 @@ def test_meta_config_enabled_when_profile_data_id_exists(mocker, lag_check):
     assert "outdate" in result["execution_statuses"]
     assert "outdate" in result["deployment_statuses"]
     assert result["diagram_types"] == ["flamegraph", "table", "callgraph"]
-    assert result["collection_methods"] == ["perf", "golang"]
-    assert "java" not in result["collection_types_by_method"]
+    assert result["collection_methods"] == ["perf", "golang", "java", "python"]
+    assert result["collection_types_by_method"]["java"] == ["java_cpu", "java_allocation"]
+    assert result["collection_types_by_method"]["python"] == ["python_cpu", "python_wall"]
 
 
 @pytest.mark.parametrize("bk_data_id", [None, -1])
@@ -948,6 +963,22 @@ def test_active_collection_routes_are_registered():
         # Golang 带空的 process_selector 按未传处理
         (TaskSubmitRequestSerializer, {**GOLANG_TASK_SUBMIT_REQUEST, "process_selector": {}}),
         (TaskSubmitRequestSerializer, {**GOLANG_TASK_SUBMIT_REQUEST, "process_selector": None}),
+        (TaskSubmitRequestSerializer, JAVA_TASK_SUBMIT_REQUEST),
+        (
+            TaskSubmitRequestSerializer,
+            {**JAVA_TASK_SUBMIT_REQUEST, "collection_type": "java_allocation"},
+        ),
+        (PlannedTaskSubmitRequestSerializer, JAVA_TASK_SUBMIT_REQUEST),
+        (TaskEditRequestSerializer, {**JAVA_TASK_SUBMIT_REQUEST, "task_id": 123}),
+        (EventListRequestSerializer, with_filters(collection_methods=["java"], collection_types=["java_cpu"])),
+        (TaskSubmitRequestSerializer, PYTHON_TASK_SUBMIT_REQUEST),
+        (
+            TaskSubmitRequestSerializer,
+            {**PYTHON_TASK_SUBMIT_REQUEST, "collection_type": "python_wall"},
+        ),
+        (PlannedTaskSubmitRequestSerializer, PYTHON_TASK_SUBMIT_REQUEST),
+        (TaskEditRequestSerializer, {**PYTHON_TASK_SUBMIT_REQUEST, "task_id": 123}),
+        (EventListRequestSerializer, with_filters(collection_methods=["python"], collection_types=["python_cpu"])),
         (
             TaskEditRequestSerializer,
             {
@@ -1043,7 +1074,7 @@ def test_request_serializers_accept_doc_payload(serializer_cls, params):
         ),
         (
             TaskSubmitRequestSerializer,
-            {**TASK_SUBMIT_REQUEST, "collection_method": "java", "collection_type": "java_cpu"},
+            {**JAVA_TASK_SUBMIT_REQUEST, "collection_type": "native_cpu"},
         ),
         (
             TaskSubmitRequestSerializer,
@@ -1051,6 +1082,28 @@ def test_request_serializers_accept_doc_payload(serializer_cls, params):
         ),
         # Perf 传空对象仍视为缺少 process_selector
         (TaskSubmitRequestSerializer, {**TASK_SUBMIT_REQUEST, "process_selector": {}}),
+        (
+            TaskSubmitRequestSerializer,
+            {k: v for k, v in JAVA_TASK_SUBMIT_REQUEST.items() if k != "process_selector"},
+        ),
+        (TaskSubmitRequestSerializer, {**JAVA_TASK_SUBMIT_REQUEST, "process_selector": {}}),
+        (
+            TaskSubmitRequestSerializer,
+            {**JAVA_TASK_SUBMIT_REQUEST, "collector_config": {}},
+        ),
+        (
+            TaskSubmitRequestSerializer,
+            {**PYTHON_TASK_SUBMIT_REQUEST, "collection_type": "native_cpu"},
+        ),
+        (
+            TaskSubmitRequestSerializer,
+            {k: v for k, v in PYTHON_TASK_SUBMIT_REQUEST.items() if k != "process_selector"},
+        ),
+        (TaskSubmitRequestSerializer, {**PYTHON_TASK_SUBMIT_REQUEST, "process_selector": {}}),
+        (
+            TaskSubmitRequestSerializer,
+            {**PYTHON_TASK_SUBMIT_REQUEST, "collector_config": {}},
+        ),
         (
             TaskSubmitRequestSerializer,
             {
@@ -1222,13 +1275,28 @@ def test_request_serializers_reject_invalid_boundaries(serializer_cls, params):
     assert not serializer_cls(data=params).is_valid()
 
 
-def test_task_submit_accepts_max_duration():
-    serializer = TaskSubmitRequestSerializer(
-        data={
-            **TASK_SUBMIT_REQUEST,
-            "collector_config": {**TASK_SUBMIT_REQUEST["collector_config"], "duration_sec": 300},
-        }
-    )
+def test_every_collection_type_has_valid_default_config():
+    """新增采集方式或采集类型时，可选值、默认参数和参数校验要一起补上"""
+    types_by_method = META_CONFIG["collection_types_by_method"]
+    collection_types = {collection_type for types in types_by_method.values() for collection_type in types}
+    assert set(types_by_method) == set(META_CONFIG["collection_methods"])
+    assert collection_types == set(TaskSubmitRequestSerializer().fields["collection_type"].choices)
+    assert collection_types == set(META_CONFIG["collector_config"])
+    for collection_type, config in META_CONFIG["collector_config"].items():
+        serializer = TaskSubmitRequestSerializer.COLLECTOR_CONFIG_SERIALIZER_MAP[collection_type](data=config)
+        assert serializer.is_valid(), serializer.errors
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {**TASK_SUBMIT_REQUEST, "collector_config": {**TASK_SUBMIT_REQUEST["collector_config"], "duration_sec": 300}},
+        {**JAVA_TASK_SUBMIT_REQUEST, "collector_config": {"duration_sec": 300}},
+        {**PYTHON_TASK_SUBMIT_REQUEST, "collector_config": {"duration_sec": 300}},
+    ],
+)
+def test_task_submit_accepts_max_duration(params):
+    serializer = TaskSubmitRequestSerializer(data=params)
 
     assert serializer.is_valid(), serializer.errors
 

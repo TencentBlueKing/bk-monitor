@@ -211,6 +211,14 @@ def test_start_returns_task_id_without_confirmation_or_user(web, cmdb):
     assert result["hosts"] == [{"bk_host_id": 1, "ip": "127.0.0.1"}]
 
 
+@pytest.mark.parametrize("collection_type", ["java_allocation", "python_wall"])
+def test_start_accepts_java_and_python(web, cmdb, collection_type):
+    result = app_api.StartActiveProfilingAppResource().request(**{**START_ARGS, "collection_type": collection_type})
+
+    assert web.calls["SubmitTaskResource"][0]["collector_config"] == {"duration_sec": 10}
+    assert (result["collection_type"], result["task_id"]) == (collection_type, TASK_ID)
+
+
 @pytest.mark.parametrize("bk_biz_id", [None, 0, "abc"])
 def test_start_requires_a_concrete_business(web, bk_biz_id):
     with pytest.raises(ValidationError):

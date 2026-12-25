@@ -361,7 +361,7 @@ Profiling 主动采集工作流：门面只做面向 Agent 的参数补全与返
 4. 查询单台主机的采集结果（函数 TopN）- QueryActiveProfilingResultResource
 
 采集:
-1. Perf 采集先预览命令行匹配的进程 - PreviewActiveProfilingProcessesResource
+1. Perf / Java / Python 采集先预览命令行匹配的进程 - PreviewActiveProfilingProcessesResource
 2. 立即执行 / 创建计划 - StartActiveProfilingResource / CreateActiveProfilingPlanResource
 3. 修改 / 启停 / 删除计划 - UpdateActiveProfilingPlanResource / SwitchActiveProfilingPlanResource /
    DeleteActiveProfilingPlanResource
@@ -1113,7 +1113,7 @@ class _TaskSubmitResource(ActiveProfilingCollectMCPMixin, Resource):
             "collector_config": build_collector_config(collection_type, validated_request_data.get("collector_config")),
             "resource_guard_config": build_resource_guard_config(validated_request_data.get("resource_guard_config")),
         }
-        # Golang 不传进程选择器，Perf 未传时交给页面接口报错
+        # Golang 不传进程选择器，其余采集方式未传时交给页面接口报错
         if collection_method != "golang" and "process_selector" in validated_request_data:
             payload["process_selector"] = build_process_selector(validated_request_data["process_selector"])
         return payload
