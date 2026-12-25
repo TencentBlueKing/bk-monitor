@@ -607,6 +607,10 @@ def test_markdown_summary_and_conclusion_boundaries_and_backward_compat(authoriz
         [],
         {"content": "   ", "format": "markdown"},
         {"content": "ok", "format": "html"},
+        {"content": "ok", "format": []},
+        {"content": "ok", "format": {}},
+        {"content": "ok", "format": 1},
+        {"content": "ok", "format": True},
         {"content": "ok", "interaction": {"type": "link", "target": "https://evil.example.test"}},
     ):
         assert _markdown_text_value(invalid) is None
@@ -726,3 +730,89 @@ def test_markdown_summary_and_conclusion_boundaries_and_backward_compat(authoriz
     assert '"summary":"历史纯文本摘要"' in replayed[0]["content"]
     assert '"format":"markdown"' in replayed[0]["content"]
     assert "${BcsPod:demo-0}" in replayed[0]["content"]
+
+
+def test_malformed_non_string_format_omits_optional_summary_without_dropping_valid_cards(fetch):
+    from ai_agent.services.alert_diagnosis_cards import project_diagnosis_panels
+    from ai_agent.services.card_interactions import decorate_trusted_card_data
+
+    fetch.return_value = {
+        "schema_version": "1.0",
+        "subject": {"type": "alert", "alert_id": ALERT},
+        "status": "succeeded",
+        "is_mock": False,
+        "source": {"type": "alert_analysis", "trigger_type": "auto"},
+        "analysis": {
+            "alert_summary": {
+                "alert_cause_reason": "主调服务响应超时",
+                "alert_impact_severity": {"content": "畸形布尔格式", "format": True},
+            },
+            "dimension_summary": {"content": "畸形数组格式", "format": []},
+            "trace_summary": {"content": "畸形对象格式", "format": {}},
+            "logs_summary": {"content": "畸形数值格式", "format": 123},
+            "events_summary": {"content": "畸形嵌套数组", "format": ["markdown"]},
+            "tool_call_results": {
+                "alerts_analysis": {"dimension_drill": [{"dimensions": {"service": "order-svc"}}]},
+                "trace_analysis": {"trace_messages_analysis": [{"app_name": "app-a", "pattern": "timeout"}]},
+                "logs_analysis": {"logs_from_alerts": [{"index_set_id": 1, "pattern": "pool exhausted"}]},
+                "events_analysis": {"k8s_events": {"items": [{"title": "BackOff"}], "total": 1}},
+            },
+        },
+    }
+    result = _fetch_standalone_alert_analysis(
+        alert_id=ALERT,
+        bk_biz_id=7,
+        components=["report"],
+        username="reader",
+        resource_permission=Mock(return_value="granted"),
+    )
+    assert result["status"] == "ready"
+    assert [c["card_type"] for c in result["cards"]] == [
+        "alert_conclusion",
+        "alert_dimension",
+        "alert_trace",
+        "alert_log",
+        "alert_event",
+    ]
+    assert result["cards"][0]["data"]["fields"] == [
+        {"label": "告警原因：", "value": {"content": "主调服务响应超时", "format": "markdown"}, "panel": "summary"}
+    ]
+    for sub_card in result["cards"][1:]:
+        assert "summary" not in sub_card["data"]
+        decorated = decorate_trusted_card_data(sub_card["card_type"], sub_card["data"], bk_biz_id=7)
+        validate_ui_spec(build_card_spec(sub_card["card_type"], decorated, block_id="b-malformed"))
+
+    legacy = project_diagnosis_panels(
+        {
+            "incident_diagnosis": {
+                "sub_panels": {
+                    "summary": {
+                        "status": "finished",
+                        "content": {
+                            "reason": "下游连接超时",
+                            "impact": {"content": "畸形格式", "format": []},
+                        },
+                    },
+                    "trace_analysis": {
+                        "is_show": True,
+                        "individual_summary": {"content": "畸形摘要", "format": {}},
+                        "content": [{"app_name": "app-a", "pattern": "timeout"}],
+                    },
+                }
+            }
+        },
+        components=["report"],
+        alert_id=ALERT,
+    )
+    assert legacy["status"] == "ready"
+    assert [c["card_type"] for c in legacy["cards"]] == ["alert_conclusion", "alert_trace"]
+    assert legacy["cards"][0]["data"]["fields"][0]["value"] == {"content": "下游连接超时", "format": "markdown"}
+    assert "summary" not in legacy["cards"][1]["data"]
+
+    decorated_conc = decorate_trusted_card_data(
+        "alert_conclusion",
+        {"variant": "unlinked", "fields": [{"label": "告警原因：", "value": {"content": "连接超时", "format": []}}]},
+        bk_biz_id=7,
+    )
+    assert "format" not in decorated_conc["fields"][0]["value"]
+    validate_ui_spec(build_card_spec("alert_conclusion", decorated_conc, block_id="b-conc-malformed"))

@@ -1174,7 +1174,7 @@ def decorate_trusted_card_data(
                 )
                 if interaction_url or can_chat:
                     wrapped_val: dict[str, Any] = {"content": content}
-                    if raw_format in ("json", "markdown", "text"):
+                    if isinstance(raw_format, str) and raw_format in {"json", "markdown", "text"}:
                         wrapped_val["format"] = raw_format
                     if interaction_url:
                         wrapped_val["interaction"] = {"type": "link", "target": interaction_url}

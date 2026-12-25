@@ -608,7 +608,7 @@ def _markdown_text_value(value: Any) -> dict[str, str] | None:
         if not isinstance(content, str) or not content.strip():
             return None
         fmt = value.get("format")
-        if fmt is not None and fmt not in {"json", "markdown", "text"}:
+        if fmt is not None and (not isinstance(fmt, str) or fmt not in {"json", "markdown", "text"}):
             return None
         return {"content": content.strip(), "format": fmt or "markdown"}
     if not isinstance(value, str):
