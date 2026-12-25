@@ -66,6 +66,67 @@
     }
   }
 
+  // 保留 chat-x 的 inline-flex，短引用与追问同行，长引用在输入框和消息气泡内自动换行。
+  .ai-chat-input-container .ai-slash-input[contenteditable='true'] .ai-mention-tag[data-tag-type='diagnosis-reference'],
+  .ai-user-message-content .ai-mention-text .ai-mention-tag[data-tag-type='diagnosis-reference'] {
+    box-sizing: border-box;
+    gap: 6px;
+    align-items: flex-start;
+    max-width: 100%;
+    height: auto;
+    padding: 4px 8px;
+    margin: 3px 0;
+    vertical-align: middle;
+    color: #344e74;
+
+    // 引用已完整展示，避免悬停时再弹出同一段长文遮住追问。光标和删除由编辑器处理。
+    pointer-events: none;
+    background: #f0f5ff;
+    border-left: 2px solid #a3c5fd;
+    border-radius: 4px;
+
+    .ai-resource-icon {
+      height: var(--ai-line-height-compact, 20px);
+      color: #3a84ff;
+    }
+
+    .ai-mention-tag-name {
+      min-width: 0;
+      word-break: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  // 文件是行内引用。长文件名只在输入框中省略，给尾随空格、光标和后续输入留出位置。
+  .ai-slash-input[contenteditable='true'] .ai-mention-tag[data-tag-type='artifact'] {
+    max-width: 75%;
+
+    .ai-mention-tag-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  // 气泡里保留完整文件名。长路径换行时撑开标签，避免盖住后面的提问。
+  .ai-user-message-content .ai-mention-text .ai-mention-tag[data-tag-type='artifact'] {
+    align-items: flex-start;
+    max-width: 100%;
+    height: auto;
+    min-height: 22px;
+    vertical-align: top;
+
+    .ai-resource-icon {
+      height: var(--ai-line-height-compact, 20px);
+    }
+
+    .ai-mention-tag-name {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+  }
+
   &.is-full-screen {
     border: 0;
     border-radius: 0;
@@ -96,20 +157,20 @@
     border-radius: 8px;
     transform: translateX(-50%);
 
+    @media (prefers-reduced-motion: no-preference) {
+      animation-name: ai-whale-fullscreen-hint;
+      animation-fill-mode: both;
+    }
+
     kbd {
       flex: none;
       padding: 5px;
       font: inherit;
       color: inherit;
       background: transparent;
-      border: 1px solid currentColor;
+      border: 1px solid currentcolor;
       border-radius: 2px;
       box-shadow: none;
-    }
-
-    @media (prefers-reduced-motion: no-preference) {
-      animation-name: ai-whale-fullscreen-hint;
-      animation-fill-mode: both;
     }
   }
 
@@ -292,11 +353,50 @@
 
     &.is-dock {
       top: 0;
+      right: 100%;
       bottom: 0;
+      left: auto;
+      width: var(--ai-whale-dock-resize-width);
+      color: #c4c6cc;
+      background: #f2f6fc;
 
-      &:hover {
-        background: #3a84ff;
-        opacity: 0.4;
+      @media (prefers-reduced-motion: no-preference) {
+        transition: color 0.15s;
+
+        &::before {
+          transition: opacity 0.15s;
+        }
+      }
+
+      // 保留整高的拖拽热区，仅在悬停和拖动时显示细线，避免色块盖住聊天内容。
+      &::before,
+      &::after {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 50%;
+        width: 1px;
+        margin: auto 0;
+        content: '';
+        background: currentcolor;
+        opacity: 0;
+      }
+
+      &::after {
+        width: 4px;
+        height: min(200px, 40%);
+        border-radius: 2px;
+        opacity: 1;
+        transform: translateX(-50%);
+      }
+
+      &:hover,
+      &:active {
+        color: #1768ef;
+
+        &::before {
+          opacity: 1;
+        }
       }
     }
   }
@@ -306,10 +406,9 @@
     margin: 10px 0;
   }
 
-  // 停靠只改变窗口外框，内部的消息、输入框和发送状态由 chat-x 统一渲染。
   &.is-docked {
+    overflow: visible;
     border: 0;
-    border-left: 1px solid #e9edf5;
     border-radius: 0;
     box-shadow: none;
   }
@@ -906,4 +1005,3 @@
     width: 14px;
   }
 }
-

@@ -6,6 +6,22 @@
   padding: 16px;
   background: #f2f6fc;
 
+  // 由容器切换变量，确保 Chromium 在鼠标进出正文时重绘滑块，保持滚动条占位不变。
+  @media (hover: hover) and (forced-colors: none) {
+    &:not(:hover) {
+      --alarm-detail-scrollbar-thumb: transparent;
+
+      &::-webkit-scrollbar-thumb {
+        background: var(--alarm-detail-scrollbar-thumb);
+        box-shadow: none;
+      }
+
+      @supports not selector(::-webkit-scrollbar-thumb) {
+        scrollbar-color: var(--alarm-detail-scrollbar-thumb) transparent;
+      }
+    }
+  }
+
   .panel-tab {
     position: sticky;
     top: -16px;

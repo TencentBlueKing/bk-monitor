@@ -48,6 +48,8 @@ const DEFAULT_TOP = 56;
 const MIN_HEIGHT = 400;
 const DOCK_MIN_WIDTH = 360;
 const DOCK_CONTENT_MIN_WIDTH = 400;
+/** 占位区左侧单独留出拖拽热区，避免遮住详情滚动条或侵入聊天框。 */
+const DOCK_RESIZE_WIDTH = 12;
 /** 对话侧栏展开时主聊天区的最小宽度，与 ai-blueking 一致 */
 const MAIN_MIN_WIDTH = 400;
 /** 对话侧栏默认宽度，与 ai-blueking 一致 */
@@ -209,18 +211,18 @@ export const useWindowFrame = (onFrame?: (event: AiWhaleFrameEvent) => void) => 
   };
 
   /**
-   * 占位节点总宽度：给详情内容至少留 DOCK_CONTENT_MIN_WIDTH；
+   * 计算聊天窗口宽度（含对话侧栏，不含把手），为详情和把手预留空间。
    * 对话侧栏展开时尽量给主聊天区留出 MAIN_MIN_WIDTH，空间不够时优先保证详情内容
    */
   const fitDockTotal = (element: HTMLElement, total: number) => {
     const containerWidth = element.parentElement?.clientWidth || window.innerWidth;
-    const max = Math.max(DOCK_MIN_WIDTH, containerWidth - DOCK_CONTENT_MIN_WIDTH);
+    const max = Math.max(DOCK_MIN_WIDTH, containerWidth - DOCK_CONTENT_MIN_WIDTH - DOCK_RESIZE_WIDTH);
     const min = Math.min(asideWidth.value ? MAIN_MIN_WIDTH + asideWidth.value : DOCK_MIN_WIDTH, max);
     return clamp(total, min, max);
   };
 
   /**
-   * 内嵌时窗口完全贴合占位节点，展开对话侧栏就加宽占位节点，
+   * 内嵌时窗口和把手共同占满占位节点，展开对话侧栏就加宽占位节点，
    * 详情内容通过 flex 自适应收窄，不会被小鲸盖住
    */
   const applyDockWidth = (element: HTMLElement, animate = false) => {
@@ -233,7 +235,7 @@ export const useWindowFrame = (onFrame?: (event: AiWhaleFrameEvent) => void) => 
     } else {
       element.style.transition = '';
     }
-    element.style.flexBasis = `${fitDockTotal(element, dockWidth + asideWidth.value)}px`;
+    element.style.flexBasis = `${fitDockTotal(element, dockWidth + asideWidth.value) + DOCK_RESIZE_WIDTH}px`;
   };
 
   /** 逐帧贴合占位节点；节点被隐藏或随页面缓存暂时移出时窗口跟着隐藏，回来后继续贴合 */
@@ -249,7 +251,9 @@ export const useWindowFrame = (onFrame?: (event: AiWhaleFrameEvent) => void) => 
     // 侧栏弹出动画结束后层级可能变化
     layerTimer = window.setTimeout(updateLayer, 400);
     const update = () => {
-      const { left, top, width, height } = element.getBoundingClientRect();
+      const { left: start, top, width: total, height } = element.getBoundingClientRect();
+      const left = start + DOCK_RESIZE_WIDTH;
+      const width = Math.max(0, total - DOCK_RESIZE_WIDTH);
       const previous = dockRect.value;
       if (previous?.left !== left || previous.top !== top || previous.width !== width || previous.height !== height) {
         dockRect.value = { height, left, top, width };
@@ -264,6 +268,7 @@ export const useWindowFrame = (onFrame?: (event: AiWhaleFrameEvent) => void) => 
       const rect = dockRect.value;
       if (!rect?.width || !rect.height) return { display: 'none' };
       return {
+        '--ai-whale-dock-resize-width': `${DOCK_RESIZE_WIDTH}px`,
         height: `${rect.height}px`,
         left: `${rect.left}px`,
         top: `${rect.top}px`,
@@ -382,7 +387,7 @@ export const useWindowFrame = (onFrame?: (event: AiWhaleFrameEvent) => void) => 
   const startDockResize = (event: PointerEvent) => {
     const element = dockElement;
     if (!element) return;
-    const originWidth = element.getBoundingClientRect().width;
+    const originWidth = element.getBoundingClientRect().width - DOCK_RESIZE_WIDTH;
     pointer.start(
       event,
       dx => {
