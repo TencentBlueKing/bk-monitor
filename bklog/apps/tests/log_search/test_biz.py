@@ -335,6 +335,7 @@ class TestBiz(TestCase):
         result = self.biz_handler.batch_get_agent_status((HOST_LIST_AGENT, NODE_INSTANCE, NODE_MAPPING))
         self.assertEqual(result, AGENT_STATUS_RESULT)
 
+    @override_settings(BK_SUPPLIER_ACCOUNT="")
     def test_get_dynamic_group_without_supplier_account(self):
         captured_params = []
 

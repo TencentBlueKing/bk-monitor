@@ -513,7 +513,11 @@ def search_module(
 
     # 如果未指定 bk_set_id，需要遍历所有集群查询模块
     # 使用 ThreadPoolExecutor 进行并发查询以提升性能
-    _, set_list = search_set(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id)
+    _, set_list = search_set(
+        bk_tenant_id=bk_tenant_id,
+        bk_biz_id=bk_biz_id,
+        bk_supplier_account=bk_supplier_account,
+    )
     bk_set_ids = [s.bk_set_id for s in set_list]
 
     if not bk_set_ids:
