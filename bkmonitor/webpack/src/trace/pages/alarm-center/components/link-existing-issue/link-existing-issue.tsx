@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { type PropType, computed, defineComponent, onScopeDispose, shallowRef, watch } from 'vue';
+import { type PropType, computed, defineComponent, nextTick, onScopeDispose, shallowRef, watch } from 'vue';
 
 import { Select } from 'bkui-vue';
 import dayjs from 'dayjs';
@@ -85,6 +85,11 @@ export default defineComponent({
       type: Boolean,
       default: false,
     },
+    /** 是否自动展开下拉列表（无已选 Issue 且进入关联模式时） */
+    autoOpen: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: {
     'update:modelValue': (_val: string) => typeof _val === 'string',
@@ -109,6 +114,11 @@ export default defineComponent({
     const loadError = shallowRef('');
     /** 校验错误提示 */
     const errMsg = shallowRef('');
+    /** 选择器组件实例（用于主动展开下拉） */
+    interface SelectPopoverInstance {
+      showPopover?: () => void;
+    }
+    let selectorRef: null | SelectPopoverInstance = null;
     /** 下拉面板是否展开 */
     const isToggle = shallowRef(false);
     /** 当前选中的 Issue */
@@ -259,6 +269,35 @@ export default defineComponent({
     /** 搜索输入防抖处理（300ms），避免频繁触发接口请求 */
     const handleSearchDebounce = debounce(handleSearch, 300);
 
+    /** 记录选择器组件实例 */
+    function setSelectorRef(el: unknown) {
+      selectorRef = (el as SelectPopoverInstance) || null;
+    }
+
+    /** 主动展开选择列表 */
+    function open() {
+      if (props.disabled || props.modelValue) return;
+      selectorRef?.showPopover?.();
+    }
+
+    /** 无已选 Issue 时，等 DOM 更新完成后展开选择列表 */
+    function requestAutoOpen() {
+      if (!props.autoOpen || props.disabled || props.modelValue) return;
+      nextTick(() => {
+        if (props.autoOpen && !props.disabled && !props.modelValue) {
+          open();
+        }
+      });
+    }
+
+    // 已挂载后进入选择模式时：未选中 Issue 则自动展开；若加载中 disabled 阻止展开，加载结束后补展开
+    watch(
+      [() => props.autoOpen, () => props.disabled],
+      ([autoOpen, disabled]) => {
+        if (autoOpen && !disabled) requestAutoOpen();
+      }
+    );
+
     /**
      * @description 下拉面板展开 / 收起
      * @param {boolean} val - 是否展开
@@ -366,6 +405,7 @@ export default defineComponent({
       tipText,
       getStatusText,
       isRelated,
+      setSelectorRef,
       handleToggle,
       handleScrollEnd,
       handleSearchDebounce,
@@ -382,6 +422,7 @@ export default defineComponent({
         </div>
         <div class={['link-existing-issue-content', { 'is-error': this.errMsg }]}>
           <Select
+            ref={this.setSelectorRef}
             class='link-existing-issue-selector'
             popoverOptions={{
               extCls: 'link-existing-issue-popover',
@@ -393,6 +434,7 @@ export default defineComponent({
             noDataText={this.noDataText}
             placeholder={this.t('请选择 Issue')}
             scrollLoading={this.scrollLoading}
+            showOnInit={this.autoOpen && !this.disabled && !this.modelValue}
             filterable
             onScroll-end={this.handleScrollEnd}
             onSearch-change={this.handleSearchDebounce}
