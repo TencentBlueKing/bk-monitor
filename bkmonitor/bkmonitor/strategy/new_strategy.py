@@ -3205,7 +3205,6 @@ class Strategy(AbstractConfig):
         new_kpi_queries = self._mark_new_kpi_routes() if save_algorithm and not rollback else set()
         strict_route_save = (
             self.id > 0
-            and settings.IS_ACCESS_BK_DATA
             and any(
                 algorithm.type == AlgorithmModel.AlgorithmChoices.IntelligentDetect
                 for item in self.items
@@ -3394,9 +3393,12 @@ class Strategy(AbstractConfig):
                 elif copied_route:
                     query.intelligent_detect = {}
                 continue
+            current_route = getattr(query, "intelligent_detect", {}) or {}
+            if saved_route.get("data_flow_id") and current_route.get("data_flow_id"):
+                current_route.setdefault("use_sdk", False)
             if getattr(query, "intelligent_detect_in_request", False):
                 continue
-            if saved_route and not getattr(query, "intelligent_detect", {}):
+            if saved_route and not current_route:
                 query.intelligent_detect = copy.deepcopy(saved_route)
                 if query.intelligent_detect.get("data_flow_id"):
                     query.intelligent_detect.setdefault("use_sdk", False)
@@ -3480,11 +3482,7 @@ class Strategy(AbstractConfig):
         """
         from bkmonitor.models import AlgorithmModel
 
-        # 1. 未开启计算平台接入，则直接返回
-        if not settings.IS_ACCESS_BK_DATA:
-            return False, ""
-
-        # 2. 获取配置的智能检测算法(AIOPS)
+        # 1. 获取配置的智能检测算法(AIOPS)
         intelligent_algorithm = None
         algorithm_plan_id = None
         for algorithm in chain(*(item.algorithms for item in self.items)):
@@ -3493,12 +3491,22 @@ class Strategy(AbstractConfig):
                 algorithm_plan_id = algorithm.config.get("plan_id", 0)
                 break
 
-        # 3. 未找到配置的智能检测算法(AIOPS)，则直接返回
         if save_algorithm:
             self.validate_strict_kpi_routes()
-        if save_algorithm and self.configure_saved_kpi_route(previous_strategy):
-            return False, intelligent_algorithm
+            has_strict_kpi = any(
+                is_strict_kpi(algorithm.type, algorithm.config)
+                for item in self.items
+                for algorithm in item.algorithms
+                if algorithm.type in AlgorithmModel.AIOPS_ALGORITHMS
+            )
+            if has_strict_kpi and self.configure_saved_kpi_route(previous_strategy):
+                return False, intelligent_algorithm
 
+
+        if not settings.IS_ACCESS_BK_DATA:
+            return False, ""
+
+        # 2. 未找到配置的智能检测算法(AIOPS)，则直接返回
         if not intelligent_algorithm:
             return False, ""
 
@@ -3576,7 +3584,7 @@ class Strategy(AbstractConfig):
         return item, algorithm, query
 
     def validate_strict_kpi_routes(self, *, item_ids=None):
-        if not settings.IS_ACCESS_BK_DATA or str(self.id) in settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS:
+        if str(self.id) in settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS:
             return
         for item in self.items:
             if item_ids is not None and item.id not in item_ids:
@@ -3590,7 +3598,7 @@ class Strategy(AbstractConfig):
 
     def configure_saved_kpi_route(self, previous_strategy, *, keep_deployment=False, item_ids=None):
         """Only explicit algorithm saves opt in; loading a strategy never selects a new deployment."""
-        if not settings.IS_ACCESS_BK_DATA or str(self.id) in settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS:
+        if str(self.id) in settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS:
             return False
         if len(self.items) == 1 and item_ids is not None and self.items[0].id not in item_ids:
             return False
@@ -3601,8 +3609,10 @@ class Strategy(AbstractConfig):
             for item, match in zip(self.items, matches):
                 if item_ids is not None and item.id not in item_ids:
                     continue
-                if not self._isolated_kpi_components(item):
-                    continue
+                if match is not None and item_ids is None:
+                    old_item = old_by_id[match]
+                    if not self._strict_kpi_item_config_changed(item, old_item):
+                        continue
                 # Apply the same route rules independently to each item.
                 scoped = copy.copy(self)
                 scoped.items = [item]
@@ -3719,6 +3729,28 @@ class Strategy(AbstractConfig):
         item.time_delay = (old_item.time_delay if old_item else item.time_delay) if len(item.algorithms) > 1 else 60
         item.persist_route_time_delay = True
         return True
+
+    def _strict_kpi_item_config_changed(self, item, old_item):
+        if (
+            item.target != old_item.target
+            or item.functions != old_item.functions
+            or item.expression != old_item.expression
+            or item.time_delay != old_item.time_delay
+        ):
+            return True
+
+        if [
+            (algorithm.type, algorithm.level, algorithm.config or {}) for algorithm in item.algorithms
+        ] != [
+            (algorithm.type, algorithm.level, algorithm.config or {}) for algorithm in old_item.algorithms
+        ]:
+            return True
+        if len(item.query_configs) != len(old_item.query_configs):
+            return True
+        return any(
+            self._kpi_history_query(query) != self._kpi_history_query(old_query)
+            for query, old_query in zip(item.query_configs, old_item.query_configs)
+        )
 
     @staticmethod
     def _kpi_history_query(query):

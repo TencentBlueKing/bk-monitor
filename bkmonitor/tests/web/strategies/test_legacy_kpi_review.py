@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from rest_framework.exceptions import ValidationError
 
-from bkmonitor.models import AlgorithmModel, QueryConfigModel, StrategyModel
+from bkmonitor.models import AlgorithmModel, ItemModel, QueryConfigModel, StrategyModel
 from bkmonitor.dataflow.constant import AccessStatus
 from bkmonitor.strategy.new_strategy import QueryConfig, Strategy
 from bkmonitor.strategy.strict_kpi import BKFARA_RESOURCE, KPI_BKM
@@ -202,21 +202,32 @@ def test_copy_with_shared_legacy_query_still_rejects(settings):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("explicit_sdk", [False, True])
-def test_full_save_preserves_legacy_flow_with_sdk_default(settings, monkeypatch, explicit_sdk):
+@pytest.mark.parametrize(
+    "request_route,explicit,expect_sdk,expect_flow",
+    [
+        ({}, False, False, True),
+        ({"data_flow_id": 123}, True, False, True),
+        ({"data_flow_id": 123, "use_sdk": False}, True, False, True),
+        ({"use_sdk": True}, True, True, False),
+    ],
+)
+def test_full_save_preserves_legacy_flow_with_sdk_default(
+    settings, monkeypatch, request_route, explicit, expect_sdk, expect_flow
+):
     strategy = seed_legacy(settings, plan=87)
     settings.IS_ACCESS_BK_DATA = True
     settings.BK_DATA_PLAN_ID_INTELLIGENT_DETECTION = 87
     query = strategy.items[0].query_configs[0]
-    query.intelligent_detect = {"use_sdk": True} if explicit_sdk else {}
-    query.intelligent_detect_in_request = explicit_sdk
+    query.intelligent_detect = request_route.copy()
+    query.intelligent_detect_in_request = explicit
     monkeypatch.setattr(strategy, "access_aiops", Mock())
     strategy.save(audit_operator="test")
     route = QueryConfigModel.objects.get(strategy_id=strategy.id).config["intelligent_detect"]
-    if explicit_sdk:
-        assert route["use_sdk"] is True and "data_flow_id" not in route
-    else:
+    assert route["use_sdk"] is expect_sdk
+    if expect_flow:
         assert route["data_flow_id"] == 123 and route["use_sdk"] is False
+    else:
+        assert "data_flow_id" not in route
 
 
 @pytest.mark.django_db
@@ -241,6 +252,44 @@ def test_removed_kpi_does_not_inherit_route_owned_by_it(settings):
     settings.IS_ACCESS_BK_DATA = False
     strategy.save(audit_operator="test")
     assert not QueryConfigModel.objects.get(strategy_id=strategy.id).config.get("intelligent_detect")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("change", ["remove_kpi", "replace_metric"])
+def test_full_save_and_cache_keep_raw_query_after_legacy_kpi_change(settings, monkeypatch, change):
+    from alarm_backends.core.cache.strategy import StrategyCacheManager
+
+    strategy = seed_legacy(settings, source=DataSourceLabel.BK_MONITOR_COLLECTOR)
+    settings.IS_ACCESS_BK_DATA = False
+    item = strategy.items[0]
+    query = item.query_configs[0]
+    query.intelligent_detect = {}
+    query.intelligent_detect_in_request = False
+    if change == "remove_kpi":
+        item.algorithms[0].type = AlgorithmModel.AlgorithmChoices.Threshold
+        item.algorithms[0].config = []
+    else:
+        query.metric_field = "replacement_metric"
+
+    strategy.save(audit_operator="test")
+    saved = Strategy.from_models(StrategyModel.objects.filter(id=strategy.id))[0]
+    saved_query = saved.items[0].query_configs[0]
+    assert not saved_query.intelligent_detect
+
+    payload = saved.to_dict()
+    if change == "remove_kpi":
+        # Older cache payloads may still carry the Flow output route after the KPI is removed.
+        payload["items"][0]["query_configs"][0]["intelligent_detect"] = {
+            "data_flow_id": 123,
+            "result_table_id": "synthetic_output",
+            "metric_field": "value",
+        }
+    monkeypatch.setattr(StrategyCacheManager, "transform_targets", lambda item: None)
+    monkeypatch.setattr(StrategyCacheManager, "get_query_md5", lambda *args: "synthetic")
+    assert StrategyCacheManager.handle_strategy(payload)
+    cached_query = payload["items"][0]["query_configs"][0]
+    assert cached_query["result_table_id"] == saved_query.result_table_id
+    assert cached_query["metric_field"] == saved_query.metric_field
 
 
 @pytest.mark.django_db
@@ -284,7 +333,8 @@ def test_partial_query_change_restarts_sdk_history(settings):
 
 
 @pytest.mark.django_db
-def test_multiple_strict_items_send_strict_model_to_init_and_predict(settings, monkeypatch):
+@pytest.mark.parametrize("access_bk_data", [True, False])
+def test_multiple_strict_items_send_strict_model_to_init_and_predict(settings, monkeypatch, access_bk_data):
     import time
 
     from alarm_backends.core.control.mixins.detect import algorithm_extra_config
@@ -293,7 +343,7 @@ def test_multiple_strict_items_send_strict_model_to_init_and_predict(settings, m
     from api.aiops_sdk.default import KpiInitDependResource, KpiPredictResource
     from core.drf_resource import APIResource
 
-    settings.IS_ACCESS_BK_DATA = True
+    settings.IS_ACCESS_BK_DATA = access_bk_data
     settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = set()
     settings.AIOPS_SDK_INIT_CONCURRENCY = 2
     settings.AIOPS_SDK_PREDICT_CONCURRENCY = 2
@@ -395,6 +445,73 @@ def test_partial_strict_save_leaves_other_items_on_their_routes(settings):
     queries.append({**queries[0], "id": 0, "alias": "b"})
     with pytest.raises(ValidationError, match="严格模式"):
         StrategyConfigUpdater.prepare(current, {"items": [{"id": first.id, "query_configs": queries}]})
+
+
+@pytest.mark.django_db
+def test_partial_algorithm_replacement_clears_only_unsupported_strict_route(settings):
+    from bkmonitor.strategy.partial_update import StrategyConfigUpdater
+
+    settings.IS_ACCESS_BK_DATA = True
+    settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = set()
+    strategy = make_strategy("synthetic strict algorithm replacement", plan=5, count=2)
+    strategy.save(audit_operator="test")
+    current = Strategy.from_models(StrategyModel.objects.filter(id=strategy.id))[0]
+    changed_item = current.items[0]
+    replacement = changed_item.to_dict()["algorithms"]
+    replacement[0]["type"] = AlgorithmModel.AlgorithmChoices.Threshold
+    replacement[0]["config"] = []
+
+    plan = StrategyConfigUpdater.prepare(
+        current, {"items": [{"id": changed_item.id, "algorithms": replacement}]}
+    )
+
+    assert not plan.candidate.items[0].query_configs[0].intelligent_detect
+    assert plan.candidate.items[1].query_configs[0].intelligent_detect[BKFARA_RESOURCE] == KPI_BKM
+    assert plan.candidate.items[1].algorithms[0].config["service_name"] == "strict"
+
+
+@pytest.mark.django_db
+def test_full_save_migrates_only_changed_strict_kpi_item(settings):
+    settings.IS_ACCESS_BK_DATA = True
+    settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = set()
+    settings.BK_DATA_PLAN_ID_INTELLIGENT_DETECTION = 87
+    strategy = make_strategy("synthetic strict selective migration", plan=5, count=2)
+    strategy.items[1].algorithms[0].type = AlgorithmModel.AlgorithmChoices.Threshold
+    strategy.items[1].algorithms[0].config = []
+    strategy.save(audit_operator="test")
+
+    item_models = list(ItemModel.objects.filter(strategy_id=strategy.id).order_by("id"))
+    first_item = item_models[0]
+    first_item.time_delay = 37
+    first_item.save(update_fields=["time_delay"])
+    first_query = QueryConfigModel.objects.filter(item_id=first_item.id).first()
+    first_query.config["intelligent_detect"] = {
+        "use_sdk": False,
+        "data_flow_id": 123,
+        "result_table_id": "synthetic_output",
+    }
+    first_query.save(update_fields=["config"])
+    first_algorithm = AlgorithmModel.objects.filter(item_id=first_item.id).first()
+    first_algorithm.config = {"plan_id": 5, "args": {}}
+    first_algorithm.save(update_fields=["config"])
+
+    current = Strategy.from_models(StrategyModel.objects.filter(id=strategy.id))[0]
+    changed_item = current.items[1]
+    changed_item.algorithms[0].type = AlgorithmModel.AlgorithmChoices.IntelligentDetect
+    changed_item.algorithms[0].config = {"plan_id": 5, "args": {}}
+    current.save(audit_operator="test")
+
+    saved = Strategy.from_models(StrategyModel.objects.filter(id=strategy.id))[0]
+    retained_route = saved.items[0].query_configs[0].intelligent_detect
+    migrated_route = saved.items[1].query_configs[0].intelligent_detect
+    assert retained_route["data_flow_id"] == 123
+    assert retained_route["use_sdk"] is False
+    assert BKFARA_RESOURCE not in retained_route
+    assert saved.items[0].time_delay == 37
+    assert migrated_route["use_sdk"] is True
+    assert migrated_route[BKFARA_RESOURCE] == KPI_BKM
+    assert migrated_route["status"] == SDKDetectStatus.PREPARING
+    assert saved.items[1].algorithms[0].config["service_name"] == "strict"
 
 
 @pytest.mark.django_db
