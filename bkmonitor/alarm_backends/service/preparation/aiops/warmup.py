@@ -29,7 +29,7 @@ logger = logging.getLogger("preparation.aiops")
 MAX_CANDIDATES = 256
 MAX_DIMENSIONS = 64
 MAX_WINDOW = 8 * 86400
-QUERY_STEP = 8 * 3600
+BASE_QUERY_STEP = 8 * 3600
 MAX_RECORDS = 32000
 MAX_PARTITIONS = 384
 QUEUE_INTERVAL = 300
@@ -232,7 +232,7 @@ def warmup_dimensions(strategy_id, revision, dimensions):
             return
         # Each selected series writes one Redis hash field per slice. Keep its complete
         # history window and defer excess series without putting them on cooldown.
-        slices = math.ceil((end - start) / QUERY_STEP)
+        slices = math.ceil((end - start) / BASE_QUERY_STEP)
         limit = min(MAX_DIMENSIONS, MAX_PARTITIONS // slices)
         dimensions = select_targets(dimensions, fields, limit)
         with Cache("service-lock").pipeline(transaction=False) as pipe:
@@ -248,11 +248,16 @@ def warmup_dimensions(strategy_id, revision, dimensions):
         source = item.data_sources[0]
         original = source.filter_dict
         filters = {f"{field}__eq": sorted({str(dimensions[k][1][field]) for k in targets}) for field in fields}
+        # An empty recent slice may be an outage. Cover the full window, combining
+        # slices only when even the dense Cartesian product fits the point budget.
+        combinations = math.prod(len(values) for values in filters.values())
+        points_per_series = math.ceil((end - start) / 60) + 1
+        step = end - start if combinations * points_per_series <= MAX_RECORDS else BASE_QUERY_STEP
         source.filter_dict = {**original, **filters}
         try:
             while start < end:
                 warmup.check_current()
-                lower = max(start, end - QUERY_STEP)
+                lower = max(start, end - step)
                 records = item.query_record(lower, end)
                 if len(records) > MAX_RECORDS or item.query.is_partial:
                     logger.warning("Aborted oversized or partial KPI warmup strategy(%s)", strategy_id)
@@ -266,9 +271,6 @@ def warmup_dimensions(strategy_id, revision, dimensions):
                         extra_config=extra,
                         warmup=warmup,
                     )
-                # No relevant points in the latest slice: avoid a full scan for newly created resources.
-                if not processed:
-                    break
                 end = lower
         except ObsoleteWarmup:
             logger.info("Stopped stale KPI warmup strategy(%s)", strategy_id)

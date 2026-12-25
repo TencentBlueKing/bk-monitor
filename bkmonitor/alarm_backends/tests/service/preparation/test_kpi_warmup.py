@@ -221,7 +221,7 @@ def test_other_errors_do_not_touch_redis_or_query(setup_warmup, message):
     strategy.item.query_record.assert_not_called()
 
 
-@pytest.mark.parametrize("hours, expected", [(50, 7), (192, 24)])
+@pytest.mark.parametrize("hours, expected", [(50, 1), (192, 24)])
 def test_query_bound_pushdown_and_exact_post_filter(setup_warmup, monkeypatch, hours, expected):
     strategy, cache, publish, init = setup_warmup
     item = strategy.item
@@ -234,7 +234,7 @@ def test_query_bound_pushdown_and_exact_post_filter(setup_warmup, monkeypatch, h
     )
 
     def query(start, stop):
-        assert stop - start <= warmup.QUERY_STEP
+        assert stop - start <= (hours * 3600 if expected == 1 else warmup.BASE_QUERY_STEP)
         conditions = source.to_unify_query_config()[0]["conditions"]
         assert conditions["condition_list"] == ["and", "and"]
         assert all(field["op"] == "contains" for field in conditions["field_list"])
@@ -356,3 +356,40 @@ def test_redis_partition_budget_preserves_full_history_for_selected_series(
     pending = publish.call_args.kwargs["args"][2]
     assert len(pending) == 64 - selected
     assert not set(pending).intersection(warmup.dimension_id(record["dimensions"]) for record in batches[0])
+
+
+@pytest.mark.parametrize("unrelated", [False, True])
+def test_intermittent_series_after_empty_or_unrelated_slice(setup_warmup, monkeypatch, unrelated):
+    strategy, _, publish, init = setup_warmup
+    item = strategy.item
+    end = 200 * 3600
+    start = end - warmup.MAX_WINDOW
+    monkeypatch.setattr(processor.TsDependPreparationProcess, "generate_depend_time_range", lambda *a: (start, end))
+    first = failed("a")[0]
+    second = dict(failed("b")[0], device="net")
+
+    def query(lower, upper):
+        if lower == start:
+            return [{"host": "b", "device": "net", "_time_": lower + 60, "_result_": 1}]
+        if unrelated:
+            return [{"host": "a", "device": "net", "_time_": upper - 60, "_result_": 2}]
+        return []
+
+    item.query_record.side_effect = query
+    warmup.enqueue_missing_history(item, [(first, shortage(), end), (second, shortage(), end)])
+    warmup.warmup_dimensions(*publish.call_args.kwargs["args"])
+    assert item.query_record.call_count == 24
+    init.assert_called_once()
+    assert init.call_args.kwargs["dependency_data"][0]["dimensions"] == second
+    assert len(init.call_args.kwargs["dependency_data"]) == 1
+
+
+def test_single_new_series_checks_entire_window_once(setup_warmup, monkeypatch):
+    strategy, _, publish, init = setup_warmup
+    end = 200 * 3600
+    start = end - warmup.MAX_WINDOW
+    monkeypatch.setattr(processor.TsDependPreparationProcess, "generate_depend_time_range", lambda *a: (start, end))
+    warmup.enqueue_missing_history(strategy.item, [(failed("a")[0], shortage(), end)])
+    warmup.warmup_dimensions(*publish.call_args.kwargs["args"])
+    strategy.item.query_record.assert_called_once_with(start, end)
+    init.assert_not_called()
