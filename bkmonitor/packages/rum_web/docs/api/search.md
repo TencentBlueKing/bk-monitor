@@ -238,7 +238,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | origin_field         | String              | 顶层字段名（如 `attributes.url.full` 对应 `attributes`，`virtual.viewport` 对应 `virtual`）                  |
 | is_real              | Boolean             | 是否为真实字段（`true` 表示数据中实际存在的字段，`false` 表示计算/虚拟字段）                                                  |
 | is_searchable        | Boolean             | 是否支持搜索                                                                                          |
-| is_agg               | Boolean             | 是否支持字段分析。时间展示字段、记录 ID（含会话 ID、View ID）、关联 Trace ID 和 WebSocket 连接 ID 不作为分析维度。 |
+| is_agg               | Boolean             | 是否支持字段分析                                                                                      |
 | is_list              | Boolean             | 是否支持在列表中展示                                                                                      |
 | supported_operations | Array[Operation]    | 支持的操作符列表                                                                                        |
 | option_values        | Array[OptionValue]  | 预设枚举值列表（可选，分析/候选值显示 {alias}（{value}），列表只显示 {alias}）                                             |
