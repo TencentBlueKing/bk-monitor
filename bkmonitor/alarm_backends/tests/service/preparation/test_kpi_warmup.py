@@ -322,3 +322,37 @@ def test_many_failures_bound_redis_commands_and_batch_size(setup_warmup, monkeyp
     assert counted == [256, 64]
     assert len(cache.keys()) == 65
     assert strategy.item.query_record.call_count == 1
+
+
+@pytest.mark.parametrize("hours, slices, selected", [(50, 7, 54), (192, 24, 16)])
+def test_redis_partition_budget_preserves_full_history_for_selected_series(
+    setup_warmup, monkeypatch, hours, slices, selected
+):
+    strategy, cache, publish, init = setup_warmup
+    item = strategy.item
+    end = 200 * 3600
+    monkeypatch.setattr(
+        processor.TsDependPreparationProcess, "generate_depend_time_range", lambda *a: (end - hours * 3600, end)
+    )
+
+    def query(start, stop):
+        return [
+            {"host": host, "device": "disk", "_time_": stop - 60, "_result_": 1}
+            for host in item.data_sources[0].filter_dict["host__eq"]
+        ]
+
+    item.query_record.side_effect = query
+    failures = [(failed(str(i))[0], shortage(), end) for i in range(64)]
+    warmup.enqueue_missing_history(item, failures)
+    args = publish.call_args.kwargs["args"]
+    warmup.warmup_dimensions(*args)
+    assert item.query_record.call_count == init.call_count == slices
+    batches = [call.kwargs["dependency_data"] for call in init.call_args_list]
+    assert all(len(batch) == selected for batch in batches)
+    assert sum(map(len, batches)) <= warmup.MAX_PARTITIONS
+    assert len(cache.keys()) == 1 + selected
+    cache.delete(*cache.keys("*:scheduled"))
+    warmup.enqueue_missing_history(item, failures)
+    pending = publish.call_args.kwargs["args"][2]
+    assert len(pending) == 64 - selected
+    assert not set(pending).intersection(warmup.dimension_id(record["dimensions"]) for record in batches[0])

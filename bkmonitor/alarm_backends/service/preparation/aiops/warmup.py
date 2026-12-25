@@ -31,6 +31,7 @@ MAX_DIMENSIONS = 64
 MAX_WINDOW = 8 * 86400
 QUERY_STEP = 8 * 3600
 MAX_RECORDS = 32000
+MAX_PARTITIONS = 384
 QUEUE_INTERVAL = 300
 DIMENSION_BACKOFF = 3600
 
@@ -151,17 +152,18 @@ def safe_values(dimensions):
     return all(type(v) in (str, int) and 0 < len(str(v).strip()) and len(str(v)) <= 128 for v in dimensions.values())
 
 
-def select_targets(candidates, fields):
+def select_targets(candidates, fields, limit=None):
+    limit = MAX_DIMENSIONS if limit is None else limit
     # Filters are OR within a field and AND between fields. Bound their Cartesian product too.
     values = {field: set() for field in fields}
     selected = {}
     for key, target in candidates.items():
         _, dimensions = target
         expanded = {field: seen | {str(dimensions[field])} for field, seen in values.items()}
-        if math.prod(map(len, expanded.values())) <= MAX_DIMENSIONS:
+        if math.prod(map(len, expanded.values())) <= limit:
             selected[key] = target
             values = expanded
-        if len(selected) >= MAX_DIMENSIONS:
+        if len(selected) >= limit:
             break
     return selected
 
@@ -222,6 +224,17 @@ def warmup_dimensions(strategy_id, revision, dimensions):
     with renewing_share_lock("kpi-warmup") as check_lease:
         if check_lease is None:
             return
+        process = TsDependPreparationProcess()
+        extra = algorithm_extra_config(algorithm, item)
+        start, end = process.generate_depend_time_range(item, extra)
+        start = max(start, end - MAX_WINDOW)
+        if start >= end or max(target[0] for target in dimensions.values()) <= start:
+            return
+        # Each selected series writes one Redis hash field per slice. Keep its complete
+        # history window and defer excess series without putting them on cooldown.
+        slices = math.ceil((end - start) / QUERY_STEP)
+        limit = min(MAX_DIMENSIONS, MAX_PARTITIONS // slices)
+        dimensions = select_targets(dimensions, fields, limit)
         with Cache("service-lock").pipeline(transaction=False) as pipe:
             for key in dimensions:
                 pipe.set(f"{prefix}:{key}", 1, nx=True, ex=DIMENSION_BACKOFF)
@@ -230,10 +243,6 @@ def warmup_dimensions(strategy_id, revision, dimensions):
             return
 
         warmup = Warmup(strategy_id, revision, targets, check_lease)
-        process = TsDependPreparationProcess()
-        extra = algorithm_extra_config(algorithm, item)
-        start, end = process.generate_depend_time_range(item, extra)
-        start = max(start, end - MAX_WINDOW)
         end = min(end, max(targets.values()))
         processed = set()
         source = item.data_sources[0]
