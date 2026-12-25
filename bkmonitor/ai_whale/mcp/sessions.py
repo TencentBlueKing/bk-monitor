@@ -13,7 +13,7 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
 from ai_agent.services.agui import ChatRun
-from ai_agent.services.agui_history import WebHistory, history_list, record_has_tool_calls
+from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, WebHistory, history_list, record_has_tool_calls
 from ai_agent.services.alert_questions import progress_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, requires_incident_view
 from ai_agent.services.manual_alert import manual_progress_id
@@ -539,6 +539,42 @@ def _is_web_fork(code, records):
     return True
 
 
+def _restore_fork_message_ids(records):
+    """旧分支回写曾丢失内置字段。仅为分叉前的卡片回复恢复候选 ID，后续仍须核验卡片绑定和权限。"""
+    restored = list(records)
+    for index, row in enumerate(records):
+        prop = row.get("property") or {}
+        if prop.get("fork_info") is not None:
+            break
+        if (
+            row.get("role") not in {"assistant", "ai"}
+            or "message_id" in row
+            or prop.get("builtin_property") is not None
+        ):
+            continue
+        extra = prop.get("extra") or {}
+        tid = prop.get("turn_id")
+        if not tid or not isinstance(extra, dict):
+            continue
+        refs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) or []
+        scopes = history_list(extra.get(EVIDENCE_SCOPES_KEY)) or []
+        if not refs or not scopes:
+            continue
+        ids = [ref.get("publication_id") if isinstance(ref, dict) else ref for ref in refs]
+        current = [scope for scope in scopes if isinstance(scope, dict) and scope.get("turn_id") == tid]
+        scoped_ids = [scope.get("publication_id") for scope in current]
+        if not all(isinstance(pid, str) and pid for pid in ids + scoped_ids) or set(scoped_ids) != set(ids):
+            continue
+        message_id = current[0].get("assistant_message_id")
+        if (
+            isinstance(message_id, str)
+            and message_id
+            and all(s.get("assistant_message_id") == message_id for s in current)
+        ):
+            restored[index] = {**row, "message_id": message_id}
+    return restored
+
+
 def authorized_web_turns(session_code, username, bk_biz_id, session, records, protected):
     """Use the MCP evidence policy on Web reads, without requiring a new user message."""
     if not session_code or not username:
@@ -554,6 +590,8 @@ def authorized_web_turns(session_code, username, bk_biz_id, session, records, pr
             session = {"data": {}}
         _verify_session_scope(session, actor, session_code, biz, web_fork=web_fork)
         authorize_business_id(actor, biz)
+        if web_fork:
+            records = _restore_fork_message_ids(records)
         bound = [row for row in records if str((row.get("property") or {}).get("turn_id") or "") in protected]
         return {
             str(row["property"]["turn_id"])
@@ -579,6 +617,8 @@ def web_history_access(session_code, username, bk_biz_id):
             # Never use unverified history as context for a new, attested answer.
             return records[-1:] if records and records[-1].get("role") == "user" else []
         _verify_session_scope(session, actor, session_code, biz, web_fork=web_fork)
+        if web_fork:
+            records = _restore_fork_message_ids(records)
         accepted = _authorized_records(actor, session_code, biz, records)
         current = next((row for row in reversed(records) if row.get("role") == "user"), None)
         if current is None or not any(row is current for row in accepted):
