@@ -442,6 +442,30 @@ def test_retry_and_cluster_selection_keep_the_consumer(setup_links, mocker):
     assert find_registered_bkdata_data_id_name(ds, "bkmonitor") == "primary_metrics"
 
 
+def test_aggregate_schedule_offset(setup_links, mocker):
+    create(RAW)
+    modify(RAW, option={"metric_ingest": INGEST})
+    create(AGG)
+    modify(AGG, option={"metric_aggregate": AGGREGATE})
+    agg = pipeline(AGG)
+    storage = models.DorisStorage.objects.get(table_id=AGG)
+    mocker.patch.object(metric_doris_reconcile, "published_source", return_value=binding_for(pipeline(RAW).output))
+    mocker.patch.object(metric_doris_reconcile, "component_ready", return_value=True)
+    metric_doris_reconcile.ensure_running(agg, storage, binding_for(agg.output))
+    job = agg.data_link.doris_jobs.get()
+    assert job.template_inputs["params"]["schedule_offset_seconds"] == 20
+    job.reconcile_status = "ready"
+    job.pending_action = ""
+    job.remote_id = 7
+    job.save()
+    modify(AGG, option={"metric_aggregate": {**AGGREGATE, "schedule_offset_seconds": 0}})
+    updated = pipeline(AGG)
+    assert updated.output_id == agg.output_id
+    metric_doris_reconcile.ensure_running(updated, storage, binding_for(updated.output))
+    job.refresh_from_db()
+    assert job.pending_action == "drop"
+
+
 def test_candidate_keeps_published_target_until_success(setup_links):
     create(RAW)
     modify(RAW, option={"metric_ingest": INGEST})

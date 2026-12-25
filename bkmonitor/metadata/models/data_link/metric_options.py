@@ -125,6 +125,7 @@ class MetricAggregateOption(BaseModel):
     without: list[str] = Field(default_factory=list)
     window_minutes: int = Field(default=1, gt=0)
     interval_minutes: int = Field(default=1, gt=0)
+    schedule_offset_seconds: int = Field(default=20, ge=0, le=59)
     lookback_minutes: int = Field(default=10, gt=0)
     output_prefix: str = ""
     normalize_callee_method: bool = False
