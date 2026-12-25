@@ -1256,6 +1256,7 @@ def test_plan_a_multi_model_slider_contract_and_dual_channel_executor_routing(mo
             "id": None,
             "llm_code": "hy4-flash",
             "llm_name": "hy4-flash",
+            "icon": "/icons/family.svg",
             "property": {
                 "support_vision": True,
                 "support_thinking": True,
@@ -1275,6 +1276,7 @@ def test_plan_a_multi_model_slider_contract_and_dual_channel_executor_routing(mo
             "id": None,
             "llm_code": "hy4",
             "llm_name": "hy4",
+            "icon": "/icons/specific.svg",
             "property": {
                 "support_vision": True,
                 "support_thinking": True,
@@ -1344,6 +1346,10 @@ def test_plan_a_multi_model_slider_contract_and_dual_channel_executor_routing(mo
     assert "hy4-flash" in listed_codes
     assert "hy4" in listed_codes
     assert "deepseek-v4.1-flash" in listed_codes
+    icons = {item["llm_code"]: item.get("icon") for item in listed}
+    assert icons["hy3"] == "/icons/family.svg"
+    assert icons["hy4"] == "/icons/specific.svg"
+    assert not icons["deepseek-v4.1-flash"]
 
     # Fallback when AIDEV list_agents_v1_llms fails still emits supported_efforts slider contract
     monkeypatch.setattr(
@@ -1356,6 +1362,7 @@ def test_plan_a_multi_model_slider_contract_and_dual_channel_executor_routing(mo
     assert fallback_resp.status_code == 200
     fb_items = json.loads(fallback_resp.render().content)["data"]
     assert [m["llm_code"] for m in fb_items] == ["hy4-flash", "hy4", "hy3"]
+    assert all(not item.get("icon") for item in fb_items)
     assert [e["key"] for e in fb_items[0]["property"]["reasoning"]["supported_efforts"]] == [
         "none",
         "low",
