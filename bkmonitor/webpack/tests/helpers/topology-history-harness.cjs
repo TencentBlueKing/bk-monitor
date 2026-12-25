@@ -105,9 +105,17 @@ function renderGraphHarness(timelineCache = { diff: [], complete: { nodes: [], e
       getEdges() {
         return edgeItems.filter(edge => edge.model.source === this.model.id || edge.model.target === this.model.id);
       },
+      getID() {
+        return this.model.id;
+      },
+      updatePosition({ x, y }) {
+        this.model = { ...this.model, x, y };
+      },
+      refresh() {},
     };
   };
   const graph = {
+    destroyed: false,
     data(data) {
       nodeItems = (data.nodes ?? []).map(makeItem);
       edgeItems = (data.edges ?? []).map(edge => makeItem({ ...edge, id: edge.id ?? topologyEdgeId(edge) }));
@@ -122,6 +130,9 @@ function renderGraphHarness(timelineCache = { diff: [], complete: { nodes: [], e
     },
     findById(id) {
       return items.get(id);
+    },
+    findAllByState() {
+      return [];
     },
     getNodes() {
       return nodeItems;
@@ -186,13 +197,14 @@ function renderGraphHarness(timelineCache = { diff: [], complete: { nodes: [], e
   };
   const topoData = {
     topoRawDataCache: ref(cache),
-    resolveLayout: async data => ({ data, layouted: null }),
+    resolveLayout: async data => ({ data, latestLayout: data }),
     moveToCenterIfNeeded() {},
   };
   const interaction = {
     setHighlightEdge() {},
     handleZoomChange() {},
     toFrontAnomalyEdge() {},
+    highlightSelectedNode() {},
   };
   const renderGraph = new Function(
     'getGraph',
@@ -206,6 +218,7 @@ function renderGraphHarness(timelineCache = { diff: [], complete: { nodes: [], e
     'setTimeout',
     'renderVersion',
     'toFrontEdgeTimer',
+    'activeNodeDrags',
     `${code}; return renderGraph;`
   )(
     () => graph,
@@ -218,7 +231,8 @@ function renderGraphHarness(timelineCache = { diff: [], complete: { nodes: [], e
     { getItem: () => null },
     () => {},
     0,
-    null
+    null,
+    new WeakMap()
   );
   return { renderGraph, nodes: () => nodeItems, edges: () => edgeItems, combos: () => comboItems };
 }
