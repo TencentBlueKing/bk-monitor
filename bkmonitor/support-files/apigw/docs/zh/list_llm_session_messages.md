@@ -1,12 +1,6 @@
 ### 功能描述
 
-**首屏只加载会话问答。** 用户展开某一轮时加载执行过程，再点击工具时加载该次调用的参数和结果。三个操作共用一个接口，通过 `mode` 选择返回内容。
-
-| 用户操作 | mode | 请求依据 | 返回内容 |
-| --- | --- | --- | --- |
-| 打开会话 | `session` | 会话 ID | 一页问答和每轮状态 |
-| 展开一轮 | `process` | 本轮的 Trace ID | 思考片段、中间回复和工具摘要 |
-| 查看工具 | `tool` | 本轮的 Trace ID 和工具 Span ID | 参数、结果和已采集的错误信息 |
+查询智能体会话记录。**首屏只加载问答**，用户展开某一轮或点击工具时，再加载该轮的执行过程或工具详情。
 
 ### 请求地址
 
@@ -17,41 +11,19 @@
 
 ### 请求参数
 
-#### 公共参数
-
-| 字段名 | 类型 | 必选 | 描述 |
-| --- | --- | --- | --- |
-| bk_biz_id | int | 是 | 业务 ID |
-| app_name | string | 是 | APM 应用名称 |
-| mode | string | 是 | `session`、`process` 或 `tool` |
-
-#### 会话问答（session）
-
-只有 `session` 支持分页和时间筛选。每轮对应一条 Trace，分页单位为轮次。
-
-| 字段名 | 类型 | 必选 | 描述 |
-| --- | --- | --- | --- |
-| session_id | string | 是 | 会话 ID |
-| offset | int | 否 | 跳过的轮数，默认 `0`，最小为 `0` |
-| limit | int | 否 | 每页轮数，默认 `20`，范围为 `1～30` |
-| start_time | int | 否 | 开始时间，秒级 Unix 时间戳，与 `end_time` 同时传入 |
-| end_time | int | 否 | 结束时间，秒级 Unix 时间戳，不能早于 `start_time` |
-
-#### 执行过程（process）
-
-| 字段名 | 类型 | 必选 | 描述 |
-| --- | --- | --- | --- |
-| trace_id | string | 是 | 取自 `session` 响应中本轮的 `links[].trace_id` |
-
-#### 工具详情（tool）
-
-从 `process` 响应中找到目标调用。以下参数都取自该调用对应的同一条 `links` 记录。
-
-| 字段名 | 类型 | 必选 | 来源 | 用途 |
+| 字段名 | 类型 | 适用模式 | 必选 | 描述 |
 | --- | --- | --- | --- | --- |
-| trace_id | string | 是 | `trace_id` | 限定当前轮次 |
-| span_id | string | 是 | `tool_span_id` | 定位工具执行记录 |
-| model_span_id | string | 否 | `span_id` | 工具缺少名称或参数时，按调用 ID 从发起模型的输出中补齐 |
+| bk_biz_id | int | 全部 | 是 | 业务 ID |
+| app_name | string | 全部 | 是 | APM 应用名称 |
+| mode | string | 全部 | 是 | `session` 查询问答，`process` 展开执行过程，`tool` 查看工具详情 |
+| session_id | string | `session` | 是 | 会话 ID |
+| offset | int | `session` | 否 | 跳过的轮数，默认 `0`，最小为 `0` |
+| limit | int | `session` | 否 | 每页轮数，每轮对应一条 Trace。默认 `20`，范围为 `1～30` |
+| start_time | int | `session` | 否 | 开始时间，秒级 Unix 时间戳，与 `end_time` 同时传入 |
+| end_time | int | `session` | 否 | 结束时间，秒级 Unix 时间戳，不能早于 `start_time` |
+| trace_id | string | `process`、`tool` | 是 | 本轮的 Trace ID，取自上一步响应的 `links[].trace_id` |
+| span_id | string | `tool` | 是 | 工具执行的 Span ID，取自 `process` 响应的 `links[].tool_span_id` |
+| model_span_id | string | `tool` | 否 | 取自同一条 `links` 记录的 `span_id`，用于从发起模型的输出中补齐工具名称或参数 |
 
 ### 请求参数示例
 
