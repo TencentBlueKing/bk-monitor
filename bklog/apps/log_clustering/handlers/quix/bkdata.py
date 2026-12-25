@@ -56,11 +56,12 @@ def _same_tenant(runtime, tenant):
     return tenant == runtime.bk_tenant_id or (not settings.ENABLE_MULTI_TENANT_MODE and tenant == "default")
 
 
-def _matches(runtime, ref, kind, name):
+def _matches(runtime, ref, kind, name, namespace=None):
+    expected_namespace = runtime.sink["namespace"] if namespace is None else namespace
     return (
         ref.get("kind") == kind
         and ref.get("name") == name
-        and ref.get("namespace", runtime.sink["namespace"]) == runtime.sink["namespace"]
+        and ref.get("namespace", runtime.sink["namespace"]) == expected_namespace
         and _same_tenant(runtime, ref.get("tenant", runtime.bk_tenant_id))
     )
 
@@ -168,20 +169,29 @@ def _check_clean_link(runtime, bus, sink):
         )
 
     require(owned(bus) and owned(sink), _("聚类迁移链路归属不匹配"))
-    biz = _source_biz(runtime, spec["sources"][0])
+    source_ref = spec["sources"][0]
+    biz = _source_biz(runtime, source_ref)
     clustering = sink["spec"]["clustering"]
+    output_namespace = (clustering["result"].get("result_table") or {}).get("namespace", runtime.sink["namespace"])
+    require(
+        isinstance(output_namespace, str) and bool(output_namespace),
+        _("聚类结果或模板资源引用与接管目标不一致"),
+    )
     for role, output in (("clustered", clustering["result"]), ("pattern", clustering["pattern_store"])):
         # 引用使用资源名，路由和固定写别名使用带数据业务前缀的正式表 ID。
+        # Databus/Sink/DataId 位于公共命名空间时，输出资源可能仍在业务命名空间，须保持两类输出同命名空间且归属一致。
         resource_name = f"{base}_{role}"
         rt = runtime.active_config[f"{role}_rt"]
         require(
             rt == f"{biz}_{resource_name}"
-            and _matches(runtime, output.get("result_table") or {}, "ResultTable", resource_name)
-            and _matches(runtime, output.get("es_binding") or {}, "ElasticSearchBinding", resource_name),
+            and _matches(runtime, output.get("result_table") or {}, "ResultTable", resource_name, output_namespace)
+            and _matches(
+                runtime, output.get("es_binding") or {}, "ElasticSearchBinding", resource_name, output_namespace
+            ),
             _("聚类结果或模板资源引用与接管目标不一致"),
         )
-        table = _resource(runtime, "ResultTable", resource_name)
-        es = _resource(runtime, "ElasticSearchBinding", resource_name)
+        table = _resource(runtime, "ResultTable", resource_name, output_namespace)
+        es = _resource(runtime, "ElasticSearchBinding", resource_name, output_namespace)
         require(owned(table) and owned(es), _("聚类迁移输出归属不匹配"))
         require(
             all((item.get("status") or {}).get("phase") == "Ok" for item in (table, es)),
@@ -195,7 +205,7 @@ def _check_clean_link(runtime, bus, sink):
         require(
             {value for value in ids if value} == {rt}
             and str(table["spec"].get("bizId")) == str(biz)
-            and _matches(runtime, es["spec"].get("data") or {}, "ResultTable", resource_name)
+            and _matches(runtime, es["spec"].get("data") or {}, "ResultTable", resource_name, output_namespace)
             and es["spec"].get("write_alias") == {"Fixed": rt},
             _("聚类结果或模板的表 ID、存储绑定或写别名不一致"),
         )

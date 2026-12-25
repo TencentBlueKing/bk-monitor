@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from contextlib import contextmanager
 from typing import Any
@@ -198,11 +199,23 @@ def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
             "uid",
             "dashboard_uid",
             "table_id",
+            "table",
+            "data_source_label",
+            "data_type_label",
         ):
             if key in args:
                 if type(args[key]) not in (str, int):
                     return False
                 context[key] = args[key]
+        if tool_name in {"search_event_log", "get_event_view_config"}:
+            for field in ("app_name", "service_name"):
+                val = context.get(field)
+                if val is not None and (not isinstance(val, str) or (val and not val.strip()) or val != val.strip()):
+                    return False
+            if not (context.get("app_name") and context.get("service_name")):
+                table = context.get("table")
+                if not isinstance(table, str) or not table.strip() or table != table.strip():
+                    return False
         if tool_name in {"search_logs", "analyze_field"}:
             mode = args.get("target_type", "index_set")
             if mode == "scene":
@@ -319,6 +332,11 @@ def _artifact_access_checker(actor: WhaleActor, bk_biz_id: int, *, check_tool=No
             context = artifact.get("query_context") or {}
             if not isinstance(context, dict):
                 return False
+            if card_type == "event_records" and (
+                context.get("source_tool") == "search_event_log"
+                or any(context.get(k) not in (None, "") for k in ("table", "app_name", "service_name"))
+            ):
+                required_tool = "search_event_log"
             if context.get("requires_alert_view") is True and card_type in _DIAGNOSIS_CARD_TOOL_MAP:
                 if not source_alert_id:
                     return False
@@ -490,6 +508,37 @@ def _web_actor(session_code, username, bk_biz_id):
     return actor, biz
 
 
+def _is_web_fork(code, records):
+    # AIDEV creates a UUID and appends one notice per fork hop pointing to the parent.
+    # Both Web paths already retrieved the current session with retrieve_owned_chat_session.
+    if not re.fullmatch(r"[a-f0-9]{32}", code):
+        return False
+    notices = [row for row in records if (row.get("property") or {}).get("fork_info") is not None]
+    if not notices:
+        return False
+    seen_sources = set()
+    for notice in notices:
+        if notice.get("role") != "info":
+            return False
+        info = (notice.get("property") or {}).get("fork_info")
+        if not isinstance(info, dict):
+            return False
+        source = info.get("source_session_code")
+        target, last = info.get("source_content_id"), info.get("last_copied_content_id")
+        if not (
+            isinstance(source, str)
+            and source != code
+            and source not in seen_sources
+            and bool(SESSION_CODE_RE.fullmatch(source))
+            and type(target) is int
+            and type(last) is int
+            and 0 < target <= last
+        ):
+            return False
+        seen_sources.add(source)
+    return True
+
+
 def authorized_web_turns(session_code, username, bk_biz_id, session, records, protected):
     """Use the MCP evidence policy on Web reads, without requiring a new user message."""
     if not session_code or not username:
@@ -500,7 +549,10 @@ def authorized_web_turns(session_code, username, bk_biz_id, session, records, pr
         actor, biz = _web_actor(session_code, username, bk_biz_id)
         if not actor:
             return set()
-        _verify_session_scope(session if session is not None else {"data": {}}, actor, session_code, biz)
+        web_fork = _is_web_fork(session_code, records)
+        if session is None and not web_fork:
+            session = {"data": {}}
+        _verify_session_scope(session, actor, session_code, biz, web_fork=web_fork)
         authorize_business_id(actor, biz)
         bound = [row for row in records if str((row.get("property") or {}).get("turn_id") or "") in protected]
         return {
@@ -522,10 +574,11 @@ def web_history_access(session_code, username, bk_biz_id):
     embedded = parse_monitor_session_biz_id(session_code)
 
     def filter_records(session, records):
-        if not actor or (embedded is None and (session.get("data") or {}).get("bk_biz_id") is None):
+        web_fork = _is_web_fork(session_code, records)
+        if not actor or (not web_fork and embedded is None and (session.get("data") or {}).get("bk_biz_id") is None):
             # Never use unverified history as context for a new, attested answer.
             return records[-1:] if records and records[-1].get("role") == "user" else []
-        _verify_session_scope(session, actor, session_code, biz)
+        _verify_session_scope(session, actor, session_code, biz, web_fork=web_fork)
         accepted = _authorized_records(actor, session_code, biz, records)
         current = next((row for row in reversed(records) if row.get("role") == "user"), None)
         if current is None or not any(row is current for row in accepted):
@@ -706,13 +759,13 @@ def _owned_session(interface, actor, code, biz, *, access_only=False):
     return _verify_session_scope(response, actor, code, biz)
 
 
-def _verify_session_scope(response, actor, code, biz):
+def _verify_session_scope(response, actor, code, biz, *, web_fork=False):
     data = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
     if not isinstance(data, dict) or data.get("session_code") not in (None, "", code):
         raise NotFound("会话不存在或无权访问")
     if not _tenant_matches(data, actor):
         raise PermissionDenied("会话租户与当前租户不一致")
-    if parse_monitor_session_biz_id(code) is None and data.get("bk_biz_id") is None:
+    if not web_fork and parse_monitor_session_biz_id(code) is None and data.get("bk_biz_id") is None:
         raise PermissionDenied("旧会话缺少可核实的业务归属")
     if data.get("bk_biz_id") is not None and parse_strict_biz_id(data["bk_biz_id"]) != biz:
         raise PermissionDenied("会话业务与指定业务不一致")

@@ -72,6 +72,8 @@ export interface IRumCardHandlers {
   locateRelatedAction?: (actionIds: string[]) => void;
   /** Action「关联计数」卡片：切到链路上下文 Tab，按关联 span 类型与当前 Action ID 写入搜索值并高亮定位 */
   locateRelatedCount?: (spanType: RumActionRelatedSpanType, actionId: string) => void;
+  /** View「访问概况」计数卡（请求 / 错误 / 动作）：切到链路上下文 Tab，按卡片口径写入搜索框并高亮定位 */
+  locateCategory?: (category: RumTimelineFilterCategoryType) => void;
   /** 切到「链路上下文」tab 并套用指定的快捷筛选类别 */
   switchTraceContext: (category: RumTimelineFilterCategoryType) => void;
 }

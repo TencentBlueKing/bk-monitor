@@ -189,7 +189,7 @@ def test_list_collapses_before_pagination_and_does_not_filter_analysis_phase(que
     assert f"attributes.{mode}.id__exists" in q_to_dict(queries[0].query.where)
     assert f"attributes.{mode}.id" in where
     assert f"attributes.{mode}.phase" not in where
-    assert "alice" in where and queries[0].query.raw_query_string == "hello"
+    assert "alice" in where and queries[0].query.raw_query_string == "*hello*"
     assert result[0][query.group_field] == "id1"
 
 
@@ -227,7 +227,7 @@ def test_option_values_use_list_scope(query_class, mode, precomputed):
     config = queries[0].query
     where = q_to_dict(config.where)
     assert filters == original
-    assert config.raw_query_string == "alice"
+    assert config.raw_query_string == "*alice*"
     assert "Chrome" in json.dumps(where)
     assert "attributes.span_type" not in json.dumps(where)
     assert f"attributes.{mode}.phase" not in json.dumps(where)

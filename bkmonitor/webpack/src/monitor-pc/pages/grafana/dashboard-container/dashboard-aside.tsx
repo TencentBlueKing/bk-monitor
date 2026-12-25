@@ -581,7 +581,7 @@ export default class DashboardAside extends tsc<IProps, IEvents> {
         AI_BLUEKING_SHORTCUTS.find(shortcut => shortcut.id === AI_BLUEKING_SHORTCUTS_ID.GENERATE_DASHBOARD)
       );
       if (shortcutItem) {
-        aiWhale.sendShortcut({
+        aiWhale.selectShortcut({
           ...shortcutItem,
           components: shortcutItem.components.map(component => {
             let defaultVal = '';

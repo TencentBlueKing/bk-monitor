@@ -517,8 +517,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       prevHandler() {
         if (this.operateType === 'add') {
-          useApplicationStore().updateState({ showRouterLeaveTip: true });
-          this.$router.replace({
+          const target = {
             name: 'collectEdit',
             params: {
               collectorId: this.curCollect.collector_config_id,
@@ -527,7 +526,8 @@ import { ServicesInstance } from '@/platform/services';
             query: {
               spaceUid: useApplicationStore().spaceUid,
             },
-          });
+          };
+          this.$router.replace(target);
         }
         this.$emit('step-change', 1);
       },
@@ -649,10 +649,13 @@ import { ServicesInstance } from '@/platform/services';
           collector_config_id: this.curCollect.collector_config_id,
         };
         const { timerNum } = this;
-        await ServicesInstance.collect.getIssuedClusterList({
+        await ServicesInstance.collect.getIssuedClusterList(
+          {
             params,
             query: { task_id_list: [...this.curTaskIdList.keys()].join(',') },
-          })
+          },
+          ...(isPolling === 'polling' ? [{ permissionMode: 'silent' }] : []),
+        )
           .then(res => {
             const data = res.data.contents || [];
             this.notReady = res.data.task_ready === false; // 如果没有该字段，默认准备好了

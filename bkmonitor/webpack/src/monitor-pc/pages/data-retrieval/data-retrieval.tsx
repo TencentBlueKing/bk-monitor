@@ -2364,8 +2364,9 @@ export default class DataRetrieval extends tsc<object> {
    * @param unit 单位
    * @returns number 单位：秒 | auto
    */
-  handleInterval(interval: number | string, unit: 'h' | 'm' | 's' = 's'): 'auto' | number {
-    if (interval === 'auto') return interval;
+  handleInterval(interval?: number | string | null, unit: 'h' | 'm' | 's' = 's'): 'auto' | number {
+    // APM 概览的柱状图周期由服务端计算，跳转配置可能只有 interval_unit。
+    if (interval == null || interval === 'auto') return 'auto';
     const intervalUnitMap: IDataRetrieval.IntervalUnitMap = {
       s: 1,
       m: 30,
@@ -2374,14 +2375,16 @@ export default class DataRetrieval extends tsc<object> {
       M: 2592000,
       y: 31104000,
     };
-    if (typeof interval === 'number' || /^\d+$/.test(interval.toString())) {
-      return +interval * intervalUnitMap[unit];
+    let seconds: number;
+    if (typeof interval === 'number') {
+      seconds = interval * intervalUnitMap[unit];
+    } else {
+      const match = typeof interval === 'string' && interval.match(/^(\d+)([a-zA-Z])?$/);
+      if (!match) return 'auto';
+      const [, value, suffix] = match;
+      seconds = Number(value) * intervalUnitMap[suffix || unit];
     }
-    if (typeof interval === 'string') {
-      const [, v, unit] = interval.toString().match(/(\d+)([s|h|w|m|d|M|y])$/);
-      return +v * intervalUnitMap[unit];
-    }
-    return interval;
+    return Number.isFinite(seconds) ? seconds : 'auto';
   }
 
   /**

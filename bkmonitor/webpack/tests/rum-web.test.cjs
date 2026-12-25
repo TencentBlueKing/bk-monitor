@@ -92,6 +92,12 @@ test('PC bootstrap supplies the deployment version before the SDK starts', t => 
   assert.equal(h.instance.config.resourceAttributes['service.version'], h.owner.footer_version);
 });
 
+test('PC 启动模板只注入平台自身的上报地址', () => {
+  const { pcBuildVariates } = require('../webpack/utils');
+  assert.match(pcBuildVariates, /^\s*endpoint:\s*[^\n]*\bBKAPP_RUM_ENDPOINT\b/m);
+  assert.doesNotMatch(pcBuildVariates, /platform_endpoint|BKAPP_RUM_PLATFORM_ENDPOINT/);
+});
+
 test('all requested collectors are enabled and tracing retains the actual API path', t => {
   const h = harness(t, { apiBaseUrl: 'https://api.example.com/monitor/' });
   const { tracking, view, transport, user } = h.instance.config;

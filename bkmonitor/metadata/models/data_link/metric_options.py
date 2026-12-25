@@ -102,10 +102,26 @@ class MetricIngestOption(BaseModel):
         return {"kind": "Clean", "rules": rules, "filter_rules": condition, "error_strategy": "drop"}
 
 
+class MetricDimensionFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field: str
+    operator: Literal["in", "not_in"]
+    value: list[str] = Field(min_length=1)
+
+
+class MetricAggregateRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    filters: list[MetricDimensionFilter] = Field(default_factory=list)
+    time_function: Literal["increase"] | None = None
+
+
 class MetricAggregateOption(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_table_id: str = Field(min_length=1)
     template_key: Literal["sum_without"] = "sum_without"
+    time_function: Literal["increase"] | None = None
+    rules: list[MetricAggregateRule] = Field(default_factory=list)
+    query_table_id: str = ""  # 可选，自动登记候选的原始 VM 指标表
     without: list[str] = Field(default_factory=list)
     window_minutes: int = Field(default=1, gt=0)
     interval_minutes: int = Field(default=1, gt=0)
@@ -116,21 +132,35 @@ class MetricAggregateOption(BaseModel):
 
     @model_validator(mode="after")
     def check_window(self) -> Self:
+        if self.rules and self.time_function:
+            raise ValueError("使用 rules 时请在规则内配置 time_function")
+        if any(not rule.filters for rule in self.rules[:-1]):
+            raise ValueError("空过滤条件只能作为 rules 的最后一条兜底规则")
         if self.lookback_minutes % self.window_minutes or self.lookback_minutes < self.interval_minutes:
             raise ValueError("回看长度须覆盖调度间隔，并包含整数个窗口")
         if self.normalize_callee_method and (not self.callee_method_index or "/" in self.callee_method_index):
             raise ValueError("归一化需要通过 callee_method_index 指定一个索引名")
         return self
 
+    @property
+    def time_functions(self):
+        return list(dict.fromkeys(rule.time_function for rule in self.rules)) or [self.time_function]
+
     def layout(self, source: MetricIngestOption) -> dict:
         if set(self.without) - set(source.labels):
             raise ValueError("without 包含明细 RT 未声明的维度")
+        for rule in self.rules:
+            if any(item.field not in source.labels for item in rule.filters):
+                raise ValueError("rules 过滤条件需要使用明细 RT 声明的维度列名")
         labels = [label for label in source.labels if label not in self.without]
         if self.normalize_callee_method and "callee_method" not in labels:
             raise ValueError("归一化需要保留 callee_method 维度")
         return {
             "source_table_id": self.source_table_id,
             "labels": labels,
+            **({"rules": [rule.model_dump() for rule in self.rules]} if self.rules else {}),
+            **({"time_function": self.time_function} if self.time_function else {}),
+            **({"series_labels": source.labels} if "increase" in self.time_functions else {}),
             "window_minutes": self.window_minutes,
             "output_prefix": self.output_prefix,
             "normalize_callee_method": self.normalize_callee_method,

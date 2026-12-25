@@ -60,8 +60,8 @@ function sdkViolation(file, source) {
     '@blueking/log-web': ['features/retrieval/classic/helper.ts'],
     '@blueking/login-modal': ['platform/http/index.js'],
     '@blueking/notice-component': ['app/shell/app.tsx'],
-    '@blueking/open-telemetry': ['platform/observability/open-telemetry.ts'],
     '@blueking/platform-config': ['app/state/modules/platform-config.ts'],
+    '@blueking/rum-web': ['platform/observability/open-telemetry.ts'],
     '@blueking/user-selector': [
       'features/clusters/current/cluster-manage/intro-panel.tsx',
       'features/clusters/status/es-cluster-mess/components/intro-panel.vue',

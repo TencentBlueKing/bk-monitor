@@ -1,3 +1,5 @@
+import type { FunctionalComponent } from 'vue';
+
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -23,7 +25,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import type { FunctionalComponent } from 'vue';
+import assistantIcon from '../../static/img/ai-whale/blueking-assistant.svg';
 
 /* 小鲸窗口与悬浮球图标，取自设计稿，颜色跟随 currentColor */
 
@@ -234,38 +236,11 @@ export const RestoreIcon: FunctionalComponent = () => (
   </svg>
 );
 
-/** 缩小高度：上下箭头向中线收拢 */
-export const CompressIcon: FunctionalComponent = () => (
-  <svg
-    aria-hidden='true'
-    fill='none'
-    viewBox='0 0 14 14'
-    xmlns='http://www.w3.org/2000/svg'
-  >
-    <path
-      d='M7 1.5V5.2M5.2 3.6L7 5.4L8.8 3.6M7 12.5V8.8M5.2 10.4L7 8.6L8.8 10.4M2.5 7H11.5'
-      stroke='currentColor'
-      stroke-linecap='round'
-      stroke-linejoin='round'
-      stroke-width='1.1'
-    />
-  </svg>
-);
-
-/** 恢复默认尺寸：上下箭头从中线展开 */
-export const RestoreSizeIcon: FunctionalComponent = () => (
-  <svg
-    aria-hidden='true'
-    fill='none'
-    viewBox='0 0 14 14'
-    xmlns='http://www.w3.org/2000/svg'
-  >
-    <path
-      d='M7 5.4V1.6M5.2 3.2L7 1.4L8.8 3.2M7 8.6V12.4M5.2 10.8L7 12.6L8.8 10.8M2.5 7H11.5'
-      stroke='currentColor'
-      stroke-linecap='round'
-      stroke-linejoin='round'
-      stroke-width='1.1'
-    />
-  </svg>
+/** 联系蓝鲸助手 */
+export const BluekingAssistantIcon: FunctionalComponent = () => (
+  <img
+    alt=''
+    draggable={false}
+    src={assistantIcon}
+  />
 );

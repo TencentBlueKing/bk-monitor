@@ -1,6 +1,7 @@
 const CopyPlugin = require('copy-webpack-plugin');
 const fs = require('node:fs');
 const net = require('node:net');
+const { availableParallelism } = require('node:os');
 const path = require('node:path');
 const webpack = require('webpack');
 
@@ -155,13 +156,22 @@ module.exports = async (baseConfig, { production, app }) => {
   const config = baseConfig;
   let activePort = devConfig.port;
 
-  if (production && process.env.BUILD_CONCURRENCY === '1') {
-    // 单 worker 让压缩器逐个处理资源。关闭 worker 会把所有压缩任务排入 webpack 主堆。
+  if (production) {
+    // 多应用并行时限制每个进程池的大小，避免各应用都按整机核数创建 worker。
+    const serial = process.env.BUILD_CONCURRENCY === '1';
+    const workers = serial ? 1 : Math.min(4, Math.max(1, availableParallelism() - 1));
     for (const minimizer of config.optimization.minimizer) {
-      if (minimizer.options?.parallel) minimizer.options.parallel = 1;
+      if (minimizer.options?.parallel) minimizer.options.parallel = workers;
     }
     for (const rule of config.module.rules.flatMap(rule => rule.oneOf ?? [])) {
-      if (Array.isArray(rule.use)) rule.use = rule.use.filter(loader => loader?.loader !== 'thread-loader');
+      if (!Array.isArray(rule.use)) continue;
+      if (serial) {
+        rule.use = rule.use.filter(loader => loader?.loader !== 'thread-loader');
+      } else {
+        for (const loader of rule.use) {
+          if (loader?.loader === 'thread-loader') loader.options.workers = workers;
+        }
+      }
     }
   }
 

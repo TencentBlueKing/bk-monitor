@@ -40,6 +40,7 @@ import { ServicesInstance } from '@/platform/services';
 import { defineComponent, ref, reactive, computed, watch, onMounted, nextTick } from 'vue';
 
 import * as authorityMap from '@/shared/lib/authority-map';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import useLocale from '@/shared/composables/use-locale';
 
 
@@ -91,6 +92,12 @@ export default defineComponent({
       instance_id: '' as string | number,
       target_snapshot_repository_name: '',
     });
+    const detector = createChangeDetector(() => ({
+      ...formData,
+      snapshot_days: String(formData.snapshot_days ?? ''),
+      collectorType: collectorType.value,
+      customRetentionDay: customRetentionDay.value,
+    }));
 
     // 表单验证规则
     const basicRules = reactive({});
@@ -175,6 +182,10 @@ export default defineComponent({
 
     // 取消处理
     const handleCancel = () => {
+      if (!detector.hasChanges()) {
+        emit('handleCancelSlider');
+        return;
+      }
       showConfirmation({
         title: t('确认离开当前页？'),
         subTitle: t('离开将会导致未保存信息丢失'),
@@ -306,6 +317,7 @@ export default defineComponent({
 
     const initializeSlider = async () => {
       const request = ++initializationRequest;
+      detector.reset();
       sliderLoading.value = true;
       initializationFailed.value = false;
       try {
@@ -334,6 +346,7 @@ export default defineComponent({
           if (request !== initializationRequest) return;
           formData.target_snapshot_repository_name = targetSnapshotRepositoryName;
         }
+        detector.captureBaseline();
       } catch {
         if (request === initializationRequest) initializationFailed.value = true;
       } finally {

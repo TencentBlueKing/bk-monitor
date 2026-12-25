@@ -12,6 +12,7 @@ from constants.incident import (
     ASSIGNEE_SOURCE_KEY,
     BKFARA_NOTICE_SOURCE,
     CMDB_HOST_ASSIGNEE_SOURCE,
+    HOST_OWNER_DIRECT_NOTICE_KEY,
     HOST_OWNERSHIP_EVENT_ID_KEY,
     HOST_OWNERSHIP_REVISION_KEY,
     IncidentOperationType,
@@ -199,16 +200,45 @@ class TestHostOwnershipNotice(SimpleTestCase):
         targets = IncidentNoticeHelper._get_configured_notice_targets(
             incident,
             {
+                HOST_OWNER_DIRECT_NOTICE_KEY: True,
                 "module": {
                     "im": {"is_select": True, "receivers": ["configured-user"]},
                     "email": {"is_select": False, "users": ["disabled-user"]},
                     "group_robot": {"is_select": True, "chat_ids": ["chat-1"]},
-                }
+                },
             },
         )
         self.assertEqual(targets[0]["receivers"], ["configured-user", "host-owner"])
         self.assertEqual(targets[1]["receivers"], ["chat-1"])
         self.assertEqual(len(targets), 2)
+
+    def test_host_direct_notice_requires_explicit_opt_in_after_group_expansion(self):
+        incident = SimpleNamespace(
+            assignees=["owner", "backup"],
+            extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE, ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE},
+        )
+        for flag in ({}, {HOST_OWNER_DIRECT_NOTICE_KEY: False}, {HOST_OWNER_DIRECT_NOTICE_KEY: "true"}):
+            with self.subTest(flag=flag):
+                channels = {
+                    key: {"is_select": True, "users": ["owner", "other"], "groups": ["incident-owner"]}
+                    for key in ("im", "sms", "email", "voice_call")
+                }
+                channels["group_robot"] = {"is_select": True, "chat_ids": ["chat"]}
+                targets = IncidentNoticeHelper._get_configured_notice_targets(incident, {**flag, "module": channels})
+                self.assertEqual([target["receivers"] for target in targets], [["other"]] * 4 + [["chat"]])
+                self.assertEqual(incident.assignees, ["owner", "backup"])
+
+    def test_legacy_owner_only_notice_skips_delivery(self):
+        incident = SimpleNamespace(
+            assignees=["owner"],
+            extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE, ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE},
+        )
+        config = {"module": {"im": {"is_select": True, "receivers": ["owner"]}}}
+        with patch.object(IncidentNoticeHelper, "_personal_im_channel") as channel:
+            self.assertEqual(
+                IncidentNoticeHelper.send_incident_notice(incident, notice_config=config, user_ids=["owner"]), {}
+            )
+            channel.assert_not_called()
 
     def test_unmarked_incident_does_not_add_new_recipients(self):
         incident = SimpleNamespace(assignees=["host-owner"], extra_info={NOTICE_SOURCE_KEY: BKFARA_NOTICE_SOURCE})
@@ -638,7 +668,7 @@ class TestNoticeDeliveryRouting(SimpleTestCase):
                 ASSIGNEE_SOURCE_KEY: CMDB_HOST_ASSIGNEE_SOURCE,
             },
         )
-        config = {"module": {"im": {"is_select": True, "users": []}}}
+        config = {HOST_OWNER_DIRECT_NOTICE_KEY: True, "module": {"im": {"is_select": True, "users": []}}}
         with (
             patch("bkmonitor.aiops.incident.notice.api") as api,
             patch.object(IncidentNoticeHelper, "get_incident_context", return_value={"incident_reason": "*test*"}),
@@ -845,3 +875,35 @@ class TestOwnershipRevocationOrder(SimpleTestCase):
                 AccessIncidentProcess.remember_host_ownership_event(event, incident)
                 self.assertEqual(incident.extra_info[HOST_OWNERSHIP_REVISION_KEY], 5)
                 self.assertEqual(incident.extra_info[HOST_OWNERSHIP_EVENT_ID_KEY], "current")
+
+
+class TestHostReasonEdit(SimpleTestCase):
+    def test_only_unchanged_bkfara_host_annotation_is_restored_on_close(self):
+        from monitor_web.incident.resources import EditIncidentResource
+
+        original = "timeout\n主机负责人：192.0.2.1（user1）"
+        display = "timeout\n主机：192.0.2.1（user1）"
+        changed_mapping = "updated\n主机：192.0.2.1（user2）"
+        resource = EditIncidentResource()
+        for source, submitted, expected in (
+            (BKFARA_NOTICE_SOURCE, display, original),
+            (BKFARA_NOTICE_SOURCE, "updated\r\n主机：192.0.2.1（user1）", "updated\r\n主机负责人：192.0.2.1（user1）"),
+            (BKFARA_NOTICE_SOURCE, changed_mapping, changed_mapping),
+            (BKFARA_NOTICE_SOURCE, None, None),
+            (BKFARA_NOTICE_SOURCE, "updated", "updated"),
+            (BKFARA_NOTICE_SOURCE, "", ""),
+            ("other", display, display),
+        ):
+            incident = SimpleNamespace(extra_info={NOTICE_SOURCE_KEY: source})
+            with (
+                self.subTest(source=source, submitted=submitted),
+                patch.object(resource, "get_incident_document", return_value=incident),
+                patch.object(resource, "get_remote_incident_api") as remote,
+                patch.object(resource, "update_incident_document") as update,
+            ):
+                remote.return_value.get_incident_detail.return_value = {"incident_reason": original}
+                remote.return_value.update_incident_detail.return_value = {"updated_at": 1}
+                resource.perform_request({"id": 1, "incident_id": 1, "status": "closed", "incident_reason": submitted})
+                sent = remote.return_value.update_incident_detail.call_args.kwargs
+                self.assertEqual(sent["incident_reason"], expected)
+                self.assertEqual(update.call_args.args[0]["incident_reason"], expected)

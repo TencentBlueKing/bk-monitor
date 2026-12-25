@@ -37,10 +37,11 @@ import { CheckboxGroup as TCheckboxGroup, Checkbox as TCheckbox, RadioGroup as T
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { computed, defineAsyncComponent, defineComponent, onMounted, ref, onBeforeMount, nextTick, watch } from 'vue';
+import { computed, defineAsyncComponent, defineComponent, onMounted, ref, onBeforeMount, onBeforeUnmount, nextTick, watch } from 'vue';
 
 import { toTransformNode, toSelectorNode, type ITarget, type INodeType } from '@/features/collection/ip-selector/ip-selector-nodes';
 import useLocale from '@/shared/composables/use-locale';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import { loadLogIpSelector, preloadLogIpSelector } from './preload';
 import { useRoute } from 'vue-router';
 
@@ -186,13 +187,6 @@ export default defineComponent({
      */
     const isConfigChange = ref(false);
 
-    /**
-     * 判断配置是否有变更
-     */
-    const hasConfigChanged = () => {
-      return isConfigChange.value;
-    };
-
     const baseConditions = {
       type: 'none',
       // match_type: 'include',
@@ -324,6 +318,22 @@ export default defineComponent({
     const formData = ref<CollectionFormState>({
       ...baseFormData.value,
     });
+    let disposed = false;
+    onBeforeUnmount(() => { disposed = true; });
+    const createDetector = () => createChangeDetector(() => formData.value, () => ({
+      collectorType: collectorType.value,
+      logType: logType.value,
+      isBlacklist: isBlacklist.value,
+      eventSettings: eventSettingList.value.map(({ type, list }) => ({ type, list })),
+      selectedSpecies: selectLogSpeciesList.value,
+      otherSpecies: otherSpeciesList.value,
+    }));
+    let changeDetector = createDetector();
+    const hasConfigChanged = (leavingPage = false) => {
+      if (leavingPage && loadingSave.value) return true;
+      if (!leavingPage && !isConfigChange.value) return false;
+      return changeDetector.hasChanges();
+    };
 
     /**
      * 根据类型初始化数据
@@ -395,7 +405,7 @@ export default defineComponent({
             clusterList.value = res.data;
             // 编辑/克隆场景下，bcs_cluster_id 由详情数据决定，不使用集群列表的默认值
             if (!(props.isEdit || props.isClone)) {
-              formData.value.bcs_cluster_id = clusterList.value[0]?.cluster_id || '';
+              changeDetector.applyDefault('bcs_cluster_id', clusterList.value[0]?.cluster_id || '');
             }
           }
         })
@@ -419,7 +429,7 @@ export default defineComponent({
         });
         linkConfigurationList.value = res.data.filter((item: { is_active: any; }) => item.is_active);
         if (linkConfigurationList.value.length && !isCloneOrUpdate.value) {
-          formData.value.data_link_id = linkConfigurationList.value[0].data_link_id;
+          changeDetector.applyDefault('data_link_id', linkConfigurationList.value[0].data_link_id);
         }
       } catch (e) {
         console.log(e);
@@ -516,6 +526,7 @@ export default defineComponent({
           ...formData.value,
           ...props.configData,
         };
+        nextTick(changeDetector.captureBaseline);
       }
     });
     /**
@@ -761,7 +772,7 @@ export default defineComponent({
           params: { collector_config_id: collectorConfigId },
         });
 
-        if (!res.data) {
+        if (disposed || !res.data) {
           return;
         }
 
@@ -772,6 +783,7 @@ export default defineComponent({
         // 更新 store 中的当前采集配置
         useCollectionStore().setCurCollect(res.data);
         await nextTick();
+        changeDetector.captureBaseline();
         isConfigChange.value = false;
       } catch (err) {
         console.log('获取采集配置详情失败:', err);
@@ -1497,13 +1509,21 @@ export default defineComponent({
           bcs_cluster_id,
         );
       }
+      const submitted = createDetector();
+      submitted.captureBaseline();
       return requestUrl({
           params: urlParams,
           data: requestData,
         })
         .then(res => {
+          if (disposed) return;
           if (!res?.result) {
             showCollectSaveFailure(res, t('保存失败'));
+            callback?.(false);
+            return;
+          }
+          changeDetector = submitted;
+          if (submitted.hasChanges()) {
             callback?.(false);
             return;
           }
@@ -1512,10 +1532,12 @@ export default defineComponent({
             ...res.data,
           };
           useCollectionStore()[isUpdate.value ? 'updateCurCollect' : 'setCurCollect'](newConfig);
-          res.result && showMessage(t('保存成功'));
+          showMessage(t('保存成功'));
+          isConfigChange.value = false;
+          savingAction.value = undefined;
           // 根据 action 参数决定执行不同操作
           if (action === 'saveOnly') {
-            // 只保存，不跳转
+            emit('detail', newConfig);
             callback?.(true);
           } else if (action === 'back') {
             goListPage();
@@ -1536,7 +1558,7 @@ export default defineComponent({
      * @param options.callback 保存完成后的回调函数
      */
     const handleSubmitSave = ({ action = 'next', callback }: ISubmitOptions = {}) => {
-      if (loading.value || loadingSave.value) {
+      if (disposed || loading.value || loadingSave.value) {
         callback?.(false);
         return;
       }
@@ -1583,6 +1605,7 @@ export default defineComponent({
       return Promise.resolve()
         .then(() => baseInfoRef.value.validate())
         .then(() => {
+          if (disposed) return;
           if (props.scenarioId !== 'winevent' && !isLineRuleValid) {
             showMessage(t('请完善段日志规则'), 'error');
             callback?.(false);
@@ -1597,6 +1620,7 @@ export default defineComponent({
            * 判断用户是否有修改行为，如果没有则直接跳转到下一步
            */
           if (!isConfigChange.value) {
+            savingAction.value = undefined;
             if (action === 'saveOnly') {
               // 只保存，不跳转
               callback?.(true);
@@ -1643,6 +1667,7 @@ export default defineComponent({
     expose({
       hasConfigChanged,
       handleSubmitSave,
+      isSubmitting: () => loadingSave.value,
     });
 
     return () => (
@@ -1727,6 +1752,7 @@ export default defineComponent({
             isIndexConfigImport.value = val;
           }}
           onUpdate={(data: IFormData) => {
+            isConfigChange.value = true;
             formData.value = {
               ...formData.value,
               ...data,

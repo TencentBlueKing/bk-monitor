@@ -65,10 +65,10 @@ paths:
                 - required: [bk_biz_name]
               properties:
                 bk_biz_id:
-                  oneOf:
-                    - type: integer
+                  anyOf:
                     - type: string
                       pattern: "^-?[1-9][0-9]{0,18}$"
+                    - type: integer
                   description: Target authorized business or negative space ID (cannot be 0, -1, or -2). 目标已授权业务或负数空间 ID（不支持 0/-1/-2）。
                 bk_biz_name:
                   type: string
@@ -138,10 +138,10 @@ paths:
                   maxLength: 2048
                   description: Trusted Monitor alert detail web URL (parsed locally, no external fetch). 监控平台告警详情链接（仅本地校验同源解析，不发起网络请求）。
                 bk_biz_id:
-                  oneOf:
-                    - type: integer
+                  anyOf:
                     - type: string
                       pattern: "^-?[1-9][0-9]{0,18}$"
+                    - type: integer
                   description: Optional expected business/space ID to assert alert ownership. 可选，预期业务/空间 ID，用于强校验告警归属。
                 bk_biz_name:
                   type: string
@@ -195,10 +195,10 @@ paths:
               additionalProperties: false
               properties:
                 bk_biz_id:
-                  oneOf:
-                    - type: integer
+                  anyOf:
                     - type: string
                       pattern: "^-?[1-9][0-9]{0,18}$"
+                    - type: integer
                   description: Optional business/space ID filter. 可选，按业务/空间 ID 过滤。
                 page:
                   type: integer
@@ -250,10 +250,10 @@ paths:
                 - required: [web_url]
               properties:
                 bk_biz_id:
-                  oneOf:
-                    - type: integer
+                  anyOf:
                     - type: string
                       pattern: "^-?[1-9][0-9]{0,18}$"
+                    - type: integer
                   description: Required for legacy session codes without a business ID. 读取旧格式会话时需显式指定所属业务或空间。
                 request_id:
                   type: string
@@ -320,10 +320,10 @@ paths:
                   default: false
                   description: Set true to explicitly start a brand-new Monitor XiaoJing session. 显式开启新会话时设为 true。
                 bk_biz_id:
-                  oneOf:
-                    - type: integer
+                  anyOf:
                     - type: string
                       pattern: "^-?[1-9][0-9]{0,18}$"
+                    - type: integer
                   description: Target authorized business or negative space ID (required for new sessions unless bk_biz_name is given). 目标已授权业务或负数空间 ID。
                 bk_biz_name:
                   type: string

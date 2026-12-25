@@ -3362,8 +3362,14 @@ def test_global_exception_handlers_preserve_permission_state(handler_kind):
         handler = source_method(
             "core/drf_resource/exceptions.py",
             "custom_exception_handler",
+            CsrfTokenMismatch=source_method(
+                "core/drf_resource/exceptions.py", "CsrfTokenMismatch", PermissionDenied=PermissionDenied
+            ),
             Error=Error,
             APIException=APIException,
+            CsrfTokenMismatch=source_method(
+                "core/drf_resource/exceptions.py", "CsrfTokenMismatch", PermissionDenied=PermissionDenied
+            ),
             DrfApiError=DrfApiError,
             ErrorDetails=ErrorDetails,
             Response=Response,
@@ -4047,9 +4053,10 @@ def test_direct_readonly_route_uses_registered_aliases(suffix):
     assert registry.resolve_readonly_tool("POST", tool.backend_path.rstrip("/") + suffix) is tool
 
 
+@pytest.mark.parametrize("tool_name", ["export_profile_pprof", "run_uptime_check_test"])
 @pytest.mark.parametrize("identity", [{"verified": False}, {"valid_jwt": False}, {"gateway": False}])
-def test_direct_profile_export_requires_verified_gateway_user(direct_gateway, io, identity):
-    response, _, _, ordinary = direct_gateway("export_profile_pprof", spoof_headers=True, **identity)
+def test_direct_export_and_probe_require_verified_gateway_user(direct_gateway, io, tool_name, identity):
+    response, _, _, ordinary = direct_gateway(tool_name, spoof_headers=True, **identity)
     assert response.status_code == 403
     io.dispatch.assert_not_called()
     ordinary.assert_not_called()

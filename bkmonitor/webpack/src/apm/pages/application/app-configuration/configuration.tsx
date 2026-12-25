@@ -128,8 +128,11 @@ export default class ApplicationConfiguration extends tsc<undefined> {
   @ProvideReactive('authority') authority: { [propsName: string]: boolean } = {};
   // 显示申请权限的详情
   @Provide('handleShowAuthorityDetail')
-  handleShowAuthorityDetail(actionId: string) {
-    authorityStore.getAuthorityDetail(actionId || this.$route.meta.authority?.map?.MANAGE_AUTH);
+  handleShowAuthorityDetail(actionId?: string | string[]) {
+    authorityStore.getAppAuthorityDetail({
+      actionId: actionId || this.$route.meta.authority?.map?.MANAGE_AUTH || authorityMap.MANAGE_AUTH,
+      applicationId: this.appInfo.application_id,
+    });
   }
   get rightWidth() {
     const { show, rightWidth } = this.configurationView;

@@ -39,11 +39,10 @@ import type { IRumTimelineViewVM, RumTimelineEllipsisType } from '../../typings'
 
 import './timeline-view-header.scss';
 
-/** View 状态标签：active 存活中，ended 已结束，expired 已过期 */
-const VIEW_STATUS_META: Record<string, { className: string; label: string }> = {
-  active: { className: 'is-active', label: '存活中' },
-  ended: { className: 'is-closed', label: '已结束' },
-  expired: { className: 'is-closed', label: '已过期' },
+/** View 状态标签：is_active 为 true 活跃、false 关闭；口径与页面详情一致 */
+const VIEW_STATUS_META: Record<'active' | 'closed', { className: string; label: string }> = {
+  active: { className: 'is-active', label: '活跃' },
+  closed: { className: 'is-closed', label: '关闭' },
 };
 
 /**
@@ -104,7 +103,9 @@ export default defineComponent({
 
     return () => {
       const { data } = props;
-      const statusMeta = VIEW_STATUS_META[data.status] ?? VIEW_STATUS_META.ended;
+      /** is_active 缺失或为 null 时生命周期未知，不展示状态标签 */
+      const statusMeta =
+        data.isActive === true ? VIEW_STATUS_META.active : data.isActive === false ? VIEW_STATUS_META.closed : null;
       const countTip = t('该 View 含有 {0} 个事件，其中有 {1} 个异常', [data.eventCount, data.errorCount]);
 
       return (
@@ -133,10 +134,12 @@ export default defineComponent({
                 v-overflow-tips={{ placement: 'bottom' }}
               />
               {data.isCurrent ? <span class='current-span-tag'>{t('当前 Span')}</span> : null}
-              <span class={['view-status', statusMeta.className]}>
-                <i class='status-dot' />
-                {t(statusMeta.label)}
-              </span>
+              {statusMeta ? (
+                <span class={['view-status', statusMeta.className]}>
+                  <i class='status-dot' />
+                  {t(statusMeta.label)}
+                </span>
+              ) : null}
               {data.loadingType ? (
                 <span class='view-tag'>
                   <i class={['icon-monitor', RUM_VIEW_LOADING_TYPE_ICONS[data.loadingTypeValue] ?? 'icon-View']} />

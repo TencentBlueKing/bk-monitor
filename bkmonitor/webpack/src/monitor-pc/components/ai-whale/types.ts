@@ -30,7 +30,10 @@ import type { TranslateResult } from 'vue-i18n';
 
 // AI 快捷方式类型
 export interface AIBluekingShortcut {
+  alias?: string;
   components: ComponentConfig[];
+  fillBackKey?: string;
+  formModel?: Record<string, unknown>;
   icon?: string;
   id: string;
   name: string | TranslateResult; // 兼容 i18n 翻译结果
@@ -39,6 +42,20 @@ export interface AIBluekingShortcut {
 
 // AI 快捷方式数组类型
 export type AIBluekingShortcuts = AIBluekingShortcut[];
+
+/** 只对宿主提供渲染所需的配置，不透出原始请求、提示词配置或聊天数据。 */
+export interface AiWhaleAgentInfo {
+  agentName: string;
+  agentType: string;
+  enableChatSession: boolean;
+  enableWordSelectionPopup: boolean;
+  shortcutIds: string[];
+}
+
+export interface AiWhaleAlertOptions {
+  alarmId: string;
+  bizId: number;
+}
 
 export interface AiWhaleDockHandle {
   undock: () => void;
@@ -54,70 +71,222 @@ export interface AiWhaleDockOptions {
   onClose?: () => void;
 }
 
-export interface AiWhaleAlertOptions {
-  alarmId: string;
-  bizId: number;
-}
+/** 与输入框的文档结构一致，Vue2 宿主无需引入 Vue3 编辑器。 */
+export type AiWhaleDraft =
+  | Array<
+      Array<
+        | { data: { description: string; icon: string; label: string; type: string; value: string }; type: 'tag' }
+        | { text: string; type: 'text' }
+      >
+    >
+  | string;
 
-/** 告警详情提供的侧边栏位置：注册后小鲸的模式菜单才出现「侧边栏」 */
-export interface AiWhaleSidebarTarget extends AiWhaleAlertOptions {
-  /** 用户选择侧边栏模式，宿主渲染占位节点后调用 dock */
-  onOpen: () => void;
-}
+export type AiWhaleErrorAction =
+  | 'createSession'
+  | 'deleteFile'
+  | 'deleteMessages'
+  | 'deleteSession'
+  | 'downloadFile'
+  | 'feedback'
+  | 'forkSession'
+  | 'init'
+  | 'loadHistory'
+  | 'loadModels'
+  | 'renameSession'
+  | 'selection'
+  | 'send'
+  | 'steer'
+  | 'stop'
+  | 'switchSession'
+  | 'syncMessageIds'
+  | 'updateAgentInfo'
+  | 'updateModel'
+  | 'upload';
 
-export interface AiWhaleSidebarHandle {
-  unregister: () => void;
-}
+/** 只转发生命周期和操作结果，避免跨应用广播提问、诊断数据、请求或异常原文。 */
+export type AiWhaleEvent = { bizId: null | number; sessionCode: string } & (
+  | AiWhaleFrameEvent
+  | { action: AiWhaleErrorAction; source: 'business' | 'http' | 'protocol'; type: 'sdk-error' }
+  | { actionId: string; count: number; type: 'selection' }
+  | { enableChatSession: boolean; enableWordSelectionPopup: boolean; type: 'session-initialized' }
+  | { shortcutId: string; source: 'host' | 'main' | 'popup'; type: 'shortcut-click' }
+  | { type: 'visible-change'; visible: boolean }
+  | { type: AiWhaleLifecycle }
+);
+
+export type AiWhaleEventListener = (event: AiWhaleEvent) => void;
+
+export type AiWhaleFrameEvent = {
+  rect: AiWhaleRect;
+  type: 'drag-stop' | 'dragging' | 'resize-stop' | 'resizing';
+};
 
 /** 主站与各子应用共用同一个小鲸实例的调用入口 */
 export interface AiWhaleHandle {
+  addNewSession: (options?: { force?: boolean; isTemporary?: boolean; name?: string }) => Promise<void>;
   close: () => void;
-  /** 打开小鲸，在当前会话发送告警诊断提问；正在回复时只填入输入框 */
-  diagnoseAlert: (options: AiWhaleAlertOptions) => void;
+  /** 正在回复时只填入输入框。告警详情指定侧栏时，仅在该告警的侧栏仍有效时发起诊断。 */
+  diagnoseAlert: (options: AiWhaleAlertOptions & { openInSidebar?: boolean }) => void;
   dock: (options: AiWhaleDockOptions) => AiWhaleDockHandle;
-  open: () => void;
+  focusInput: () => void;
+  open: (options?: AiWhaleSessionOptions) => Promise<void>;
+  registerSelectionAction: (action: AiWhaleSelectionAction) => () => void;
   registerSidebar: (target: AiWhaleSidebarTarget) => AiWhaleSidebarHandle;
-  sendMessage: (content: string) => void;
-  sendShortcut: (shortcut: AIBluekingShortcut) => void;
+  /** 打开参数表单，保留给用户检查和修改的机会。 */
+  selectShortcut: (shortcut: AIBluekingShortcut, selectedText?: string) => Promise<void>;
+  sendMessage: (content: string) => Promise<void>;
+  /** 使用默认值直接提交，缺少必填参数时回到表单。 */
+  sendShortcut: (shortcut: AIBluekingShortcut, selectedText?: string) => Promise<void>;
+  setCiteText: (text: string) => void;
+  setInputContent: (draft: AiWhaleDraft) => void;
+  stopGeneration: () => Promise<void>;
+  subscribe: (listener: AiWhaleEventListener) => () => void;
   /** 宿主立即返回当前开关，并通知已挂载的子应用后续变更 */
   subscribeEntryEnabled?: (listener: (enabled: boolean) => void) => () => void;
+  switchToSession: (sessionCode: string) => Promise<void>;
   toggle: () => void;
+  updateAgentInfo: () => Promise<AiWhaleAgentInfo | null>;
+  updatePosition: (x: number, y: number) => void;
+  updatePositionAndSize: (x: number, y: number, width: number, height: number) => void;
+  updateSessionName: (sessionCode: string, name: string) => Promise<void>;
+  updateSize: (width: number, height: number) => void;
 }
 
 /** 挂载方持有的小鲸实例 */
 export interface AiWhaleInstance extends AiWhaleHandle {
   /** 切换业务后清空会话 */
   reset: () => void;
+  /** 宿主提供的蓝鲸助手链接，空值隐藏入口 */
+  setAssistantLink: (link: string) => void;
   /** 宿主是否启用小鲸入口及告警诊断 */
   setEntryEnabled: (enabled: boolean) => void;
   unmount: () => void;
+}
+
+export type AiWhaleLifecycle =
+  | 'auto-generate-name'
+  | 'history-click'
+  | 'new-chat'
+  | 'new-chat-created'
+  | 'ready'
+  | 'receive-end'
+  | 'receive-start'
+  | 'receive-text'
+  | 'rename'
+  | 'send-message'
+  | 'session-change'
+  | 'stop';
+
+/** 宿主只能收紧智能体允许的操作，分支和生成中补充指令仍需后台声明能力。 */
+export interface AiWhaleMessageFeatures {
+  fileUpload?: boolean;
+  messageCopy?: MessageSides;
+  messageDelete?: MessageSides;
+  messageEdit?: boolean;
+  messageFeedback?: boolean | { like?: boolean; unlike?: boolean };
+  messageRebuild?: boolean;
+  modelSelector?: boolean;
+  sessionFork?: boolean;
+  sessionSteer?: boolean;
 }
 
 /** 挂载小鲸时由宿主提供的上下文 */
 export interface AiWhaleMountOptions {
   /** 挂载时是否已展示小鲸入口 */
   entryEnabled?: boolean;
+  onEvent?: AiWhaleEventListener;
+  /** 打包给宿主用时传入改写后的 bkui-vue 类名前缀 */
+  prefix?: string;
+  settings?: AiWhaleSettings;
+  /** 监听全局快捷键前再次核实宿主准入状态。 */
+  canToggle?: () => boolean;
   /** 当前业务 ID */
   getBizId: () => number | string;
   /** 当前路由名 */
   getRouteName?: () => string;
+  /** 仅挂载方按业务协议解析详情引用，不通过共享实例的订阅事件广播卡片数据。 */
+  onCardDrawer?: (event: {
+    blockId: string;
+    blockType: string;
+    interaction: { detailRef: unknown; payload?: unknown; type: 'drawer' };
+  }) => Promise<void> | void;
   onVisibleChange?: (visible: boolean) => void;
-  /** 打包给宿主用时传入改写后的 bkui-vue 类名前缀 */
-  prefix?: string;
+}
+export interface AiWhaleNimbusPosition {
+  bottom?: number | string;
+  left?: number | string;
+  right?: number | string;
+  top?: number | string;
+}
+
+export interface AiWhaleRect {
+  height: number;
+  left: number;
+  top: number;
+  width: number;
+}
+
+export interface AiWhaleSelectionAction {
+  id: string;
+  name: string;
+  /** 只有用户主动确认多选后才交付可见的问答文本。 */
+  onConfirm: (turns: ReadonlyArray<{ answer: string; question: string }>) => Promise<void> | void;
+}
+
+export interface AiWhaleSessionOptions {
+  alwaysCreateNewSession?: boolean;
+  /** 只能定位到有明确归属的当前业务会话。 */
+  initialSessionCode?: string;
+  loadRecentSessionOnMount?: boolean;
+}
+
+export interface AiWhaleSettings extends AiWhaleSessionOptions {
+  defaultMinimize?: boolean;
+  dropdownMenuConfig?: { showAutoGenerate?: boolean; showRename?: boolean };
+  enableChatSession?: boolean;
+  enablePopup?: boolean;
+  errorToast?: boolean;
+  features?: AiWhaleMessageFeatures;
+  ignoreErrors?: AiWhaleErrorAction[];
+  ignoreRequestErrors?: (RegExp | string)[];
+  nimbusPosition?: AiWhaleNimbusPosition;
+  nimbusSize?: 'large' | 'normal' | 'small' | number;
+  prompts?: string[];
+  shortcutLimit?: number;
+  /** 默认合并监控与站点指令，同 ID 优先监控。显式列表覆盖默认值，[] 仅使用站点指令。 */
+  shortcuts?: AIBluekingShortcuts;
+  showHistoryIcon?: boolean;
+  showMoreIcon?: boolean;
+  showNewChatIcon?: boolean;
+  beforeNimbusClick?: () => boolean | Promise<boolean | void> | void;
+  shortcutFilter?: (shortcut: AIBluekingShortcut, text: string) => boolean;
+}
+
+export interface AiWhaleSidebarHandle {
+  unregister: () => void;
+}
+
+/** 告警详情提供的侧边栏位置：注册后小鲸的模式菜单才出现「侧边栏」 */
+export interface AiWhaleSidebarTarget extends AiWhaleAlertOptions {
+  /** 诊断或手动选择侧边栏模式时，宿主渲染占位节点后调用 dock */
+  onOpen: () => void;
 }
 
 // 组件配置类型
 export interface ComponentConfig {
-  default?: number | string;
-  fillBack: boolean;
+  default?: boolean | number | string | string[];
+  fillBack?: boolean;
   hide?: boolean;
   key: string;
+  max?: number;
+  min?: number;
   name: string | TranslateResult; // 兼容 i18n 翻译结果
   options?: ComponentOption[];
   placeholder: string | TranslateResult; // 兼容 i18n 翻译结果
   required?: boolean;
+  rows?: number;
   selectedText?: string;
-  type: 'input' | 'select' | 'textarea';
+  type: 'checkboxGroup' | 'input' | 'number' | 'radioGroup' | 'select' | 'switcher' | 'text' | 'textarea';
 }
 
 // 组件选项类型
@@ -125,6 +294,8 @@ export interface ComponentOption {
   label: string;
   value: string;
 }
+
+type MessageSides = boolean | { assistant?: boolean; user?: boolean };
 export const AI_BLUEKING_SHORTCUTS_ID = {
   EXPLANATION: 'explanation',
   TRANSLATE: 'translate',

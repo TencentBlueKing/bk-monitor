@@ -96,7 +96,7 @@ def test_event_creation_survives_index_failure_and_recovers(event_records, index
     # ES 恢复后，周期任务使用保留下来的存储记录初始化索引，无需重新申请 Data ID。
     index_failure.side_effect = None
     index_failure.return_value = True
-    mocker.patch.object(storage, "index_exist", return_value=False)
+    mocker.patch.object(storage, "get_rotation_state", return_value=(False, set()))
     for method in ("create_snapshot", "clean_index_v2", "clean_history_es_index", "clean_snapshot", "reallocate_index"):
         mocker.patch.object(storage, method)
     mocker.patch("metadata.task.tasks.metrics.report_all")

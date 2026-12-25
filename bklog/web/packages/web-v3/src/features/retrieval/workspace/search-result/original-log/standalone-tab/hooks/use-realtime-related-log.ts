@@ -91,6 +91,14 @@ export const useRealtimeRelatedLog = (options: {
       common.initHighlight();
     } catch (e) {
       if (currentSeq === requestSeq) {
+        if (common.handlePermission(e, async () => {
+          if (!common.logList.value.length) return init();
+          await requestRealTimeLog();
+          if (!common.permissionIssue.value && !disposed) togglePoll(true);
+        })) {
+          togglePoll(false);
+          return;
+        }
         error.value = e?.message || String(e);
         console.warn(e);
       }
@@ -132,7 +140,9 @@ export const useRealtimeRelatedLog = (options: {
     messageSuccess(common.t('复制成功'));
   };
 
+  let disposed = false;
   const init = async () => {
+    disposed = false;
     cursorParams = createRealtimeCursor(options.targetRow.value);
     common.paramsInfo.value = cursorParams;
     common.resetLogs();
@@ -140,7 +150,8 @@ export const useRealtimeRelatedLog = (options: {
     isInit = true;
     isScrollBottom = true;
     await requestRealTimeLog();
-    togglePoll(true);
+    if (disposed) return;
+    if (!common.permissionIssue.value) togglePoll(true);
     nextTick(() => {
       common.scrollerRef.value?.addEventListener('scroll', handleScroll, { passive: true });
     });
@@ -164,6 +175,7 @@ export const useRealtimeRelatedLog = (options: {
   };
 
   const dispose = () => {
+    disposed = true;
     requestSeq += 1;
     clearInterval(timer);
     common.scrollerRef.value?.removeEventListener('scroll', handleScroll);

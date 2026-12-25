@@ -1660,4 +1660,63 @@ export default {
   '停止后台聚类任务，完成后页面回到未接入状态。':
     'Stops the background clustering task. This page then returns to the not-connected state.',
   日志聚类已停用: 'Log clustering disabled',
+  'IndexedDB 检测': 'IndexedDB diagnostics',
+  '当前页面无法使用 IndexedDB': 'IndexedDB is unavailable on this page',
+  浏览器已限制此站点存储日志: 'Site storage is blocked',
+  '日志写入失败，存储空间可能不足': 'Logs could not be saved. Storage may be full.',
+  本地数据库升级受阻: 'Local database upgrade blocked',
+  无法连接本地数据库: 'Could not connect to the local database',
+  无法读写本次检索结果: 'Could not access the search results',
+  '正在检测浏览器存储…': 'Checking browser storage…',
+  浏览器存储读写检测已通过: 'Browser storage passed the read/write check',
+  存储能力: 'Storage checks',
+  运行环境: 'Environment',
+  重新检测并查询: 'Check again and search',
+  '上次日志加载失败。本次仅验证了少量数据的读写，请重新查询以加载日志。':
+    'The logs failed to load. This check used only a small amount of data. Retry the search to load the logs.',
+  'IndexedDB 检测详情': 'IndexedDB details',
+  浏览器支持: 'Browser support',
+  安全上下文: 'Secure context',
+  页面环境: 'Page context',
+  数据库连接: 'Database connection',
+  读写与删除: 'Write, read and delete',
+  '站点配额用量（估算）': 'Site quota used (est.)',
+  支持: 'Supported',
+  未检测到支持: 'Not detected',
+  访问受限: 'Access denied',
+  接口不可用: 'Unavailable',
+  接口可用: 'Available',
+  是: 'Yes',
+  否: 'No',
+  嵌入页面: 'Embedded',
+  独立页面: 'Top level',
+  无法检测: 'Unknown',
+  未执行: 'Not run',
+  '检测中…': 'Checking…',
+  未通过: 'Failed',
+  已通过: 'Passed',
+  更多排查方法: 'More troubleshooting steps',
+  重新连接: 'Reconnect',
+  '浏览器接口已可用，但连接尚未恢复。请保存未提交的内容，刷新页面后重新查询。':
+    'The API is available again, but the connection is not. Save your work, reload the page and repeat the search.',
+  嵌入限制: 'Embedded page',
+  '在新标签页直接打开日志平台并重试。若独立页面正常，请联系管理员检查嵌入页的存储策略。':
+    'Open the log platform directly in a new tab and retry. If it works, ask your administrator to review storage restrictions on the embedded page.',
+  访问地址: 'Site address',
+  '非安全上下文不一定会阻止 IndexedDB，但可能限制配额检测。如有 HTTPS 入口，请从该入口重试。':
+    'An insecure context may limit quota checks without blocking IndexedDB. Retry from the HTTPS address if available.',
+  站点权限: 'Site permissions',
+  '在普通窗口中打开浏览器设置，进入「隐私和安全 → 站点数据」，允许本站保存数据后刷新页面。':
+    'In a regular browser window, open Settings → Privacy and security → Site data. Allow this site to save data and reload.',
+  可用空间: 'Free space',
+  '请检查系统磁盘剩余空间和浏览器中的站点数据用量。释放空间后，重新检测并查询。':
+    'Check free disk space and site data usage in your browser. Free up space, then run the check again.',
+  标签页占用: 'Other tabs',
+  '保存未提交的内容，关闭本站的其他标签页后重试。若仍失败，请重启浏览器并只打开此页面。':
+    'Save your work and close other tabs for this site. If retrying fails, restart the browser and open only this page.',
+  扩展与管理策略: 'Extensions and policies',
+  '检查隐私扩展是否拦截本站存储。若设置由组织管理，请将检测详情提供给管理员。':
+    'Check whether a privacy extension blocks storage for this site. If your organization manages these settings, share the diagnostic details with your administrator.',
+  'IndexedDB 读写失败，请检查站点存储权限和可用空间后重试。':
+    'IndexedDB access failed. Check site storage permissions and available space, then try again.',
 };

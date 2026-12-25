@@ -25,6 +25,7 @@ from alarm_backends.core.cache.key import (
 from alarm_backends.core.control.strategy import Strategy
 from alarm_backends.core.storage.redis_cluster import get_node_by_strategy_id, routed_client
 from alarm_backends.service.trigger.checker import AnomalyChecker
+from bkmonitor.strategy.double_check import get_double_check_sum_strategy_ids
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from core.errors.alarm_backends import StrategyNotFound
 from core.prometheus import metrics
@@ -203,10 +204,7 @@ class TriggerProcessor:
 
         if not shadow_flag(settings.ALARMD_SHADOW_ENABLED):
             return False
-        try:
-            if self.strategy_id in settings.DOUBLE_CHECK_SUM_STRATEGY_IDS:
-                return False
-        except TypeError:
+        if self.strategy_id in get_double_check_sum_strategy_ids():
             return False
 
         if strategy_snapshot_key in self._alarmd_reference_eligibility:

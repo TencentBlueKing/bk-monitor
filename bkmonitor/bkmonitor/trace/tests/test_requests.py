@@ -10,6 +10,7 @@ See the License for the specific language governing permissions and limitations 
 
 import json
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from opentelemetry.instrumentation.requests import RequestsInstrumentor
@@ -22,8 +23,9 @@ from requests import Response, Session
 from requests.adapters import HTTPAdapter
 from urllib3.response import HTTPResponse
 
+from bkmonitor.trace.django import response_hook as django_response_hook
 from bkmonitor.trace.requests import requests_response_hook
-from bkmonitor.trace.utils import is_blueking_success
+from bkmonitor.trace.utils import is_blueking_success, set_response_code
 
 
 @pytest.mark.parametrize(
@@ -35,6 +37,8 @@ from bkmonitor.trace.utils import is_blueking_success
         # 数据平台成功时 code 为 1500200，result 为 true
         ("1500200", False, StatusCode.OK, True),
         (0, False, StatusCode.ERROR, False),
+        # AIDev 成功时 code 为 success，result 为 true
+        ("success", False, StatusCode.OK, True),
     ],
 )
 def test_requests_span_enrichment(monkeypatch, code, stream, expected_status, result):
@@ -74,7 +78,11 @@ def test_requests_span_enrichment(monkeypatch, code, stream, expected_status, re
         if stream:
             assert "http.response.code" not in span.attributes
         else:
-            assert span.attributes["http.response.code"] == code
+            code_key, other_key = "http.response.code", "http.response.code_text"
+            if code == "success":
+                code_key, other_key = other_key, code_key
+            assert str(span.attributes[code_key]) == str(int(code) if code_key == "http.response.code" else code)
+            assert other_key not in span.attributes
             assert span.attributes["http.response.message"] == "fixture response"
             assert span.attributes["http.response.errors"] == "fixture"
             assert span.attributes["request_id"] == "fixture-request-id"
@@ -181,7 +189,9 @@ def test_http_error_records_other_error_shapes(monkeypatch, status, body, code, 
 
     assert span.status.status_code == StatusCode.ERROR
     assert span.status.description == description
-    assert span.attributes.get("http.response.code") == code
+    # 非数字的错误码不能写进整数类型的 http.response.code，否则整条 span 被 trace 存储拒收
+    assert "http.response.code" not in span.attributes
+    assert span.attributes.get("http.response.code_text") == code
     assert span.attributes["http.response.message"] == message
     assert "http.response.body_excerpt" not in span.attributes
 
@@ -225,11 +235,17 @@ def test_small_json_error_without_content_type_is_parsed(monkeypatch, body_reads
     [
         ("text/plain; charset=gbk", "服务暂时不可用".encode("gbk"), "服务暂时不可用"),
         ("text/plain; charset=no-such-codec", b"bad \xff\xfe body", "bad �� body"),
+        # Python 有这三种编码，但不支持 errors="replace"，解码直接抛 UnicodeError
+        ("text/html; charset=undefined", "网关错误".encode(), "网关错误"),
+        ("text/html; charset=idna", "网关错误".encode(), "网关错误"),
+        ("text/html; charset=punycode", "网关错误".encode(), "网关错误"),
     ],
 )
 def test_http_error_excerpt_decodes_declared_encoding(monkeypatch, body_reads, content_type, content, excerpt):
-    (span,), _ = send_request(monkeypatch, 503, content, headers={"Content-Type": content_type})
+    (span,), response = send_request(monkeypatch, 503, content, headers={"Content-Type": content_type})
 
+    # 埋点解不了响应体时，调用方仍要拿到原响应
+    assert (response.status_code, response.content) == (503, content)
     assert body_reads == []
     assert span.status.description == "HTTP 503"
     assert span.attributes["http.response.body_excerpt"] == excerpt
@@ -277,6 +293,28 @@ def test_success_response_truncates_long_text(monkeypatch):
     assert span.attributes["http.response.code"] == 91
     assert span.attributes["http.response.message"] == "m" * 1024
     assert span.attributes["http.response.errors"] == "e" * 1024
+
+
+# 错误信息在 emoji 中间被截断时，JSON 里只剩半个代理对
+HALF_EMOJI = {"code": "bad\ud83d", "message": "模型调用失败\ud83d", "errors": ["\ud83d"]}
+
+
+@pytest.mark.parametrize("status", [200, 500])
+def test_unencodable_text_does_not_break_span_export(monkeypatch, status):
+    (span,), _ = send_request(monkeypatch, status, json.dumps(HALF_EMOJI).encode(), headers=JSON_HEADERS)
+
+    assert_exportable(span)
+    assert span.attributes["http.response.code_text"] == "bad?"
+    assert span.attributes["http.response.message"] == "模型调用失败?"
+
+
+def assert_exportable(span):
+    """OTLP 按 UTF-8 编码所有文本：属性编码不了会被丢掉，状态描述编码不了时同一批 span 都发不出去"""
+    texts = [span.status.description or ""]
+    for attributes in (span.attributes, *(event.attributes for event in span.events)):
+        texts.extend(value for value in attributes.values() if isinstance(value, str))
+    for text in texts:
+        text.encode("utf-8")
 
 
 def test_http_error_is_not_marked_ok_by_business_result(monkeypatch):
@@ -331,3 +369,57 @@ def test_unsampled_span_does_not_parse_response(monkeypatch, body_reads, status)
 )
 def test_is_blueking_success(body, expected):
     assert is_blueking_success(body) is expected
+
+
+# trace 存储里 http.response.code 是 64 位整数，期望值按「能否不丢信息地按整数写入」给出
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (0, {"http.response.code": 0}),
+        (1302100, {"http.response.code": 1302100}),
+        (-1, {"http.response.code": -1}),
+        ("1500200", {"http.response.code": 1500200}),
+        ("00", {"http.response.code": 0}),
+        ("success", {"http.response.code_text": "success"}),
+        # 布尔、小数和超出 64 位范围的整数，按整数写入会丢信息或写不进
+        (True, {"http.response.code_text": "True"}),
+        ("4.04", {"http.response.code_text": "4.04"}),
+        (10**20, {"http.response.code_text": "100000000000000000000"}),
+        ("x" * 200, {"http.response.code_text": "x" * 128}),
+        ("", {}),
+        (None, {}),
+    ],
+)
+def test_set_response_code(code, expected):
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    with provider.get_tracer(__name__).start_as_current_span("fixture") as span:
+        set_response_code(span, code)
+    (finished,) = exporter.get_finished_spans()
+    assert dict(finished.attributes) == expected
+
+
+def test_django_response_hook_keeps_span_exportable():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    with provider.get_tracer(__name__).start_as_current_span("fixture") as span:
+        django_response_hook(span, SimpleNamespace(user=None), SimpleNamespace(data={"result": False, **HALF_EMOJI}))
+    (finished,) = exporter.get_finished_spans()
+    assert_exportable(finished)
+    assert finished.attributes["http.response.message"] == "模型调用失败?"
+    assert finished.events[0].attributes["exception.message"]
+
+
+def test_django_response_hook_records_text_code():
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    response = SimpleNamespace(data={"result": True, "code": "success", "message": "OK"})
+    with provider.get_tracer(__name__).start_as_current_span("fixture") as span:
+        django_response_hook(span, SimpleNamespace(user=None), response)
+    (finished,) = exporter.get_finished_spans()
+    assert finished.attributes["http.response.code_text"] == "success"
+    assert "http.response.code" not in finished.attributes
+    assert finished.status.status_code == StatusCode.OK

@@ -25,13 +25,12 @@ logger = logging.getLogger(__name__)
 class SuspectedMissingPoints:
     alert: "AlertDocument"
 
-    # 通知渠道降级序列，优先级从高到低
+    # 通知渠道降级序列，优先级从高到低。只放按人发的渠道：群机器人的接收方是群 ID，不能放人
     NOTICE_WAY_DEGRADE_SEQUENCE: ClassVar[list] = [
         NoticeWay.VOICE,
         NoticeWay.SMS,
         NoticeWay.WEIXIN,
         NoticeWay.QY_WEIXIN,
-        NoticeWay.WX_BOT,
         NoticeWay.MAIL,
     ]
 

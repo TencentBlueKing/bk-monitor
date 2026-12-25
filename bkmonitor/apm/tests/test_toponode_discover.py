@@ -14,13 +14,15 @@ from unittest import mock
 
 import pytest
 
+from apm.constants import AIDEV_APP_PREFIX
+from apm.core.discover.base import exists_field
 from apm.core.discover.node import NodeDiscover
 from apm.models import ApmTopoDiscoverRule, TopoNode
 from constants.apm import TelemetryDataType
 
 BK_BIZ_ID = 2
 APP_NAME = "demo_app"
-AIDEV_APP_NAME = "bkapp_ai_devops"
+AIDEV_APP_NAME = f"{AIDEV_APP_PREFIX}_demo"
 SERVICE_NAME = "demo-service"
 BCS_CLUSTER_ID = "BCS-K8S-DEMO"
 NAMESPACE = "demo-namespace"
@@ -30,11 +32,15 @@ WORKLOAD_NAME = "demo-service"
 
 
 class FakeQuerySet:
-    def __init__(self, items):
+    def __init__(self, items, manager=None):
         self.items = items
+        self.manager = manager
 
     def values(self, *fields):
-        return [{field: item[field] for field in fields} for item in self.items]
+        return [
+            {field: (item[field].copy() if isinstance(item[field], dict | list) else item[field]) for field in fields}
+            for item in self.items
+        ]
 
     def count(self):
         return len(self.items)
@@ -42,12 +48,21 @@ class FakeQuerySet:
     def delete(self):
         self.items.clear()
 
+    def update(self, **kwargs):
+        if self.manager is not None:
+            self.manager.update_calls.append(([item["id"] for item in self.items], kwargs))
+        for item in self.items:
+            item.update(kwargs)
+        return len(self.items)
+
     def order_by(self, *_fields):
         return self
 
-    def values_list(self, field, flat=False):
-        values = [item[field] for item in self.items]
-        return values if flat else [(value,) for value in values]
+    def values_list(self, *fields, flat=False):
+        if flat:
+            field = fields[0]
+            return [item[field] for item in self.items]
+        return [tuple(item[field] for field in fields) for item in self.items]
 
 
 class FakeTopoNode:
@@ -61,18 +76,31 @@ class FakeTopoNode:
 class FakeTopoNodeManager:
     def __init__(self, nodes):
         self.nodes = {node["topo_key"]: node for node in nodes}
+        self.bulk_update_calls = []
+        self.update_calls = []
 
     def filter(self, **kwargs):
         if any(key.endswith("__lte") for key in kwargs):
-            return FakeQuerySet([])
+            return FakeQuerySet([], manager=self)
 
         matched_nodes = []
         for node in self.nodes.values():
-            if all(node.get(key) == value for key, value in kwargs.items()):
+            matched = True
+            for key, value in kwargs.items():
+                if key.endswith("__in"):
+                    field_name = key[:-4]
+                    if node.get(field_name) not in value:
+                        matched = False
+                        break
+                elif node.get(key) != value:
+                    matched = False
+                    break
+            if matched:
                 matched_nodes.append(node)
-        return FakeQuerySet(matched_nodes)
+        return FakeQuerySet(matched_nodes, manager=self)
 
     def bulk_update(self, instances, fields, batch_size=None):
+        self.bulk_update_calls.append(([instance.topo_key for instance in instances], list(fields)))
         for instance in instances:
             node = self.nodes[instance.topo_key]
             for field in fields:
@@ -105,10 +133,6 @@ class FakeBCSPodManager:
             and pod["name"] in kwargs["name__in"]
         ]
         return FakeQuerySet(matched_pods)
-
-
-class OneSpanPerBatchNodeDiscover(NodeDiscover):
-    HANDLE_SPANS_BATCH_SIZE = 1
 
 
 def build_rules():
@@ -198,12 +222,13 @@ def build_component_span():
     return span
 
 
-def run_discover(existing_node, spans, pods=None, discover_cls=NodeDiscover, app_name=APP_NAME):
+def run_discover(existing_node, spans, pods=None, discover_cls=NodeDiscover, app_name=APP_NAME, topo_manager=None):
     if isinstance(spans, dict):
         spans = [spans]
 
-    topo_manager = FakeTopoNodeManager([existing_node])
-    pod_manager = FakeBCSPodManager(pods or [build_bcs_pod()])
+    nodes = [] if existing_node is None else [existing_node]
+    topo_manager = topo_manager if topo_manager is not None else FakeTopoNodeManager(nodes)
+    pod_manager = FakeBCSPodManager([build_bcs_pod()] if pods is None else pods)
     FakeTopoNode.objects = topo_manager
     FakeBCSPod.objects = pod_manager
 
@@ -263,7 +288,6 @@ def test_pending_other_topo_node_update_merges_later_k8s_platform():
     topo_node, _ = run_discover(
         existing_node,
         [build_other_span_without_platform(), build_k8s_other_span()],
-        discover_cls=OneSpanPerBatchNodeDiscover,
     )
 
     assert_k8s_workload(topo_node["platform"])
@@ -421,14 +445,121 @@ def test_llm_metadata_survives_discovery_batches():
     rpc_span = build_llm_span({"rpc.system": "grpc"})
     agentlens_span = build_llm_span({"gen_ai.span.kind": "AGENT"})
 
-    topo_node, _ = run_discover(
-        existing_node,
-        [agentlens_span, rpc_span],
-        discover_cls=OneSpanPerBatchNodeDiscover,
-    )
+    for ordered_spans in ([agentlens_span, rpc_span], [rpc_span, agentlens_span]):
+        topo_node, _ = run_discover(
+            build_topo_node(existing_node["extra_data"].copy()),
+            ordered_spans,
+        )
+        assert topo_node["extra_data"]["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_RPC
+        assert topo_node["extra_data"]["llm"]["product"] == "agentlens"
 
-    assert topo_node["extra_data"]["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_RPC
-    assert topo_node["extra_data"]["llm"]["product"] == "agentlens"
+
+def test_unchanged_topo_node_metadata_only_refreshes_heartbeat():
+    """节点元数据未发生变化时跳过全字段 bulk_update，仅通过 update 刷新 updated_at 心跳。"""
+    existing_node = {
+        **build_topo_node(
+            {
+                "category": ApmTopoDiscoverRule.APM_TOPO_CATEGORY_OTHER,
+                "kind": ApmTopoDiscoverRule.TOPO_SERVICE,
+                "predicate_value": None,
+                "service_language": "java",
+            }
+        ),
+        "sdk": [{"name": "opentelemetry", "extra_data": {"resource.telemetry.sdk.name": "opentelemetry"}}],
+        "updated_at": datetime.datetime(2026, 1, 1, 0, 0, 0),
+    }
+    topo_manager = FakeTopoNodeManager([existing_node])
+    run_discover(existing_node, [build_other_span_without_platform()], pods=[], topo_manager=topo_manager)
+
+    assert topo_manager.bulk_update_calls == []
+    assert len(topo_manager.update_calls) == 1
+    updated_ids, updated_fields = topo_manager.update_calls[0]
+    assert updated_ids == [1]
+    assert set(updated_fields) == {"updated_at"}
+    assert topo_manager.nodes[SERVICE_NAME]["updated_at"] > datetime.datetime(2026, 1, 1, 0, 0, 0)
+
+
+def test_same_sdk_name_with_changed_extra_data_triggers_bulk_update():
+    """同名 Galileo SDK 仅 resource.target 变化时不得因原地修改旧字典误走心跳分支。"""
+    existing_node = {
+        **build_topo_node(
+            {
+                "category": ApmTopoDiscoverRule.APM_TOPO_CATEGORY_OTHER,
+                "kind": ApmTopoDiscoverRule.TOPO_SERVICE,
+                "predicate_value": None,
+                "service_language": "go",
+            }
+        ),
+        "sdk": [
+            {
+                "name": "galileo",
+                "extra_data": {
+                    "resource.telemetry.sdk.name": "galileo",
+                    "resource.target": "platform.module.old_server",
+                },
+            }
+        ],
+    }
+    span = build_other_span_without_platform()
+    span["resource"]["telemetry.sdk.language"] = "go"
+    span["resource"]["telemetry.sdk.name"] = "galileo"
+    span["resource"]["target"] = "platform.module.new_server"
+
+    topo_manager = FakeTopoNodeManager([existing_node])
+    run_discover(existing_node, [span], pods=[], topo_manager=topo_manager)
+
+    assert len(topo_manager.bulk_update_calls) == 1
+    assert topo_manager.update_calls == []
+    assert topo_manager.nodes[SERVICE_NAME]["sdk"] == [
+        {
+            "name": "galileo",
+            "extra_data": {
+                "resource.telemetry.sdk.name": "galileo",
+                "resource.target": "platform.module.new_server",
+            },
+        }
+    ]
+
+
+def test_existing_k8s_workload_without_new_pod_mapping_only_refreshes_heartbeat():
+    """已有 K8s workload 且本轮未解析到新增 workload 时，不破坏旧快照 updated_at，仅刷新节点心跳。"""
+    existing_platform = {
+        "name": ApmTopoDiscoverRule.APM_TOPO_PLATFORM_K8S,
+        "extra_data": {
+            "resource.k8s.bcs.cluster.id": BCS_CLUSTER_ID,
+            "resource.k8s.pod.name": POD_NAME,
+            "resource.k8s.namespace.name": NAMESPACE,
+        },
+        "workloads": [
+            {
+                "bcs_cluster_id": BCS_CLUSTER_ID,
+                "namespace": NAMESPACE,
+                "kind": WORKLOAD_TYPE,
+                "name": WORKLOAD_NAME,
+                "updated_at": 1782385800,
+            }
+        ],
+    }
+    existing_node = {
+        **build_topo_node(
+            {
+                "category": ApmTopoDiscoverRule.APM_TOPO_CATEGORY_OTHER,
+                "kind": ApmTopoDiscoverRule.TOPO_SERVICE,
+                "predicate_value": None,
+                "service_language": "java",
+            },
+            platform=existing_platform,
+        ),
+        "sdk": [{"name": "opentelemetry", "extra_data": {"resource.telemetry.sdk.name": "opentelemetry"}}],
+        "updated_at": datetime.datetime(2026, 1, 1, 0, 0, 0),
+    }
+
+    topo_manager = FakeTopoNodeManager([existing_node])
+    run_discover(existing_node, [build_k8s_other_span()], pods=[], topo_manager=topo_manager)
+
+    assert topo_manager.bulk_update_calls == []
+    assert len(topo_manager.update_calls) == 1
+    assert topo_manager.nodes[SERVICE_NAME]["platform"]["workloads"][0]["updated_at"] == 1782385800
 
 
 def test_llm_metadata_survives_component_span_in_same_batch():
@@ -445,6 +576,57 @@ def test_llm_metadata_survives_component_span_in_same_batch():
     topo_node, _ = run_discover(existing_node, [build_llm_span({"gen_ai.span.kind": "AGENT"}), build_component_span()])
 
     assert topo_node["extra_data"]["llm"]["product"] == "agentlens"
+
+
+def test_node_discover_tie_breaks_equal_end_time_by_span_id_without_mutating_input() -> None:
+    """相同 end_time 时按 span_id 升序决胜（后聚合项覆盖前项），且不原地修改共享入参列表。"""
+    rpc_later_id = {
+        **build_other_span_without_platform(),
+        "span_id": "span-z",
+        "end_time": 150_000_000,
+        "attributes": {"rpc.system": "grpc"},
+    }
+    http_earlier_id = {
+        **build_other_span_without_platform(),
+        "span_id": "span-a",
+        "end_time": 150_000_000,
+        "attributes": {"http.method": "GET"},
+    }
+    origin_data = [rpc_later_id, http_earlier_id]
+
+    topo_node, _ = run_discover(None, origin_data, pods=[])
+
+    assert origin_data == [rpc_later_id, http_earlier_id]
+    assert topo_node["extra_data"]["category"] == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_RPC
+    assert topo_node["extra_data"]["predicate_value"] == "grpc"
+
+
+def test_exists_field_and_get_match_rule_semantics() -> None:
+    """exists_field 单键与多键真值判断，以及 get_match_rule 规则优先级/附加条件/兜底语义。"""
+    span = {
+        "attributes": {"http.method": "GET", "rpc.system": ""},
+        "resource": {"k8s.bcs.cluster.id": BCS_CLUSTER_ID, "k8s.pod.name": POD_NAME},
+    }
+    assert exists_field(("attributes", "http.method"), None) is False
+    assert exists_field(("attributes", "http.method"), span) is True
+    assert exists_field(("attributes", "rpc.system"), span) is False
+    assert exists_field([("resource", "k8s.bcs.cluster.id"), ("resource", "k8s.pod.name")], span) is True
+    assert (
+        exists_field(
+            [("resource", "k8s.bcs.cluster.id"), ("resource", "k8s.namespace.name"), ("resource", "k8s.pod.name")],
+            span,
+        )
+        is False
+    )
+
+    discoverer = NodeDiscover(BK_BIZ_ID, APP_NAME, build_rules())
+    rules, other_rule = discoverer.get_rules()
+    matched = discoverer.get_match_rule(span, rules, other_rule)
+    assert matched.category_id == ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP
+    skipped_http = discoverer.get_match_rule(
+        span, rules, other_rule, extra_cond=lambda rule: rule.category_id != ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP
+    )
+    assert skipped_http == other_rule
 
 
 @pytest.mark.django_db(databases="__all__")

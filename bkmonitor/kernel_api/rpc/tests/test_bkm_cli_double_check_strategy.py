@@ -111,6 +111,40 @@ def test_disable_can_remove_a_stale_strategy_id(mocker):
     clear_cache.assert_called_once_with(CONFIG_KEY)
 
 
+def test_enable_keeps_the_strategies_pasted_as_one_string(mocker):
+    from kernel_api.rpc.functions.bkm_cli import double_check_strategy
+
+    config, _ = GlobalConfig.objects.update_or_create(key=CONFIG_KEY, defaults={"value": ["1, 3"], "data_type": "List"})
+    mocker.patch.object(double_check_strategy, "_validate_strategy_for_enable")
+    mocker.patch.object(double_check_strategy, "_clear_dynamic_setting_cache")
+
+    double_check_strategy.manage_double_check_strategy(
+        {"operation": "enable", "strategy_id": 2, "confirmed": True, "operator": "alice"}
+    )
+
+    config.refresh_from_db()
+    assert config.value == [1, 3, 2]
+
+
+@pytest.mark.parametrize("operation,strategy_id", [("enable", 5), ("disable", 2)])
+@pytest.mark.parametrize("configured", [[2, "abc"], [2, [1, 8, 3]], [2, False, 3], [2, -1, 0]])
+def test_management_does_not_drop_what_it_cannot_read(mocker, operation, strategy_id, configured):
+    from kernel_api.rpc.functions.bkm_cli import double_check_strategy
+
+    config, _ = GlobalConfig.objects.update_or_create(
+        key=CONFIG_KEY, defaults={"value": configured, "data_type": "List"}
+    )
+    mocker.patch.object(double_check_strategy, "_validate_strategy_for_enable")
+
+    with pytest.raises(CustomException, match="认不出的策略 ID"):
+        double_check_strategy.manage_double_check_strategy(
+            {"operation": operation, "strategy_id": strategy_id, "confirmed": True, "operator": "alice"}
+        )
+
+    config.refresh_from_db()
+    assert json.dumps(config.value) == json.dumps(configured)
+
+
 def test_idempotent_disable_without_db_row_does_not_create_an_override(mocker):
     from django.conf import settings
 

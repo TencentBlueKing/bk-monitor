@@ -15,7 +15,7 @@ from apps.log_admin_resource.inspection_runtime import filter_runtime_logs
 
 GSE_AGENT_PROBE_SCRIPT_PATH = Path(__file__).resolve().parent / "scripts" / "gse_agent_inspection.sh"
 GSE_AGENT_PROBE_PROTOCOL = "bklog.gse_agent.inspection.probe.v1"
-GSE_AGENT_PROBE_VERSION = "141489826.2"
+GSE_AGENT_PROBE_VERSION = "141489826.3"
 GSE_AGENT_PROBE_ID = "bklog.gse_agent.fixed_read_only"
 MAX_GSE_AGENT_PROBE_OUTPUT_BYTES = 2 * 1024 * 1024
 ALLOWED_HOST_ROOTS = ("/", "/var/host")
@@ -288,6 +288,10 @@ def _collect_unavailable_warnings(values: dict[str, str], warnings: list[dict[st
             "gse_agent_symlink_escaped",
             "rejected a gse_agent file whose symlink target escaped the allowed host root",
         ),
+        "unexpected_ownership": (
+            "gse_agent_unexpected_ownership",
+            "skipped a gse_agent path because its ownership or permissions did not match host root expectations",
+        ),
         "permission_denied": (
             "gse_agent_permission_denied",
             "insufficient permission to read a host bk-gse-agent file from the collector runtime",
@@ -329,6 +333,7 @@ def _primary_unavailable_code(warnings: list[dict[str, Any]]) -> str:
     codes = [item.get("code") for item in warnings if isinstance(item, dict)]
     for preferred in (
         "gse_agent_symlink_escaped",
+        "gse_agent_unexpected_ownership",
         "gse_agent_permission_denied",
         "probe_dependency_missing",
     ):

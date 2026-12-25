@@ -308,7 +308,7 @@ def update_time_series_metrics(time_series_metrics):
 
 
 # todo: es 索引管理，迁移至BMW
-@app.task(ignore_result=True, queue="celery_long_task_cron")
+@app.task(ignore_result=True, queue="celery_long_task_cron", acks_late=False)
 def manage_es_storage(storage_record_ids: list[int], cluster_id: int | None = None) -> None:
     """
     ES索引轮转异步任务
@@ -374,7 +374,7 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
     logger.info("manage_es_storage:cluster_id->[%s],manage_es_storage cost time: %s", cluster_id, cost_time)
 
 
-@app.task(ignore_result=True, queue="celery_long_task_cron")
+@app.task(ignore_result=True, queue="celery_long_task_cron", acks_late=False)
 def clean_disable_es_storage(es_storages, cluster_id: int | None = None):
     """
     停用采集项管理异步任务
@@ -525,7 +525,8 @@ def _manage_es_storage(es_storage: models.ESStorage):
             )
             return
 
-        if not es_storage.index_exist():
+        index_exists, cleanup_candidates = es_storage.get_rotation_state()
+        if not index_exists:
             #   如果该table_id的index在es中不存在，说明要走初始化流程
             logger.info(
                 "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
@@ -534,7 +535,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
         else:
             # 否则走更新流程
             logger.info("manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id)
-            es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap)
+            es_storage.update_index_and_aliases(ahead_time=es_storage.slice_gap, cleanup_candidates=cleanup_candidates)
 
         # 创建快照
         logger.info("manage_es_storage:table_id->[%s] try to create snapshot", es_storage.table_id)
@@ -542,7 +543,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
-        es_storage.clean_index_v2()
+        es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates)
 
         # 清理历史ES集群中的过期Index
         logger.info("manage_es_storage:table_id->[%s] try to clean index in old es cluster", es_storage.table_id)
@@ -2637,6 +2638,59 @@ def create_single_tenant_system_proc_datalink(data_bk_biz_id: int | None = None,
     # 刷新结果表详情路由数据
     SpaceTableIDRedis().push_table_id_detail(
         bk_tenant_id=DEFAULT_TENANT_ID, table_id_list=list(data_id_to_table_id.values()), is_publish=True
+    )
+
+
+def create_single_tenant_heartbeat_datalink():
+    """创建单租户采集器心跳数据链路
+
+    Note: 单租户全新部署的情况下没有 InfluxDB，心跳需要通过标准采集插件链路写入 VM，
+          否则查询不到采集器心跳，拨测节点会被判定为采集器异常。
+          已接入 VM 的环境保持原链路，避免重复执行时变更其存储集群。
+    """
+
+    # 如果开启了多租户模式，则跳过
+    if settings.ENABLE_MULTI_TENANT_MODE:
+        logger.info("create_single_tenant_heartbeat_datalink: multi tenant mode is enabled, return!")
+        return
+
+    datasource = DataSource.objects.get(bk_data_id=settings.BEAT_HEARTBEAT_DATAID)
+    table_id = "beat_monitor.heartbeat_total"
+    if AccessVMRecord.objects.filter(bk_tenant_id=datasource.bk_tenant_id, result_table_id=table_id).exists():
+        logger.info("create_single_tenant_heartbeat_datalink: table_id->[%s] already access vm, return!", table_id)
+        return
+
+    # 获取默认的VM集群
+    vm_cluster = ClusterInfo.objects.get(
+        bk_tenant_id=datasource.bk_tenant_id, is_default_cluster=True, cluster_type=ClusterInfo.TYPE_VM
+    )
+
+    # 注册到BKDATA并创建数据链路，下发成功前不切换数据源来源，中途失败时旧transfer不受影响，重新执行即可
+    bk_biz_id = settings.DEFAULT_BKDATA_BIZ_ID
+    datasource.register_to_bkbase(bk_biz_id=bk_biz_id, update_created_from=False)
+    create_bkbase_data_link(
+        bk_biz_id=bk_biz_id,
+        data_source=datasource,
+        monitor_table_id=table_id,
+        storage_cluster_name=vm_cluster.cluster_name,
+    )
+
+    # 链路下发成功后再切换数据源来源，并删除consul配置停止transfer任务
+    datasource.created_from = DataIdCreatedFromSystem.BKDATA.value
+    datasource.save()
+    try:
+        datasource.delete_consul_config()
+    except Exception as e:  # pylint: disable=broad-except
+        # 清理失败不阻断路由刷新，残留配置由周期任务 check_and_delete_ds_consul_config 清理
+        logger.exception(
+            "create_single_tenant_heartbeat_datalink: delete consul config failed, data_id->[%s], error->[%s]",
+            datasource.bk_data_id,
+            e,
+        )
+
+    # 刷新结果表详情路由数据
+    SpaceTableIDRedis().push_table_id_detail(
+        bk_tenant_id=datasource.bk_tenant_id, table_id_list=[table_id], is_publish=True
     )
 
 

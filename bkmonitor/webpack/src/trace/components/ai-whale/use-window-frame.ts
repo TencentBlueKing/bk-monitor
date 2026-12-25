@@ -27,33 +27,37 @@ import { computed, onScopeDispose, shallowRef, watch } from 'vue';
 
 import { CHAT_Z_INDEX } from '@blueking/chat-x';
 
-export type ResizeEdge = 'bottom' | 'bottom-left' | 'bottom-right' | 'left' | 'right';
+import { usePointerDrag } from './use-pointer-drag';
 
-interface Rect {
-  height: number;
-  left: number;
-  top: number;
-  width: number;
-}
+import type { AiWhaleFrameEvent, AiWhaleRect as Rect } from 'monitor-pc/components/ai-whale/types';
+
+export const RESIZE_EDGES = [
+  'top',
+  'right',
+  'bottom',
+  'left',
+  'top-left',
+  'top-right',
+  'bottom-left',
+  'bottom-right',
+] as const;
+type ResizeEdge = (typeof RESIZE_EDGES)[number];
 
 const DEFAULT_WIDTH = 416;
 const DEFAULT_TOP = 56;
-const MIN_WIDTH = 360;
-const MIN_HEIGHT = 420;
-/** 拖动时至少保留在视口内的高度 */
-const MIN_VISIBLE = 48;
-/** 内嵌时给告警详情内容至少保留的宽度 */
+const MIN_HEIGHT = 400;
+const DOCK_MIN_WIDTH = 360;
 const DOCK_CONTENT_MIN_WIDTH = 400;
+/** 占位区左侧单独留出拖拽热区，避免遮住详情滚动条或侵入聊天框。 */
+const DOCK_RESIZE_WIDTH = 12;
 /** 对话侧栏展开时主聊天区的最小宽度，与 ai-blueking 一致 */
 const MAIN_MIN_WIDTH = 400;
 /** 对话侧栏默认宽度，与 ai-blueking 一致 */
 const DEFAULT_ASIDE_WIDTH = 560;
 /** 浮窗最大宽度占视口的比例 */
 const MAX_WIDTH_RATIO = 0.8;
-/** 缩小高度后的窗口高度，与 ai-blueking 一致 */
-const COMPRESSED_HEIGHT = 800;
 const EDGE_GAP = 8;
-/** 展开、收起侧栏与缩小高度的过渡时长，与样式里的 transition 一致 */
+/** 侧栏展开、收起的过渡时长，与样式里的 transition 一致 */
 const ANIMATION_DURATION = 300;
 /** 拖动、缩放偏移小于该值视为手抖，不算用户调整过窗口 */
 const USER_MOVE_EPSILON = 4;
@@ -66,8 +70,6 @@ const STORAGE_KEY = 'monitor-ai-whale-frame';
 interface StoredFrame {
   /** 用户拖过的对话侧栏宽度 */
   asideWidth?: number;
-  /** 是否处于缩小高度状态 */
-  compressed?: boolean;
   /** 内嵌到告警详情时的主聊天区宽度 */
   dockWidth?: number;
   /** 浮窗位置与尺寸，按对话侧栏收起时的状态保存 */
@@ -76,7 +78,10 @@ interface StoredFrame {
   viewport?: { height: number; width: number };
 }
 
-const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), Math.max(min, max));
+// 视口小于最小尺寸时，以可见性为先，不能把输入框或标题栏挤到屏幕外。
+const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+const maxFloatWidth = (width = window.innerWidth) => Math.min(width, Math.max(DEFAULT_WIDTH, width * MAX_WIDTH_RATIO));
+const viewportSize = () => ({ height: window.innerHeight, width: window.innerWidth });
 
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
@@ -95,16 +100,6 @@ const readStoredFrame = (): StoredFrame => {
   }
 };
 
-/**
- * 恢复浮窗位置：视口没变时与上次完全一致；
- * 换了屏幕或缩小了浏览器则挪回可见区域，避免输入框落在屏幕外
- */
-const restoreRect = ({ rect, viewport }: StoredFrame): null | Rect => {
-  if (!isRect(rect)) return null;
-  const sameViewport = viewport?.width === window.innerWidth && viewport?.height === window.innerHeight;
-  return sameViewport ? fitViewport(rect) : fitInside(fitViewport(rect));
-};
-
 const writeStoredFrame = (frame: StoredFrame) => {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(frame));
@@ -113,38 +108,43 @@ const writeStoredFrame = (frame: StoredFrame) => {
   }
 };
 
-const fitViewport = ({ left, top, width, height }: Rect): Rect => {
-  const nextWidth = clamp(width, MIN_WIDTH, window.innerWidth);
+const fitViewport = ({ left, top, width, height }: Rect, minWidth = MAIN_MIN_WIDTH): Rect => {
+  const nextWidth = clamp(width, minWidth, maxFloatWidth());
   const nextHeight = clamp(height, MIN_HEIGHT, window.innerHeight);
   return {
     height: nextHeight,
     left: clamp(left, 0, window.innerWidth - nextWidth),
-    top: clamp(top, 0, window.innerHeight - MIN_VISIBLE),
+    top: clamp(top, 0, window.innerHeight - nextHeight),
     width: nextWidth,
   };
 };
 
-/** 完整放进视口：尺寸不变时保持原位，只有超出边界才往回挪 */
-const fitInside = ({ left, top, width, height }: Rect): Rect => {
-  const nextWidth = Math.min(width, window.innerWidth);
-  const nextHeight = Math.min(height, window.innerHeight);
-  const overflowX = left + nextWidth > window.innerWidth;
-  const overflowY = top + nextHeight > window.innerHeight;
-  return {
-    height: nextHeight,
-    left: Math.max(0, overflowX ? window.innerWidth - nextWidth - EDGE_GAP : left),
-    top: Math.max(0, overflowY ? window.innerHeight - nextHeight - EDGE_GAP : top),
-    width: nextWidth,
-  };
-};
-
-const defaultRect = (width = DEFAULT_WIDTH) =>
+const defaultRect = () =>
   fitViewport({
     height: window.innerHeight - DEFAULT_TOP - EDGE_GAP,
-    left: window.innerWidth - width - EDGE_GAP,
+    left: window.innerWidth - DEFAULT_WIDTH - EDGE_GAP,
     top: DEFAULT_TOP,
-    width,
+    width: DEFAULT_WIDTH,
   });
+
+/** 换屏时尽量保留用户设置的右边距和纵向位置。 */
+const reflow = (rect: Rect, previousWidth: number, minWidth?: number) => {
+  const next = fitViewport(rect, minWidth);
+  const right = Math.max(0, previousWidth - rect.left - rect.width);
+  return { ...next, left: Math.max(0, window.innerWidth - next.width - right) };
+};
+
+const restoreRect = ({ rect, viewport }: StoredFrame) => {
+  if (!isRect(rect) || rect.width <= 0 || rect.height <= 0) return defaultRect();
+  if (
+    isFiniteNumber(viewport?.width) &&
+    viewport.width > 0 &&
+    (viewport.width !== window.innerWidth || viewport.height !== window.innerHeight)
+  ) {
+    return reflow(rect, viewport.width);
+  }
+  return fitViewport(rect);
+};
 
 /** 占位节点所在的最高层级，跨 shadow root 向上查找 */
 const getLayer = (element: Element) => {
@@ -158,53 +158,38 @@ const getLayer = (element: Element) => {
   return layer;
 };
 
-const trackPointer = (event: PointerEvent, onMove: (dx: number, dy: number) => void, onEnd?: () => void) => {
-  if (event.button !== 0) return;
-  event.preventDefault();
-  const { clientX, clientY } = event;
-  const handleMove = (moveEvent: PointerEvent) => onMove(moveEvent.clientX - clientX, moveEvent.clientY - clientY);
-  const handleUp = () => {
-    window.removeEventListener('pointermove', handleMove);
-    window.removeEventListener('pointerup', handleUp);
-    window.removeEventListener('pointercancel', handleUp);
-    onEnd?.();
-  };
-  window.addEventListener('pointermove', handleMove);
-  window.addEventListener('pointerup', handleUp);
-  window.addEventListener('pointercancel', handleUp);
-};
-
-/**
- * 小鲸窗口的位置：浮动时可拖动缩放，内嵌时贴合占位节点。
- * 对话侧栏的展开收起与缩小高度沿用 ai-blueking 的窗口几何规则。
- */
-export const useWindowFrame = () => {
+/** 小鲸浮窗支持拖动缩放，内嵌时贴合占位节点。 */
+export const useWindowFrame = (onFrame?: (event: AiWhaleFrameEvent) => void) => {
+  const pointer = usePointerDrag();
   const stored = readStoredFrame();
-  const floatRect = shallowRef<Rect>(restoreRect(stored) ?? defaultRect());
+  const viewport = shallowRef(viewportSize());
+  const floatRect = shallowRef<Rect>(restoreRect(stored));
   const fullScreen = shallowRef(false);
   const dockRect = shallowRef<null | Rect>(null);
   const dockLayer = shallowRef(0);
   const docked = shallowRef(false);
-  /** 是否处于缩小高度状态，只由「缩小高度 / 恢复默认尺寸」切换 */
-  const compressed = shallowRef(stored.compressed === true);
-  /** 展开、收起侧栏和缩小高度时开启过渡 */
+  /** 展开、收起侧栏时开启过渡 */
   const animating = shallowRef(false);
   /** 当前对话侧栏宽度，收起时为 0 */
   const asideWidth = shallowRef(0);
   /** 下次展开侧栏使用的宽度，用户拖过侧栏后记住 */
-  let nextAsideWidth = isFiniteNumber(stored.asideWidth)
-    ? Math.max(DEFAULT_ASIDE_WIDTH, stored.asideWidth)
-    : DEFAULT_ASIDE_WIDTH;
-  /** 展开侧栏前的浮窗位置，收起时据此还原；用户展开后又挪过窗口则失效 */
+  const preferredAsideWidth = shallowRef(
+    isFiniteNumber(stored.asideWidth) ? Math.max(MAIN_MIN_WIDTH, stored.asideWidth) : DEFAULT_ASIDE_WIDTH
+  );
+  // 不改变用户的宽度偏好。窄屏暂时压缩两栏，回到宽屏后继续用拖过的分隔线位置。
+  const resizeProps = computed(() => {
+    const total = docked.value
+      ? dockRect.value?.width
+      : fullScreen.value
+        ? viewport.value.width
+        : maxFloatWidth(viewport.value.width);
+    const min = Math.min(MAIN_MIN_WIDTH, Math.floor((total ?? viewport.value.width) / 2));
+    return { initialDivide: preferredAsideWidth.value, min, mainMin: min };
+  });
+  /** 仅在浮窗实际展开过侧栏后才回收宽度，避免停靠或全屏期间误改浮窗。 */
   let collapsedRect: null | Rect = null;
-  /** 展开时是否因为右侧放不下而左移了窗口 */
-  let shiftedForAside = false;
-  /** 上次展开侧栏后的窗口宽度，再次展开时沿用 */
-  let expandedWidth: null | number = null;
-  /** 本次展开实际加宽的量，未加宽时为 0 */
-  let widenedBy = 0;
-  /** 最近一次程序调整后的浮窗位置，用来区分手抖和真的挪窗 */
   let committedRect: null | Rect = null;
+  let widenedForAside = false;
   let animationTimer = 0;
   let dockAnimationTimer = 0;
   let frame = 0;
@@ -212,9 +197,10 @@ export const useWindowFrame = () => {
   /** 当前停靠的占位节点 */
   let dockElement: HTMLElement | null = null;
   /** 内嵌时主聊天区的宽度（不含对话侧栏），用户拖过后再次内嵌沿用 */
-  let dockWidth = isFiniteNumber(stored.dockWidth) ? Math.max(MIN_WIDTH, stored.dockWidth) : DEFAULT_WIDTH;
+  let dockWidth = isFiniteNumber(stored.dockWidth) ? Math.max(DOCK_MIN_WIDTH, stored.dockWidth) : DEFAULT_WIDTH;
 
   const stopFollow = () => {
+    pointer.stop();
     window.cancelAnimationFrame(frame);
     window.clearTimeout(layerTimer);
     window.clearTimeout(dockAnimationTimer);
@@ -225,18 +211,18 @@ export const useWindowFrame = () => {
   };
 
   /**
-   * 占位节点总宽度：给详情内容至少留 DOCK_CONTENT_MIN_WIDTH；
+   * 计算聊天窗口宽度（含对话侧栏，不含把手），为详情和把手预留空间。
    * 对话侧栏展开时尽量给主聊天区留出 MAIN_MIN_WIDTH，空间不够时优先保证详情内容
    */
   const fitDockTotal = (element: HTMLElement, total: number) => {
     const containerWidth = element.parentElement?.clientWidth || window.innerWidth;
-    const max = Math.max(MIN_WIDTH, containerWidth - DOCK_CONTENT_MIN_WIDTH);
-    const min = Math.min(asideWidth.value ? MAIN_MIN_WIDTH + asideWidth.value : MIN_WIDTH, max);
+    const max = Math.max(DOCK_MIN_WIDTH, containerWidth - DOCK_CONTENT_MIN_WIDTH - DOCK_RESIZE_WIDTH);
+    const min = Math.min(asideWidth.value ? MAIN_MIN_WIDTH + asideWidth.value : DOCK_MIN_WIDTH, max);
     return clamp(total, min, max);
   };
 
   /**
-   * 内嵌时窗口完全贴合占位节点，展开对话侧栏就加宽占位节点，
+   * 内嵌时窗口和把手共同占满占位节点，展开对话侧栏就加宽占位节点，
    * 详情内容通过 flex 自适应收窄，不会被小鲸盖住
    */
   const applyDockWidth = (element: HTMLElement, animate = false) => {
@@ -249,7 +235,7 @@ export const useWindowFrame = () => {
     } else {
       element.style.transition = '';
     }
-    element.style.flexBasis = `${fitDockTotal(element, dockWidth + asideWidth.value)}px`;
+    element.style.flexBasis = `${fitDockTotal(element, dockWidth + asideWidth.value) + DOCK_RESIZE_WIDTH}px`;
   };
 
   /** 逐帧贴合占位节点；节点被隐藏或随页面缓存暂时移出时窗口跟着隐藏，回来后继续贴合 */
@@ -265,7 +251,9 @@ export const useWindowFrame = () => {
     // 侧栏弹出动画结束后层级可能变化
     layerTimer = window.setTimeout(updateLayer, 400);
     const update = () => {
-      const { left, top, width, height } = element.getBoundingClientRect();
+      const { left: start, top, width: total, height } = element.getBoundingClientRect();
+      const left = start + DOCK_RESIZE_WIDTH;
+      const width = Math.max(0, total - DOCK_RESIZE_WIDTH);
       const previous = dockRect.value;
       if (previous?.left !== left || previous.top !== top || previous.width !== width || previous.height !== height) {
         dockRect.value = { height, left, top, width };
@@ -280,6 +268,7 @@ export const useWindowFrame = () => {
       const rect = dockRect.value;
       if (!rect?.width || !rect.height) return { display: 'none' };
       return {
+        '--ai-whale-dock-resize-width': `${DOCK_RESIZE_WIDTH}px`,
         height: `${rect.height}px`,
         left: `${rect.left}px`,
         top: `${rect.top}px`,
@@ -306,227 +295,213 @@ export const useWindowFrame = () => {
     }, ANIMATION_DURATION);
   };
 
-  /** 侧栏展开期间用户真的挪过窗口，收起时就不再归位 */
-  const noteUserAdjustment = () => {
-    if (!asideWidth.value || !committedRect) return;
-    const current = floatRect.value;
-    const moved =
-      Math.abs(current.left - committedRect.left) > USER_MOVE_EPSILON ||
-      Math.abs(current.width - committedRect.width) > USER_MOVE_EPSILON;
-    if (!moved) return;
-    collapsedRect = null;
-    shiftedForAside = false;
+  const stopAnimation = () => {
+    window.clearTimeout(animationTimer);
+    animating.value = false;
   };
 
-  /** 对话侧栏收起后浮窗应在的位置，与 collapseAside 的规则一致 */
+  // 高度调整不影响主栏宽度。真正移动或横向缩放后，按当前分隔线计算主栏，不回跳到原位置。
   const collapsedFloatRect = (): Rect => {
     const current = floatRect.value;
-    if (!asideWidth.value) return current;
-    const snapshot = collapsedRect;
-    return {
-      ...current,
-      left: shiftedForAside && snapshot ? snapshot.left : current.left,
-      width: snapshot?.width ?? Math.max(MAIN_MIN_WIDTH, current.width - widenedBy),
-    };
+    if (!committedRect || !widenedForAside) return current;
+    if (collapsedRect) return fitViewport({ ...current, left: collapsedRect.left, width: collapsedRect.width });
+    return fitViewport({ ...current, width: current.width - asideWidth.value });
   };
 
-  /** 用户调整结束后保存；刷新后对话侧栏默认收起，浮窗按收起时的位置保存 */
+  let persistTimer = 0;
   const saveFrame = () => {
+    window.clearTimeout(persistTimer);
+    persistTimer = 0;
     writeStoredFrame({
-      asideWidth: nextAsideWidth,
-      compressed: compressed.value,
+      asideWidth: preferredAsideWidth.value,
       dockWidth,
-      rect: fitViewport(collapsedFloatRect()),
-      viewport: { height: window.innerHeight, width: window.innerWidth },
+      rect: collapsedFloatRect(),
+      viewport: viewport.value,
     });
   };
 
-  /** 浮窗最小宽度：侧栏展开时要给主聊天区留出 MAIN_MIN_WIDTH */
-  const minFloatWidth = () =>
-    asideWidth.value ? Math.min(MAIN_MIN_WIDTH + asideWidth.value, window.innerWidth) : MIN_WIDTH;
+  const minFloatWidth = () => Math.min(maxFloatWidth(), MAIN_MIN_WIDTH + asideWidth.value);
+  const applyUserFrame = (next: Rect) => {
+    floatRect.value = fitViewport(next, minFloatWidth());
+    if (
+      committedRect &&
+      (Math.abs(next.left - committedRect.left) > USER_MOVE_EPSILON ||
+        Math.abs(next.width - committedRect.width) > USER_MOVE_EPSILON)
+    )
+      collapsedRect = null;
+  };
 
-  const startDrag = (event: PointerEvent) => {
-    if (fullScreen.value || (event.target as Element).closest('button, input, [data-no-drag]')) return;
+  const updateFrame = (change: Partial<Rect>) => {
+    if (docked.value || !Object.values(change).every(isFiniteNumber)) return;
+    stopAnimation();
+    applyUserFrame({ ...floatRect.value, ...change });
+    saveFrame();
+  };
+
+  const trackFrame = (event: PointerEvent, edge?: ResizeEdge) => {
+    if (docked.value || fullScreen.value) return;
+    stopAnimation();
     const origin = floatRect.value;
-    trackPointer(
+    const bottom = origin.top + origin.height;
+    const right = origin.left + origin.width;
+    let moved = false;
+    pointer.start(
       event,
       (dx, dy) => {
-        floatRect.value = fitViewport({ ...origin, left: origin.left + dx, top: origin.top + dy });
-        noteUserAdjustment();
+        const next = { ...origin };
+        if (!edge) {
+          next.left += dx;
+          next.top += dy;
+        } else {
+          // 拖动左边或上边时固定对边，即使碰到最小尺寸或视口边界也不会漂移。
+          if (edge.includes('left')) {
+            next.width = clamp(origin.width - dx, minFloatWidth(), Math.min(right, maxFloatWidth()));
+            next.left = right - next.width;
+          } else if (edge.includes('right')) {
+            next.width = clamp(origin.width + dx, minFloatWidth(), window.innerWidth - origin.left);
+          }
+          if (edge.includes('top')) {
+            next.height = clamp(origin.height - dy, MIN_HEIGHT, bottom);
+            next.top = bottom - next.height;
+          } else if (edge.includes('bottom')) {
+            next.height = clamp(origin.height + dy, MIN_HEIGHT, window.innerHeight - origin.top);
+          }
+        }
+        applyUserFrame(next);
+        moved = true;
+        onFrame?.({ type: edge ? 'resizing' : 'dragging', rect: { ...floatRect.value } });
       },
-      saveFrame
+      () => {
+        if (!moved) return;
+        saveFrame();
+        onFrame?.({ type: edge ? 'resize-stop' : 'drag-stop', rect: { ...floatRect.value } });
+      }
     );
   };
 
-  /** 内嵌时拖动左边缘：调整占位节点宽度，记下除对话侧栏外的主聊天区宽度 */
+  const startDrag = (event: PointerEvent) => {
+    if (!(event.target as Element).closest('button, input, [data-no-drag]')) trackFrame(event);
+  };
+  const startResize = (edge: ResizeEdge, event: PointerEvent) => trackFrame(event, edge);
+
   const startDockResize = (event: PointerEvent) => {
     const element = dockElement;
     if (!element) return;
-    const originWidth = element.getBoundingClientRect().width;
-    trackPointer(
+    const originWidth = element.getBoundingClientRect().width - DOCK_RESIZE_WIDTH;
+    pointer.start(
       event,
       dx => {
         const total = fitDockTotal(element, originWidth - dx);
-        dockWidth = Math.max(MIN_WIDTH, total - asideWidth.value);
+        dockWidth = Math.max(DOCK_MIN_WIDTH, total - asideWidth.value);
         applyDockWidth(element);
       },
       saveFrame
     );
   };
 
-  const startResize = (edge: ResizeEdge, event: PointerEvent) => {
-    const origin = floatRect.value;
-    const right = origin.left + origin.width;
-    const minWidth = minFloatWidth();
-    trackPointer(
-      event,
-      (dx, dy) => {
-        const next = { ...origin };
-        if (edge.includes('left')) {
-          next.width = clamp(origin.width - dx, minWidth, right);
-          next.left = right - next.width;
-        }
-        if (edge.includes('right')) next.width = clamp(origin.width + dx, minWidth, window.innerWidth - origin.left);
-        if (edge.includes('bottom')) {
-          next.height = clamp(origin.height + dy, MIN_HEIGHT, window.innerHeight - origin.top);
-        }
-        floatRect.value = next;
-        noteUserAdjustment();
-      },
-      saveFrame
-    );
-  };
-
-  /**
-   * 浮窗加宽以放下侧栏：已经放得下「主聊天区 + 侧栏」就不动；
-   * 否则沿用上次展开的宽度，右侧空间不够时向左移。
-   */
   const widenFloatForAside = () => {
+    if (committedRect) return;
     const current = floatRect.value;
-    collapsedRect = { ...current };
-    const minExpandedWidth = MAIN_MIN_WIDTH + asideWidth.value;
-    if (current.width >= minExpandedWidth) {
-      widenedBy = 0;
-      shiftedForAside = false;
-      committedRect = { ...current };
-      return;
+    collapsedRect = current;
+    widenedForAside = current.width < minFloatWidth();
+    if (widenedForAside) {
+      playAnimation();
+      floatRect.value = fitViewport({ ...current, width: current.width + asideWidth.value });
     }
-    const viewportWidth = window.innerWidth;
-    const maxWidth = Math.max(viewportWidth * MAX_WIDTH_RATIO, current.width);
-    let width = expandedWidth ?? current.width + asideWidth.value;
-    width = Math.max(Math.min(width, maxWidth, viewportWidth), Math.min(minExpandedWidth, viewportWidth));
-    const rightSpace = viewportWidth - (current.left + current.width);
-    const shift = Math.max(0, width - current.width - rightSpace);
-    const left = Math.max(0, current.left - shift);
-    width = Math.min(width, viewportWidth - left);
-    widenedBy = Math.max(0, width - current.width);
-    shiftedForAside = left !== current.left;
-    playAnimation();
-    floatRect.value = { ...current, left, width };
-    committedRect = { ...floatRect.value };
+    committedRect = floatRect.value;
   };
 
-  /** 展开侧栏；onBeforeSizeChange 在窗口加宽前调用，侧栏和窗口同时出现 */
-  const expandAside = (onBeforeSizeChange: () => void) => {
+  const expandAside = (apply: () => void) => {
     if (asideWidth.value) return;
-    asideWidth.value = nextAsideWidth;
-    onBeforeSizeChange();
-    if (docked.value) {
-      if (dockElement) applyDockWidth(dockElement, true);
-      return;
-    }
-    // 全屏不改浮窗尺寸，回到浮窗时再加宽
-    if (!fullScreen.value) widenFloatForAside();
+    asideWidth.value = preferredAsideWidth.value;
+    apply();
+    if (dockElement) applyDockWidth(dockElement, true);
+    else if (!fullScreen.value) widenFloatForAside();
   };
 
-  /** 收起侧栏：先收起侧栏再缩宽；展开时左移过且用户没挪窗，再移回原位 */
-  const collapseAside = (onBeforeSizeChange: () => void) => {
+  const collapseAside = (apply: () => void) => {
     if (!asideWidth.value) return;
-    const current = floatRect.value;
     const target = collapsedFloatRect();
     asideWidth.value = 0;
-    onBeforeSizeChange();
-    if (docked.value && dockElement) applyDockWidth(dockElement, true);
-    expandedWidth = current.width;
+    apply();
+    if (dockElement) applyDockWidth(dockElement, true);
     collapsedRect = null;
-    shiftedForAside = false;
-    widenedBy = 0;
-    if (target.width === current.width && target.left === current.left) return;
-    playAnimation();
-    floatRect.value = fitViewport(target);
-    committedRect = { ...floatRect.value };
-  };
-
-  /** 用户拖动侧栏分隔线后记住宽度，下次展开沿用，并抬高窗口最小宽度 */
-  const setAsideWidth = (width: number) => {
-    if (!Number.isFinite(width) || width <= 0) return;
-    const next = Math.max(DEFAULT_ASIDE_WIDTH, width);
-    if (asideWidth.value) asideWidth.value = width;
-    // 展开时组件也会回报初始宽度，宽度真的变了才保存
-    if (next === nextAsideWidth) return;
-    nextAsideWidth = next;
-    saveFrame();
-  };
-
-  /**
-   * 缩小高度与恢复默认尺寸是两个固定尺寸，与用户拖出来的尺寸无关：
-   * - 缩小高度：宽 DEFAULT_WIDTH，高 COMPRESSED_HEIGHT，保持当前位置
-   * - 恢复默认尺寸：与首次打开一致，宽 DEFAULT_WIDTH，从 DEFAULT_TOP 铺到视口底部，保持横向位置
-   * 对话侧栏展开时宽度再加上侧栏宽度；只有超出视口时才往回挪
-   */
-  const toggleCompression = () => {
-    const current = floatRect.value;
-    const width = Math.min(DEFAULT_WIDTH + asideWidth.value, window.innerWidth);
-    const defaultHeight = defaultRect().height;
-    // 视口太矮时不超过默认高度，避免「缩小」后反而变高、盖住顶部导航
-    const next = compressed.value
-      ? { ...current, height: defaultHeight, top: DEFAULT_TOP, width }
-      : { ...current, height: Math.min(COMPRESSED_HEIGHT, defaultHeight), width };
-    playAnimation();
-    floatRect.value = fitInside(next);
-    compressed.value = !compressed.value;
-    if (asideWidth.value) {
-      // 侧栏收起时回到 DEFAULT_WIDTH，且不再按展开前的位置归位
-      collapsedRect = null;
-      shiftedForAside = false;
-      widenedBy = Math.max(0, floatRect.value.width - DEFAULT_WIDTH);
-      committedRect = { ...floatRect.value };
+    committedRect = null;
+    if (target.width !== floatRect.value.width || target.left !== floatRect.value.left) {
+      playAnimation();
+      floatRect.value = target;
     }
     saveFrame();
   };
 
-  // 在全屏或内嵌时展开了侧栏，回到浮窗后补上加宽
+  const setAsideWidth = (width: number) => {
+    if (!asideWidth.value || !Number.isFinite(width) || width <= 0) return;
+    asideWidth.value = width;
+    if (width < MAIN_MIN_WIDTH || width === preferredAsideWidth.value) return;
+    preferredAsideWidth.value = width;
+    // chat-x 在分隔线拖动期间连续上报，只在停止后持久化。
+    window.clearTimeout(persistTimer);
+    persistTimer = window.setTimeout(saveFrame, 150);
+  };
+
+  /** 关闭仅还原布局，不销毁 ChatContainer、会话或正在接收的回复。 */
+  const hide = () => {
+    pointer.stop();
+    stopAnimation();
+    if (asideWidth.value) {
+      floatRect.value = collapsedFloatRect();
+      asideWidth.value = 0;
+      collapsedRect = null;
+      committedRect = null;
+      saveFrame();
+    }
+  };
+  const restore = () => {
+    if (docked.value) return;
+    const cached = readStoredFrame();
+    if (!isRect(cached.rect)) return;
+    floatRect.value = restoreRect(cached);
+    if (isFiniteNumber(cached.asideWidth)) preferredAsideWidth.value = Math.max(MAIN_MIN_WIDTH, cached.asideWidth);
+  };
+
   watch(
     () => !docked.value && !fullScreen.value,
     floating => {
-      if (floating && asideWidth.value && floatRect.value.width < MAIN_MIN_WIDTH + asideWidth.value) {
-        widenFloatForAside();
-      }
+      pointer.stop();
+      if (floating && asideWidth.value) widenFloatForAside();
     }
   );
 
   const handleViewportResize = () => {
-    floatRect.value = fitViewport(floatRect.value);
+    pointer.stop();
+    const previousWidth = viewport.value.width;
+    viewport.value = viewportSize();
+    floatRect.value = reflow(floatRect.value, previousWidth, committedRect ? minFloatWidth() : MAIN_MIN_WIDTH);
+    if (collapsedRect) collapsedRect = reflow(collapsedRect, previousWidth);
+    if (committedRect) committedRect = floatRect.value;
     if (dockElement) applyDockWidth(dockElement);
+    saveFrame();
   };
   window.addEventListener('resize', handleViewportResize);
   onScopeDispose(() => {
     stopFollow();
-    window.clearTimeout(animationTimer);
-    window.clearTimeout(dockAnimationTimer);
+    stopAnimation();
+    if (persistTimer) saveFrame();
     window.removeEventListener('resize', handleViewportResize);
   });
 
   return {
     animating,
     collapseAside,
-    compressed,
     docked,
     expandAside,
     follow,
+    hide,
+    restore,
+    resizeProps,
     setAsideWidth,
     startDockResize,
-    toggleCompression,
+    updateFrame,
     fullScreen,
     startDrag,
     startResize,

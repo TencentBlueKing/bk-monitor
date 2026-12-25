@@ -1356,7 +1356,7 @@ def test_group_and_incident_card_projection_and_links(settings, source):
     )
     fields = [f["value"] for f in card["data"]["fields"]]
     if source == "incident":
-        assert card["data"]["variant"] == "linked" and "合成故障" in fields
+        assert card["data"]["variant"] == "linked" and {"content": "合成故障", "format": "markdown"} in fields
         assert "/bkcc_7/record/fault/8?workspace_version_id=3" in reply and "整个故障" in reply
         raw["source"]["incident_id"] = "8?bad"
     else:
@@ -1939,7 +1939,7 @@ def test_incident_reuse_checks_business_before_publication_and_history(settings,
     )
     tool = next(t for t in build_generative_ui_tools(collector) if t.name == "publish_alert_diagnosis")
     receipt = json.loads(asyncio.run(tool.handler(alert_id="42", components=["report"])))
-    check.assert_called_once_with(user, 7, ("view_incident",))
+    check.assert_called_once_with(user, 7, ("view_business_v2",))
     if not allowed:
         assert receipt["error"] == "incident_permission_denied" and not collector.refs
         assert "合成故障摘要" not in str(receipt)
@@ -1968,7 +1968,7 @@ def test_incident_reuse_checks_business_before_publication_and_history(settings,
     monkeypatch.setattr(permissions, "authenticated_session_user", lambda *args: "reader")
     with pytest.raises(PermissionDenied):
         resolve_followup(ref["publication_id"] + ".0", **scope)
-    check.assert_called_with(user, 7, ("view_incident",))
+    check.assert_called_with(user, 7, ("view_business_v2",))
 
 
 @pytest.mark.parametrize("legacy", [True, False])

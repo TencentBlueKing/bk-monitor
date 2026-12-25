@@ -258,6 +258,9 @@ class MatchDebugResource(Resource, metaclass=abc.ABCMeta):
                 "content": getattr(alert.event, "description", ""),
                 "metrics": [{"id": metric_id} for metric_id in alert.event.metric],
             }
+            # 与历史命中一致，优先展示发生时间，旧告警回退到建档时间。
+            if alert_time := alert.begin_time or alert.create_time:
+                alert_info["time"] = int(alert_time)
             effective_rule_ids = {rule.rule_id for rule in alert_manager.matched_rules}
             for decision in alert_manager.matched_rule_info["matched_rules"]:
                 bucket = rule_alerts if decision["rule_id"] in effective_rule_ids else suppressed_alerts

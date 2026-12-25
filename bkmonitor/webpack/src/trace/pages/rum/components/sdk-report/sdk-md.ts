@@ -23,11 +23,14 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-const RUM_WEB_VERSION = '0.1.6';
+import { RUM_CHECK_MINUTES } from '../../utils/integration-check';
 
-export const OT_MD = `# 蓝鲸 RUM Web SDK 接入指引
+export const RUM_WEB_VERSION = '0.1.6';
 
-第一次接入，完成第 1、2 节即可在平台找到一条自己发送的事件。第 3～9 节说明如何观察页面、接口、用户操作和异常，第 10 节提供可直接改用的生产配置。已有数据但和预期不符，可直接看最后的排障表。
+/** 手动示例使用当前应用的名称和环境配置的上报根地址，凭证始终保留为占位符。 */
+export const getOtGuide = (appName: string, endpoint: string) => `# 蓝鲸 RUM Web SDK 接入指引
+
+第一次接入，请先按第 1、2 节完成初始化并确认应用已有数据。第 3～9 节说明如何观察页面、接口、用户操作和异常，第 10 节提供可直接改用的生产配置。已有数据但和预期不符，可直接看最后的排障表。
 
 ## 1. 安装并初始化
 
@@ -36,7 +39,7 @@ export const OT_MD = `# 蓝鲸 RUM Web SDK 接入指引
 | 配置 | 实际要填的值 |
 | --- | --- |
 | \`application.name\` | 侧栏顶部的应用名（\`app_name\`），与平台登记的名字一致。应用别名仅用于展示。 |
-| \`transport.endpoint\` | 向当前环境的 RUM 管理员获取浏览器可访问的 Collector 根地址，可包含网关前缀。SDK 会追加 \`/v1/rum\`，填写时去掉这个后缀。 |
+| \`transport.endpoint\` | ${endpoint ? '示例已填入当前环境的 Collector 根地址。' : '请向当前环境的 RUM 管理员获取浏览器可访问的 Collector 根地址，可包含网关前缀。'}SDK 会追加 \`/v1/rum\`，填写时去掉这个后缀。 |
 | \`transport.token\` | 复制侧栏的 TOKEN，只填值。SDK 会添加 \`Authorization: Bearer\`。浏览器中的值对访问者可见，请使用应用专用的上报凭证。 |
 
 ### npm 接入
@@ -51,12 +54,12 @@ import { BkRumWeb } from '@blueking/rum-web';
 
 export const rum = new BkRumWeb({
   application: {
-    name: 'YOUR_APP_NAME',
+    name: '${appName}',
     environment: 'staging',
     version: '1.0.0',
   },
   transport: {
-    endpoint: 'https://collector.example.com',
+    endpoint: '${endpoint || 'YOUR_COLLECTOR_ROOT'}',
     token: 'YOUR_RUM_WRITE_TOKEN',
   },
 });
@@ -72,31 +75,20 @@ export const rum = new BkRumWeb({
 <script src="https://staticfile.qq.com/bkmagicbox/bk-rum/${RUM_WEB_VERSION}/bk-rum-web.global.js"></script>
 <script>
   const rum = new window.BkRumWeb({
-    application: { name: 'YOUR_APP_NAME', environment: 'staging', version: '1.0.0' },
+    application: { name: '${appName}', environment: 'staging', version: '1.0.0' },
     transport: {
-      endpoint: 'https://collector.example.com',
+      endpoint: '${endpoint || 'YOUR_COLLECTOR_ROOT'}',
       token: 'YOUR_RUM_WRITE_TOKEN',
     },
   });
 </script>
 \`\`\`
 
-## 2. 从浏览器到平台验证第一条数据
+## 2. 验收数据
 
-在测试环境打开前台页面，先在开发者工具 Network 中按 \`v1/rum\` 过滤，再临时把下面的代码加到实例初始化之后并刷新。构造函数默认异步启动，手动事件没有启动前队列。
-
-\`\`\`javascript
-async function verifyRum() {
-  await rum.start();
-  rum.reportCustomEvent({ name: 'integration_check' });
-  await rum.flush();
-}
-verifyRum();
-\`\`\`
-
-1. **检查发送。** 找到 \`POST <上报根地址>/v1/rum\`，确认返回 2xx。展开请求体的 \`resourceSpans\`，在 Resource 属性中核对 \`service.name\`，在 Spans 中找到 \`custom.integration_check\`，记下它的 \`view.id\`。
-2. **检查入库。** 进入「数据探索 → RUM 检索」，选择当前应用和刚才的时间范围。在「Span (OT)」的 Custom 类型里找到同名事件，用 \`view.id\` 核对是否来自这次页面访问。\`flush()\` 完成只表示 SDK 已尝试导出，平台检索结果才能确认入库。
-3. **移除验证代码。** 保留实例初始化。再切换一次路由并触发一次业务请求，分别在 View 和 Resource 中查看自动采集的数据。
+1. **访问应用。** 打开已接入 SDK 的页面，刷新页面或切换路由，让 SDK 自动采集数据。
+2. **确认入库。** 在「数据探索 → RUM 检索」中选择当前业务和应用 \`${appName}\`，将时间范围设为最近 ${RUM_CHECK_MINUTES} 分钟，在「Span (OT)」中查看全部类型的记录。
+3. **排查无数据。** 在浏览器 Network 中查看 \`POST /v1/rum\` 是否返回 2xx，并核对请求体中的 \`service.name\` 是否与应用名一致。数据入库可能有延迟，请稍后刷新检索结果。
 
 ## 3. 默认采什么，数据在哪里看
 
@@ -290,12 +282,12 @@ function pageTemplate(rawUrl) {
 
 export const rum = new BkRumWeb({
   application: {
-    name: 'YOUR_APP_NAME',
+    name: '${appName}',
     environment: 'production',
     version: '1.0.0',
   },
   transport: {
-    endpoint: 'https://collector.example.com',
+    endpoint: '${endpoint || 'YOUR_COLLECTOR_ROOT'}',
     token: 'YOUR_RUM_WRITE_TOKEN',
     processor: 'batch',
   },

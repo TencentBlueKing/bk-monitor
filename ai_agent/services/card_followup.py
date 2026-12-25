@@ -11,6 +11,8 @@ from ai_agent.services.generative_ui import (
     GENERATIVE_UI_EXTRA_KEY,
     GenerativeUIPublicationStore,
     normalize_bk_biz_id,
+    required_apm_event_scope,
+    required_apm_trace_apps,
     requires_alert_view,
     requires_incident_view,
     resolve_canonical_card_type,
@@ -129,6 +131,7 @@ def resolve_recent_trace_targets(
 ) -> dict | None:
     """从紧邻的已完成助手消息中安全提取已绑定 alert_trace 卡片的合法定位标识（不含错误正文）。"""
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+    from bkmonitor.iam import ActionEnum
     from kernel_api.unified_mcp.permissions import (
         authenticated_session_user,
         ensure_session_monitor_business_permission,
@@ -262,7 +265,7 @@ def resolve_recent_trace_targets(
         with inprocess_request_scope(user, biz_id) as request:
             authenticated_session_user(request, biz_id)
             if needs_incident_check:
-                ensure_session_monitor_business_permission(request, biz_id, ("view_incident",))
+                ensure_session_monitor_business_permission(request, biz_id, (ActionEnum.VIEW_BUSINESS.id,))
             if needs_alert_check:
                 tool = get_tool_registry().get("get_alert_info")
                 if tool is None:
@@ -378,6 +381,7 @@ def followup_time_range(context: dict) -> dict:
 
 def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -> dict:
     from ai_agent.services.observability_tools import capture_user_context, inprocess_request_scope
+    from bkmonitor.iam import ActionEnum
     from kernel_api.unified_mcp.permissions import (
         authenticated_session_user,
         ensure_session_monitor_business_permission,
@@ -413,11 +417,35 @@ def resolve_followup(ref: str, *, session_code: str, username: str, bk_biz_id) -
         authenticated_session_user(request, bk_biz_id)
         context.pop("requires_incident_view", None)
         if linked:
-            ensure_session_monitor_business_permission(request, bk_biz_id, ("view_incident",))
+            ensure_session_monitor_business_permission(request, bk_biz_id, (ActionEnum.VIEW_BUSINESS.id,))
         context.pop("requires_alert_view", None)
         if diagnosis or context.get("alert_id"):
             tool = get_tool_registry().get("get_alert_info")
             state = session_permission_state(tool, request, bk_biz_id, include_apply_guide=True, native_only=diagnosis)
+            if state["state"] != "granted":
+                raise PermissionDenied(denied)
+        if (trace_apps := required_apm_trace_apps(record)) is not None:
+            trace_tool = get_tool_registry().get("get_trace_detail")
+            if not trace_apps or trace_tool is None:
+                raise PermissionDenied(denied)
+            for app_name in trace_apps:
+                state = session_permission_state(
+                    trace_tool, request, bk_biz_id, {"app_name": app_name}, include_apply_guide=True
+                )
+                if state["state"] != "granted":
+                    raise PermissionDenied(denied)
+        if (apm_event := required_apm_event_scope(record)) is not None:
+            app_name, service_name = apm_event
+            event_tool = get_tool_registry().get("search_event_log")
+            if not app_name or not service_name or event_tool is None:
+                raise PermissionDenied(denied)
+            state = session_permission_state(
+                event_tool,
+                request,
+                bk_biz_id,
+                {"app_name": app_name, "service_name": service_name},
+                include_apply_guide=True,
+            )
             if state["state"] != "granted":
                 raise PermissionDenied(denied)
     return {"action": title, **context}

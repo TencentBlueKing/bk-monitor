@@ -268,7 +268,7 @@ def test_system_event_creation_skips_multi_tenant_mode(settings, mocker):
 
 
 @pytest.mark.parametrize("multi_tenant", [False, True])
-def test_init_tenant_creates_system_events_only_in_single_tenant_mode(settings, mocker, multi_tenant):
+def test_init_tenant_creates_builtin_links_only_in_single_tenant_mode(settings, mocker, multi_tenant):
     settings.ENABLE_MULTI_TENANT_MODE = multi_tenant
     settings.INITIALIZED_TENANT_LIST = []
     for name in (
@@ -276,15 +276,21 @@ def test_init_tenant_creates_system_events_only_in_single_tenant_mode(settings, 
         "_init_es_cluster",
         "_init_bkbase_cluster",
         "sync_bkcc_space",
-        "create_single_tenant_system_datalink",
-        "create_single_tenant_system_proc_datalink",
     ):
         mocker.patch.object(tenant, name)
-    create_event = mocker.patch.object(tenant, "create_single_tenant_system_event_datalink")
+    creators = [
+        mocker.patch.object(tenant, name)
+        for name in (
+            "create_single_tenant_system_datalink",
+            "create_single_tenant_system_proc_datalink",
+            "create_single_tenant_system_event_datalink",
+            "create_single_tenant_heartbeat_datalink",
+        )
+    ]
 
     tenant.init_tenant(DEFAULT_TENANT_ID)
 
-    assert create_event.call_count == (0 if multi_tenant else 1)
+    assert [creator.call_count for creator in creators] == [0 if multi_tenant else 1] * len(creators)
 
 
 @pytest.mark.parametrize(

@@ -844,6 +844,9 @@ def import_code_config(
     )
 
     errors: dict[str, str] = get_errors(rule_records)
+    if app != bcs.BCS_APP:
+        # 内置策略不能被其他分组覆盖，overwrite 也不例外。写第一条策略之前就要找全冲突的文件。
+        errors.update(bcs.get_name_conflicts(bk_biz_id, rule_records))
     if errors:
         return errors
 

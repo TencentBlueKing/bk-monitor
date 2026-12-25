@@ -82,7 +82,8 @@ export default defineComponent({
       );
     }
 
-    /** 迷你柱状图：柱高按最大值归一化，最低 2px 保证 0 值桶仍可见；兜底 1 避免全 0 时出现 0/0 */
+    /** 迷你柱状图：柱高按最大值归一化，最低 2px 保证 0 值桶仍可见；兜底 1 避免全 0 时出现 0/0
+     * 外层列占满整列高度作为 hover 热区，柱子贴底对齐，便于悬停细柱也能触发 tips */
     function renderSparkline(points: IRumSparklinePoint[]) {
       const max = Math.max(...points.map(point => point.value), 1);
       return (
@@ -90,18 +91,22 @@ export default defineComponent({
           {points.map((point, index) => (
             <span
               key={index}
-              style={{
-                height: `${Math.max((point.value / max) * SPARKLINE_HEIGHT, 2)}px`,
-                backgroundColor: '#3A84FF',
-              }}
-              class='sparkline-bar'
+              class='sparkline-col'
               v-bk-tooltips={{
                 content: sparklineTip(point),
                 placement: 'bottom',
                 /** 深色 tips 主题样式定义在 static/scss/global.scss */
                 extCls: 'tooltip-chart-tips-dark-theme',
               }}
-            />
+            >
+              <span
+                style={{
+                  height: `${Math.max((point.value / max) * SPARKLINE_HEIGHT, 2)}px`,
+                  backgroundColor: '#3A84FF',
+                }}
+                class='sparkline-bar'
+              />
+            </span>
           ))}
         </div>
       );

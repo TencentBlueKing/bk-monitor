@@ -46,7 +46,7 @@ from opentelemetry.sdk.trace.sampling import ALWAYS_OFF, ALWAYS_ON, DEFAULT_OFF
 from opentelemetry.trace import Span, Status, StatusCode
 
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
-from apps.log_trace.response_status import is_blueking_success
+from apps.log_trace.response_status import encodable, is_blueking_success, set_response_code
 from apps.log_trace.trace.elastic import BkElasticsearchInstrumentor
 from apps.utils import get_local_ip
 from apps.utils.local import get_request_username
@@ -113,10 +113,9 @@ def requests_callback(span: Span, request, response):
         return
 
     # NOTE: esb got a result, but apigateway  /iam backend / search-engine got not result
-    code = json_result.get("code", 0)
-    span.set_attribute("http.response.code", code)
-    span.set_attribute("http.response.message", json_result.get("message", ""))
-    span.set_attribute("http.response.errors", str(json_result.get("errors", "")))
+    set_response_code(span, json_result.get("code", 0))
+    span.set_attribute("http.response.message", encodable(json_result.get("message", "")))
+    span.set_attribute("http.response.errors", encodable(str(json_result.get("errors", ""))))
     try:
         request_id = (
             # new esb and apigateway
@@ -170,9 +169,9 @@ def django_response_hook(span, request, response):
 
     is_success = result.get("result", True)
     span.set_attribute("user.username", get_request_username())
-    span.set_attribute("http.response.code", result.get("code", 0))
-    span.set_attribute("http.response.message", result.get("message", ""))
-    span.set_attribute("http.response.errors", str(result.get("errors", "")))
+    set_response_code(span, result.get("code", 0))
+    span.set_attribute("http.response.message", encodable(result.get("message", "")))
+    span.set_attribute("http.response.errors", encodable(str(result.get("errors", ""))))
     span.set_attribute("http.response.result", str(is_success))
 
     if is_success:

@@ -15,10 +15,15 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import close_old_connections
 
-from ai_agent.services.hermes_history import HISTORY_INSTRUCTION, convert_session_context
+from ai_agent.services.hermes_history import (
+    HISTORY_INSTRUCTION,
+    convert_session_context,
+    find_latest_user_record,
+)
 from ai_agent.services.hermes_runtime import prepare_home, require_runtime
 
 logger = logging.getLogger("ai_whale")
+_DEFAULT_REASONING_EFFORT = object()
 
 
 def run_sync_with_timeout(fn, *, timeout: float) -> tuple[bool, object]:
@@ -113,8 +118,10 @@ def merge_system_prompt(*parts) -> str | None:
     return "\n\n".join(cleaned) if cleaned else None
 
 
-def resolve_hermes_provider_name() -> str:
+def resolve_hermes_provider_name(*, channel: str | None = None) -> str:
     """Resolve telemetry/runtime provider name consistently across config & OTel."""
+    if channel == "llmgw":
+        return "bkaidev"
     direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
     if direct_key:
         provider = str(getattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "") or "").strip()
@@ -122,6 +129,61 @@ def resolve_hermes_provider_name() -> str:
             raise ImproperlyConfigured("Hermes 直连模型已启用，但未配置 AI_AGENT_HERMES_LLM_PROVIDER")
         return provider
     return "bkaidev"
+
+
+def _resolve_llmgw_endpoint() -> str:
+    configured = str(getattr(settings, "AIDEV_AGENT_LLM_GW_ENDPOINT", "") or "").strip()
+    if configured:
+        return configured
+    try:
+        from aidev_agent.config import settings as aidev_settings
+
+        return str(aidev_settings.LLM_GW_ENDPOINT or "").strip()
+    except Exception:
+        return ""
+
+
+def _resolve_monitor_transport(model: str, *, explicit_model: bool = False):
+    direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
+    direct_base_url = str(getattr(settings, "AI_AGENT_HERMES_LLM_BASE_URL", "") or "").strip()
+    direct_default_model = str(getattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "") or "").strip()
+    direct_provider = str(getattr(settings, "AI_AGENT_HERMES_LLM_PROVIDER", "") or "").strip()
+    direct_model_codes = getattr(settings, "AI_AGENT_HERMES_LLM_DIRECT_MODELS", "")
+    llmgw_endpoint = _resolve_llmgw_endpoint() if (not direct_key or explicit_model) else ""
+
+    try:
+        from hermes_core.whale import resolve_llm_transport_target
+
+        return resolve_llm_transport_target(
+            model=model,
+            direct_api_key=direct_key,
+            direct_base_url=direct_base_url,
+            direct_default_model=direct_default_model,
+            direct_provider=direct_provider,
+            direct_model_codes=direct_model_codes,
+            llmgw_endpoint=llmgw_endpoint,
+            explicit_model=explicit_model,
+        )
+    except ImportError:
+        from types import SimpleNamespace
+
+        req_model = str(model or "").strip()
+        if direct_key:
+            if not explicit_model:
+                return SimpleNamespace(channel="direct", base_url=direct_base_url, model=direct_default_model)
+            raw_codes = [c.strip() for c in str(direct_model_codes or "").split(",") if c.strip()]
+            allowed = set(raw_codes)
+            if direct_default_model:
+                allowed.add(direct_default_model)
+            if not raw_codes and (
+                direct_default_model in {"hy4-flash", "hy4", "hy3"} or direct_provider.lower() == "tokenlink"
+            ):
+                allowed.update({"hy4-flash", "hy4", "hy3"})
+            eff = req_model or direct_default_model
+            if eff in allowed or not llmgw_endpoint:
+                return SimpleNamespace(channel="direct", base_url=direct_base_url, model=eff)
+            return SimpleNamespace(channel="llmgw", base_url=llmgw_endpoint, model=eff)
+        return SimpleNamespace(channel="llmgw", base_url=llmgw_endpoint, model=req_model)
 
 
 def _resolve_direct_temperature(default_temperature):
@@ -136,15 +198,27 @@ def _resolve_direct_temperature(default_temperature):
         raise ImproperlyConfigured("AI_AGENT_HERMES_LLM_TEMPERATURE 必须是合法浮点数或 none") from error
 
 
-def build_model_config(session_id, model, app_code, app_secret, temperature, ephemeral_system_prompt=None):
+def build_model_config(
+    session_id,
+    model,
+    app_code,
+    app_secret,
+    temperature,
+    ephemeral_system_prompt=None,
+    *,
+    reasoning_effort=_DEFAULT_REASONING_EFFORT,
+    supports_vision=None,
+    explicit_model=False,
+):
     from hermes_core import AgentConfig
 
     direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
-    if direct_key:
-        endpoint = str(getattr(settings, "AI_AGENT_HERMES_LLM_BASE_URL", "") or "").strip()
-        model = str(getattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "") or "").strip()
-        provider = resolve_hermes_provider_name()
-        if not all((endpoint, model, provider)):
+    target = _resolve_monitor_transport(model, explicit_model=explicit_model)
+    if target.channel == "direct":
+        endpoint = target.base_url
+        effective_model = target.model
+        provider = resolve_hermes_provider_name(channel="direct")
+        if not all((endpoint, effective_model, provider)):
             raise ImproperlyConfigured("Hermes 直连模型必须配置 BASE_URL、MODEL 和 PROVIDER")
         overrides = {}
         resolved_temp = _resolve_direct_temperature(temperature)
@@ -152,24 +226,26 @@ def build_model_config(session_id, model, app_code, app_secret, temperature, eph
             overrides["temperature"] = resolved_temp
         api_key = direct_key
     else:
-        from aidev_agent.config import settings as aidev_settings
-
-        endpoint = str(
-            getattr(settings, "AIDEV_AGENT_LLM_GW_ENDPOINT", "") or aidev_settings.LLM_GW_ENDPOINT or ""
-        ).strip()
-        if not endpoint or not model:
+        endpoint = target.base_url
+        effective_model = target.model
+        if not endpoint or not effective_model:
             raise ImproperlyConfigured("Hermes 缺少模型网关地址或模型名称")
         api_key = getattr(settings, "AI_AGENT_HERMES_ACCESS_TOKEN", "") or "empty"
         overrides = {
             "temperature": temperature,
             "extra_headers": {
                 "X-Bkapi-Authorization": json.dumps({"bk_app_code": app_code, "bk_app_secret": app_secret}),
-                "X-Model-Name": model,
+                "X-Model-Name": effective_model,
             },
         }
-    reasoning_effort = str(getattr(settings, "AI_AGENT_HERMES_LLM_REASONING_EFFORT", "") or "").strip()
-    if reasoning_effort:
-        overrides["reasoning_effort"] = reasoning_effort
+    if reasoning_effort is _DEFAULT_REASONING_EFFORT:
+        effective_effort = str(getattr(settings, "AI_AGENT_HERMES_LLM_REASONING_EFFORT", "") or "").strip()
+    elif reasoning_effort is None:
+        effective_effort = ""
+    else:
+        effective_effort = str(reasoning_effort).strip()
+    if effective_effort:
+        overrides["reasoning_effort"] = effective_effort
     extra_agent_kwargs = {
         "session_db": None,
         "skip_context_files": True,
@@ -177,20 +253,22 @@ def build_model_config(session_id, model, app_code, app_secret, temperature, eph
     }
     if ephemeral_system_prompt:
         extra_agent_kwargs["ephemeral_system_prompt"] = ephemeral_system_prompt
+    optional_cfg = {"supports_vision": bool(supports_vision)} if supports_vision is not None else {}
     return AgentConfig(
         base_url=endpoint,
         api_key=api_key,
-        model=model,
+        model=effective_model,
         session_id=session_id,
         home=prepare_home(),
         enabled_toolsets=(),
         max_iterations=int(getattr(settings, "AI_AGENT_HERMES_MAX_ITERATIONS", 15)),
         request_overrides=overrides,
         extra_agent_kwargs=extra_agent_kwargs,
+        **optional_cfg,
     )
 
 
-def build_telemetry(agent_config, agent_code, username):
+def build_telemetry(agent_config, agent_code, username, *, channel: str | None = None):
     from hermes_core import TelemetryConfig
 
     enabled = bool(getattr(settings, "AI_AGENT_OTEL_ENABLED", False))
@@ -206,7 +284,7 @@ def build_telemetry(agent_config, agent_code, username):
         agent_name=str(getattr(agent_config, "agent_name", "") or agent_code),
         agent_description="监控智能助手，结合会话上下文和已授权的工具回答问题。",
         agent_version=str(getattr(settings, "VERSION", "") or ""),
-        provider_name=resolve_hermes_provider_name(),
+        provider_name=resolve_hermes_provider_name(channel=channel),
         user_id=username,
         user_name=username,
         capture_content=bool(getattr(settings, "AI_AGENT_OTEL_CAPTURE_CONTENT", False)),
@@ -226,6 +304,15 @@ class HermesChatExecutor:
         extra_tools=None,
         extra_system_prompt=None,
         bk_biz_id=None,
+        *,
+        requested_model=None,
+        requested_reasoning_effort=_DEFAULT_REASONING_EFFORT,
+        session_data=None,
+        available_llms=None,
+        enforce_model_access=False,
+        resource_selection=None,
+        steer_scope_key=None,
+        steer_run_id=None,
     ):
         self.interface = interface
         self.session_code = session_code
@@ -237,6 +324,15 @@ class HermesChatExecutor:
         self.extra_tools = list(extra_tools or [])
         self.extra_system_prompt = extra_system_prompt or ""
         self.bk_biz_id = bk_biz_id
+        self.requested_model = requested_model
+        self.requested_reasoning_effort = requested_reasoning_effort
+        self.session_data = session_data
+        self.available_llms = available_llms
+        self.enforce_model_access = enforce_model_access
+        self.resource_selection = resource_selection
+        self.steer_scope_key = steer_scope_key
+        self.steer_run_id = steer_run_id
+        self._has_attachments = False
         self.on_error = None
         self.agui_history = None
 
@@ -250,6 +346,75 @@ class HermesChatExecutor:
             self.context, session_code=self.session_code, username=self.username, bk_biz_id=self.bk_biz_id
         )
         message, _ = split_followup_input(message)
+
+        direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
+        direct_default_model = (
+            str(getattr(settings, "AI_AGENT_HERMES_LLM_MODEL", "") or "").strip() if direct_key else ""
+        )
+        default_model = direct_default_model or config.llm_model_name
+        effective_model = default_model
+        effective_effort = _DEFAULT_REASONING_EFFORT
+        supports_vision = None
+        has_explicit_model = bool(
+            str(self.requested_model or "").strip()
+            or (isinstance(self.session_data, dict) and str(self.session_data.get("model") or "").strip())
+        )
+        if (
+            self.requested_model is not None
+            or self.requested_reasoning_effort is not _DEFAULT_REASONING_EFFORT
+            or self.session_data is not None
+            or self.available_llms is not None
+        ):
+            from hermes_core.whale import UNSET, resolve_turn_model_settings, validate_requested_model
+
+            effort_arg = (
+                UNSET
+                if self.requested_reasoning_effort is _DEFAULT_REASONING_EFFORT
+                else self.requested_reasoning_effort
+            )
+            host_default_effort = (
+                str(getattr(settings, "AI_AGENT_HERMES_LLM_REASONING_EFFORT", "") or "").strip() or None
+            )
+            resolved = resolve_turn_model_settings(
+                requested_model=self.requested_model,
+                requested_effort=effort_arg,
+                session_data=self.session_data,
+                default_model=default_model,
+                host_default_effort=host_default_effort,
+                available_llms=self.available_llms,
+                enforce_model_access=self.enforce_model_access,
+            )
+            if has_explicit_model and self.enforce_model_access and self.available_llms is not None:
+                validate_requested_model(resolved.model, available_llms=self.available_llms)
+            effective_model = resolved.model
+            effective_effort = resolved.reasoning_effort
+            if resolved.llm_metadata:
+                supports_vision = resolved.support_vision
+
+        attachment_prompt = ""
+        latest_user = find_latest_user_record(self.context)
+        if latest_user is not None:
+            from hermes_core.whale import extract_record_attachment_paths, hydrate_user_turn_attachments
+
+            from ai_agent.services.whale_capabilities import attachment_scope_key, get_attachment_store
+
+            _, att_paths = extract_record_attachment_paths(latest_user, selection=self.resource_selection)
+            if att_paths:
+                message, self._has_attachments, attachment_prompt = hydrate_user_turn_attachments(
+                    latest_user,
+                    fallback_text=message if isinstance(message, str) else "",
+                    selection=self.resource_selection,
+                    store=get_attachment_store(),
+                    scope_key=attachment_scope_key(
+                        username=self.username,
+                        session_code=self.session_code,
+                        bk_biz_id=self.bk_biz_id,
+                    ),
+                    support_vision=True if supports_vision is None else bool(supports_vision),
+                )
+                if isinstance(message, list):
+                    supports_vision = True
+
         # SDK 会话与插件内部状态也按当前身份隔离；业务历史只从平台恢复。
         sdk_session = hashlib.sha256(f"{self.username}\0{self.session_code}".encode()).hexdigest()
         # 稳定 system_prompt 仅承载静态角色设定以保护 Prefix Cache；动态上下文通过 SDK ephemeral_system_prompt 每轮注入。
@@ -258,17 +423,23 @@ class HermesChatExecutor:
             static_prompt = prompt or config.role_prompt or None
         else:
             static_prompt = prompt if (prompt and prompt != config.role_prompt) else None
-        ephemeral_prompt = merge_system_prompt(HISTORY_INSTRUCTION, self.extra_system_prompt)
+        ephemeral_prompt = merge_system_prompt(HISTORY_INSTRUCTION, self.extra_system_prompt, attachment_prompt)
+        transport = _resolve_monitor_transport(effective_model, explicit_model=has_explicit_model)
         model_config = build_model_config(
             sdk_session,
-            config.llm_model_name,
+            effective_model,
             self.interface.app_code,
             self.interface.app_secret,
             self.temperature,
             ephemeral_system_prompt=ephemeral_prompt,
+            reasoning_effort=effective_effort,
+            supports_vision=supports_vision,
+            explicit_model=has_explicit_model,
         )
         agent = HermesAgent(
-            model_config, tools=self.extra_tools, telemetry=build_telemetry(config, self.agent_code, self.username)
+            model_config,
+            tools=self.extra_tools,
+            telemetry=build_telemetry(config, self.agent_code, self.username, channel=transport.channel),
         )
         return agent, static_prompt, history, message
 
@@ -276,7 +447,10 @@ class HermesChatExecutor:
         agent = None
         try:
             agent, prompt, history, message = self.prepare()
-            result = agent.run(message, history=history, system_prompt=prompt)
+            run_kwargs = {"history": history, "system_prompt": prompt}
+            if self._has_attachments:
+                run_kwargs["redact_telemetry_content"] = True
+            result = agent.run(message, **run_kwargs)
             # 会话内容仍由现有调用方创建和更新，执行接口不能重复写入 AI 消息。
             return {
                 "choices": [{"delta": {"role": "assistant", "content": result.text}}],
@@ -284,6 +458,8 @@ class HermesChatExecutor:
                 "id": uuid4().hex,
                 "usage": dict(result.usage or {}),
             }
+        except ValueError:
+            raise
         except Exception as error:
             logger.error("Hermes completion failed (%s)", type(error).__name__)
             raise RuntimeError("智能体执行失败，请稍后重试或联系管理员查看小鲸执行链路") from None
@@ -296,6 +472,8 @@ class HermesChatExecutor:
         # 配置和工具在请求阶段装配，避免延迟生成器丢失请求身份。
         try:
             prepared = self.prepare()
+        except ValueError:
+            raise
         except Exception as error:
             logger.error("Hermes preparation failed (%s)", type(error).__name__)
             raise RuntimeError("智能体初始化失败，请联系管理员查看运行配置") from None
@@ -353,13 +531,23 @@ class HermesChatExecutor:
         parts, tail_parts, completed = [], [], False
         started = time.monotonic()
         events = None
+        stream_kwargs = {
+            "history": history,
+            "system_prompt": prompt,
+            "heartbeat_interval_seconds": float(getattr(settings, "AI_AGENT_STREAM_HEARTBEAT_INTERVAL_SECONDS", 10)),
+        }
+        if self._has_attachments:
+            stream_kwargs["redact_telemetry_content"] = True
+        mailbox = None
+        if self.steer_scope_key and self.steer_run_id:
+            from ai_agent.services.whale_capabilities import get_steer_mailbox
+
+            mailbox = get_steer_mailbox()
+            s_key, s_run = self.steer_scope_key, self.steer_run_id
+            stream_kwargs["steer_poller"] = lambda: mailbox.drain(s_key, s_run)
+            stream_kwargs["steer_gate_closer"] = lambda: mailbox.drain_or_close(s_key, s_run)
         try:
-            events = agent.stream(
-                message,
-                history=history,
-                system_prompt=prompt,
-                heartbeat_interval_seconds=float(getattr(settings, "AI_AGENT_STREAM_HEARTBEAT_INTERVAL_SECONDS", 10)),
-            )
+            events = agent.stream(message, **stream_kwargs)
             for event in events:
                 if event.type == "text_delta":
                     if not parts and turn_span is not None:
@@ -367,6 +555,16 @@ class HermesChatExecutor:
                     parts.append(event.delta)
                     tail_parts.append(event.delta)
                     yield _sse("text", content=event.delta, cover=False)
+                elif event.type == "steer_applied":
+                    tail_parts.clear()
+                    steer_item = getattr(event, "steer", None)
+                    input_id = str(getattr(steer_item, "message_id", "") or uuid4().hex)
+                    steer_text = str(getattr(steer_item, "content", "") or "")
+                    steer_prop = getattr(steer_item, "property", None)
+                    steer_payload = {"input_id": input_id, "content": steer_text}
+                    if isinstance(steer_prop, dict):
+                        steer_payload["property"] = dict(steer_prop)
+                    yield _sse("steer", **steer_payload)
                 elif event.type in ("tool_start", "tool_end"):
                     tail_parts.clear()
                     call = event.tool_call
@@ -437,6 +635,8 @@ class HermesChatExecutor:
                 self.on_error(RuntimeError("智能体执行失败"))
             yield _error()
         finally:
+            if mailbox is not None and self.steer_scope_key and self.steer_run_id:
+                mailbox.close_run(self.steer_scope_key, self.steer_run_id)
             try:
                 close = getattr(events, "close", None)
                 if callable(close):
@@ -554,6 +754,8 @@ def create_chat_completion(
     agui_run=None,
     bk_biz_id=None,
     allow_manual_alert_submission=False,
+    requested_model=None,
+    requested_reasoning_effort=_DEFAULT_REASONING_EFFORT,
 ):
     from aidev_agent.services.agent import AgentInstanceFactory
 
@@ -687,12 +889,34 @@ def create_chat_completion(
         agui_history.direct_alert_id = direct_id
         executor = HermesChatExecutor(interface, session_code, agent_code, username, [], None)
     else:
+        from ai_agent.services.whale_capabilities import (
+            get_session_pref_store,
+            get_steer_mailbox,
+            list_monitor_llms,
+            prepare_monitor_doc_schema_runtime,
+            session_pref_scope_key,
+            steer_scope_key,
+        )
+
         config_manager = CustomConfigManager.for_request(load_platform_tools=False)
-        # 同一请求的 prepare_history 已验证会话归属，只复用临时会话标志。
+        # 同一请求的 prepare_history 已验证会话归属，复用会话摘要与临时会话标志。
+        session_data = getattr(agui_history, "session_data", None) if agui_history is not None else None
         is_temporary = agui_history.is_temporary if agui_history is not None else None
-        if is_temporary is None:
+        if is_temporary is None or (
+            session_data is None
+            and (requested_model is not None or requested_reasoning_effort is not _DEFAULT_REASONING_EFFORT)
+        ):
             session = interface.retrieve_owned_chat_session(session_code, username=username)
-            is_temporary = bool((session.get("data") or {}).get("is_temporary", False))
+            session_data = (
+                session.get("data") if isinstance(session, dict) and isinstance(session.get("data"), dict) else None
+            )
+            is_temporary = bool((session_data or {}).get("is_temporary", False))
+        pref_overlay = get_session_pref_store().overlay_session(
+            session_pref_scope_key(username=username, session_code=session_code),
+            session_data or {},
+        )
+        if pref_overlay:
+            session_data = pref_overlay
         factory = AgentInstanceFactory(
             agent_code=agent_code,
             session_code=session_code,
@@ -743,11 +967,23 @@ def create_chat_completion(
                 followup_context=effective_followup,
             )
         extra_tools = [*inline_obs_tools, *mounted_genui_tools]
+        resource_selection, extra_tools, doc_schema_guidance = prepare_monitor_doc_schema_runtime(
+            interface,
+            agent_code=prepared["agent_code"],
+            username=username,
+            session_records=prepared["session_context_data"],
+            host_tools=extra_tools,
+            pinned_tool_names=[tool.name for tool in mounted_genui_tools],
+        )
         extra_system_prompt = build_runtime_system_prompt(
             bk_biz_id=bk_biz_id,
             mounted_tool_names=[tool.name for tool in extra_tools],
             include_generative_ui=bool(mounted_genui_tools),
         )
+        if doc_schema_guidance:
+            extra_system_prompt = (
+                f"{extra_system_prompt}\n\n{doc_schema_guidance}" if extra_system_prompt else doc_schema_guidance
+            )
         if trace_prompt_suffix:
             extra_system_prompt += trace_prompt_suffix
         if suggested_alert_id:
@@ -757,7 +993,7 @@ def create_chat_completion(
                 "未取得完整详情时说明限制，不能发布实时结论卡。"
             )
         elif card_selection_followup:
-            if card_selection_followup.get("dimensions") and "execute_tool" in {tool.name for tool in inline_obs_tools}:
+            if card_selection_followup.get("dimensions") and "execute_tool" in {tool.name for tool in extra_tools}:
                 extra_system_prompt += (
                     "\n异常维度卡片的告警清单追问：直接查看 list_alerts 的参数，用选中维度和原时间窗查询。"
                     "查询无匹配时说明结果；不要重新生成告警诊断或扩大查询范围。"
@@ -767,6 +1003,32 @@ def create_chat_completion(
                 "使用所选对象和原查询时间窗，重新调用用户态读工具取证，再选择组件展示。"
                 f"\n{json.dumps(card_selection_followup, ensure_ascii=False)}"
             )
+
+        available_llms = None
+        enforce_model_access = False
+        session_model = str(session_data.get("model") or "").strip() if isinstance(session_data, dict) else ""
+        if requested_model or session_model:
+            available_llms = list_monitor_llms(interface, username=username)
+            enforce_model_access = True
+        else:
+            latest_user = find_latest_user_record(prepared["session_context_data"])
+            if latest_user is not None:
+                from hermes_core.whale import extract_record_attachment_paths
+
+                if extract_record_attachment_paths(latest_user, selection=resource_selection)[1]:
+                    try:
+                        available_llms = list_monitor_llms(interface, username=username) or None
+                    except Exception:
+                        available_llms = None
+
+        active_steer_key = None
+        active_steer_run_id = None
+        if agui_run is not None and execute_kwargs.get("stream", False):
+            from ai_agent.services.agui import ChatRun
+
+            if isinstance(agui_run, ChatRun):
+                active_steer_key = steer_scope_key(username=username, session_code=session_code)
+                active_steer_run_id = agui_run.run_id
 
         executor = HermesChatExecutor(
             interface,
@@ -779,6 +1041,14 @@ def create_chat_completion(
             extra_tools=extra_tools,
             extra_system_prompt=extra_system_prompt,
             bk_biz_id=bk_biz_id,
+            requested_model=requested_model,
+            requested_reasoning_effort=requested_reasoning_effort,
+            session_data=session_data,
+            available_llms=available_llms,
+            enforce_model_access=enforce_model_access,
+            resource_selection=resource_selection,
+            steer_scope_key=active_steer_key,
+            steer_run_id=active_steer_run_id,
         )
     if not execute_kwargs.get("stream", False):
         return executor.execute_invoke()
@@ -790,11 +1060,15 @@ def create_chat_completion(
     )
     executor.on_error = tracker.on_streaming_error
     executor.agui_history = agui_history
+    steer_opened = False
     try:
         if direct_events:
             stream = iterate_in_context(executor._direct_stream(direct_events), contextvars.copy_context())
         else:
             stream = executor.execute_stream()
+            if executor.steer_scope_key and executor.steer_run_id:
+                get_steer_mailbox().open_run(executor.steer_scope_key, executor.steer_run_id)
+                steer_opened = True
         if agui_history is not None:
             from ai_agent.services.agui import stream_events
 
@@ -812,6 +1086,10 @@ def create_chat_completion(
             )
         return EnhancedStreamingResponseWrapper(stream, tracker).as_streaming_response()
     except BaseException:
+        if steer_opened and executor.steer_scope_key and executor.steer_run_id:
+            from ai_agent.services.whale_capabilities import get_steer_mailbox
+
+            get_steer_mailbox().close_run(executor.steer_scope_key, executor.steer_run_id)
         if agui_run is not None:
             agui_run.close()
         raise

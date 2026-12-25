@@ -222,8 +222,6 @@ export default {
     'Adjust the values to meet the limits of cluster {name}. Confirm to save all changes and switch clusters.',
   生效保留天数: 'Effective retention days',
   上传采集配置文件: 'Upload the collection configuration file',
-  '当前您有未恢复告警{0}条,最近{1}新增{2}条': 'You have {0} active alarms, with {2} new alarms in the past {1}',
-  '当前空间: [{0}] {1}  ； 未恢复告警: {2}': 'This space: ([{0}] {1}) ; Active alarms: {2} ',
 
   // - Progress Text：进度文本，用于描述正在进行的操作的进度状态，例如“上传中，请稍候”等。
   '创建中...': 'Creating...',
@@ -401,7 +399,6 @@ export default {
   当前日历没有相关日程: 'There are no relevant schedules in the current calendar',
   系统异常: 'System exception',
   执行超时: 'Execution timeout',
-  你可能想问: 'Suggested follow-up questions',
   '当前检索范围，暂无告警': 'No alarms in the current search scope',
   '当前检索范围，暂无故障': 'No failures in the current search scope',
   '当前检索范围，暂无处理记录': 'No processing records in the current search scope',
