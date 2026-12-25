@@ -53,6 +53,7 @@ def test_request_with_only_data_id(application, metadata):
     assert raw["bk_tenant_id"] == aggregate["bk_tenant_id"] == "tenant-a"
     assert raw["bk_biz_id"] == aggregate["bk_biz_id"] == application.bk_biz_id
     ingest = raw["option"]["metric_ingest"]
+    assert "query_table_id" not in ingest
     assert len(ingest["metrics"]) == 8
     assert ingest["dimension_filters"] == {"app_name": "pay"}
     dimensions = ingest["dimensions"]
@@ -61,6 +62,7 @@ def test_request_with_only_data_id(application, metadata):
     assert dimensions.keys().isdisjoint({"monitor_name", "node", "max_field", "_group", "11"})
     assert aggregate["option"]["metric_aggregate"] == {
         "source_table_id": raw["table_id"],
+        "query_table_id": "auto",
         "without": ["callee_ip", "caller_ip", "instance"],
         "window_minutes": 1,
         "output_prefix": "sum_without_ip_",
@@ -68,18 +70,6 @@ def test_request_with_only_data_id(application, metadata):
     }
     assert all("default_storage_config" not in table for table in (raw, aggregate))
     metadata.modify_result_table.assert_not_called()
-
-
-def test_create_with_query_table(application, metadata):
-    source = application.metric_datasource
-    source.result_table_id = "original.__default__"
-    source.save(update_fields=["result_table_id"])
-    command("request", application)
-    raw, aggregate = metadata.create_result_table.call_args_list
-    assert "query_table_id" not in raw.kwargs["option"]["metric_ingest"]
-    option = aggregate.kwargs["option"]["metric_aggregate"]
-    assert option["source_table_id"] == raw.kwargs["table_id"]
-    assert option["query_table_id"] == source.result_table_id
 
 
 @pytest.fixture
@@ -104,20 +94,17 @@ def tables(application, metadata):
     return tables
 
 
-@pytest.mark.parametrize("previous", [None, "previous.__default__"])
-def test_request_updates_query_table_once(application, metadata, tables, previous):
+@pytest.mark.parametrize("legacy_route", [{}, {"query_table_id": "original.__default__"}])
+def test_request_switches_to_auto_once(application, metadata, tables, legacy_route):
     _, aggregate = tables
     command("request", application, "--delta", "order")
     options = tables[aggregate]["option"]
     options["need_add_time"] = False
     stored = options["metric_aggregate"]
     stored["lookback_minutes"] = 20
-    if previous:
-        stored["query_table_id"] = previous
-    source = application.metric_datasource
-    source.result_table_id = "original.__default__"
-    source.save(update_fields=["result_table_id"])
-    expected = {**options, "metric_aggregate": {**stored, "query_table_id": source.result_table_id}}
+    stored.pop("query_table_id", None)
+    stored.update(legacy_route)
+    expected = {**options, "metric_aggregate": {**stored, "query_table_id": "auto"}}
 
     metadata.reset_mock()
     command("request", application)
