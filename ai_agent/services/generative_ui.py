@@ -637,13 +637,26 @@ def build_card_spec(
 
 
 def compute_spec_digest(
-    card_type: str, spec: dict, *, source_alert_id: str = "", query_context: dict | None = None
+    card_type: str,
+    spec: dict,
+    *,
+    source_alert_id: str = "",
+    query_context: dict | None = None,
+    restore_dimension_scores: bool = False,
 ) -> str:
     """Deterministic content digest ignoring random blockId for same-turn idempotent dedup."""
     normalized = deepcopy(spec)
     root_el = (normalized.get("elements") or {}).get(normalized.get("root"))
     if isinstance(root_el, dict) and isinstance(root_el.get("props"), dict):
         root_el["props"].pop("blockId", None)
+        # 维度投影写入浮点分数，JSON 列可能把 1.0 读成 1。仅对可无损还原的分数重算原摘要。
+        if restore_dimension_scores and card_type == "alert_dimension":
+            data = root_el["props"].get("data")
+            items = data.get("items") if isinstance(data, dict) else None
+            for item in items if isinstance(items, list) else ():
+                score = item.get("score") if isinstance(item, dict) else None
+                if type(score) is int and abs(score) < 2**53:
+                    item["score"] = float(score)
     record = {"card_type": card_type, "source_alert_id": str(source_alert_id or ""), "spec": normalized}
     if query_context:
         record["query_context"] = query_context
@@ -1192,6 +1205,16 @@ class GenerativeUIPublicationStore:
             pass
 
     @classmethod
+    def resolve_fork_alias(cls, *, session_code: str, username: str, publication_id: str) -> str:
+        if not (session_code and username and publication_id):
+            return ""
+        try:
+            aliased_id = cache.get(cls._fork_alias_key(str(session_code), str(username), str(publication_id)))
+        except Exception:
+            return ""
+        return str(aliased_id) if isinstance(aliased_id, str) and aliased_id else ""
+
+    @classmethod
     def get_authorized(cls, publication_id: str, *, session_code: str, username: str, bk_biz_id=None) -> dict | None:
         """Fail-closed lookup: only returns bound records matching exact (session, user, signed bk_biz_id)."""
         if not publication_id or not session_code or not username:
@@ -1201,11 +1224,12 @@ class GenerativeUIPublicationStore:
             return None
         record = cls._load_record(str(publication_id))
         if not isinstance(record, dict) or str(record.get("session_code") or "") != str(session_code):
-            try:
-                aliased_id = cache.get(cls._fork_alias_key(str(session_code), str(username), str(publication_id)))
-            except Exception:
-                aliased_id = None
-            if isinstance(aliased_id, str) and aliased_id:
+            aliased_id = cls.resolve_fork_alias(
+                session_code=str(session_code),
+                username=str(username),
+                publication_id=str(publication_id),
+            )
+            if aliased_id:
                 record = cls._load_record(aliased_id)
         if not isinstance(record, dict):
             return None
@@ -1242,8 +1266,17 @@ class GenerativeUIPublicationStore:
             username=username,
             bk_biz_id=bk_biz_id,
         )
-        if not isinstance(record, dict) or str(record.get("publication_id") or "") != str(publication_id):
+        if not isinstance(record, dict):
             return None
+        actual_pub_id = str(record.get("publication_id") or "")
+        if actual_pub_id != str(publication_id):
+            aliased_id = cls.resolve_fork_alias(
+                session_code=str(session_code),
+                username=str(username),
+                publication_id=str(publication_id),
+            )
+            if not aliased_id or actual_pub_id != aliased_id:
+                return None
         stored_tenant = str(record.get("tenant_id") or "")
         if stored_tenant and stored_tenant != str(tenant_id):
             return None
@@ -1268,6 +1301,14 @@ class GenerativeUIPublicationStore:
             source_alert_id=source_alert_id,
             query_context=query_context,
         )
+        if stored_digest and expected_digest != stored_digest and card_type == "alert_dimension":
+            expected_digest = compute_spec_digest(
+                card_type,
+                spec,
+                source_alert_id=source_alert_id,
+                query_context=query_context,
+                restore_dimension_scores=True,
+            )
         if not stored_digest or expected_digest != stored_digest:
             return None
         try:

@@ -5,6 +5,8 @@ const test = require('node:test');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '../src/trace');
 const sdk = require(require.resolve('@blueking/chat-helper', { paths: [root] }));
+const cards = require(require.resolve('@blueking/ai-whale-cards', { paths: [root] }));
+const { whaleCardsCatalog } = require(require.resolve('@blueking/ai-whale-cards/generative-ui/catalog', { paths: [root] }));
 // chat-x 的输入框额外区分禁用和停止请求尚未结束的状态。
 const chatStatus = { ...sdk.MessageStatus, Disabled: 'disabled', StopLoading: 'stop-loading' };
 const vue = require(require.resolve('vue', { paths: [root] }));
@@ -79,12 +81,13 @@ function setup(t, options = {}) {
       url: parsed.pathname.replace(/^\/ai_whale\/chat\//, ''),
       params: Object.fromEntries(parsed.searchParams),
       method: config.method,
-      data: config.body ? JSON.parse(config.body) : undefined,
+      data: config.body instanceof FormData ? config.body : config.body ? JSON.parse(config.body) : undefined,
     };
     requests.push(request);
     const result = state.intercept?.(request);
     if (result !== undefined) return result;
     const { url: endpoint, data, method, params } = request;
+    if (endpoint === 'llms/') return response([]);
     if (endpoint === 'agent/info/')
       return response({ agent_type: 'ordinary', conversation_settings: { commands: [] } });
     if (endpoint === 'session/' && method === 'GET') return response(list);
@@ -135,7 +138,7 @@ function setup(t, options = {}) {
         return helper;
       },
     },
-    '@blueking/chat-x': { MessageStatus: chatStatus },
+    '@blueking/chat-x': { MessageStatus: chatStatus, ModuleIcon: vue.h('svg', { class: 'ai-module-icon' }) },
     'vue-i18n': { useI18n: () => ({ t: text => text }) },
     'monitor-common/utils/utils': {
       getCookie: () => '',
@@ -186,6 +189,926 @@ function setup(t, options = {}) {
   });
   return { chat, state, requests, calls, rows, errors, events, helpers, load, list, window, storage, reload };
 }
+
+const modelList = [
+  { llm_name: '快速', llm_code: 'fast', property: { default: true, support_vision: false } },
+  {
+    llm_name: '深度', llm_code: 'think',
+    property: {
+      support_vision: true,
+      reasoning: {
+        supported_efforts: [{ key: 'low', value: '低' }, { key: 'high', value: '高' }],
+        default_effort: 'low', mandatory: true,
+      },
+    },
+  },
+];
+const agentWith = fields => response({ agent_type: 'ordinary', conversation_settings: { commands: [] }, ...fields });
+const tag = (type, value, label = value) => ({
+  type: 'tag', data: { type, value, label, description: '', icon: '' },
+});
+
+test('模型图标只使用接口图片，未下发图片时复用 chat-x 默认图标且不改写 SDK 的数据', async t => {
+  const { render, handle, state, helpers } = setupPanel(t);
+  const rows = [
+    { llm_code: 'a', llm_name: 'A', icon: '/models/custom.svg', image: '/models/other.svg' },
+    { llm_code: 'b', llm_name: 'B', image: '/models/second.png' },
+    { llm_code: 'c', llm_name: 'C', icon: '  ' },
+    { llm_code: 'hy3', llm_name: 'hy3' },
+  ];
+  state.intercept = req => req.url === 'llms/' ? response(rows) : undefined;
+  await handle.open();
+  const { models } = render();
+  assert.equal(models[0].icon, rows[0].icon);
+  assert.equal(models[1].icon, rows[1].image);
+  for (const item of models.slice(2)) {
+    assert.equal(item.icon().props.class, 'ai-module-icon');
+  }
+  assert.equal(helpers.at(-1).agent.models.value.at(-1).icon, '');
+});
+
+const diagnosisReference = (panel, label = '样例') =>
+  tag('diagnosis-reference', JSON.stringify({ panel, displayText: label }), label);
+
+test('诊断卡片只以正文参与对话，写入回执、重新打开和重新生成都保留可编辑的卡片', async t => {
+  const { render, handle, list, rows, calls, chat, reload, storage } = setupPanel(t);
+  const schema = [
+    [{ type: 'text', text: '诊断总结：' }],
+    [diagnosisReference('summary', '故障结论 = 查询超时'), { type: 'text', text: ' 请继续分析' }],
+  ];
+  const content = '诊断总结：\n@故障结论 = 查询超时 请继续分析';
+  await handle.open();
+  chat.session.setInputContent(schema);
+  const draft = render().modelValue;
+  assert.match(draft[1][0].data.icon, /^data:image\/svg/);
+  await render().onSendMessage(content, draft);
+  const saved = calls('session_content/')[0].data;
+  assert.equal(saved.content, content);
+  assert.equal(saved.property.docSchema, undefined);
+  assert.doesNotMatch(JSON.stringify(saved.property), /data:image\/svg/);
+  assert.equal(calls('chat_completion/')[0].data.messageId, saved.message_id);
+  assert.deepEqual(render().messages[0].property.docSchema, draft);
+  assert.doesNotMatch(JSON.stringify([...storage]), /查询超时/);
+
+  // 完全重建小鲸，回读 JSON 写入结果，不复用编辑器、消息对象或本地缓存。
+  const code = saved.session_code;
+  list[0].session_content_count = 2;
+  rows.set(code, [...rows.get(code), answer(202, code)]);
+  const fresh = reload().session;
+  await fresh.init();
+  assert.deepEqual(fresh.displayMessages.value[0].property.docSchema, draft);
+  assert.equal(fresh.messages.value[0].property.docSchema, undefined);
+  await fresh.handleAgentAction({ id: 'rebuild' }, [fresh.displayMessages.value[1]]);
+  assert.equal(calls('session_content/').length, 2);
+  assert.deepEqual(calls('session_content/')[1].data.property, saved.property);
+  assert.deepEqual(fresh.displayMessages.value[0].property.docSchema, draft);
+});
+
+test('混合诊断引用只声明标准资源，编辑删除引用后不再回填，同时保留原有引用上下文', async t => {
+  const { render, handle, calls, chat } = setupPanel(t);
+  const supplied = diagnosisReference('summary');
+  supplied.data.icon = '/provided.svg';
+  const resources = ['skill', 'tool', 'mcp', 'knowledgebase', 'doc', 'file', 'artifact', 'shortcut'].map(type =>
+    tag(type, type + '-id')
+  );
+  const schema = [
+    [diagnosisReference('summary'), diagnosisReference('suggestion'), diagnosisReference('trace_analysis')],
+    [supplied, tag('diagnosis-reference', '无效引用'), diagnosisReference('unknown'), ...resources],
+  ];
+  const original = structuredClone(schema);
+  await handle.open();
+  chat.session.setInputContent(schema);
+  render()['onUpdate:cite']('告警详情');
+  const draft = render().modelValue;
+  const icons = draft[0].map(node => node.data.icon);
+  assert.equal(new Set(icons).size, 3);
+  assert.ok(icons.every(icon => icon.startsWith('data:image/svg+xml,')));
+  assert.deepEqual(draft[1], original[1]);
+  await render().onSendMessage('继续分析', draft);
+  const saved = calls('session_content/')[0].data;
+  assert.deepEqual(saved.property.docSchema, [resources]);
+  assert.equal(saved.property.extra.cite, '告警详情');
+  assert.doesNotMatch(JSON.stringify(saved.property), /data:image\/svg/);
+  const sent = render().messages.find(row => row.content === '继续分析');
+  assert.deepEqual(sent.property.docSchema, draft);
+  await tick();
+  assert.equal(chat.session.toolsDisabled.value, false);
+  const edited = [[diagnosisReference('suggestion', '新的建议'), resources[0]]];
+  await render().onUserInputConfirm(sent, '编辑后再分析', edited);
+  assert.equal(calls('session_content/').length, 2);
+  assert.deepEqual(calls('session_content/').at(-1).data.property.docSchema, [[resources[0]]]);
+  assert.equal(render().messages[0].property.docSchema[0][0].data.label, '新的建议');
+  await tick();
+  await render().onUserInputConfirm(render().messages[0], '仅保留技能', [[resources[0]]]);
+  assert.equal(calls('session_content/').length, 3);
+  assert.deepEqual(calls('session_content/').at(-1).data.property, {
+    docSchema: [[resources[0]]], extra: { cite: '告警详情' },
+  });
+  assert.deepEqual(render().messages[0].property.docSchema, [[resources[0]]]);
+  assert.deepEqual(schema, original);
+});
+
+test('编辑时删掉最后一张诊断卡片后只发送正文，已经删除的引用不会随回执恢复', async t => {
+  const { render, handle, calls } = setupPanel(t);
+  await handle.open();
+  await render().onSendMessage('@诊断结论', [[diagnosisReference('summary', '诊断结论')]]);
+  await tick();
+  await render().onUserInputConfirm(render().messages[0], '新的问题', [[{ type: 'text', text: '新的问题' }]]);
+  const saved = calls('session_content/')[1].data;
+  assert.equal(saved.content, '新的问题');
+  assert.equal(saved.property, undefined);
+  assert.equal(render().messages[0].property?.docSchema, undefined);
+});
+
+test('资源菜单按类型和标识去重，技能、工具、MCP 和知识库与原有引用一起发送，撤权刷新后清空', async t => {
+  const { render, handle, state, calls } = setupPanel(t, { prompts: ['排查问题'] });
+  state.intercept = req => req.url === 'agent/info/' ? agentWith({
+    related_skills: [{ skill_code: 'triage', skill_name: '分析', skill_markdown: '不可下发' }],
+    related_tools: ['probe', { code: 'probe' }, { code: 'check', name: '检测' }],
+    mcp_server_config: { mcpServers: { trace: { headers: { private: '不可下发' } } } },
+    knowledgebase_settings: { knowledgebases: [10, { id: 20, name: '用户手册' }] },
+    resources: [{ type: 'knowledgebase', id: 10, code: 'library', name: '资源库' }, { type: 'other', id: 99 }],
+  }) : undefined;
+  await handle.open();
+  const input = render();
+  assert.deepEqual(input.menuSources.map(({ id, name, type }) => [type, id, name]), [
+    ['skill', 'triage', '分析'], ['knowledgebase', '10', '资源库'], ['tool', 'probe', 'probe'],
+    ['tool', 'check', '检测'], ['mcp', 'trace', 'trace'], ['knowledgebase', '20', '用户手册'],
+    ['prompt', 'prompt-0', '排查问题'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(input.menuSources), /不可下发/);
+  const schema = [input.menuSources.slice(0, 6).map(item => tag(item.type, item.id, item.name))];
+  input['onUpdate:cite']('告警详情');
+  await input.onSendMessage('请分析', schema);
+  const property = calls('session_content/')[0].data.property;
+  assert.deepEqual(property.docSchema, schema);
+  assert.equal(property.extra.cite, '告警详情');
+  state.intercept = undefined;
+  await handle.updateAgentInfo();
+  assert.deepEqual(render().menuSources.map(item => item.type), ['prompt']);
+});
+
+test('模型取会话详情生效档，切换时不串偏好，快速改档按顺序独立 PUT 并携带到本轮', async t => {
+  const { render, handle, state, list, calls, chat } = setupPanel(t);
+  list.push(session(2));
+  const first = `session/${codeOf(1)}/`;
+  const second = `session/${codeOf(2)}/`;
+  state.intercept = req => {
+    if (req.url === 'llms/') return response(modelList);
+    if (req.url === first && req.method === 'GET')
+      return response({ ...session(1), model: 'think', reasoning_effort: 'low', effective_reasoning_effort: 'high' });
+    if (req.url === second && req.method === 'PUT')
+      return response({ session_code: codeOf(2), effective_reasoning_effort: req.data.reasoning_effort || 'low' });
+  };
+  await handle.open();
+  assert.equal(calls('llms/')[0].params.bk_biz_id, '12');
+  assert.equal(render().selectedModel, '深度');
+  assert.equal(render().reasoningEffort, 'high');
+  await chat.session.switchSession(codeOf(2));
+  assert.equal(render().selectedModel, '快速');
+  assert.equal(render().reasoningEffort, undefined);
+  const input = render();
+  await Promise.all([
+    input.onModelChange(modelList[1]),
+    input.onReasoningEffortChange(modelList[1], 'low'),
+    input.onReasoningEffortChange(modelList[1], 'high'),
+    input.onReasoningEffortChange(modelList[1], 'none'),
+    input.onModelChange({ llm_code: 'unknown' }),
+  ]);
+  assert.deepEqual(calls(second, 'PUT').map(req => req.data), [
+    { model: 'think' }, { reasoning_effort: 'low' }, { reasoning_effort: 'high' },
+  ]);
+  assert.equal(render().reasoningEffort, 'high');
+  await input.onSendMessage('检查模型');
+  const { model, reasoning_effort } = calls('chat_completion/')[0].data;
+  assert.deepEqual({ model, reasoning_effort }, { model: 'think', reasoning_effort: 'high' });
+  assert.equal(calls(first).length, 1);
+});
+
+test('延迟创建会话先选择模型和档位，创建之后保存，非推理模型显式清空本轮档位', async t => {
+  const { chat, state, calls } = setup(t, { settings: { loadRecentSessionOnMount: false } });
+  state.intercept = req => req.url === 'llms/' ? response(modelList) : undefined;
+  await chat.session.init();
+  const model = chat.session.modelSelection;
+  await model.selectModel(modelList[1]);
+  await model.selectEffort(modelList[1], 'high');
+  assert.equal(calls('session/', 'POST').length, 0);
+  await chat.session.send('首问');
+  assert.equal(calls('session/', 'POST')[0].data.model, undefined);
+  const code = chat.session.currentSessionCode.value;
+  assert.deepEqual(calls(`session/${code}/`, 'PUT').map(req => req.data), [{ model: 'think' }, { reasoning_effort: 'high' }]);
+  assert.equal(calls('chat_completion/')[0].data.reasoning_effort, 'high');
+  await model.selectModel(modelList[0]);
+  await chat.session.send('下一问');
+  assert.equal(calls('chat_completion/')[1].data.model, 'fast');
+  assert.equal(calls('chat_completion/')[1].data.reasoning_effort, null);
+});
+
+test('模型列表不可用时不覆盖后台默认档，不影响普通发送', async t => {
+  const { chat, state, calls, errors } = setup(t);
+  state.intercept = req => req.url === 'llms/' ? failure('模型目录暂不可用') : undefined;
+  await chat.session.init();
+  await chat.session.send('问');
+  assert.deepEqual(errors, []);
+  assert.equal(Object.hasOwn(calls('chat_completion/')[0].data, 'reasoning_effort'), false);
+});
+
+test('从中间回答创建分支保留字符串 ID，去重点击、回读新历史、返回来源，禁用分享及续流', async t => {
+  const { render, handle, state, list, rows, calls, chat } = setupPanel(t);
+  const code = codeOf(1);
+  const record = '900719925474099355';
+  list[0].session_content_count = 4;
+  rows.set(code, [user(1, code), answer(record, code), user(3, code), answer(4, code)]);
+  const branch = { ...session(2, 2), session_code: 'new-branch' };
+  rows.set(branch.session_code, [user(11, branch.session_code), answer(12, branch.session_code)]);
+  const endpoint = `session/${code}/fork/`;
+  state.intercept = req => {
+    if (req.url === 'agent/info/') return agentWith({ capabilities: ['session_fork'] });
+    if (req.url === endpoint) return response(branch);
+  };
+  await handle.open();
+  const panel = render();
+  assert.ok(!panel.messageTools.some(tool => tool.id === 'fork' && tool.hidden));
+  assert.ok(panel.messageTools.some(tool => tool.id === 'share' && tool.hidden));
+  const fork = () => panel.onAgentAction({ id: 'fork' }, [panel.messages[1]]);
+  await Promise.all([fork(), fork()]);
+  assert.deepEqual(calls(endpoint).map(req => req.data), [{ content_id: record }]);
+  assert.equal(chat.session.currentSessionCode.value, 'new-branch');
+  assert.equal(chat.session.messages.value.length, 2);
+  const source = render().messages.at(-1).property.fork_info;
+  assert.equal(source.source_session_code, code);
+  await render().onForkSourceClick(source);
+  assert.equal(chat.session.currentSessionCode.value, code);
+  assert.equal(render().messages.length, 4);
+  assert.equal(calls('chat_completion/').length, 0);
+});
+
+test('分支补查只使用同一提问的已保存回答，不回退到问题 ID，权限刷新后旧点击无效', async t => {
+  const { chat, state, calls, errors, helpers, rows } = setup(t, { sessions: [session(1, 2)] });
+  const code = codeOf(1);
+  const endpoint = `session/${code}/fork/`;
+  rows.set(code, [user(1, code), answer(2, code)]);
+  state.intercept = req => {
+    if (req.url === 'agent/info/') return agentWith({ capabilities: ['session_fork'] });
+    if (req.url === endpoint) return response(session(2, 2));
+  };
+  await chat.session.init();
+  helpers[0].message.list.value[1].id = 'temp_answer';
+  const fork = () => chat.session.handleAgentAction({ id: 'fork' }, [chat.session.displayMessages.value[1]]);
+  rows.set(code, [user(1, code)]);
+  await fork();
+  assert.equal(calls(endpoint).length, 0);
+  assert.match(errors[0], /尚未保存/);
+  rows.set(code, [user(1, code), answer(2, code)]);
+  await fork();
+  assert.deepEqual(calls(endpoint)[0].data, { content_id: 2 });
+  await chat.session.switchSession(code);
+  state.intercept = undefined;
+  await chat.session.updateAgentInfo();
+  await fork();
+  assert.equal(calls(endpoint).length, 1);
+});
+
+const uploadResponse = (filename = '检查.log', path = 'files/检查.log') => ({
+  type: 'file', id: 'file-1', path, name: filename, mime_type: 'text/plain', size: 3,
+  status: 'success', download_url: '/preview/file-1',
+});
+const asBinary = file => ({
+  type: 'binary', outputId: file.path, id: file.id, filename: file.name, size: file.size,
+  mimeType: file.mime_type, url: file.download_url,
+});
+const uploadFixture = (t, settings) => {
+  const panel = setupPanel(t, settings);
+  panel.state.intercept = req => {
+    if (req.url === 'agent/info/') return agentWith({ prompt_setting: { support_upload: true } });
+    if (req.url.endsWith('/pv_files/upload/')) return response({ results: [uploadResponse()] });
+    if (req.url.endsWith('/pv_files/download_url/')) return response({ download_url: '/download', preview_url: '/preview' });
+    if (req.url.endsWith('/pv_files/')) return response({ deleted: true });
+  };
+  return panel;
+};
+
+test('诊断卡片与附件混发保留二进制和正文，开流只声明真实文件', async t => {
+  const { render, handle, calls } = uploadFixture(t);
+  await handle.open();
+  const [file] = await render().onUpload([new File(['log'], '检查.log')]);
+  const artifact = tag('artifact', file.path, file.name);
+  const text = { type: 'text', text: '@处理建议 @检查.log' };
+  const schema = [[diagnosisReference('suggestion', '处理建议'), artifact]];
+  await render().onSendMessage([asBinary(file), text], schema);
+  const saved = calls('session_content/')[0].data;
+  assert.equal(saved.content[0].output_id, file.path);
+  assert.deepEqual(saved.content[1], text);
+  assert.deepEqual(saved.property.docSchema, [[artifact]]);
+  assert.deepEqual(render().messages[0].property.docSchema[0].map(n => n.data.type), ['diagnosis-reference', 'artifact']);
+});
+
+test('延迟建会话上传，部分失败按下标回传，提交二进制与文本块和标签，预览与删除限定原会话', async t => {
+  const { render, handle, calls, chat, state, errors } = uploadFixture(t, { loadRecentSessionOnMount: false });
+  const respond = state.intercept;
+  state.intercept = req => req.url.endsWith('/pv_files/upload/')
+    ? response({ results: [uploadResponse(), { status: 'failed', error: '格式不支持' }] }) : respond(req);
+  await handle.open();
+  assert.equal(calls('session/', 'POST').length, 0);
+  const panel = render();
+  assert.equal(panel.supportUpload, true);
+  const file = new File(['log'], '检查.log', { type: 'text/plain' });
+  const rejected = new File(['test'], 'unsuitable.doc');
+  panel.onUploadFilesChange([{ file }, { file: rejected }]);
+  const uploaded = await panel.onUpload([file, rejected]);
+  assert.deepEqual(uploaded.map(item => item.status), ['success', 'failed']);
+  assert.deepEqual(errors, ['格式不支持']);
+  const code = chat.session.currentSessionCode.value;
+  assert.equal(calls('session/', 'POST').length, 1);
+  const endpoint = `session/${code}/pv_files/`;
+  const req = calls(endpoint + 'upload/')[0];
+  assert.equal(req.params.bk_biz_id, '12');
+  assert.deepEqual(req.data.getAll('files').map(item => item.name), ['检查.log', 'unsuitable.doc']);
+  await panel.onDeleteFile({ file: rejected });
+  const binary = asBinary(uploaded[0]);
+  const schema = [[tag('artifact', binary.outputId, binary.filename)]];
+  await panel.onSendMessage([binary, { type: 'text', text: '排查' }], schema);
+  const saved = calls('session_content/')[0].data;
+  assert.equal(saved.input, undefined);
+  assert.equal(saved.content[0].output_id, binary.outputId);
+  assert.equal(saved.content[0].mime_type, 'text/plain');
+  assert.equal(saved.content[1].text, '排查');
+  assert.deepEqual(saved.property.docSchema, schema);
+  assert.deepEqual(await panel.onArtifactClick(binary), { download_url: '/download', preview_url: '/preview' });
+  assert.equal(calls(endpoint + 'download_url/')[0].params.path, 'files/检查.log');
+  await panel.onDeleteFile({ file, outputId: binary.outputId });
+  assert.equal(calls(endpoint, 'DELETE').length, 0);
+});
+
+test('在途附件被移除后切换会话，迟到成功回执只清理原会话，下载回执不会跨会话展示', async t => {
+  const { render, handle, chat, list, calls, state } = uploadFixture(t);
+  list.push(session(2));
+  const respond = state.intercept;
+  let finish, loaded;
+  state.intercept = req => {
+    if (req.url.endsWith('/upload/')) return new Promise(resolve => { finish = resolve; });
+    if (req.url.endsWith('/download_url/')) return new Promise(resolve => { loaded = resolve; });
+    return respond(req);
+  };
+  await handle.open();
+  const file = new File(['x'], '检查.log');
+  const panel = render();
+  panel.onUploadFilesChange([{ file }]);
+  const upload = panel.onUpload([file]);
+  const preview = panel.onArtifactClick({ outputId: 'a.txt' });
+  await tick();
+  await panel.onDeleteFile({ file });
+  await chat.session.switchSession(codeOf(2));
+  finish(response({ results: [uploadResponse()] }));
+  loaded(response({ download_url: '/old-session' }));
+  await upload;
+  assert.deepEqual(await preview, {});
+  const endpoint = `session/${codeOf(1)}/pv_files/`;
+  assert.equal(calls(endpoint, 'DELETE')[0].params.path, 'files/检查.log');
+  assert.equal(calls(`session/${codeOf(2)}/pv_files/`, 'DELETE').length, 0);
+});
+
+const steerFailure = (code, status = 409) => Response.json({ code, message: code }, { status });
+const steerReceipt = (req, status = 'accepted') => Response.json({
+  code: 0, data: { status, session_code: req.data.session_code, message_id: req.data.message_id },
+}, { status: 202 });
+const steeringFixture = async (t, intercept, settings) => {
+  const panel = setupPanel(t, settings);
+  let controller;
+  const push = event => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+  const message = (role, id, delta, rawEvent) => {
+    push({ type: 'TEXT_MESSAGE_START', messageId: id, role, rawEvent });
+    push({ type: 'TEXT_MESSAGE_CONTENT', messageId: id, delta });
+    push({ type: 'TEXT_MESSAGE_END', messageId: id });
+  };
+  panel.state.intercept = req => {
+    if (req.url === 'agent/info/') return agentWith({ capabilities: ['session_steer'] });
+    if (req.url === 'llms/') return response(modelList);
+    if (req.url === 'chat_steer/') return intercept?.(req) || steerReceipt(req);
+    if (req.url !== 'chat_completion/' || controller) return;
+    return new Response(new ReadableStream({
+      start(stream) {
+        controller = stream;
+        push({ type: 'RUN_STARTED' });
+        message('assistant', 'assistant-1', '第一个结果');
+      },
+    }), { headers: { 'Content-Type': 'text/event-stream' } });
+  };
+  await panel.handle.open();
+  const starting = panel.render().onSendMessage('首次提问');
+  await tick();
+  return {
+    ...panel,
+    consume: async req => {
+      message('user', 'server-' + req.data.message_id, req.data.input, {
+        name: 'on_user_message', data: { input_id: req.data.message_id },
+      });
+      await tick();
+    },
+    finish: async () => {
+      message('assistant', 'assistant-2', '第二个结果');
+      push({ type: 'RUN_FINISHED' });
+      controller.close();
+      await starting;
+      await tick();
+    },
+  };
+};
+
+test('生成中追加诊断引用时只下发标准资源，原流确认后用户消息仍显示卡片', async t => {
+  const { calls, render, consume, finish } = await steeringFixture(t);
+  const resource = tag('knowledgebase', '10', '手册');
+  const schema = [[diagnosisReference('trace_analysis', 'Trace 线索'), resource]];
+  const content = '@Trace 线索 @手册';
+  await render().onSendMessage(content, schema);
+  const req = calls('chat_steer/')[0];
+  assert.equal(req.data.input, content);
+  assert.deepEqual(req.data.property.docSchema, [[resource]]);
+  await consume(req);
+  await finish();
+  const row = render().messages.find(item => item.content === content);
+  assert.equal(row.property.docSchema[0][0].data.type, 'diagnosis-reference');
+  assert.deepEqual(row.property.docSchema[0][1], resource);
+  assert.equal(calls('chat_completion/').length, 1);
+});
+
+test('两条相同正文的补充指令按输入 ID 还原不同诊断卡片，不依赖回包顺序', async t => {
+  const { calls, render, consume, finish } = await steeringFixture(t);
+  for (const panel of ['summary', 'suggestion'])
+    await render().onSendMessage('@样例', [[diagnosisReference(panel)]]);
+  const [first, second] = calls('chat_steer/');
+  assert.notEqual(first.data.message_id, second.data.message_id);
+  assert.equal(first.data.property.docSchema, undefined);
+  await consume(second);
+  await consume(first);
+  await finish();
+  const panels = render().messages.filter(row => row.content === '@样例')
+    .map(row => JSON.parse(row.property.docSchema[0][0].data.value).panel);
+  assert.deepEqual(panels, ['suggestion', 'summary']);
+});
+
+test('追加指令等待原流确认，保留模型、档位和知识库标签，用户消息独立展示，整轮只开一个流', async t => {
+  const { calls, render, consume, finish, errors } = await steeringFixture(t);
+  const panel = render();
+  assert.equal(panel.sendWhileStreaming, true);
+  await panel.onModelChange(modelList[1]);
+  await panel.onReasoningEffortChange(modelList[1], 'high');
+  const schema = [[tag('knowledgebase', '10', '资源库')]];
+  panel['onUpdate:modelValue'](schema);
+  await panel.onSendMessage('只看最近十五分钟', schema);
+  const request = calls('chat_steer/')[0];
+  assert.equal(request.data.input, '只看最近十五分钟');
+  assert.equal(request.data.model, 'think');
+  assert.equal(request.data.reasoning_effort, 'high');
+  assert.equal(request.data.session_code, codeOf(1));
+  assert.deepEqual(request.data.property.docSchema, schema);
+  assert.equal(request.data.execute_kwargs, undefined);
+  assert.ok(request.data.message_id);
+  assert.deepEqual(render().pendingSteers.map(item => item.messageId), [request.data.message_id]);
+  await consume(request);
+  assert.deepEqual(render().pendingSteers, []);
+  await finish();
+  assert.deepEqual(render().messages.map(row => [row.role, row.content]), [
+    ['user', '首次提问'], ['assistant', '第一个结果'], ['user', '只看最近十五分钟'], ['assistant', '第二个结果'],
+  ]);
+  assert.equal(calls('session_content/').length, 1);
+  assert.equal(calls('session_content/stop/').length, 0);
+  assert.equal(calls('chat_completion/').length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('追加指令 503 原样幂等重试，同 ID duplicate 仍等原流确认，重复点击仅重试一次', async t => {
+  let count = 0;
+  const { calls, render, consume, finish, errors } = await steeringFixture(t, req =>
+    count++ === 0 ? steerFailure('STEER_UNCONFIRMED', 503) : steerReceipt(req, 'duplicate'));
+  await render().onSendMessage('补充');
+  const failed = render().pendingSteers[0];
+  assert.equal(failed.content, '补充');
+  render()['onUpdate:modelValue']('新的草稿');
+  await Promise.all([failed.retry(), failed.retry()]);
+  const requests = calls('chat_steer/');
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].data, requests[0].data);
+  assert.equal(render().pendingSteers.length, 1);
+  assert.equal(render().pendingSteers[0].retry, undefined);
+  await consume(requests[0]);
+  assert.deepEqual(render().pendingSteers, []);
+  await finish();
+  assert.equal(render().modelValue, '新的草稿');
+  assert.equal(calls('chat_completion/').length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('已确认的追加指令收到迟到的 503 不再提示重试，后端撤销能力时保留草稿并关闭入口', async t => {
+  let fail;
+  const { calls, render, consume, finish } = await steeringFixture(t, () =>
+    fail ? steerFailure('STEER_UNSUPPORTED') : new Promise(resolve => { fail = resolve; }));
+  const sending = render().onSendMessage('已收');
+  await tick();
+  await consume(calls('chat_steer/')[0]);
+  fail(steerFailure('STEER_UNCONFIRMED', 503));
+  await sending;
+  assert.deepEqual(render().pendingSteers, []);
+  render()['onUpdate:modelValue']('保留');
+  await render().onSendMessage('保留');
+  assert.equal(render().sendWhileStreaming, false);
+  assert.equal(render().modelValue, '保留');
+  await finish();
+  assert.equal(calls('chat_completion/').length, 1);
+});
+
+test('仅 STEER_RUN_ENDED 由 SDK 在旧流结束后转为一次普通发送', async t => {
+  const { calls, render, finish, errors } = await steeringFixture(t, () => steerFailure('STEER_RUN_ENDED'));
+  const sending = render().onSendMessage('下一轮');
+  await tick();
+  assert.equal(calls('chat_completion/').length, 1);
+  await finish();
+  await sending;
+  assert.equal(calls('chat_completion/').length, 2);
+  assert.equal(calls('session_content/')[1].data.content, '下一轮');
+  assert.equal(calls('session_content/stop/').length, 0);
+  assert.deepEqual(errors, []);
+});
+
+test('图片与文本分开校验，切换为不支持图片的模型后禁止发送或删除原消息，恢复档位后可重试', async t => {
+  const { render, state, handle, calls, errors, rows, list } = uploadFixture(t);
+  const respond = state.intercept;
+  const image = { ...uploadResponse('image.png', 'uploads/image.png'), mime_type: 'image/png' };
+  state.intercept = req => {
+    if (req.url === 'llms/') return response(modelList);
+    if (req.url.endsWith('/upload/') && req.data.get('files').type === 'image/png') return response({ results: [image] });
+    return respond(req);
+  };
+  const code = codeOf(1);
+  list[0].session_content_count = 2;
+  rows.set(code, [user(1, code, [{ type: 'binary', output_id: image.path, mime_type: image.mime_type }]), answer(2, code)]);
+  await handle.open();
+  const png = new File(['example'], 'image.png', { type: 'image/png' });
+  const text = new File(['log'], '检查.log', { type: 'text/plain' });
+  const batch = await render().onUpload([png, text]);
+  assert.deepEqual(batch.map(item => item.status), ['failed', 'success']);
+  assert.equal(calls(`session/${code}/pv_files/upload/`)[0].data.getAll('files').length, 1);
+  assert.match(errors[0], /不支持图片/);
+  await render().onAgentAction({ id: 'rebuild' }, [render().messages[1]]);
+  assert.equal(calls('session_content/batch_delete/').length, 0);
+  await render().onModelChange(modelList[1]);
+  await render().onUpload([png]);
+  await render().onModelChange(modelList[0]);
+  await render().onSendMessage([asBinary(image)], [[tag('artifact', image.path, image.name)]]);
+  assert.equal(calls('session_content/').length, 0);
+  const draft = render().modelValue;
+  assert.equal(draft.flat().at(-1).data.value, image.path);
+  await render().onModelChange(modelList[1]);
+  await render().onSendMessage('@image.png', draft);
+  assert.equal(calls('session_content/')[0].data.content[0].output_id, image.path);
+});
+
+test('附件草稿只回到原会话，写入失败再试仍为多模态消息，历史回放可重新生成和行内编辑', async t => {
+  const { render, state, handle, chat, calls, list, rows } = uploadFixture(t);
+  list.push(session(2));
+  await handle.open();
+  const input = render();
+  const file = new File(['log'], '检查.log');
+  input['onUpdate:modelValue']('分析');
+  input.onUploadFilesChange([{ file }]);
+  const [result] = await input.onUpload([file]);
+  await chat.session.switchSession(codeOf(2));
+  assert.equal(render().modelValue, '');
+  await chat.session.switchSession(codeOf(1));
+  const draft = render().modelValue;
+  assert.equal(draft.flat().at(-1).data.value, result.path);
+  const respond = state.intercept;
+  state.intercept = req => req.url === 'session_content/' ? failure('未保存') : respond(req);
+  await render().onSendMessage('分析', draft);
+  assert.deepEqual(render().modelValue, draft);
+  state.intercept = respond;
+  await render().onSendMessage('分析', draft);
+  const saved = calls('session_content/')[1].data;
+  assert.equal(saved.content[0].output_id, result.path);
+  const code = codeOf(1);
+  const question = { ...user(1, code, saved.content), property: saved.property };
+  rows.set(code, [question, answer(2, code)]);
+  await chat.session.switchSession(codeOf(2));
+  await chat.session.switchSession(code);
+  const replay = render().messages[0].content[0];
+  assert.equal(replay.outputId, result.path);
+  await render().onAgentAction({ id: 'rebuild' }, [render().messages[1]]);
+  assert.deepEqual(calls('session_content/')[2].data.content, saved.content);
+  await tick();
+  assert.equal(chat.session.toolsDisabled.value, false);
+  await render().onUserInputConfirm(render().messages[0], [replay, { type: 'text', text: '重新分析' }], draft);
+  assert.equal(calls('session_content/')[3].data.content[1].text, '重新分析');
+  assert.deepEqual(calls('session_content/')[3].data.property.docSchema, draft);
+});
+
+test('主站功能开关只能收紧授权，关闭模型、文件、分支和生成中追加时不发请求', async t => {
+  const { render, handle, state, calls, rows, list } = setupPanel(t, {
+    features: { sessionFork: false, sessionSteer: false, fileUpload: false, modelSelector: false },
+  });
+  list[0].session_content_count = 2;
+  rows.set(codeOf(1), [user(1, codeOf(1)), answer(2, codeOf(1))]);
+  state.intercept = req => req.url === 'agent/info/' ? agentWith({
+    capabilities: ['session_fork', 'session_steer'], prompt_setting: { support_upload: true },
+  }) : undefined;
+  await handle.open();
+  const panel = render();
+  assert.equal(calls('llms/').length, 0);
+  assert.equal(panel.supportUpload, false);
+  assert.equal(panel.sendWhileStreaming, false);
+  await panel.onAgentAction({ id: 'fork' }, [panel.messages[1]]);
+  assert.equal(calls(`session/${codeOf(1)}/fork/`).length, 0);
+  assert.equal((await panel.onUpload([new File(['abc'], 'debug.log')]))[0].status, 'failed');
+  assert.equal(calls(`session/${codeOf(1)}/pv_files/upload/`).length, 0);
+});
+
+test('跨业务时清理用户撤销的在途上传只请求原业务，旧实例不能继续发送或上传', async t => {
+  const { handle, chat, calls, render, state } = uploadFixture(t);
+  const respond = state.intercept;
+  let finish;
+  state.intercept = req => req.url.endsWith('/upload/') ? new Promise(resolve => { finish = resolve; }) : respond(req);
+  await handle.open();
+  const original = render();
+  const file = new File(['x'], '检查.log');
+  original.onUploadFilesChange([{ file }]);
+  const uploading = original.onUpload([file]);
+  await tick();
+  await original.onDeleteFile({ file });
+  await chat.initForBusiness(23);
+  finish(response({ results: [uploadResponse()] }));
+  await uploading;
+  const deleted = calls(`session/${codeOf(1)}/pv_files/`, 'DELETE');
+  assert.equal(deleted.length, 1);
+  assert.deepEqual(deleted[0].params, { path: 'files/检查.log', bk_biz_id: '12' });
+  await original.onSendMessage('旧会话');
+  await original.onUpload([file]);
+  assert.equal(calls('session_content/').length, 0);
+  assert.equal(calls(`session/${codeOf(1)}/pv_files/upload/`).length, 1);
+  assert.equal(chat.session.bizId, 23);
+});
+
+test('附件保存失败后新草稿与原附件分离，单独重试只发原消息', async t => {
+  const { handle, chat, render, state, calls } = uploadFixture(t);
+  await handle.open();
+  const file = new File(['x'], '检查.log');
+  const [result] = await render().onUpload([file]);
+  const respond = state.intercept;
+  let finish;
+  state.intercept = req => req.url === 'session_content/' ? new Promise(resolve => { finish = resolve; }) : respond(req);
+  const saving = render().onSendMessage([asBinary(result)], [[tag('artifact', result.path)]]);
+  await tick();
+  render()['onUpdate:modelValue']('新的问题');
+  finish(failure());
+  await saving;
+  assert.equal(render().modelValue, '新的问题');
+  assert.equal(chat.session.unsentEdit.value.label, '检查.log');
+  state.intercept = respond;
+  await chat.session.retryEdit(chat.session.unsentEdit.value);
+  assert.equal(calls('session_content/')[1].data.content[0].output_id, result.path);
+  assert.equal(calls('session_content/batch_delete/').length, 0);
+  assert.equal(render().modelValue, '新的问题');
+  assert.equal(chat.session.unsentEdit.value, undefined);
+});
+
+test('追加被明确拒绝时不覆盖新草稿，手动重试保留标签', async t => {
+  let fail;
+  const { calls, render, consume, finish } = await steeringFixture(t, req =>
+    fail ? steerReceipt(req) : new Promise(resolve => { fail = resolve; }));
+  const input = render();
+  const schema = [[tag('skill', 'cpu')]];
+  const sending = input.onSendMessage('补充', schema);
+  await tick();
+  input['onUpdate:modelValue']('新草稿');
+  fail(steerFailure('INVALID_STEER_INPUT', 400));
+  await sending;
+  const failed = render().pendingSteers[0];
+  assert.equal(failed.content, '补充');
+  await failed.retry();
+  const request = calls('chat_steer/')[1];
+  assert.deepEqual(request.data.property.docSchema, schema);
+  await consume(request);
+  await finish();
+  assert.deepEqual(render().pendingSteers, []);
+  assert.equal(render().modelValue, '新草稿');
+});
+
+test('追加指令超长或发生 ID 冲突时均不自动转成新提问', async t => {
+  const { render, calls, finish } = await steeringFixture(t, () => steerFailure('STEER_MESSAGE_CONFLICT'));
+  const input = render();
+  await input.onSendMessage('a'.repeat(16001));
+  assert.equal(calls('chat_steer/').length, 0);
+  input['onUpdate:modelValue']('冲突');
+  await input.onSendMessage('冲突');
+  assert.equal(render().modelValue, '冲突');
+  assert.equal(calls('chat_steer/').length, 1);
+  await finish();
+  assert.equal(calls('chat_completion/').length, 1);
+  assert.equal(calls('session_content/').length, 1);
+});
+
+test('同名模型按编码区分，切换保存失败后重新选择深度先保存正确的模型', async t => {
+  const { render, handle, state, calls } = setupPanel(t);
+  const models = modelList.map(row => ({ ...row, llm_name: '大模型' }));
+  let first = true;
+  state.intercept = req => {
+    if (req.url === 'llms/') return response(models);
+    if (req.method === 'PUT' && first) {
+      first = false;
+      return failure('未保存');
+    }
+  };
+  await handle.open();
+  assert.deepEqual(render().models.map(item => item.llm_name), ['大模型 (fast)', '大模型 (think)']);
+  await render().onModelChange(models[1]);
+  await render().onReasoningEffortChange(models[1], 'high');
+  assert.equal(render().selectedModel, '大模型 (think)');
+  assert.deepEqual(calls(`session/${codeOf(1)}/`, 'PUT').map(req => req.data), [
+    { model: 'think' }, { model: 'think' }, { reasoning_effort: 'high' },
+  ]);
+});
+
+test('停止生成后迟到的未确认回执不进入待发送列表，不在下一轮重试', async t => {
+  let resolve;
+  const { calls, render, chat } = await steeringFixture(t, () => new Promise(done => { resolve = done; }));
+  const sending = render().onSendMessage('停止前补充');
+  await tick();
+  const stopping = chat.session.stop();
+  resolve(steerFailure('STEER_UNCONFIRMED', 503));
+  await Promise.all([sending, stopping]);
+  assert.deepEqual(render().pendingSteers, []);
+  assert.equal(calls('session_content/stop/').length, 1);
+  await render().onSendMessage('新问题');
+  assert.equal(calls('chat_steer/').length, 1);
+  assert.equal(calls('chat_completion/').length, 2);
+  assert.equal(calls('session_content/')[1].data.content, '新问题');
+});
+
+test('在首问落库期间追加，等待 RUN_STARTED 后投递且不重复保存消息', async t => {
+  const { chat, state, calls } = setup(t, { sessions: [session(1)] });
+  let saved;
+  state.intercept = req => {
+    if (req.url === 'agent/info/') return agentWith({ capabilities: ['session_steer'] });
+    if (req.url === 'session_content/') return new Promise(resolve => { saved = resolve; });
+    if (req.url === 'chat_steer/') return steerReceipt(req);
+    return runningStream(req);
+  };
+  await chat.session.init();
+  const first = chat.session.send('主问题');
+  await tick();
+  assert.equal(chat.session.canSteer.value, true);
+  const second = chat.session.send('补充要求');
+  await tick();
+  assert.equal(calls('chat_steer/').length, 0);
+  saved(response({ id: 7 }));
+  await second;
+  assert.equal(calls('chat_steer/')[0].data.input, '补充要求');
+  assert.equal(calls('session_content/').length, 1);
+  await chat.session.stop();
+  await first;
+});
+
+test('分支接口迟到时保留用户最后选中的历史，来源点击拒绝跨空间会话', async t => {
+  const { chat, state, calls, errors, rows } = setup(t, { sessions: [session(1, 2), session(3)] });
+  rows.set(codeOf(1), [user(1, codeOf(1)), answer(2, codeOf(1))]);
+  let create;
+  state.intercept = req => {
+    if (req.url === 'agent/info/') return agentWith({ capabilities: ['session_fork'] });
+    if (req.url.endsWith('/fork/')) return new Promise(resolve => { create = resolve; });
+  };
+  await chat.session.init();
+  const fork = chat.session.handleAgentAction({ id: 'fork' }, [chat.session.displayMessages.value[1]]);
+  await tick();
+  const selecting = chat.session.switchSession(codeOf(3));
+  create(response(session(2, 2)));
+  await Promise.all([fork, selecting]);
+  assert.equal(chat.session.currentSessionCode.value, codeOf(3));
+  assert.equal(calls('session_content/content/').some(req => req.params.session_code === codeOf(2)), false);
+  await chat.session.openForkSource({ source_session_code: codeOf(1, 42), source_content_id: 1 });
+  assert.equal(chat.session.currentSessionCode.value, codeOf(3));
+  assert.match(errors.at(-1), /不属于当前空间/);
+});
+
+test('快速切换会话时迟到的模型详情不覆盖当前选择，后台禁止访问时不再写消息', async t => {
+  const { chat, state, calls } = setup(t, { sessions: [session(1), session(2), session(3)] });
+  let readOld;
+  state.intercept = req => {
+    if (req.url === 'llms/') return response(modelList);
+    if (req.url === `session/${codeOf(2)}/`) return new Promise(resolve => { readOld = resolve; });
+    if (req.url === `session/${codeOf(3)}/`) return response({ ...session(3), model: 'think', effective_reasoning_effort: 'high' });
+  };
+  await chat.session.init();
+  const old = chat.session.switchSession(codeOf(2));
+  await tick();
+  await chat.session.switchSession(codeOf(3));
+  readOld(response({ ...session(2), model: 'fast' }));
+  await old;
+  assert.deepEqual(chat.session.modelSelection.current(), { model: 'think', reasoningEffort: 'high' });
+  state.intercept = req => req.url === 'agent/info/' ? agentWith({ allowed_access: false }) : undefined;
+  await chat.session.updateAgentInfo();
+  assert.equal(chat.session.initialized.value, false);
+  await chat.session.send('已撤权');
+  assert.equal(calls('session_content/').length, 0);
+});
+
+test('原流结束时未确认的追加不会一直等待或投递给后继轮次，移除失败项后不再提示', async t => {
+  const { render, errors, calls, finish } = await steeringFixture(t, () => steerFailure('STEER_UNCONFIRMED', 503));
+  await render().onSendMessage('第一条');
+  await render().onSendMessage('第二条');
+  const [removed, waiting] = render().pendingSteers;
+  removed.dismiss();
+  assert.deepEqual(render().pendingSteers.map(item => item.content), ['第二条']);
+  await finish();
+  assert.deepEqual(render().pendingSteers, []);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /尚未确认/);
+  await render().onSendMessage('新一轮');
+  await waiting.retry();
+  assert.equal(calls('chat_steer/').length, 2);
+});
+
+test('后端已返回分支来源时只显示一条分隔提示，沿用后台记录 ID', async t => {
+  const { chat, rows, state } = setup(t, { sessions: [session(1, 2)] });
+  const info = { source_session_code: codeOf(1), source_content_id: 2, last_copied_content_id: 12 };
+  rows.set(codeOf(1), [user(1, codeOf(1)), answer(2, codeOf(1))]);
+  rows.set(codeOf(2), [user(11, codeOf(2)), answer(12, codeOf(2)), {
+    id: 13, role: 'info', session_code: codeOf(2), content: '', property: { fork_info: info }, status: 'complete',
+  }]);
+  state.intercept = req => {
+    if (req.url === 'agent/info/') return agentWith({ capabilities: ['session_fork'] });
+    if (req.url.endsWith('/fork/')) return response(session(2, 3));
+  };
+  await chat.session.init();
+  await chat.session.handleAgentAction({ id: 'fork' }, [chat.session.messages.value[1]]);
+  assert.deepEqual(chat.session.displayMessages.value.map(row => row.id), [11, 12, 13]);
+  assert.deepEqual(chat.session.displayMessages.value.at(-1).property.fork_info, info);
+});
+
+test('@ 文件区分已有引用与新增文件，只纠正一次组件的延迟聚焦并保留期间的输入', () => {
+  let changed;
+  class Observer {
+    constructor(callback) { changed = callback; }
+    observe() {}
+    disconnect() { changed = undefined; }
+  }
+  const mod = {};
+  const source = fs.readFileSync(path.join(dir, 'file-mention-caret.ts'), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  new Function('exports', 'MutationObserver', 'Node', outputText)(mod, Observer, { TEXT_NODE: 3 });
+  const selection = {
+    isCollapsed: true,
+    collapse(node, offset) { this.anchorNode = node; this.anchorOffset = offset; },
+    getRangeAt() { return { cloneRange: () => ({ startContainer: this.anchorNode, startOffset: this.anchorOffset }) }; },
+  };
+  const doc = Object.assign(new EventTarget(), { getSelection: () => selection });
+  const space = { nodeType: 3, textContent: ' 原文' };
+  const files = [{ dataset: { tagValue: 'first' } }];
+  const editor = Object.assign(new EventTarget(), {
+    ownerDocument: doc, childNodes: [{}, {}], querySelectorAll: () => files, textContent: '@',
+    focus() {}, contains: node => node === editor || node === space,
+  });
+  const pending = mod.trackFileMention(editor);
+  files[0] = { dataset: { tagValue: 'first' } };
+  changed();
+  assert.equal(selection.anchorNode, undefined);
+  files.unshift({ dataset: { tagValue: 'second' }, nextElementSibling: { firstChild: space } });
+  changed();
+  assert.equal(changed, undefined);
+  assert.equal(selection.anchorNode, space);
+  assert.equal(selection.anchorOffset, 1);
+  space.textContent = ' 追加原文';
+  selection.collapse(space, 3);
+  doc.dispatchEvent(new Event('selectionchange'));
+  selection.collapse(editor, 2);
+  doc.dispatchEvent(new Event('selectionchange'));
+  assert.equal(selection.anchorNode, space);
+  assert.equal(selection.anchorOffset, 3);
+  assert.equal(pending.signal.aborted, true);
+  selection.collapse(editor, 2);
+  doc.dispatchEvent(new Event('selectionchange'));
+  assert.equal(selection.anchorNode, editor);
+  mod.trackFileMention(editor);
+  editor.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  assert.equal(changed, undefined);
+});
+
+test('清空恢复的附件草稿只删除本地上传，原有历史引用不请求删除', async t => {
+  const { render, handle, state, calls } = uploadFixture(t);
+  await handle.open();
+  const file = new File(['x'], '检查.log');
+  const [receipt] = await render().onUpload([file]);
+  const cited = [[tag('artifact', 'history.log')]];
+  render()['onUpdate:modelValue'](cited);
+  const respond = state.intercept;
+  state.intercept = req => req.url === 'session_content/' ? failure() : respond(req);
+  await render().onSendMessage([asBinary(receipt)], [...cited, [tag('artifact', receipt.path)]]);
+  assert.equal(render().modelValue.flat().length, 2);
+  const endpoint = `session/${codeOf(1)}/pv_files/`;
+  assert.equal(calls(endpoint, 'DELETE').length, 0);
+  render()['onUpdate:modelValue']('');
+  await tick();
+  assert.deepEqual(calls(endpoint, 'DELETE').map(req => req.params.path), [receipt.path]);
+});
 
 test('默认并发打开只读取一次本业务最近会话，手动新建仍复用空会话并支持强制新建', async t => {
   const { chat, calls, events, rows } = setup(t, { sessions: [session(1, 0, -42), session(2, 6)] });
@@ -1088,7 +2011,7 @@ function headerActions(tree) {
 }
 
 // 通过组件实际的 setup/render 检查传给 chat-x 的属性，不需要启动服务或浏览器。
-function setupPanel(t, settings, realFrame = false) {
+function setupPanel(t, settings, realFrame = false, onCardDrawer, standalone = false) {
   const fixture = setup(t, { sessions: [session(1)], settings });
   const { chat, load, state } = fixture;
   const scope = vue.effectScope();
@@ -1101,6 +2024,7 @@ function setupPanel(t, settings, realFrame = false) {
   const window = Object.assign(fixture.window, {
     clearTimeout,
     setTimeout,
+    location: { href: 'https://monitor.example.com/app/?bizId=12#/home' },
     innerWidth: 1600,
     innerHeight: 900,
     requestAnimationFrame: () => 1,
@@ -1113,7 +2037,7 @@ function setupPanel(t, settings, realFrame = false) {
       if (listeners.get(name) === fn) listeners.delete(name);
     },
   });
-  const document = Object.assign(new EventTarget(), { body: {}, querySelector: () => null });
+  const document = Object.assign(new EventTarget(), { body: {}, querySelector: () => null, getSelection: () => null });
   const fullscreen = {
     restores: 0,
     closes: 0,
@@ -1141,8 +2065,14 @@ function setupPanel(t, settings, realFrame = false) {
     vue: { ...vue, provide() {}, onMounted: fn => hooks.push(fn), onBeforeUnmount: fn => beforeUnmount.push(fn) },
     'vue-i18n': { useI18n: () => ({ t: (key, values) => key.replace('{text}', values?.text), te: () => false }) },
     'monitor-common/utils/timezone': { getTimezone: () => timezone },
-    '@blueking/ai-whale-cards': { createDefaultServices: () => ({}), createFormatTime: () => String },
-    '@blueking/ai-whale-cards/generative-ui/vue': { createWhaleCardsGenerativeUi: () => ({ registry: {} }) },
+    '@blueking/ai-whale-cards': cards,
+    '@blueking/ai-whale-cards/generative-ui/vue': {
+      createWhaleCardsGenerativeUi: handlers => ({
+        handlers,
+        registry: Object.fromEntries(Object.keys(whaleCardsCatalog.components).map(type => [type, {}])),
+      }),
+    },
+    './diagnosis-cards': load('./diagnosis-cards'),
     './nimbus': { default: 'Nimbus' },
     '@blueking/chat-x': {
       useToastContainerProvider() {},
@@ -1155,6 +2085,7 @@ function setupPanel(t, settings, realFrame = false) {
     },
     'bkui-vue': { Message: item => notifications.push(item) },
     './selection-tools': load('./selection-tools'),
+    './use-ai-selection': load('./use-ai-selection'),
     './shortcuts': load('./shortcuts'),
     './use-ai-whale-chat': { useAiWhaleChat: () => chat },
     './use-window-frame': realFrame
@@ -1178,7 +2109,7 @@ function setupPanel(t, settings, realFrame = false) {
   const vm = vue.proxyRefs(
     scope.run(() =>
       mod.default.setup(
-        { entryEnabled: true, settings, getBizId: () => state.bizId, canToggle: () => allowed },
+        { entryEnabled: true, settings, standalone, getBizId: () => state.bizId, canToggle: () => allowed, onCardDrawer },
         {
           expose: value => {
             handle = value;
@@ -1188,7 +2119,7 @@ function setupPanel(t, settings, realFrame = false) {
       )
     )
   );
-  Object.assign(vm, { settings, getBizId: () => state.bizId });
+  Object.assign(vm, { settings, standalone, getBizId: () => state.bizId });
   hooks.forEach(fn => fn());
   const dispose = () => beforeUnmount.splice(0).forEach(fn => fn());
   t.after(dispose);
@@ -1217,6 +2148,163 @@ function setupPanel(t, settings, realFrame = false) {
     },
   };
 }
+
+test('告警结论与四类总结遵循卡片格式，保留 Markdown、数字跳转、明细和展示前的原文', t => {
+  const { vm } = setupPanel(t);
+  const content = '**${APMService:查询服务}** [详情](./trace)';
+  const summary = { content, format: 'markdown' };
+  const count = { count: 3, interaction: { type: 'link', target: '#/alerts' } };
+  const field = { label: '故障结论', value: { ...summary, addToChatPrompt: { text: '请分析' } } };
+  const sample = '${BcsPod:日志原文}';
+  const cases = {
+    'alert.conclusion': { variant: 'unlinked', fields: [field] },
+    'alert.dimension': { summary, items: [{ id: 'd', dimensions: { name: '查询' }, alertCount: count }] },
+    'alert.log': { summary, items: [{ id: 'l', sample }] },
+    'alert.trace': { summary, items: [{ id: 't', traceId: 'trace-1' }] },
+    'alert.event': { summary, groups: [{ id: 'g', title: '事件', items: [{ id: 'e', reason: sample }] }] },
+  };
+  for (const [type, data] of Object.entries(cases)) {
+    const props = whaleCardsCatalog.components[type].props.parse({ blockId: 'block', data });
+    const original = structuredClone(props);
+    const render = vm.generativeUi.registry[type];
+    const node = render({ element: { props, type } }, { attrs: { disabled: true }, slots: {} });
+    const shown = node.props.element.props.data;
+    assert.equal(node.props.disabled, true);
+    assert.equal(node.props.element.props.blockId, 'block');
+    assert.deepEqual(props, original);
+    const value = type === 'alert.conclusion' ? shown.fields[0].value : shown.summary;
+    assert.deepEqual(value, { ...(type === 'alert.conclusion' ? field.value : summary), content: '**查询服务** [详情](./trace)' });
+    if (type !== 'alert.conclusion') assert.deepEqual(shown.items ?? shown.groups, data.items ?? data.groups);
+  }
+});
+
+test('卡片链接允许相对路径、hash 和 HTTP(S)，屏蔽无效目标，事件不触发添加或追问', t => {
+  const { vm, window, calls, notifications } = setupPanel(t);
+  const tabs = [];
+  window.open = (...args) => tabs.push(args);
+  const detail = target => vm.generativeUi.handlers.onDetail({ interaction: { type: 'link', target } });
+  for (const target of ['#/alerts', './trace', '../event', '/alarm', '?service=web', 'https://example.com/trace']) {
+    detail(target);
+    assert.deepEqual(tabs.at(-1), [new URL(target, window.location.href).href, '_blank', 'noopener,noreferrer']);
+  }
+  const invalid = ['', '//example.com', '/\\example.com', 'javascript:void(0)', 'data:text/plain,test', 'https://'];
+  for (const target of invalid) detail(target);
+  assert.equal(tabs.length, 6);
+  assert.equal(notifications.length, invalid.length);
+  assert.equal(calls('session_content/').length, 0);
+});
+
+test('卡片 drawer 仅向挂载方传递对应的详情事件，失败不泄漏原始信息', async t => {
+  const details = [];
+  const { vm, handle, notifications } = setupPanel(t, undefined, false, async event => {
+    details.push(event);
+    if (details.length > 1) throw Error('内部错误');
+  });
+  const seen = [];
+  handle.subscribe(event => seen.push(event));
+  const event = {
+    blockId: 'd1', blockType: 'alert.dimension',
+    interaction: { type: 'drawer', detailRef: { id: 'a1' }, payload: { count: 3 } },
+  };
+  await vm.generativeUi.handlers.onDetail(event);
+  assert.deepEqual(details, [event]);
+  assert.equal(notifications.length, 0);
+  await vm.generativeUi.handlers.onDetail(event);
+  assert.deepEqual(seen, []);
+  assert.deepEqual(notifications.map(n => n.message), ['卡片详情暂不可用']);
+});
+
+test('未配置抽屉时给出提示，卡片错误与无操作各自处理', async t => {
+  const { vm, notifications } = setupPanel(t);
+  const { onDetail } = vm.generativeUi.handlers;
+  await onDetail({ interaction: { type: 'drawer', detailRef: { id: 'a' } } });
+  await onDetail({ interaction: { type: 'error', message: '无法查看告警' } });
+  await onDetail({ interaction: { type: 'none' } });
+  assert.deepEqual(notifications.map(n => n.message), ['卡片详情暂不可用', '无法查看告警']);
+});
+
+test('清空或发送后残留的空段落不占用诊断引用的首行', async t => {
+  const { vm, handle, render, calls } = setupPanel(t);
+  await handle.open();
+  const event = {
+    blockId: 'trace', blockType: 'alert.trace', content: 'span-1', label: 'Span ID',
+    reference: { panel: 'trace_analysis', displayText: 'span-1' },
+  };
+  for (const draft of ['', [], [[]], [[{ type: 'text', text: '' }]], [[], [{ type: 'text', text: '  ' }]], ' \n\t']) {
+    render()['onUpdate:modelValue'](draft);
+    vm.generativeUi.handlers.onAddToChat(event);
+    const lines = render().modelValue;
+    assert.equal(lines.length, 2);
+    assert.deepEqual(lines[0], [{ type: 'text', text: 'Trace 分析：' }]);
+    assert.equal(lines[1][0].data.label, 'Span ID = span-1');
+  }
+  assert.equal(calls('session_content/').length, 0);
+});
+
+test('卡片引用接在已有内容的下一行，保留正文内部空行和文件标签', async t => {
+  const { vm, handle, render } = setupPanel(t);
+  await handle.open();
+  const text = value => [{ type: 'text', text: value }];
+  const file = [{ type: 'tag', data: { type: 'artifact', label: 'trace.md', value: '/trace.md' } }];
+  const event = {
+    blockId: 'summary', blockType: 'alert.conclusion', content: '查询超时',
+    reference: { panel: 'summary', displayText: '查询超时' },
+  };
+  for (const [draft, expected] of [
+    ['已有内容', [text('已有内容')]],
+    ['原文\r\n\r\n下一段\r\n', [text('原文'), text(''), text('下一段')]],
+    [[text('保留  '), [], file, [], text('  ')], [text('保留  '), [], file]],
+    [[file], [file]],
+  ]) {
+    render()['onUpdate:modelValue'](draft);
+    vm.generativeUi.handlers.onAddToChat(event);
+    const lines = render().modelValue;
+    assert.deepEqual(lines.slice(0, -1), [...expected, text('诊断总结：')]);
+    assert.equal(lines.at(-1)[0].data.type, 'diagnosis-reference');
+  }
+});
+
+test('同组字段逐行追加，重复点击不改草稿，新引用不插回此前的段落', async t => {
+  const { vm, handle, render } = setupPanel(t);
+  await handle.open();
+  const add = content => vm.generativeUi.handlers.onAddToChat({
+    blockId: 'trace', blockType: 'alert.trace', content,
+    reference: { panel: 'trace_analysis', displayText: content },
+  });
+  add('span-1');
+  add('trace-1');
+  add('service-1');
+  const lines = render().modelValue;
+  assert.equal(lines.length, 4);
+  assert.equal(lines[0][0].text, 'Trace 分析：');
+  assert.deepEqual(lines.slice(1).map(line => line[0].data.label), ['span-1', 'trace-1', 'service-1']);
+  const edited = [...lines, [{ type: 'text', text: '再核对一下' }], []];
+  render()['onUpdate:modelValue'](edited);
+  add('span-1');
+  assert.deepEqual(render().modelValue, edited);
+  add('span-2');
+  const result = render().modelValue;
+  assert.deepEqual(result.slice(0, -2), edited.slice(0, -1));
+  assert.equal(result.at(-2)[0].text, 'Trace 分析：');
+  assert.equal(result.at(-1)[0].data.label, 'span-2');
+});
+
+test('新版卡片添加引用保留 Markdown 原文，去重且不发消息', async t => {
+  const { vm, handle, calls, render } = setupPanel(t);
+  await handle.open();
+  const content = '**查询超时** [详情](#/trace)';
+  const event = {
+    blockId: 'summary', blockType: 'alert.conclusion', content, label: '故障结论',
+    reference: { panel: 'summary', displayText: content }, prompt: { text: '请检查' },
+  };
+  vm.generativeUi.handlers.onAddToChat(event);
+  vm.generativeUi.handlers.onAddToChat(event);
+  const tags = render().modelValue.flat().filter(node => node.type === 'tag');
+  assert.equal(tags.length, 1);
+  assert.equal(tags[0].data.label, '故障结论 = ' + content);
+  assert.deepEqual(JSON.parse(tags[0].data.value), event.reference);
+  assert.equal(calls('session_content/').length, 0);
+});
 
 test('蓝鲸助手支持机器人按 uin、告警页按 username 打开的企业微信会话，隐藏无效入口', async t => {
   const { handle, window, tree } = setupPanel(t);
@@ -1580,6 +2668,174 @@ test('已列出的历史读取失败时不把目标留成空会话，重试同�
   assert.equal(calls('session_content/content/').length, 2);
 });
 
+test('业务页允许跨段划词，聊天内仅接受同一条助手正文，跨消息、输入区和整页全选不触发', t => {
+  const { load } = setup(t);
+  const { allowAiSelection } = load('./use-ai-selection');
+  const reply = { contains: el => el.reply === reply };
+  const element = (inWhale, reply, inEditor = false) => ({
+    nodeType: 1,
+    reply,
+    matches: () => false,
+    closest(selector) {
+      if (selector === '.ai-whale-window') return inWhale;
+      if (selector === '.ai-assistant-message-content') return reply;
+      return inEditor && selector.includes('contenteditable');
+    },
+  });
+  const page = element(false);
+  const answer = element(true, reply);
+  const check = (start, end, ancestor = start) => allowAiSelection({
+    startContainer: { nodeType: 3, parentElement: start },
+    endContainer: end,
+    commonAncestorContainer: ancestor,
+  });
+  assert.ok(check(page, element(false)));
+  assert.ok(check(answer, element(true, reply)));
+  assert.equal(check(answer, element(true, {})), false);
+  assert.equal(check(element(true), element(true)), false);
+  assert.equal(check(page, answer), false);
+  assert.equal(check(answer, page), false);
+  assert.equal(check(page, element(false, null, true)), false);
+  assert.equal(check(page, page, { nodeType: 1, matches: s => s.includes('body') }), false);
+});
+
+test('嵌套微前端使用真实选区定位，滚动关闭后可再次划同词，停用后旧菜单不再定位', async t => {
+  const { load } = setup(t);
+  const { useAiSelection } = load('./use-ai-selection');
+  const text = { nodeType: 1, closest: () => null, matches: () => false };
+  const range = {
+    startContainer: text, endContainer: text, commonAncestorContainer: text,
+    getBoundingClientRect: () => ({ left: 4, top: 12, bottom: 32, width: 50, height: 20 }),
+  };
+  const rootOf = range => Object.assign(new EventTarget(), {
+    getSelection: () => ({ rangeCount: 1, getRangeAt: () => range }),
+  });
+  const atHost = shadowRoot => ({ collapsed: true, startContainer: { childNodes: [{ shadowRoot }] }, startOffset: 0 });
+  const inner = rootOf(range);
+  const outer = rootOf(atHost(inner));
+  const popup = Object.assign(new EventTarget(), { offsetWidth: 130, offsetHeight: 30, style: {} });
+  let selected = '接口异常';
+  const doc = Object.assign(rootOf(atHost(outer)), {
+    getSelection: () => ({
+      rangeCount: 1, getRangeAt: () => atHost(outer), toString: () => selected,
+      removeAllRanges() { selected = ''; },
+    }),
+    documentElement: { clientWidth: 400, clientHeight: 180 },
+    querySelector: s => s.startsWith('.ai-selection-popover') ? popup : null,
+  });
+  const scope = vue.effectScope();
+  t.after(() => scope.stop());
+  const enabled = vue.shallowRef(true);
+  const menu = scope.run(() => useAiSelection(doc, () => enabled.value));
+  await menu.handleSelectionChange('接口异常');
+  assert.deepEqual(popup.style, { left: '8px', top: '42px' });
+  assert.equal(menu.selectionVisible.value, true);
+  outer.dispatchEvent(new Event('scroll'));
+  assert.equal(menu.selectionVisible.value, false);
+  assert.equal(selected, '');
+  assert.equal(menu.selectionKey.value, 0);
+  await vue.nextTick();
+  assert.equal(menu.selectionKey.value, 1);
+  assert.equal(menu.selectionText.value, '');
+  await menu.handleSelectionChange('接口异常');
+  assert.equal(menu.selectionVisible.value, true);
+  selected = '刚划选的新词';
+  inner.dispatchEvent(new Event('scroll'));
+  assert.equal(selected, '刚划选的新词');
+  await vue.nextTick();
+  const previous = menu.selectionExcludes.value;
+  enabled.value = false;
+  assert.ok(previous.includes('*'));
+  await menu.handleSelectionChange('延迟触发');
+  assert.equal(menu.selectionVisible.value, false);
+  enabled.value = true;
+  assert.ok(!menu.selectionExcludes.value.includes('*'));
+});
+
+test('独立划词只预取一次智能体配置，首次引用恢复最近会话且没有悬浮球和全局快捷键', async t => {
+  const { render, calls, vm, listeners, chat, requests } = setupPanel(t, undefined, false, undefined, true);
+  await tick();
+  assert.deepEqual(requests.map(req => req.url), ['agent/info/']);
+  assert.equal(render('Nimbus'), undefined);
+  assert.equal(render(), undefined);
+  listeners.get('keydown')({ key: 'i', preventDefault: assert.fail });
+  assert.equal(vm.visible, false);
+  const menu = render('AiSelection');
+  assert.equal(menu.shortcuts[0].id, 'ai-whale-cite');
+  await menu.onSelectShortcut(menu.shortcuts[0], '查询耗时');
+  assert.equal(render().cite, '查询耗时');
+  assert.equal(vm.visible, true);
+  assert.equal(chat.session.currentSessionCode.value, codeOf(1));
+  assert.equal(calls('agent/info/').length, 1);
+  assert.equal(calls('session/', 'POST').length, 0);
+  assert.equal(calls('session_content/').length, 0);
+  assert.equal(calls('chat_completion/').length, 0);
+});
+
+test('首次划词遇到空会话列表只填草稿，普通发送时才创建会话并携带一次引用', async t => {
+  const { chat, calls, requests } = setup(t);
+  const current = chat.session;
+  current.preparePopup();
+  current.preparePopup();
+  await tick();
+  assert.deepEqual(requests.map(req => req.url), ['agent/info/']);
+  assert.equal(current.enablePopup.value, true);
+  await current.init(undefined, 'popup');
+  current.cite.value = '引用的错误';
+  assert.equal(current.currentSessionCode.value, '');
+  assert.equal(calls('session/', 'POST').length, 0);
+  await current.send('解释原因');
+  await tick();
+  assert.equal(calls('session/', 'POST').length, 1);
+  assert.equal(calls('session_content/').length, 1);
+  assert.equal(calls('session_content/')[0].data.property.extra.cite, '引用的错误');
+  assert.equal(calls('chat_completion/').length, 1);
+});
+
+test('智能体配置未就绪或明确关闭时不启用划词，预取失败不阻塞用户主动重试', async t => {
+  const { chat, state, calls, errors } = setup(t);
+  const current = chat.session;
+  state.intercept = req => req.url === 'agent/info/' ? failure() : undefined;
+  current.preparePopup();
+  assert.equal(current.enablePopup.value, false);
+  await tick();
+  assert.equal(current.enablePopup.value, false);
+  assert.deepEqual(errors, []);
+  state.intercept = req => req.url === 'agent/info/'
+    ? agentWith({ conversation_settings: { enable_word_selection_popup: false } })
+    : undefined;
+  await current.init();
+  assert.equal(calls('agent/info/').length, 2);
+  assert.equal(current.initialized.value, true);
+  assert.equal(current.enablePopup.value, false);
+});
+
+test('生成中划词保留草稿和会话，手动选择表单只回填，关闭后仍可继续输入', async t => {
+  const { state, chat, calls, handle, render, events } = setupPanel(t, {
+    shortcuts: [{ id: 'explain', name: '解读', components: [{ key: 'body', type: 'textarea', fillBack: true }] }],
+  });
+  await handle.open();
+  state.intercept = runningStream;
+  await chat.session.send('诊断');
+  await tick();
+  const draft = [[tag('artifact', '报告.md'), { type: 'text', text: '保留草稿' }]];
+  chat.session.inputValue.value = draft;
+  const { shortcuts, onSelectShortcut } = render('AiSelection');
+  await onSelectShortcut(shortcuts[0], '接口超时');
+  assert.equal(render().cite, '接口超时');
+  assert.deepEqual(chat.session.inputValue.value, draft);
+  await onSelectShortcut(shortcuts[1], '多行\n内容');
+  assert.equal(render().selectedShortcut.formModel.body, '多行\n内容');
+  assert.equal(events.find(event => event.type === 'shortcut-click').source, 'popup');
+  await render().onShortcutClose();
+  assert.deepEqual(chat.session.inputValue.value, draft);
+  assert.equal(chat.session.currentSessionCode.value, codeOf(1));
+  assert.equal(calls('session/', 'POST').length, 0);
+  assert.equal(calls('session_content/stop/').length, 0);
+  assert.equal(calls('chat_steer/').length, 0);
+  assert.equal(calls('chat_completion/').length, 1);
+});
+
 test('划词选择无表单指令只选中标签和引用，普通输入确认后才发送 command', async t => {
   const { chat, state, handle, calls, vm, render, events } = setupPanel(t);
   state.intercept = req =>
@@ -1594,7 +2850,9 @@ test('划词选择无表单指令只选中标签和引用，普通输入确认�
   await handle.open();
   await vue.nextTick();
   const selection = render('AiSelection');
-  assert.deepEqual(selection.excludeSelectors, ['.ai-whale-window']);
+  assert.ok(!selection.excludeSelectors.includes('.ai-whale-window'));
+  assert.match(selection.excludeSelectors.join(','), /contenteditable/);
+  assert.match(selection.excludeSelectors.join(','), /message-group-enabled-selection/);
   assert.deepEqual(render().menuSources, [{ type: 'prompt', name: '看看负载', content: '看看负载', id: 'prompt-0' }]);
   const item = selection.shortcuts.find(row => row.id === 'summarize');
   let focused = 0;
@@ -2010,6 +3268,7 @@ test('跨业务诊断隔离宿主菜单、过滤器和上个业务的划词，�
   assert.ok(render().shortcuts.some(item => item.id === 'remote'));
   assert.ok(render().shortcuts.every(item => !['local', 'ai-whale-cite'].includes(item.id)));
   await local.onSelectShortcut(local.shortcuts[1], '旧菜单');
+  await local.onSelectShortcut(local.shortcuts[0], '旧业务的引用');
   assert.equal(render().selectedShortcut, null);
   assert.equal(render().cite, '');
   await foreign.onSelectShortcut(foreign.shortcuts[0], '主动选择');
@@ -2088,6 +3347,7 @@ test('发送、生成和停止期间切换停靠，沿用同一输入框配置�
   const { handle, chat, vm, render, state, calls } = setupPanel(t, undefined, true);
   await handle.open();
   const initial = render();
+  assert.equal(initial.enableMessageMinimap, true);
   const current = chat.session;
   const sending = Promise.withResolvers();
   state.intercept = req => req.url === 'session_content/' ? sending.promise : runningStream(req);
@@ -2097,6 +3357,7 @@ test('发送、生成和停止期间切换停靠，沿用同一输入框配置�
   await vue.nextTick();
   sending.resolve(response({ id: 1 }));
   assert.equal(pending, 'pending');
+  assert.equal(render().enableMessageMinimap, true);
   assert.equal(render().placeholder, initial.placeholder);
   assert.equal(render().onSendMessage, initial.onSendMessage);
   assert.equal(render().onStopSending, initial.onStopSending);
@@ -2109,12 +3370,14 @@ test('发送、生成和停止期间切换停靠，沿用同一输入框配置�
   handle.setInputContent('下一条草稿');
   vm.switchMode('float');
   await vue.nextTick();
+  assert.equal(render().enableMessageMinimap, true);
   assert.equal(render().messages, messages);
   assert.equal(render().messageStatus, 'streaming');
   dockPanel(handle);
   const stopping = render().onStopSending();
   assert.equal(render().messageStatus, 'stop-loading');
   vm.switchMode('fullScreen');
+  assert.equal(render().enableMessageMinimap, true);
   assert.equal(render().messageStatus, 'stop-loading');
   await stopping;
   assert.equal(render().messageStatus, 'complete');
@@ -2238,6 +3501,18 @@ function pressEscape(document, overrides = {}) {
   document.dispatchEvent(event);
   return event;
 }
+
+test('未注册告警侧栏的普通浮窗可以进入全屏，按 Esc 后回到浮窗并保留草稿', async t => {
+  const { handle, vm, document, render } = setupPanel(t, undefined, true);
+  await handle.open();
+  handle.setInputContent('继续分析诊断结论');
+  const draft = render().modelValue;
+  vm.switchMode('fullScreen');
+  assert.equal(vm.windowMode, 'fullScreen');
+  assert.equal(pressEscape(document).defaultPrevented, true);
+  assert.equal(vm.windowMode, 'float');
+  assert.deepEqual(render().modelValue, draft);
+});
 
 test('整窗全屏短暂提示 Esc，退出恢复原浮窗几何和草稿，有告警侧边栏入口也不自动停靠', async t => {
   const { handle, vm, tree, chat, document, calls } = setupPanel(t, undefined, true);
@@ -2575,11 +3850,10 @@ test('消息操作按智能体能力和宿主配置分别收紧，刷新后旧�
   assert.deepEqual(hidden(render().messageTools), ['share', 'fork', 'copy']);
   assert.deepEqual(hidden(render().updateTools), ['like']);
   const { getMessageTools } = load('./selection-tools');
-  const native = getMessageTools(chat.session.features.value, [{ id: 'sample', name: '操作' }], true);
-  assert.deepEqual(native.features.messageDelete, { assistant: true, user: false });
-  assert.equal(native.features.messageShare, false);
-  assert.equal(native.features.sessionFork, false);
-  assert.deepEqual(native.messageTools.map(tool => tool.id), ['whale-selection-sample']);
+  const tools = getMessageTools(chat.session.features.value, [{ id: 'sample', name: '操作' }]);
+  assert.deepEqual(chat.session.features.value.messageDelete, { assistant: true, user: false });
+  assert.deepEqual(hidden(tools.messageTools), ['share', 'fork', 'copy']);
+  assert.deepEqual(tools.messageTools.filter(tool => !tool.hidden).map(tool => tool.id), ['whale-selection-sample']);
   await render().onAgentAction({ id: 'delete' }, [result]);
   assert.equal(calls('session_content/batch_delete/').length, 1);
 });
