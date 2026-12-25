@@ -267,6 +267,140 @@ def test_session_fork_clones_attachments_and_generative_ui_publications(monkeypa
     )
 
 
+@pytest.fixture
+def fork_history(monkeypatch):
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY
+    from ai_whale.mcp import sessions
+    from bkmonitor.utils.request import get_request
+
+    monkeypatch.setattr(resources, "get_local_request", get_request)
+
+    root, branch = "monitor-2-" + "a" * 32, "b" * 32
+    source = [
+        {"id": 1, "role": "user", "content": "question", "property": {"turn_id": "first"}},
+        {
+            "id": 2,
+            "role": "assistant",
+            "content": "answer",
+            "status": "complete",
+            "property": {"turn_id": "first", "extra": {EVIDENCE_SCOPES_KEY: []}},
+        },
+    ]
+    notice = {
+        "id": 5,
+        "role": "info",
+        "content": "其他会话中继续",
+        "property": {"fork_info": {"source_session_code": root, "source_content_id": 1, "last_copied_content_id": 2}},
+    }
+    rows = {root: source, branch: [dict(source[0], id=3), dict(source[1], id=4), notice]}
+    metadata = {code: {"session_code": code, "tenant_id": "default"} for code in rows}
+    interface = resources.aidev_interface
+    monkeypatch.setattr(sessions, "authorize_business_id", lambda actor, biz: None)
+
+    def owned(code, *, username, **kwargs):
+        if username != "demo-user" or code not in metadata:
+            raise sessions.NotFound()
+        return {"data": metadata[code]}
+
+    monkeypatch.setattr(interface, "retrieve_owned_chat_session", owned)
+    monkeypatch.setattr(interface, "iter_chat_session_contents", lambda code, username: iter(rows[code]))
+    monkeypatch.setattr(
+        interface.api_client.api,
+        "fork_chat_session",
+        Mock(return_value={"result": True, "data": metadata[branch]}),
+        raising=False,
+    )
+    return root, branch, rows, metadata
+
+
+@pytest.mark.parametrize("chained", [False, True])
+def test_web_fork_history_and_followup(fork_history, chained):
+    from ai_whale.mcp import sessions
+
+    root, branch, rows, metadata = fork_history
+    response = _dispatch_url("POST", f"/chat/session/{root}/fork/", data={"content_id": 1})
+    assert json.loads(response.render().content)["data"]["session_code"] == branch
+    if chained:
+        parent, branch = branch, "c" * 32
+        metadata[branch] = {"session_code": branch, "tenant_id": "default"}
+        info = {"source_session_code": parent, "source_content_id": 3, "last_copied_content_id": 4}
+        rows[branch] = [
+            dict(rows[parent][0], id=6),
+            dict(rows[parent][1], id=7),
+            dict(rows[parent][2], id=8, property={"fork_info": info}),
+        ]
+    # The fork remains an owned, independent session even after the source is deleted.
+    for code in list(metadata):
+        if code != branch:
+            del metadata[code]
+    response = _dispatch_url("GET", f"/chat/session_content/content/?session_code={branch}")
+    history = json.loads(response.render().content)["data"]
+    assert [(row["role"], row["content"]) for row in history] == [
+        ("user", "question"),
+        ("assistant", "answer"),
+        ("info", "其他会话中继续"),
+    ]
+    assert history[-1]["property"]["fork_info"] == rows[branch][-1]["property"]["fork_info"]
+    rows[branch].append({"role": "user", "content": "more", "property": {"turn_id": "next"}})
+    check, reader = sessions.web_history_access(branch, "demo-user", 2)
+    context, _ = resources.agui_api.prepare_history(
+        resources.aidev_interface,
+        branch,
+        "demo-user",
+        bk_biz_id=2,
+        run=Mock(),
+        history_filter=check,
+        alert_reader=reader,
+    )
+    assert [row["content"] for row in context.model_records] == ["question", "answer", "more"]
+
+
+@pytest.mark.parametrize("case", ["missing", "invalid", "duplicate", "cycle", "role", "tenant", "evidence"])
+def test_web_fork_rejects_unverified_history(fork_history, case):
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY
+    from ai_whale.mcp import sessions
+
+    _, branch, rows, metadata = fork_history
+    notice = rows[branch][-1]
+    if case == "missing":
+        rows[branch].pop()
+    elif case == "invalid":
+        notice["property"]["fork_info"]["last_copied_content_id"] = 0
+    elif case == "duplicate":
+        rows[branch].append(notice)
+    elif case == "cycle":
+        notice["property"]["fork_info"]["source_session_code"] = branch
+    elif case == "tenant":
+        metadata[branch]["tenant_id"] = "other"
+    elif case == "role":
+        notice["role"] = "user"
+    elif case == "evidence":
+        rows[branch][1]["property"]["extra"][EVIDENCE_SCOPES_KEY] = [
+            {"tool_name": "lookup_tool", "tool_args": {"bk_biz_id": 3}}
+        ]
+    response = _dispatch_url("GET", f"/chat/session_content/content/?session_code={branch}")
+    answer = json.loads(response.render().content)["data"][1]
+    assert (answer["role"], answer["content"]) == ("hidden", "")
+    current = {"role": "user", "content": "more", "property": {"turn_id": "next"}}
+    check, _ = sessions.web_history_access(branch, "demo-user", 2)
+    if case == "tenant":
+        with pytest.raises(sessions.PermissionDenied):
+            check({"data": metadata[branch]}, [*rows[branch], current])
+    else:
+        history = check({"data": metadata[branch]}, [*rows[branch], current])
+        assert "answer" not in str(history)
+
+
+@pytest.mark.parametrize(
+    "resource", [resources.CreateChatSessionContentResource, resources.UpdateChatSessionContentResource]
+)
+def test_web_cannot_write_fork_info(resource):
+    data = {"id": "1", "session_code": "b" * 32, "role": "info", "property": {"fork_info": {}}}
+    serializer = resource.RequestSerializer(data=data)
+    assert not serializer.is_valid()
+    assert "property" in serializer.errors
+
+
 # -------------------- 2. PvFiles Upload, Download & Multimodal Hydration -------------------- #
 
 

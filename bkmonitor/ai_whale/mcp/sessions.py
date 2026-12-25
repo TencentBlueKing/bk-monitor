@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from contextlib import contextmanager
 from typing import Any
@@ -507,6 +508,29 @@ def _web_actor(session_code, username, bk_biz_id):
     return actor, biz
 
 
+def _is_web_fork(code, records):
+    # AIDEV creates a UUID and appends one notice pointing to the direct parent.
+    # Both Web paths already retrieved the current session with retrieve_owned_chat_session.
+    if not re.fullmatch(r"[a-f0-9]{32}", code):
+        return False
+    notices = [row for row in records if (row.get("property") or {}).get("fork_info") is not None]
+    if len(notices) != 1 or notices[0].get("role") != "info":
+        return False
+    info = notices[0]["property"]["fork_info"]
+    if not isinstance(info, dict):
+        return False
+    source = info.get("source_session_code")
+    target, last = info.get("source_content_id"), info.get("last_copied_content_id")
+    return (
+        isinstance(source, str)
+        and source != code
+        and bool(SESSION_CODE_RE.fullmatch(source))
+        and type(target) is int
+        and type(last) is int
+        and 0 < target <= last
+    )
+
+
 def authorized_web_turns(session_code, username, bk_biz_id, session, records, protected):
     """Use the MCP evidence policy on Web reads, without requiring a new user message."""
     if not session_code or not username:
@@ -517,7 +541,10 @@ def authorized_web_turns(session_code, username, bk_biz_id, session, records, pr
         actor, biz = _web_actor(session_code, username, bk_biz_id)
         if not actor:
             return set()
-        _verify_session_scope(session if session is not None else {"data": {}}, actor, session_code, biz)
+        web_fork = _is_web_fork(session_code, records)
+        if session is None and not web_fork:
+            session = {"data": {}}
+        _verify_session_scope(session, actor, session_code, biz, web_fork=web_fork)
         authorize_business_id(actor, biz)
         bound = [row for row in records if str((row.get("property") or {}).get("turn_id") or "") in protected]
         return {
@@ -539,10 +566,11 @@ def web_history_access(session_code, username, bk_biz_id):
     embedded = parse_monitor_session_biz_id(session_code)
 
     def filter_records(session, records):
-        if not actor or (embedded is None and (session.get("data") or {}).get("bk_biz_id") is None):
+        web_fork = _is_web_fork(session_code, records)
+        if not actor or (not web_fork and embedded is None and (session.get("data") or {}).get("bk_biz_id") is None):
             # Never use unverified history as context for a new, attested answer.
             return records[-1:] if records and records[-1].get("role") == "user" else []
-        _verify_session_scope(session, actor, session_code, biz)
+        _verify_session_scope(session, actor, session_code, biz, web_fork=web_fork)
         accepted = _authorized_records(actor, session_code, biz, records)
         current = next((row for row in reversed(records) if row.get("role") == "user"), None)
         if current is None or not any(row is current for row in accepted):
@@ -723,13 +751,13 @@ def _owned_session(interface, actor, code, biz, *, access_only=False):
     return _verify_session_scope(response, actor, code, biz)
 
 
-def _verify_session_scope(response, actor, code, biz):
+def _verify_session_scope(response, actor, code, biz, *, web_fork=False):
     data = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
     if not isinstance(data, dict) or data.get("session_code") not in (None, "", code):
         raise NotFound("会话不存在或无权访问")
     if not _tenant_matches(data, actor):
         raise PermissionDenied("会话租户与当前租户不一致")
-    if parse_monitor_session_biz_id(code) is None and data.get("bk_biz_id") is None:
+    if not web_fork and parse_monitor_session_biz_id(code) is None and data.get("bk_biz_id") is None:
         raise PermissionDenied("旧会话缺少可核实的业务归属")
     if data.get("bk_biz_id") is not None and parse_strict_biz_id(data["bk_biz_id"]) != biz:
         raise PermissionDenied("会话业务与指定业务不一致")
