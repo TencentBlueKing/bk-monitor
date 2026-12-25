@@ -159,7 +159,11 @@ def test_query_sync_outbound_identity(
     assert result == {"list": []}
     query.assert_called_once()
     outbound = query.call_args.kwargs
-    assert outbound["url"].endswith("/v3/queryengine/query_sync/")
+    expected_path = {
+        "query_data": "/v3/queryengine/query_sync/",
+        "query_profile_data": "/v3/queryengine/profiling/query_sync/",
+    }
+    assert outbound["url"].endswith(expected_path[resource_name])
     assert outbound["headers"]["X-Bk-Tenant-Id"] == "query-tenant"
     assert json.loads(outbound["headers"]["x-bkapi-authorization"]) == {
         "bk_app_code": "query-app",
@@ -370,6 +374,7 @@ def test_custom_report_operator_fallback_identity(
 
     request = mocker.Mock(user=mocker.Mock(username=request_user, tenant_id="tenant-a")) if request_user else None
     monkeypatch.setattr(local, "current_request", request, raising=False)
+    monkeypatch.delattr(local, "username", raising=False)
     monkeypatch.setattr(local, "bk_tenant_id", "tenant-a", raising=False)
 
     lookup = mocker.patch.object(
@@ -407,27 +412,38 @@ def test_custom_report_operator_fallback_identity(
     assert get_data_id.call_args.kwargs["operator"] == expected_operator
     assert create_event_group.call_args.kwargs["operator"] == expected_operator
 
-    # 2. ModifyCustomEventGroup (platform toggle triggers modify_data_id)
+    # 保留两个写接口的参数校验，检查切换平台级时实际发出的操作人和数据源配置。
     group = mocker.Mock(bk_data_id=1001, bk_event_group_id=1)
     mocker.patch.object(
         event_resources.CustomEventGroup.objects, "filter", return_value=mocker.Mock(first=lambda: group)
     )
-    mocker.patch.object(
-        event_resources.api.metadata,
-        "modify_event_group",
-        return_value={"label": "os", "event_group_name": "demo", "is_enable": True},
-    )
+    mocker.patch("core.drf_resource.contrib.nested_api.IS_API_MODE", False)
+    mocker.patch("core.drf_resource.contrib.api.APIResource.report_api_request_count_metric")
+    event_response = mocker.Mock()
+    event_response.json.return_value = {
+        "result": True,
+        "data": {"label": "os", "event_group_name": "demo", "is_enable": True},
+    }
+    data_id_response = mocker.Mock()
+    data_id_response.json.return_value = {"result": True, "data": {}}
+    send = mocker.patch("requests.sessions.Session.request", side_effect=[event_response, data_id_response])
     mocker.patch.object(
         event_resources.api.metadata,
         "get_data_id",
         return_value={"is_platform_data_id": False},
     )
-    modify_data_id = mocker.patch.object(event_resources.api.metadata, "modify_data_id")
     event_resources.ModifyCustomEventGroup.perform_request.__wrapped__(
         event_resources.ModifyCustomEventGroup(),
         {"bk_biz_id": 2, "bk_event_group_id": 1, "is_platform": True},
     )
-    assert modify_data_id.call_args.kwargs["operator"] == expected_operator
+    event_call, data_id_call = send.call_args_list
+    assert event_call.kwargs["url"].endswith("/modify_event_group/")
+    assert event_call.kwargs["json"]["operator"] == expected_operator
+    assert data_id_call.kwargs["url"].endswith("/modify_data_id/")
+    payload = data_id_call.kwargs["json"]
+    assert payload["operator"] == expected_operator
+    assert payload["data_id"] == group.bk_data_id
+    assert payload["is_platform_data_id"] is True
 
     # 3. CreateCustomTimeSeries
     create_metric = metric_resources.CreateCustomTimeSeries()
