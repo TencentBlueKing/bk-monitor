@@ -133,6 +133,23 @@ export interface IRumApplicationSetupRequestParams {
 /** 页头各字段独立提交，未编辑的字段不随请求发送。 */
 export type AppBasicInfoChange = Pick<IRumApplicationSetupRequestParams, 'app_alias' | 'description' | 'owners'>;
 
+/** list_cluster_groups 返回的集群项 */
+export interface IRumClusterItem {
+  setup_config?: IRumClusterSetupConfig;
+  storage_cluster_id: number | string;
+  storage_display_name: string;
+}
+
+/** 集群 setup_config 中与存储编辑上限相关的字段 */
+export interface IRumClusterSetupConfig {
+  /** 分片数上限 */
+  es_shards_max: number;
+  /** 副本数上限 */
+  number_of_replicas_max: number;
+  /** 过期时间上限（天） */
+  retention_days_max: number;
+}
+
 /**
  * ============================================
  * 存储信息相关类型
@@ -165,12 +182,6 @@ export interface IStorageField {
   /** 是否时间字段 */
   time_field: boolean;
 }
-
-/**
- * ============================================
- * 存储字段相关类型
- * ============================================
- */
 
 /**
  * 存储信息接口返回数据
