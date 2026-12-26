@@ -12,6 +12,7 @@ from apm_web.decorators import user_visit_record
 from apm_web.llm.resources import (
     CalculateByRangeResource,
     ListFlowsResource,
+    ListSessionMessagesResource,
     ListSpansResource,
     ListToolCallsResource,
     ListTracesResource,
@@ -47,6 +48,7 @@ class LLMViewSet(ResourceViewSet):
             ],
         ),
         ResourceRoute("POST", ListSpansResource, endpoint="list_spans"),
+        ResourceRoute("POST", ListSessionMessagesResource, endpoint="list_session_messages"),
         ResourceRoute("POST", ListToolCallsResource, endpoint="list_tool_calls"),
         ResourceRoute(
             "POST",

@@ -66,13 +66,13 @@ class FlowBuilder:
 
     def build(self) -> list[dict[str, Any]]:
         """构造执行线，再从叶节点向上回填和统计 Token。"""
-        self.flow = self._build_tree()
+        self.flow = self.build_tree()
         self.statistics = {}
         for root in self.flow:
             self._aggregate(root)
         return self.flow
 
-    def _build_tree(self) -> list[dict[str, Any]]:
+    def build_tree(self) -> list[dict[str, Any]]:
         """按 Span 父子关系成树，仅展示支持的 Span 类型。"""
         nodes_by_span_id: dict[str, dict[str, Any]] = {
             span[OtlpKey.SPAN_ID]: {

@@ -18,7 +18,7 @@ from apm_web.llm.constants import STANDARD_FIELDS
 from constants.apm import LLMProduct
 
 from . import adapter_default
-from .fields import OPERATION_NAME_ALIASES
+from .fields import OPERATION_NAME_ALIASES, MessageFields
 from .utils import (
     first,
     indexed,
@@ -66,6 +66,23 @@ ALIASES = {
     "gen_ai.tool.name": ("tool.name",),
     "gen_ai.request.model": ("gen_ai.model_name",),
 }
+
+
+def is_legacy(attrs: dict[str, Any]) -> bool:
+    """带标准操作名的 Span 由默认适配器处理。"""
+    operation_name = attrs.get("gen_ai.operation.name")
+    return not (isinstance(operation_name, str) and operation_name.strip())
+
+
+MESSAGE_FIELDS = MessageFields(
+    shared_output="attributes.traceloop.entity.output",
+    uses_shared_output=is_legacy,
+    structure=("llm.request.type", "traceloop.span.kind", "chain.type"),
+    inputs=("llm.input", "agent.session.input", "gen_ai.prompt.*", "traceloop.entity.input"),
+    outputs=("llm.output", "agent.session.output", "gen_ai.completion.*"),
+    summary=(*ALIASES["gen_ai.tool.name"], "traceloop.entity.name"),
+    tool=("tool.input", "tool.output", "input.value", "output.value", "traceloop.entity.input"),
+)
 
 
 def parse_nested(value: Any) -> Any:
@@ -337,8 +354,7 @@ def convert(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """先按标准 OTel 转换；带 operation.name 的视为新语义，其余再走存量规则。"""
     standard_by_span_id: dict[str, dict[str, Any]] = {}
     for converted in adapter_default.convert(raw):
-        operation_name = converted["attributes"].get("gen_ai.operation.name")
-        if isinstance(operation_name, str) and operation_name.strip():
+        if not is_legacy(converted["attributes"]):
             standard_by_span_id[converted["span_id"]] = converted
 
     leftover = [span for span in raw if span["span_id"] not in standard_by_span_id]

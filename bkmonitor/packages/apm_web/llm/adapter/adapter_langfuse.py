@@ -15,7 +15,7 @@ from typing import Any
 
 from constants.apm import LLMProduct
 
-from .fields import OPERATION_NAME_ALIASES
+from .fields import OPERATION_NAME_ALIASES, MessageFields
 from .utils import (
     CONTENT_FIELDS,
     first,
@@ -35,6 +35,14 @@ ALIASES = {
     "gen_ai.request.model": "langfuse.observation.model.name",
     "gen_ai.request.reasoning.level": "langfuse.observation.metadata.reasoningEffort",
 }
+
+MESSAGE_FIELDS = MessageFields(
+    shared_output="attributes.langfuse.observation.output",
+    uses_shared_output=lambda attrs: bool(attrs.get("langfuse.observation.type")),
+    structure=("langfuse.observation.type", "langfuse.internal.is_app_root"),
+    inputs=("langfuse.observation.input",),
+    tool=("langfuse.observation.input",),
+)
 
 
 def _parse(value: Any) -> Any:
