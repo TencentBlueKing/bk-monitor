@@ -286,17 +286,21 @@ def authorize_observability_tool(
     default_action = (
         "search_log_v2"
         if resource == "indices"
-        else ("view_apm_application_v2" if resource == "apm_application" else "")
+        else (
+            "view_apm_application_v2"
+            if resource == "apm_application"
+            else ("view_rum_application_v2" if resource == "rum_application" else "")
+        )
     )
     if resource == "indices":
         index = ctx.get("index_set_id")
         if type(index) is not int or index <= 0 or ctx.get("target_type", "index_set") != "index_set":
             raise PermissionDenied()
-    if resource == "apm_application":
+    if resource in {"apm_application", "rum_application"}:
         app = ctx.get("app_name")
         if not isinstance(app, str) or not app.strip() or app != app.strip():
             raise PermissionDenied()
-    native_only = resource in {"indices", "apm_application"} or tool_name == "get_alert_info"
+    native_only = resource in {"indices", "apm_application", "rum_application"} or tool_name == "get_alert_info"
     captured = CapturedUserContext(user=actor.user, username=actor.username, tenant_id=actor.tenant_id)
     try:
         with inprocess_request_scope(captured, bk_biz_id) as scoped_request:
@@ -351,7 +355,7 @@ def authorize_observability_tool(
         idx_str = str(res_meta.get("index_set_id") or "").strip()
         if idx_str:
             verified_resource["index_set_id"] = int(idx_str) if idx_str.isdigit() else idx_str
-    elif resource == "apm_application":
+    elif resource in {"apm_application", "rum_application"}:
         verified_resource["app_name"] = app
     raise ObservabilityPermissionDenied(
         f"当前账号缺少访问该观测数据所需的权限（{tool_name}）",

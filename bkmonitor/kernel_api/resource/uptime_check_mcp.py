@@ -37,7 +37,11 @@ from bkmonitor.utils.request import get_request
 from core.drf_resource import api, resource
 from core.drf_resource.exceptions import CustomException
 from kernel_api.resource.mcp_response import MCPResource
-from kernel_api.unified_mcp.permissions import _principal
+from kernel_api.unified_mcp.permissions import (
+    _principal,
+    authenticated_session_user,
+    is_attested_inline_session_request,
+)
 from monitor_web.uptime_check.resources import (
     TestTaskResource,
     UptimeCheckTaskMetricsResource,
@@ -238,14 +242,17 @@ class UptimeCheckMCPMixin:
     requires_confirmation: bool = False
 
     def _current_user(self, bk_biz_id: int):
-        return _principal(get_request(), bk_biz_id)
+        request = get_request()
+        if not self.requires_confirmation and is_attested_inline_session_request(request):
+            return authenticated_session_user(request, bk_biz_id)
+        return _principal(request, bk_biz_id)
 
     def validate_request_data(self, request_data):
         bk_biz_id = serializers.IntegerField().run_validation(request_data.get("bk_biz_id"))
         if not bk_biz_id:
             raise serializers.ValidationError({"bk_biz_id": "A concrete business is required."})
         request = get_request()
-        user = _principal(request, bk_biz_id)
+        user = self._current_user(bk_biz_id)
         if getattr(request, "mcp_permission_source", "none") not in {"legacy", "native"}:
             permission = Permission(user.username, bk_tenant_id=user.tenant_id)
             permission.skip_check = False
