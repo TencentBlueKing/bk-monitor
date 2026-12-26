@@ -14,7 +14,7 @@ from bkmonitor.utils.alert_drilling import (
     get_log_clustering_filter_dict,
     get_log_clustering_info,
 )
-from bkmonitor.utils.event_related_info import get_clustering_log
+from bkmonitor.utils.event_related_info import _clustering_conditions, get_clustering_log
 from monitor_adapter.home.alert_redirect import generate_log_search_url
 
 
@@ -128,6 +128,358 @@ def test_get_clustering_log_uses_signature_dimension_without_pattern_level() -> 
     assert not {"signature", "__log_signature", "__log_cluster_publish_revision"} & record.keys()
 
 
+@pytest.mark.parametrize(
+    ("dimension", "sample", "operator"),
+    [
+        ("", {}, "does not exists"),
+        ("", {"service": {"name": None}}, "does not exists"),
+        (None, {"service": {"name": ""}}, "="),
+        ("", {"service.name": ""}, "="),
+    ],
+)
+def test_clustering_empty_dimension_uses_latest_sample(dimension, sample, operator, mocker) -> None:
+    dimensions = {"signature": "abc", "service.name": dimension, "cluster": "a"}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    mocker.patch("bkmonitor.data_source.data_source.bk_biz_id_to_bk_tenant_id", return_value="default")
+    mocker.patch("bkmonitor.data_source.data_source.has_log_clustered_route", return_value=True)
+    uq = mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery")
+    uq.return_value.query_log.return_value = ([{"log": "hello", **sample}], 1)
+    search_pattern = MagicMock(return_value=[])
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, list(dimensions), dimensions)
+
+    source = uq.call_args.kwargs["data_sources"][0]
+    signature = {"field_name": "signature", "op": "eq", "value": ["abc"]}
+    cluster = {"field_name": "cluster", "op": "eq", "value": ["a"]}
+    assert source._get_conditions() == {
+        "field_list": [
+            signature,
+            cluster,
+            {"field_name": "service.name", "op": "eq", "value": [""]},
+            signature,
+            cluster,
+            {"field_name": "service.name", "op": "nexisted", "value": [""]},
+        ],
+        "condition_list": ["and", "and", "or", "and", "and"],
+    }
+    uq.return_value.query_log.assert_called_once_with(0, 60000, limit=1)
+    record = json.loads(content)
+    assert record["log"] == "hello"
+    assert "pattern" not in record
+    params = parse_qs(urlsplit(urlsplit(record["bklog_link"]).fragment).query)
+    addition = [
+        {"field": "signature", "operator": "=", "value": "abc"},
+        {"field": "service.name", "operator": operator, "value": [""]},
+        {"field": "cluster", "operator": "=", "value": "a"},
+    ]
+    assert json.loads(params["addition"][0]) == addition
+    assert search_pattern.call_args.args[0]["addition"] == addition
+
+
+def test_clustering_empty_dimension_without_sample_skips_empty_addition(mocker) -> None:
+    dimensions = {
+        "signature": "abc",
+        "server_cluster": "b",
+        "ServiceName": "",
+        "missing": None,
+        "code": 0,
+        "active": False,
+    }
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([], 0)
+    search_pattern = MagicMock(return_value=[{"pattern": "hello", "owners": [], "remark": []}])
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, ["signature"], dimensions)
+
+    expected_filters = [
+        {"field": "signature", "operator": "=", "value": "abc"},
+        {"field": "server_cluster", "operator": "=", "value": "b"},
+        {"field": "code", "operator": "=", "value": ["0"]},
+        {"field": "active", "operator": "=", "value": ["False"]},
+    ]
+    record = json.loads(content)
+    link_params = parse_qs(urlsplit(urlsplit(record["bklog_link"]).fragment).query)
+    assert json.loads(link_params["addition"][0]) == expected_filters
+    assert search_pattern.call_args.args[0]["addition"] == expected_filters
+
+
+def test_clustering_legacy_pattern_uses_sample_signature_and_missing_field(mocker) -> None:
+    dimensions = {"sensitivity": "__dist_09", "service": "", "cluster": "a"}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    mocker.patch("bkmonitor.data_source.data_source.bk_biz_id_to_bk_tenant_id", return_value="default")
+    uq = mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery")
+    uq.return_value.query_log.return_value = ([{"log": "hello", "__dist_09": "def"}], 1)
+    search_pattern = MagicMock(return_value=[{"pattern": "hello", "owners": ["owner"], "remark": []}])
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"__dist_09": ["abc", "def"]}, list(dimensions), dimensions)
+
+    record = json.loads(content)
+    assert "__dist_09" not in record
+    assert record["owners"] == "owner"
+    params = parse_qs(urlsplit(urlsplit(record["bklog_link"]).fragment).query)
+    addition = json.loads(params["addition"][0])
+    assert addition == [
+        {"field": "__dist_09", "operator": "=", "value": "abc,def"},
+        {"field": "service", "operator": "does not exists", "value": [""]},
+        {"field": "cluster", "operator": "=", "value": "a"},
+    ]
+    pattern = search_pattern.call_args.args[0]
+    assert pattern["pattern_level"] == "09"
+    assert pattern["group_by"] == ["service", "cluster"]
+    assert pattern["addition"] == [{"field": "__dist_09", "operator": "=", "value": "def"}, *addition[1:]]
+
+
+def test_clustering_conditions_keep_all_filters_for_mixed_empty_dimensions() -> None:
+    dimensions = {"service": "", "zone": None, "code": 0, "active": False}
+    conditions = _clustering_conditions("__dist_09", ["abc", "def"], dimensions)
+
+    assert len(conditions) == 20
+    for i, methods in enumerate([("eq", "eq"), ("eq", "nexists"), ("nexists", "eq"), ("nexists", "nexists")]):
+        branch = conditions[i * 5 : (i + 1) * 5]
+        signature = {"key": "__dist_09", "method": "eq", "value": ["abc", "def"]}
+        if i:
+            signature["condition"] = "or"
+        assert branch == [
+            signature,
+            {"key": "code", "method": "eq", "value": [0]},
+            {"key": "active", "method": "eq", "value": [False]},
+            {"key": "service", "method": methods[0], "value": [""]},
+            {"key": "zone", "method": methods[1], "value": [""]},
+        ]
+
+
+def test_clustering_conditions_fallback_to_non_empty_filters_when_too_many_empty_dimensions() -> None:
+    dimensions = {"cluster": "a", "code": 0, **{f"label{i}": "" for i in range(4)}}
+    conditions = _clustering_conditions("signature", ["abc"], dimensions)
+    assert conditions == [
+        {"key": "signature", "method": "eq", "value": ["abc"]},
+        {"key": "cluster", "method": "eq", "value": ["a"]},
+        {"key": "code", "method": "eq", "value": [0]},
+    ]
+
+
+def test_clustering_fallback_discards_mismatched_sample_from_other_group(mocker) -> None:
+    dimensions = {"signature": "abc", "cluster": "a", **{f"label{i}": "" for i in range(4)}}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([{"log": "other-group-log", "signature": "abc", "label0": "non-empty"}], 1)
+    search_pattern = MagicMock(return_value=[])
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, list(dimensions), dimensions)
+
+    expected_addition = [
+        {"field": "signature", "operator": "=", "value": "abc"},
+        {"field": "cluster", "operator": "=", "value": "a"},
+    ]
+    record = json.loads(content)
+    assert "log" not in record
+    link_params = parse_qs(urlsplit(urlsplit(record["bklog_link"]).fragment).query)
+    assert json.loads(link_params["addition"][0]) == expected_addition
+    assert search_pattern.call_args.args[0]["addition"] == expected_addition
+
+
+def test_clustering_fallback_keeps_matching_sample_and_restores_addition(mocker) -> None:
+    dimensions = {"signature": "abc", "cluster": "a", **{f"label{i}": "" for i in range(4)}}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([{"log": "empty-group-log", "signature": "abc", "label1": ""}], 1)
+    search_pattern = MagicMock(return_value=[])
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, ["signature"], dimensions)
+
+    expected_addition = [
+        {"field": "signature", "operator": "=", "value": "abc"},
+        {"field": "cluster", "operator": "=", "value": "a"},
+        {"field": "label0", "operator": "does not exists", "value": [""]},
+        {"field": "label1", "operator": "=", "value": [""]},
+        {"field": "label2", "operator": "does not exists", "value": [""]},
+        {"field": "label3", "operator": "does not exists", "value": [""]},
+    ]
+    record = json.loads(content)
+    assert record["log"] == "empty-group-log"
+    link_params = parse_qs(urlsplit(urlsplit(record["bklog_link"]).fragment).query)
+    assert json.loads(link_params["addition"][0]) == expected_addition
+    assert search_pattern.call_args.args[0]["addition"] == expected_addition
+
+
+@pytest.mark.parametrize("reverse_order", [False, True])
+@pytest.mark.parametrize(
+    ("group_by", "dimensions", "matching_group", "other_group"),
+    [
+        (
+            ["signature", "cluster", "service"],
+            {"signature": "abc", "cluster": "a", "service": ""},
+            ["a", ""],
+            ["a", "api"],
+        ),
+        (["signature", "service"], {"signature": "abc", "service": ""}, [], ["api"]),
+    ],
+)
+def test_clustering_search_pattern_matches_target_group_regardless_of_order(
+    reverse_order, group_by, dimensions, matching_group, other_group, mocker
+) -> None:
+    alert = _clustering_alert(group_by, [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([], 0)
+    patterns = [
+        {"group": other_group, "pattern": "other pattern", "owners": ["other"], "remark": []},
+        {"group": matching_group, "pattern": "target pattern", "owners": ["target"], "remark": []},
+    ]
+    if reverse_order:
+        patterns.reverse()
+    search_pattern = MagicMock(return_value=patterns)
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, group_by, dimensions)
+
+    record = json.loads(content)
+    assert record["pattern"] == "target pattern"
+    assert record["owners"] == "target"
+
+
+def test_clustering_search_pattern_skips_unmatched_group_without_dropping_record(mocker) -> None:
+    dimensions = {"signature": "abc", "cluster": "a", "service": ""}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([], 0)
+    search_pattern = MagicMock(
+        return_value=[{"group": ["a", "api"], "pattern": "other pattern", "owners": ["other"], "remark": []}]
+    )
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, list(dimensions), dimensions)
+
+    record = json.loads(content)
+    assert "bklog_link" in record
+    assert "pattern" not in record
+    assert "owners" not in record
+
+
+@pytest.mark.parametrize(
+    ("service", "expected_pattern", "expected_owner"),
+    [
+        ("api", "api pattern", "api-owner"),
+        ("api|prod", "pipe pattern", "pipe-owner"),
+    ],
+)
+def test_clustering_search_pattern_handles_pipe_in_dimension_value(
+    service, expected_pattern, expected_owner, mocker
+) -> None:
+    dimensions = {"signature": "abc", "service": service}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([{"log": "hello", "signature": "abc", "service": service}], 1)
+    # 日志平台会将单维度值 "api|prod" 按 "|" 切分成 ["api", "prod"]。
+    search_pattern = MagicMock(
+        return_value=[
+            {"group": ["api"], "pattern": "api pattern", "owners": ["api-owner"], "remark": []},
+            {"group": ["api", "prod"], "pattern": "pipe pattern", "owners": ["pipe-owner"], "remark": []},
+        ]
+    )
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, list(dimensions), dimensions)
+
+    record = json.loads(content)
+    assert record["pattern"] == expected_pattern
+    assert record["owners"] == expected_owner
+
+
+def test_clustering_search_pattern_keeps_only_pattern_on_ambiguous_pipe_collision(mocker) -> None:
+    dimensions = {"signature": "abc", "a": "x|y", "b": "z"}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([], 0)
+    search_pattern = MagicMock(
+        return_value=[
+            {"group": ["x", "y", "z"], "pattern": "shared pattern", "owners": ["owner1"], "remark": []},
+            {"group": ["x", "y", "z"], "pattern": "shared pattern", "owners": ["owner2"], "remark": []},
+        ]
+    )
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, list(dimensions), dimensions)
+
+    record = json.loads(content)
+    assert record["pattern"] == "shared pattern"
+    assert "owners" not in record
+
+
 def test_build_log_search_condition_merge_keyword_with_filters() -> None:
     result = build_log_search_condition(
         query_config={
@@ -166,6 +518,40 @@ def test_build_log_search_condition_keep_ui_mode_without_effective_keyword() -> 
     expected_addition = [{"field": "level", "operator": "=", "value": ["error"]}]
     assert empty_keyword_result == {"addition": expected_addition, "keyword": ""}
     assert wildcard_keyword_result == {"addition": expected_addition, "keyword": " * "}
+
+
+def test_build_log_search_condition_skips_empty_dimension_values() -> None:
+    result = build_log_search_condition(
+        query_config={"query_string": 'message: "failed"'},
+        dimensions={
+            "service": "api",
+            "ServiceName": "",
+            "missing": None,
+            "empty_list": [],
+            "blank_list": ["", None],
+            "mixed_list": ["worker", ""],
+            "code": 0,
+            "active": False,
+        },
+        is_merge2keyword=True,
+    )
+
+    assert result == {
+        "addition": [],
+        "keyword": (
+            '(message: "failed") AND (service: "api" AND mixed_list: "worker" AND code: 0 AND active: "false")'
+        ),
+    }
+
+    separate_result = build_log_search_condition(
+        query_config={"query_string": 'message: "failed"'},
+        dimensions={"service": "api", "ServiceName": "", "missing": None, "empty_list": []},
+        is_merge2keyword=False,
+    )
+    assert separate_result == {
+        "addition": [{"field": "service", "operator": "=", "value": ["api"]}],
+        "keyword": 'message: "failed"',
+    }
 
 
 def test_build_log_search_condition_keeps_separate_filters_by_default() -> None:
