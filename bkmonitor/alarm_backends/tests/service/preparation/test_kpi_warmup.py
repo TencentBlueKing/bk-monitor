@@ -319,7 +319,7 @@ def test_many_failures_bound_redis_commands_and_batch_size(setup_warmup, monkeyp
     warmup.enqueue_missing_history(strategy.item, failures)
     args = publish.call_args.kwargs["args"]
     warmup.warmup_dimensions(*args)
-    assert counted == [256, 64]
+    assert counted == [256, 64, 64]  # Candidate check, reservation and empty-window expiry.
     assert len(cache.keys()) == 65
     assert strategy.item.query_record.call_count == 1
 
@@ -360,7 +360,7 @@ def test_redis_partition_budget_preserves_full_history_for_selected_series(
 
 @pytest.mark.parametrize("unrelated", [False, True])
 def test_intermittent_series_after_empty_or_unrelated_slice(setup_warmup, monkeypatch, unrelated):
-    strategy, _, publish, init = setup_warmup
+    strategy, cache, publish, init = setup_warmup
     item = strategy.item
     end = 200 * 3600
     start = end - warmup.MAX_WINDOW
@@ -382,6 +382,8 @@ def test_intermittent_series_after_empty_or_unrelated_slice(setup_warmup, monkey
     init.assert_called_once()
     assert init.call_args.kwargs["dependency_data"][0]["dimensions"] == second
     assert len(init.call_args.kwargs["dependency_data"]) == 1
+    assert cooldown(cache, first) > warmup.DIMENSION_BACKOFF
+    assert 0 < cooldown(cache, second) <= warmup.DIMENSION_BACKOFF
 
 
 def test_single_new_series_checks_entire_window_once(setup_warmup, monkeypatch):
@@ -393,3 +395,77 @@ def test_single_new_series_checks_entire_window_once(setup_warmup, monkeypatch):
     warmup.warmup_dimensions(*publish.call_args.kwargs["args"])
     strategy.item.query_record.assert_called_once_with(start, end)
     init.assert_not_called()
+
+
+def cooldown(cache, dimensions):
+    (key,) = cache.keys(f"*:{warmup.dimension_id(dimensions)}")
+    return cache.ttl(key)
+
+
+def test_only_queried_targets_receive_backoff_and_numeric_labels_match(setup_warmup, monkeypatch):
+    strategy, cache, publish, init = setup_warmup
+    monkeypatch.setattr(processor.TsDependPreparationProcess, "generate_depend_time_range", lambda *args: (60, 300))
+    stale = failed("stale")[0]
+    item = strategy.item
+    item.query_record.return_value = [{"host": 7, "device": "disk", "_time_": 120, "_result_": 0}]
+    warmup.enqueue_missing_history(item, [(stale, shortage(), 60), failed("7"), failed("empty")])
+    warmup.warmup_dimensions(*publish.call_args.kwargs["args"])
+    init.assert_called_once()
+    assert not cache.keys(f"*:{warmup.dimension_id(stale)}")
+    assert 0 < cooldown(cache, failed("7")[0]) <= warmup.DIMENSION_BACKOFF
+    assert cooldown(cache, failed("empty")[0]) > warmup.DIMENSION_BACKOFF
+
+
+def test_empty_backoff_expires_and_does_not_block_new_dimensions(setup_warmup, monkeypatch):
+    strategy, cache, publish, init = setup_warmup
+    item = strategy.item
+    now = warmup.time.time()
+    monkeypatch.setattr(warmup.time, "time", lambda: now)
+
+    def request(*hosts):
+        publish.reset_mock()
+        warmup.enqueue_missing_history(item, [failed(host) for host in hosts])
+        if publish.called:
+            warmup.warmup_dimensions(*publish.call_args.kwargs["args"])
+
+    request("a")
+    assert cooldown(cache, failed("a")[0]) == warmup.EMPTY_HISTORY_BACKOFF
+    now += warmup.DIMENSION_BACKOFF + 1
+    request("a")
+    publish.assert_not_called()
+    item.query_record.assert_called_once()
+    now += warmup.QUEUE_INTERVAL + 1
+    request("a", "b")
+    assert list(publish.call_args.kwargs["args"][2]) == [warmup.dimension_id(failed("b")[0])]
+    now += warmup.EMPTY_HISTORY_BACKOFF
+    item.query_record.return_value = [{"host": "a", "device": "disk", "_time_": 60, "_result_": 0}]
+    request("a")
+    init.assert_called_once()
+    assert cooldown(cache, failed("a")[0]) == warmup.DIMENSION_BACKOFF
+
+
+@pytest.mark.parametrize("case", ["partial", "oversize", "error", "changed", "lost"])
+def test_unconfirmed_empty_window_keeps_normal_cooldown(setup_warmup, monkeypatch, case):
+    strategy, cache, publish, _ = setup_warmup
+    item = strategy.item
+    check = Mock()
+    monkeypatch.setattr(warmup, "renewing_share_lock", lambda key: nullcontext(check))
+
+    def query(*args):
+        if case == "partial":
+            item.query.is_partial = True
+        elif case == "oversize":
+            return [{}] * (warmup.MAX_RECORDS + 1)
+        elif case == "error":
+            raise TimeoutError
+        elif case == "changed":
+            strategy.config["update_time"] += 1
+        elif case == "lost":
+            check.side_effect = TimeoutError
+        return []
+
+    item.query_record.side_effect = query
+    warmup.enqueue_missing_history(item, [failed("a")])
+    with pytest.raises(TimeoutError) if case in ("error", "lost") else nullcontext():
+        warmup.warmup_dimensions(*publish.call_args.kwargs["args"])
+    assert 0 < cooldown(cache, failed("a")[0]) <= warmup.DIMENSION_BACKOFF

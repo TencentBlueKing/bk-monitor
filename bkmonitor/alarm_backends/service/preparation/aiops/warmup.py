@@ -34,6 +34,7 @@ MAX_RECORDS = 32000
 MAX_PARTITIONS = 384
 QUEUE_INTERVAL = 300
 DIMENSION_BACKOFF = 3600
+EMPTY_HISTORY_BACKOFF = 6 * DIMENSION_BACKOFF
 
 
 def is_missing_history(error):
@@ -228,7 +229,8 @@ def warmup_dimensions(strategy_id, revision, dimensions):
         extra = algorithm_extra_config(algorithm, item)
         start, end = process.generate_depend_time_range(item, extra)
         start = max(start, end - MAX_WINDOW)
-        if start >= end or max(target[0] for target in dimensions.values()) <= start:
+        dimensions = {key: target for key, target in dimensions.items() if target[0] > start}
+        if start >= end or not dimensions:
             return
         # Each selected series writes one Redis hash field per slice. Keep its complete
         # history window and defer excess series without putting them on cooldown.
@@ -272,6 +274,16 @@ def warmup_dimensions(strategy_id, revision, dimensions):
                         warmup=warmup,
                     )
                 end = lower
+            # Only a complete scan proves absence. Match the same normalized identity
+            # as cutoff(), even if the data source returned numeric labels as strings.
+            found = {dimension_id({**dict(labels), "strategy_id": strategy_id}) for labels in processed}
+            missing = targets.keys() - found
+            if missing:
+                warmup.check_current()
+                with Cache("service-lock").pipeline(transaction=False) as pipe:
+                    for key in missing:
+                        pipe.expire(f"{prefix}:{key}", EMPTY_HISTORY_BACKOFF)
+                    pipe.execute()
         except ObsoleteWarmup:
             logger.info("Stopped stale KPI warmup strategy(%s)", strategy_id)
             return
