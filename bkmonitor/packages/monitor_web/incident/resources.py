@@ -323,6 +323,10 @@ class IncidentBaseResource(Resource):
         :param reason_edited: 编辑请求是否显式提交根因，包括清空
         """
         incident_document = IncidentDocument.get(incident_info["id"], fetch_remote=False)
+        # 编辑弹窗和关闭请求都可能回传原根因。写入前比较，避免无关操作推迟自动分析的生效时间。
+        reason_changed = reason_edited and (incident_info.get("incident_reason") or "") != (
+            incident_document.incident_reason or ""
+        )
         for incident_key, incident_value in incident_info.items():
             if incident_key == "status":
                 incident_value = self.normalize_incident_status(incident_value)
@@ -359,7 +363,7 @@ class IncidentBaseResource(Resource):
                         )
                 setattr(incident_document, incident_key, incident_value)
 
-        if reason_edited and self.is_bkfara_incident(incident_document):
+        if reason_changed and self.is_bkfara_incident(incident_document):
             incident_document.extra_info["bkfara_reason_time"] = max(
                 bkfara_reason_time(incident_document), int(update_time.timestamp)
             )

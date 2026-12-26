@@ -428,6 +428,26 @@ class TestHostOwnershipReviewRegressions(TestHostOwnershipAccess):
         self._run_update(sync, incident)
         self.assertEqual(incident.incident_reason, "updated analysis")
 
+    def test_echoed_reason_does_not_block_delayed_analysis(self):
+        for changes in ({"incident_name": "renamed"}, {"level": "2"}, {"labels": []}, {"status": "closed"}):
+            with self.subTest(changes=changes):
+                incident = self._existing()
+                sync = self._reason_update()
+                self._edit_incident(
+                    incident, sync["rca_time"] + 10, incident_reason=incident.incident_reason, **changes
+                )
+                self.assertFalse(incident.extra_info.get("bkfara_reason_manual"))
+                self._run_update(sync, incident)
+                self.assertEqual(incident.incident_reason, "updated analysis")
+
+    def test_resubmitting_manual_reason_keeps_original_protection_time(self):
+        incident = self._existing()
+        edited_at = self._reason_update()["rca_time"]
+        self._edit_incident(incident, edited_at, incident_reason="manual")
+        self._edit_incident(incident, edited_at + 10, incident_reason="manual", incident_name="renamed")
+        self.assertTrue(incident.extra_info["bkfara_reason_manual"])
+        self.assertEqual(incident.extra_info["bkfara_reason_time"], edited_at)
+
     def test_owner_change_does_not_bypass_manual_reason_protection(self):
         incident = self._existing()
         sync = self._host_sync_info()
