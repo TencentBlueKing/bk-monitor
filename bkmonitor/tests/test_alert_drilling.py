@@ -412,6 +412,74 @@ def test_clustering_search_pattern_skips_unmatched_group_without_dropping_record
     assert "owners" not in record
 
 
+@pytest.mark.parametrize(
+    ("service", "expected_pattern", "expected_owner"),
+    [
+        ("api", "api pattern", "api-owner"),
+        ("api|prod", "pipe pattern", "pipe-owner"),
+    ],
+)
+def test_clustering_search_pattern_handles_pipe_in_dimension_value(
+    service, expected_pattern, expected_owner, mocker
+) -> None:
+    dimensions = {"signature": "abc", "service": service}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([{"log": "hello", "signature": "abc", "service": service}], 1)
+    # 日志平台会将单维度值 "api|prod" 按 "|" 切分成 ["api", "prod"]。
+    search_pattern = MagicMock(
+        return_value=[
+            {"group": ["api"], "pattern": "api pattern", "owners": ["api-owner"], "remark": []},
+            {"group": ["api", "prod"], "pattern": "pipe pattern", "owners": ["pipe-owner"], "remark": []},
+        ]
+    )
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, list(dimensions), dimensions)
+
+    record = json.loads(content)
+    assert record["pattern"] == expected_pattern
+    assert record["owners"] == expected_owner
+
+
+def test_clustering_search_pattern_keeps_only_pattern_on_ambiguous_pipe_collision(mocker) -> None:
+    dimensions = {"signature": "abc", "a": "x|y", "b": "z"}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([], 0)
+    search_pattern = MagicMock(
+        return_value=[
+            {"group": ["x", "y", "z"], "pattern": "shared pattern", "owners": ["owner1"], "remark": []},
+            {"group": ["x", "y", "z"], "pattern": "shared pattern", "owners": ["owner2"], "remark": []},
+        ]
+    )
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, list(dimensions), dimensions)
+
+    record = json.loads(content)
+    assert record["pattern"] == "shared pattern"
+    assert "owners" not in record
+
+
 def test_build_log_search_condition_merge_keyword_with_filters() -> None:
     result = build_log_search_condition(
         query_config={

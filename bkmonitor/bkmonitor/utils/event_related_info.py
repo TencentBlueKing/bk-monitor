@@ -247,7 +247,7 @@ def _clustering_addition(dimensions: dict[str, Any], sample: dict[str, Any] | No
 
 
 def _match_pattern_group(pattern: dict[str, Any], group_by: list[str], dimensions: dict[str, Any]) -> bool:
-    """按 group_by 顺序核对 search_pattern 返回的分组是否与当前告警维度一致。"""
+    """按日志平台的 "|" 拼接口径核对 search_pattern 返回的分组是否与当前告警维度一致。"""
     if not group_by or "group" not in pattern:
         return True
 
@@ -258,14 +258,10 @@ def _match_pattern_group(pattern: dict[str, Any], group_by: list[str], dimension
     expected = [
         "" if _is_empty_dimension_value(dimensions.get(field)) else str(dimensions.get(field)) for field in group_by
     ]
-    # 日志平台对单个空分组会将 "|".join([""]) == "" 折叠为 []。
-    if len(expected) == 1 and expected[0] == "" and pattern_group == []:
-        return True
-    if len(pattern_group) != len(expected):
-        return False
-
     actual = ["" if _is_empty_dimension_value(value) else str(value) for value in pattern_group]
-    return actual == expected
+    # 日志平台先按 "|" 拼接 group_values[1:] 再按 "|" 切分（单空分组折叠为 []），
+    # 重新拼接后比对可同时兼容单空分组 [] 与维度值本身含 "|" 的场景。
+    return "|".join(actual) == "|".join(expected)
 
 
 def get_clustering_log(
@@ -358,20 +354,22 @@ def get_clustering_log(
                 record["group_by"] = group_by
 
             patterns = api.log_search.search_pattern(pattern_params)
-            log_pattern = next(
-                (pattern for pattern in patterns if _match_pattern_group(pattern, group_by, dimensions)),
-                None,
-            )
-            if log_pattern is None:
+            matched_patterns = [pattern for pattern in patterns if _match_pattern_group(pattern, group_by, dimensions)]
+            if not matched_patterns:
                 return json.dumps(record, ensure_ascii=False)
+            log_pattern = matched_patterns[0]
             record["pattern"] = log_pattern["pattern"]
-            record["owners"] = ",".join(log_pattern["owners"])
-            if log_pattern["remark"]:
-                remark = log_pattern["remark"][-1]
-                record["remark_text"] = remark["remark"]
-                record["remark_user"] = remark["username"]
-                # 获取备注创建时间字符串
-                record["remark_time"] = arrow.get(remark["create_time"] / 1000).to("local").format("YYYY-MM-DD HH:mm")
+            # 若维度值含 "|" 导致多条分组拼接结果碰撞，仅保留同签名模板，避免串写负责人和备注。
+            if len(matched_patterns) == 1:
+                record["owners"] = ",".join(log_pattern["owners"])
+                if log_pattern["remark"]:
+                    remark = log_pattern["remark"][-1]
+                    record["remark_text"] = remark["remark"]
+                    record["remark_user"] = remark["username"]
+                    # 获取备注创建时间字符串
+                    record["remark_time"] = (
+                        arrow.get(remark["create_time"] / 1000).to("local").format("YYYY-MM-DD HH:mm")
+                    )
         except Exception as e:
             logger.exception(f"get alert[{alert.id}] signature[{log_signature}] log clustering new pattern error: {e}")
 
