@@ -245,16 +245,21 @@ def build_log_search_condition(
         )
         added_filter_keys.add(field)
 
-    # 再添加告警维度作为精确匹配条件，空值下推会按空字符串精确匹配、无法命中日志，直接跳过
+    # 再添加告警维度作为精确匹配条件，空维度值下推会按空字符串精确匹配、无法命中日志，直接跳过
     for field, value in dimensions.items():
-        if field in exclude_fields or field in added_filter_keys or value in ("", None):
+        if field in exclude_fields or field in added_filter_keys:
+            continue
+
+        values: list[Any] = value if isinstance(value, list) else [value]
+        values = [item for item in values if item not in ("", None)]
+        if not values:
             continue
 
         addition.append(
             {
                 "field": field,
                 "operator": "=",
-                "value": value if isinstance(value, list) else [value],
+                "value": values,
             }
         )
         added_filter_keys.add(field)
