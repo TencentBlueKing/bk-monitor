@@ -15,6 +15,12 @@ from bkmonitor.models import NO_DATA_TAG_DIMENSION
 from constants.data_source import DataSourceLabel
 
 
+# 不带分组时只输出一条无标签序列的聚合；topk、count_values 等会保留或生成标签，不在此列。
+SINGLE_SERIES_AGGREGATIONS = {"sum", "avg", "count", "min", "max", "group", "stddev", "stdvar", "quantile"}
+# 会给结果加标签的函数。
+LABEL_SETTING_FUNCTIONS = {"label_replace", "label_join", "info"}
+
+
 def _label_name(arg) -> str | None:
     while isinstance(arg, promql.ParenExpr):
         arg = arg.expr
@@ -74,8 +80,38 @@ def can_push_down_alert_labels(expression: str, labels: dict) -> bool:
     return promql.walk(expr, allows_filter)
 
 
+def is_single_series_promql(expression: str) -> bool:
+    """表达式结果最多一条无标签序列时返回 True，无法判定时返回 False。"""
+    try:
+        expr = promql.parse(expression)
+    except ValueError:
+        return False
+
+    def single(node) -> bool:
+        if isinstance(node, promql.NumberLiteral | promql.StringLiteral):
+            return True
+        if isinstance(node, promql.ParenExpr | promql.UnaryExpr):
+            return single(node.expr)
+        if isinstance(node, promql.AggregateExpr):
+            grouping = node.modifier
+            return str(node.op) in SINGLE_SERIES_AGGREGATIONS and (
+                grouping is None or (grouping.type == promql.AggModifierType.By and not grouping.labels)
+            )
+        if isinstance(node, promql.BinaryExpr):
+            return single(node.lhs) and single(node.rhs)
+        if isinstance(node, promql.Call):
+            return node.func.name not in LABEL_SETTING_FUNCTIONS and all(single(arg) for arg in node.args)
+        # 选择器、区间和子查询的结果条数取决于数据。
+        return False
+
+    return single(expr)
+
+
 def get_alert_graph_filter(alert: AlertDocument) -> dict[str, str] | None:
-    """返回 PromQL 的前置过滤条件。None 表示隐藏图表，其他数据源沿用原查询。"""
+    """返回 PromQL 的前置过滤条件。
+
+    None 表示隐藏图表；空字典表示不追加过滤，用于非 PromQL 数据源，以及只输出一条无标签序列的 PromQL。
+    """
     items = (alert.strategy or {}).get("items", [])
     configs = items[0]["query_configs"] if items else []
     if not any(config["data_source_label"] == DataSourceLabel.PROMETHEUS for config in configs):
@@ -85,12 +121,15 @@ def get_alert_graph_filter(alert: AlertDocument) -> dict[str, str] | None:
 
     event = alert.event.to_dict()
     data = event.get("extra_info", {}).get("origin_alarm", {}).get("data", {})
-    fields = data.get("dimension_fields")
-    if not fields or NO_DATA_TAG_DIMENSION in fields:
+    fields = data.get("dimension_fields") or []
+    if NO_DATA_TAG_DIMENSION in fields:
         return None
     values = {tag["key"]: tag["value"] for tag in event.get("tags", [])}
     values.update({key: value for key, value in data.get("dimensions", {}).items() if value is not None})
     labels = {key: values.get(key) for key in fields if not key.startswith("bk_task_index_")}
+    if not labels:
+        # 告警没有维度可定位。表达式本身只有一条无标签序列时，原样查询画的就是本条告警。
+        return {} if is_single_series_promql(configs[0]["promql"]) else None
     if not can_push_down_alert_labels(configs[0]["promql"], labels):
         return None
     return {key: str(value) for key, value in labels.items()}

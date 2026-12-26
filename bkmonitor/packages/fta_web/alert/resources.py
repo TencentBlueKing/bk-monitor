@@ -1544,8 +1544,8 @@ class AlertGraphQueryResource(ApiAuthResource):
         for q_config in params["query_configs"]:
             q_config["bk_biz_id"] = params["bk_biz_id"]
 
-        if promql_filter:
-            # 以告警策略快照为准，旧面板可能经过前端变量替换。
+        if promql_filter or query_config.get("data_source_label") == DataSourceLabel.PROMETHEUS:
+            # 以告警策略快照为准，旧面板可能经过前端变量替换。无维度告警的过滤条件为空，同样只查快照。
             configs = params["query_configs"]
             if len(configs) != 1 or configs[0]["data_source_label"] != DataSourceLabel.PROMETHEUS:
                 return {"series": [], "metrics": [], "trace_series": []}
