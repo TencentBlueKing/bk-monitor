@@ -4038,6 +4038,10 @@ class ESStorage(models.Model, StorageResultTable):
     def get_rotation_state(self) -> tuple[bool, set[str]]:
         """轮转前只按别名筛选旧索引。是否为空留到实际清理前再判断。"""
         aliases = self.es_client.indices.get_alias(index=self.search_format_v2())
+        return self.get_rotation_state_from_aliases(aliases)
+
+    def get_rotation_state_from_aliases(self, aliases: dict) -> tuple[bool, set[str]]:
+        """从单表或批量别名快照中筛选当前表的 v2 索引和清理候选。"""
         index_re = self.index_re_v2
         matches = {name: match for name in aliases if (match := index_re.fullmatch(name))}
         if len(matches) < 2:
@@ -4444,10 +4448,11 @@ class ESStorage(models.Model, StorageResultTable):
         logger.info("clean_history_es_index:table_id->[%s] cleaning process is complete.", self.table_id)
         return True
 
-    def is_mapping_same(self, index_name):
+    def is_mapping_same(self, index_name, mapping=None):
         """
         判断一个index的mapping和数据库当前记录的配置是否一致
         :param index_name: 当前的时间字符串
+        :param mapping: 可选的已预读 mapping（对应 indices.get_mapping()[index_name]["mappings"]）
         :return: {
             # 是否需要创建新的索引
             "should_create": True | False,
@@ -4460,7 +4465,11 @@ class ESStorage(models.Model, StorageResultTable):
 
         # 判断最后一个index的配置是否和数据库的一致，如果不是，表示需要重建
         try:
-            es_mappings = self.es_client.indices.get_mapping(index=index_name)[index_name]["mappings"]
+            es_mappings = (
+                mapping
+                if mapping is not None
+                else self.es_client.indices.get_mapping(index=index_name)[index_name]["mappings"]
+            )
             current_mapping = {}
             if es_mappings.get(self.table_id):
                 current_mapping = es_mappings[self.table_id]["properties"]
