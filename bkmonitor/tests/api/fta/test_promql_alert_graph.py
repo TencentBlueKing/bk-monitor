@@ -17,13 +17,13 @@ QUEUE_WAIT_RATIO = (
     'sum(rate(queue_wait_time_sum{module="file"}[1m])) by (instance,name)'
     '/sum(rate(queue_wait_time_count{module="file"}[1m])) by (instance,name)'
 )
-SLOW_LOGIN_TOTAL = 'sum(increase(login_slow_total{cluster="c1"}[2m]))'
+SINGLE_SERIES_TOTAL = 'sum(increase(request_errors_total{cluster="c1"}[2m]))'
 
 
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
-        (SLOW_LOGIN_TOTAL, True),
+        (SINGLE_SERIES_TOTAL, True),
         ("sum by () (metric)", True),
         ("sum(rate(a[5m])) / sum(rate(b[5m])) * 100", True),
         ("round(avg(metric), 0.1) > 0", True),
@@ -142,7 +142,7 @@ def test_alert_graph_only_queries_when_labels_can_be_pushed_down(mocker, from_pa
 
 
 @pytest.mark.parametrize("from_panel", [False, True])
-@pytest.mark.parametrize(("expr", "safe"), [(SLOW_LOGIN_TOTAL, True), ("rate(m[1m])", False)])
+@pytest.mark.parametrize(("expr", "safe"), [(SINGLE_SERIES_TOTAL, True), ("rate(m[1m])", False)])
 def test_dimensionless_alert_graph_queries_snapshot_without_filter(mocker, from_panel, expr, safe):
     from bkmonitor.documents import AlertDocument
     from fta_web.alert.resources import AlertGraphQueryResource
@@ -207,7 +207,9 @@ def test_non_promql_graph_keeps_filters_and_series(mocker, include_trace):
         (["pod", "missing"], "metric", None),
         (["pod", "__NO_DATA_DIMENSION__"], "metric", None),
         ([], "metric", None),
-        ([], SLOW_LOGIN_TOTAL, {}),
+        ([], SINGLE_SERIES_TOTAL, {}),
+        (None, SINGLE_SERIES_TOTAL, {}),
+        (["bk_task_index_1"], SINGLE_SERIES_TOTAL, {}),
         ([], "sum by (pod)(metric)", None),
         (["__NO_DATA_DIMENSION__"], "sum(metric)", None),
         (["pod", "version"], "topk by (pod)(1, metric)", None),
