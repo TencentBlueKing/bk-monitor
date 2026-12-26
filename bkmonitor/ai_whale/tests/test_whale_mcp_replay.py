@@ -2257,3 +2257,51 @@ def test_search_event_log_total_origin_processor_and_mcp_replay_permissions(monk
     checker2 = sessions._artifact_access_checker(ACTOR, 7)
     assert checker2(artifacts[0]) is False
     assert checker2(artifacts[1]) is True
+
+
+def test_rum_application_reauthorization_enforces_instance_scope(monkeypatch):
+    from ai_whale.mcp import identity
+    from kernel_api.unified_mcp import permissions as auth
+    from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, load_tool_registry
+
+    registry = load_tool_registry(native_tools=tuple(NATIVE_PERMISSIONS))
+    monkeypatch.setattr("kernel_api.unified_mcp.registry.get_tool_registry", lambda: registry)
+    monkeypatch.setattr(auth, "_validate_business_scope", lambda user, biz_id: None)
+
+    for bad_app in ("", "  ", " trailing", None):
+        ctx = {} if bad_app is None else {"app_name": bad_app}
+        with pytest.raises(PermissionDenied):
+            identity.authorize_observability_tool(ACTOR, 7, "search_rum_records", resource_context=ctx)
+
+    called_states = []
+
+    def fake_session_perm(tool, request, bk_biz_id, context=None, include_apply_guide=False, *, native_only=False):
+        called_states.append((tool.name, context.get("app_name"), native_only))
+        allowed = context.get("app_name") == "allowed-web"
+        return {
+            "state": "granted" if allowed else "missing",
+            "authorized": allowed,
+            "authorization_source": "native" if allowed else "none",
+            "mode": "native_only",
+            "action_id": "view_rum_application_v2",
+            "apply_url": "https://iam.example.com/apply/rum",
+        }
+
+    monkeypatch.setattr(auth, "session_permission_state", fake_session_perm)
+    granted = identity.authorize_observability_tool(
+        ACTOR, 7, "search_rum_records", resource_context={"app_name": "allowed-web"}
+    )
+    assert granted["state"] == "granted"
+    assert called_states[-1] == ("search_rum_records", "allowed-web", True)
+
+    with pytest.raises(identity.ObservabilityPermissionDenied) as denied_exc:
+        identity.authorize_observability_tool(
+            ACTOR, 7, "search_rum_records", resource_context={"app_name": "denied-web"}
+        )
+    assert denied_exc.value.action_id == "view_rum_application_v2"
+    assert denied_exc.value.resource == {"app_name": "denied-web"}
+
+    check_tool = sessions._history_tool_access_checker(ACTOR, 7)
+    assert check_tool("search_rum_records", {"bk_biz_id": 7}) is False
+    assert check_tool("search_rum_records", {"bk_biz_id": 7, "app_name": "allowed-web"}) is True
+    assert check_tool("search_rum_records", {"bk_biz_id": 7, "app_name": "denied-web"}) is False

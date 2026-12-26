@@ -365,6 +365,26 @@ def authenticated_session_user(request, bk_biz_id):
     return user
 
 
+_INLINE_SESSION_ATTESTATION = object()
+
+
+def is_attested_inline_session_request(request) -> bool:
+    """仅接受进程内观测会话已验证登录态且已完成 IAM 授权判定的隔离请求。"""
+    return (
+        getattr(request, "_inline_session_attestation", None) is _INLINE_SESSION_ATTESTATION
+        and getattr(request, "skip_check", True) is False
+        and getattr(request, "mcp_permission_source", "none") in {"legacy", "native"}
+    )
+
+
+def verified_mcp_or_inline_user(request, bk_biz_id=None):
+    """网关请求强制走 JWT 验签；进程内小鲸只读会话在已完成 IAM 判定后复用登录态校验。"""
+    if is_attested_inline_session_request(request):
+        target_biz_id = getattr(request, "biz_id", None) if bk_biz_id is None else bk_biz_id
+        return authenticated_session_user(request, target_biz_id)
+    return _principal(request, bk_biz_id)
+
+
 def _monitor_permission(user):
     """创建显式关闭 skip_check 的监控权限客户端。"""
     from bkmonitor.iam import Permission
@@ -548,8 +568,8 @@ def _log_resource(spec, bk_biz_id, item):
 
 
 def ensure_monitor_business_permission(request, bk_biz_id: int, action_ids) -> str:
-    """校验当前网关用户对目标业务是否具备任一指定监控动作权限（严格关闭 skip_check）。"""
-    user = _principal(request, bk_biz_id)
+    """校验当前网关用户（或已授权进程内小鲸会话用户）对目标业务是否具备任一指定监控动作权限（严格关闭 skip_check）。"""
+    user = verified_mcp_or_inline_user(request, bk_biz_id)
     return _ensure_monitor_business_permission(user, bk_biz_id, action_ids)
 
 
@@ -571,7 +591,7 @@ def _ensure_monitor_business_permission(user, bk_biz_id, action_ids):
 
 def ensure_log_index_set_permission(request, bk_biz_id: int, index_set_id: int, *, allow_legacy_log_mcp: bool = True):
     """校验日志索引集在当前业务目录唯一可见，并按归属空间核验日志查询权限。"""
-    user = _principal(request, bk_biz_id)
+    user = verified_mcp_or_inline_user(request, bk_biz_id)
     spec = {
         "system_id": "bk_log_search",
         "action_id": "search_log_v2",
@@ -583,7 +603,7 @@ def ensure_log_index_set_permission(request, bk_biz_id: int, index_set_id: int, 
     native_resource = _log_resource(spec, bk_biz_id, log_item)
     owner_biz_id = _parse_strict_biz_id(native_resource.attribute["bk_biz_id"])
     if owner_biz_id != int(bk_biz_id):
-        _principal(request, owner_biz_id)
+        verified_mcp_or_inline_user(request, owner_biz_id)
     if allow_legacy_log_mcp:
         monitor = _monitor_permission(user)
         legacy_query = monitor.make_request("using_log_mcp", [_business_resource(owner_biz_id)])
