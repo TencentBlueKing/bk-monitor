@@ -49,6 +49,7 @@ class ApmApplication(AbstractRecordModel):
     is_enabled_trace = models.BooleanField("是否开启 Traces 功能", default=True)
     is_enabled_metric = models.BooleanField("是否开启 Metrics 功能", default=True)
     is_enabled_profiling = models.BooleanField("是否开启 Profiling 功能", default=False)
+    is_enabled_metric_rollup = models.BooleanField("是否开启指标预计算", default=False)
     # 租户id
     bk_tenant_id = models.CharField("租户ID", max_length=64, default=DEFAULT_TENANT_ID)
 
@@ -68,6 +69,7 @@ class ApmApplication(AbstractRecordModel):
         self.is_enabled = True
         self.is_enabled_metric = True
         self.save(update_fields=["is_enabled", "is_enabled_metric"])
+        self._sync_metric_rollup()
 
     def start_profiling(self):
         """开启 Profiling 数据源"""
@@ -128,6 +130,22 @@ class ApmApplication(AbstractRecordModel):
         MetricDataSource.stop(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
         self.is_enabled_metric = False
         self.save(update_fields=["is_enabled_metric"])
+        self._sync_metric_rollup()
+
+    def _sync_metric_rollup(self) -> None:
+        from apm.core.metric_rollup import sync_metric_rollup
+
+        # 原指标源先提交，预计算失败不回滚原指标的创建或启停。
+        application_id = self.pk
+        transaction.on_commit(lambda: sync_metric_rollup(application_id), using=DATABASE_CONNECTION_NAME, robust=True)
+
+    @atomic(using=DATABASE_CONNECTION_NAME)
+    def delete(self, *args, **kwargs):
+        from apm.core.metric_rollup import sync_metric_rollup
+
+        # 删除流程中其他数据源可能提前报错，不能依赖 stop_metric 已执行。
+        sync_metric_rollup(self.pk, enabled=False)
+        return super().delete(*args, **kwargs)
 
     def stop_log(self):
         LogDataSource.stop(bk_biz_id=self.bk_biz_id, app_name=self.app_name)
@@ -194,6 +212,7 @@ class ApmApplication(AbstractRecordModel):
         except Exception as e:  # noqa
             self.send_datasource_apply_alert(TelemetryDataType.METRIC.value)
             raise e
+        self._sync_metric_rollup()
 
         try:
             if log_storage_config:
