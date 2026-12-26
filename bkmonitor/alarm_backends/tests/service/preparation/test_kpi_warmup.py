@@ -24,6 +24,7 @@ from core.errors.api import BKAPIError
 
 @pytest.fixture
 def setup_warmup(monkeypatch):
+    warmup._cooled_batches.clear()
     cache = fakeredis.FakeRedis(server=fakeredis.FakeServer(), decode_responses=True)
     monkeypatch.setattr(warmup, "Cache", lambda backend: cache)
     monkeypatch.setattr(warmup, "renewing_share_lock", lambda key: nullcontext(Mock()))
@@ -434,7 +435,6 @@ def test_empty_backoff_expires_and_does_not_block_new_dimensions(setup_warmup, m
     request("a")
     publish.assert_not_called()
     item.query_record.assert_called_once()
-    now += warmup.QUEUE_INTERVAL + 1
     request("a", "b")
     assert list(publish.call_args.kwargs["args"][2]) == [warmup.dimension_id(failed("b")[0])]
     now += warmup.EMPTY_HISTORY_BACKOFF
@@ -442,6 +442,57 @@ def test_empty_backoff_expires_and_does_not_block_new_dimensions(setup_warmup, m
     request("a")
     init.assert_called_once()
     assert cooldown(cache, failed("a")[0]) == warmup.DIMENSION_BACKOFF
+
+
+def test_cooled_batch_does_not_reserve_next_batch_slot(setup_warmup, monkeypatch):
+    strategy, _, publish, _ = setup_warmup
+    item = strategy.item
+    now = warmup.time.time()
+    monkeypatch.setattr(warmup.time, "time", lambda: now)
+    warmup.enqueue_missing_history(item, [failed("a")])
+    warmup.warmup_dimensions(*publish.call_args.kwargs["args"])
+    publish.reset_mock()
+
+    for i in range(11):
+        now += warmup.QUEUE_INTERVAL + 1
+        warmup.enqueue_missing_history(item, [failed("a")])
+        warmup.enqueue_missing_history(item, [failed(f"new-{i}")])
+        assert publish.call_count == i + 1
+        assert list(publish.call_args.kwargs["args"][2]) == [warmup.dimension_id(failed(f"new-{i}")[0])]
+    item.query_record.assert_called_once()
+
+
+def test_repeated_cooled_set_skips_scan_until_first_expiry(setup_warmup, monkeypatch):
+    strategy, cache, publish, _ = setup_warmup
+    item = strategy.item
+    now = warmup.time.time()
+    monkeypatch.setattr(warmup.time, "time", lambda: now)
+    failures = [failed("a"), failed("b")]
+    warmup.enqueue_missing_history(item, failures)
+    warmup.warmup_dimensions(*publish.call_args.kwargs["args"])
+    publish.reset_mock()
+    now += warmup.QUEUE_INTERVAL + 1
+    (key,) = cache.keys(f"*:{warmup.dimension_id(failures[0][0])}")
+    cache.expire(key, 30)
+    pipeline = Mock(wraps=cache.pipeline)
+    monkeypatch.setattr(cache, "pipeline", pipeline)
+    warmup.enqueue_missing_history(item, failures)
+    warmup.enqueue_missing_history(item, reversed(failures))
+    publish.assert_not_called()
+    pipeline.assert_called_once()
+    now += 31
+    warmup.enqueue_missing_history(item, failures)
+    publish.assert_called_once()
+    assert list(publish.call_args.kwargs["args"][2]) == [warmup.dimension_id(failures[0][0])]
+
+
+def test_racing_publishers_share_one_schedule_slot(setup_warmup, monkeypatch):
+    strategy, cache, publish, _ = setup_warmup
+    # Both producers see a free slot before either has claimed it.
+    monkeypatch.setattr(cache, "exists", lambda key: 0)
+    warmup.enqueue_missing_history(strategy.item, [failed("a")])
+    warmup.enqueue_missing_history(strategy.item, [failed("b")])
+    publish.assert_called_once()
 
 
 @pytest.mark.parametrize("case", ["partial", "oversize", "error", "changed", "lost"])

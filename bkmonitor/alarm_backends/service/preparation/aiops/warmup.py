@@ -17,6 +17,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from django.core.cache.backends.locmem import LocMemCache
+
 from alarm_backends.core.cluster import get_cluster
 from alarm_backends.core.control.mixins.detect import algorithm_extra_config
 from alarm_backends.core.control.strategy import Strategy
@@ -35,6 +37,7 @@ MAX_PARTITIONS = 384
 QUEUE_INTERVAL = 300
 DIMENSION_BACKOFF = 3600
 EMPTY_HISTORY_BACKOFF = 6 * DIMENSION_BACKOFF
+_cooled_batches = LocMemCache("kpi-warmup-cooled-batches", {"OPTIONS": {"MAX_ENTRIES": 1024}})
 
 
 def is_missing_history(error):
@@ -108,7 +111,8 @@ def enqueue_missing_history(item, failures):
         return
     cache = Cache("service-lock")
     prefix = f"{get_cluster().name}:kpi-warmup:{revision}"
-    if not cache.set(f"{prefix}:scheduled", 1, nx=True, ex=QUEUE_INTERVAL):
+    scheduled = f"{prefix}:scheduled"
+    if cache.exists(scheduled):
         return
 
     # Rotate the bounded candidate window without scanning one Redis key per failed series.
@@ -116,11 +120,25 @@ def enqueue_missing_history(item, failures):
     if len(ordered) > MAX_CANDIDATES:
         start = (int(time.time()) // QUEUE_INTERVAL * MAX_CANDIDATES) % len(ordered)
         ordered = (ordered[start:] + ordered[:start])[:MAX_CANDIDATES]
+    # Skip repeated scans only for this exact set, never for a new batch of the same strategy.
+    batch = digest([prefix, ordered])
+    if _cooled_batches.get(batch):
+        return
+    started = time.monotonic()
     with cache.pipeline(transaction=False) as pipe:
         for key in ordered:
-            pipe.exists(f"{prefix}:{key}")
-        pending = select_targets({k: targets[k] for k, seen in zip(ordered, pipe.execute()) if not seen}, fields)
-    if pending:
+            pipe.pttl(f"{prefix}:{key}")
+        remaining = pipe.execute()
+    # PTTL returns -2 for a missing key and -1 for an existing key without an expiry.
+    pending = select_targets({k: targets[k] for k, ttl in zip(ordered, remaining) if ttl == -2}, fields)
+    if not pending:
+        timeout = min(QUEUE_INTERVAL, min(remaining) / 1000) - (time.monotonic() - started)
+        if timeout > 0:
+            _cooled_batches.set(batch, True, timeout=timeout)
+        return
+
+    # Only a producer with eligible targets can claim the shared slot.
+    if cache.set(scheduled, 1, nx=True, ex=QUEUE_INTERVAL):
         warmup_kpi_dimensions.apply_async(
             args=(strategy_id, revision, pending),
             argsrepr=f"({strategy_id}, <revision>, {len(pending)} targets)",
