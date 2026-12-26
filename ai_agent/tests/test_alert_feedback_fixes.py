@@ -2711,6 +2711,7 @@ def test_prompts_and_receipts_forbid_ui_jargon_internal_codes_and_raw_timestamps
     assert is_err is False
     public_summary = json.loads(public_json)
     assert public_summary["title"] == "告警 17000000101 分析结果"
+    assert public_summary["publication_ids"] == ["pub-synth-1"]
     assert "诊断卡片" not in public_json
 
 
@@ -3068,7 +3069,8 @@ def test_followup_turn_restores_authorized_shown_evidence_and_hides_on_permissio
                 "card_type": "alert_conclusion",
                 "title": f"告警 {alert_id} · 关联故障 #90101",
                 "query_context": {
-                    "derivation_notes": "- 影响面分析：影响 5 个实例\n- 因果关系链：9 位时间戳参数非法 -> 下游拒绝 -> 触发错误计数告警"
+                    "derivation_notes": "- 影响面分析：影响 5 个实例\n- 因果关系链：9 位时间戳参数非法 -> 下游拒绝 -> 触发错误计数告警",
+                    "derivation_scopes": [{"app_name": "synth_apm_app"}, {"index_set_id": 7001}],
                 },
                 "data": {
                     "variant": "linked",
@@ -3342,3 +3344,370 @@ def test_followup_turn_restores_authorized_shown_evidence_and_hides_on_permissio
     assert "shown_evidence" not in revoked_str
     assert "synth_gateway_web" not in revoked_str
     assert "请重新查询告警分析以确认关联范围。" in revoked_str
+
+
+def test_derivation_scope_binding_cross_receipt_revocation_and_publication_id_matching(monkeypatch, settings):
+    from contextlib import nullcontext
+
+    from ai_agent.services import hermes_history, observability_tools, tool_presentation
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, TurnPublicationCollector
+    from kernel_api.unified_mcp import permissions, registry
+
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    _mock_user_scope(monkeypatch)
+    monkeypatch.setattr(
+        observability_tools,
+        "inprocess_request_scope",
+        lambda u, b: nullcontext(SimpleNamespace(user=u)),
+    )
+    monkeypatch.setattr(
+        registry,
+        "get_tool_registry",
+        lambda: SimpleNamespace(get=lambda n: SimpleNamespace(name=n, iam_action="view_event_v2", native_only=False)),
+    )
+    denied_scopes: set[tuple[str, str]] = set()
+
+    def scoped_perm(tool_def, _req, _biz, scope=None, **_kw):
+        t_name = getattr(tool_def, "name", "")
+        key_val = ""
+        if isinstance(scope, dict):
+            key_val = str(scope.get("app_name") or scope.get("index_set_id") or scope.get("index_set_ids") or "")
+        if (t_name, key_val) in denied_scopes:
+            return {"authorized": False, "state": "missing", "authorization_source": "native"}
+        return {"authorized": True, "state": "granted", "authorization_source": "native"}
+
+    monkeypatch.setattr(permissions, "session_permission_state", scoped_perm)
+    monkeypatch.setattr(permissions, "ensure_session_monitor_business_permission", lambda *a, **kw: None)
+
+    alert_id = "17000003310001"
+    base_incident = {
+        "schema_version": "1.0",
+        "subject": {"type": "alert", "alert_id": alert_id},
+        "status": "succeeded",
+        "is_mock": False,
+        "source": {
+            "type": "incident_analysis",
+            "reuse_incident": True,
+            "mode": 1,
+            "incident_id": "90202",
+            "workspace_version_id": 8802,
+        },
+        "analysis": {
+            "incident_summary": (
+                "最终结论：合成入口服务调用异常\n- 影响面分析：涉及 2 个副本\n- 因果关系链：调用链与日志同时记录到超时"
+            ),
+            "incident_root_cause": "下游超时",
+            "trace_summary": "合成调用链摘要",
+            "logs_summary": "合成日志摘要",
+            "tool_call_results": {
+                "trace_analysis": {
+                    "app_name": "synth_app_alpha",
+                    "trace_messages_analysis": [
+                        {"app_name": "synth_app_alpha", "service_name": "svc_a", "span_name": "GET /ping"}
+                    ],
+                },
+                "logs_analysis": {
+                    "index_set_id": 7101,
+                    "logs_from_alerts": [{"index_set_id": 7101, "pattern": "timeout error", "log_count": 3}],
+                },
+            },
+        },
+    }
+
+    # 1. Single-panel components=["conclusion"] or missing resource_permission or ambiguous panel scope omits derivation_notes.
+    only_conclusion = project_alert_analysis_result(
+        deepcopy(base_incident),
+        components=["conclusion"],
+        alert_id=alert_id,
+        resource_permission=lambda *a, **kw: "granted",
+    )
+    assert "derivation_notes" not in (only_conclusion["cards"][0].get("query_context") or {})
+
+    no_perm_cb = project_alert_analysis_result(
+        deepcopy(base_incident),
+        components=["report"],
+        alert_id=alert_id,
+        resource_permission=None,
+    )
+    assert no_perm_cb["status"] == "authorization_unavailable" or "derivation_notes" not in (
+        (no_perm_cb.get("cards") or [{}])[0].get("query_context") or {}
+    )
+
+    ambiguous_log = deepcopy(base_incident)
+    ambiguous_log["analysis"]["tool_call_results"]["logs_analysis"]["index_set_id"] = 7999
+    ambiguous_proj = project_alert_analysis_result(
+        ambiguous_log,
+        components=["report"],
+        alert_id=alert_id,
+        resource_permission=lambda *a, **kw: "granted",
+    )
+    assert "log" in ambiguous_proj["missing_panels"] and not ambiguous_proj.get("panel_errors")
+    assert "derivation_notes" not in (ambiguous_proj["cards"][0].get("query_context") or {})
+
+    ebpf_incident = deepcopy(base_incident)
+    ebpf_incident["analysis"]["incident_summary"] += "\n- 基于 eBPF：内核重传升高"
+    ebpf_proj = project_alert_analysis_result(
+        ebpf_incident,
+        components=["report"],
+        alert_id=alert_id,
+        resource_permission=lambda *a, **kw: "granted",
+    )
+    assert "derivation_notes" not in (ebpf_proj["cards"][0].get("query_context") or {})
+
+    # Full report with verified unambiguous scopes binds derivation_scopes; replay re-checks every bound scope.
+    full_proj = project_alert_analysis_result(
+        deepcopy(base_incident),
+        components=["report"],
+        alert_id=alert_id,
+        resource_permission=lambda *a, **kw: "granted",
+    )
+    conc_qctx = full_proj["cards"][0]["query_context"]
+    assert "因果关系链" in conc_qctx["derivation_notes"]
+    assert conc_qctx["derivation_scopes"] == [{"app_name": "synth_app_alpha"}, {"index_set_id": 7101}]
+
+    solo_collector = TurnPublicationCollector(
+        session_code="sess-solo-conc",
+        username="alice",
+        tenant_id="default",
+        bk_biz_id=101,
+        turn_id="turn-solo",
+    )
+    solo_ref = solo_collector.publish_many(
+        [full_proj["cards"][0]],
+        source_alert_id=alert_id,
+        query_context={"requires_alert_view": True, "requires_incident_view": True},
+    )
+    solo_collector.bind(assistant_message_id="msg-solo")
+    solo_records = [
+        {"role": "user", "content": f"查看告警 {alert_id}", "property": {"turn_id": "turn-solo"}},
+        {
+            "role": "assistant",
+            "content": "",
+            "property": {
+                "turn_id": "turn-solo",
+                "builtin_property": {
+                    "tool_calls": [
+                        {
+                            "id": "c-solo",
+                            "function": {"name": "publish_alert_diagnosis", "arguments": "{}"},
+                        }
+                    ]
+                },
+            },
+        },
+        {
+            "role": "tool",
+            "content": tool_presentation.format_public_tool_result(
+                "publish_alert_diagnosis",
+                tool_presentation._ok_receipt(title="结论", refs=solo_ref),
+            )[0],
+            "property": {"turn_id": "turn-solo", "builtin_property": {"tool_call_id": "c-solo"}},
+        },
+        {
+            "role": "assistant",
+            "content": "以下是这条告警的分析结果。",
+            "property": {
+                "turn_id": "turn-solo",
+                "builtin_property": {"message_id": "msg-solo"},
+                "extra": {GENERATIVE_UI_EXTRA_KEY: solo_ref},
+            },
+        },
+        {"role": "user", "content": "依据是什么？", "property": {"turn_id": "turn-solo-2"}},
+    ]
+    _, ok_solo_hist, _ = hermes_history.convert_session_context(
+        solo_records, session_code="sess-solo-conc", username="alice", bk_biz_id=101
+    )
+    ok_solo_tool = json.loads(next(t for t in ok_solo_hist if t["role"] == "tool")["content"])
+    assert "因果关系链" in ok_solo_tool["shown_evidence"][0]["derivation_basis"]
+    assert "publication_ids" not in ok_solo_tool
+
+    # Without access or when any bound scope in derivation_scopes loses permission, derivation_basis is omitted.
+    denied_scopes.add(("search_logs", "7101"))
+    _, denied_solo_hist, _ = hermes_history.convert_session_context(
+        solo_records, session_code="sess-solo-conc", username="alice", bk_biz_id=101
+    )
+    denied_solo_tool = json.loads(next(t for t in denied_solo_hist if t["role"] == "tool")["content"])
+    assert denied_solo_tool["shown_evidence"][0]["conclusion_fields"][0]["label"] == "故障结论"
+    assert "derivation_basis" not in denied_solo_tool["shown_evidence"][0]
+
+    # 2. Cross-receipt revocation & budget-truncation revocation both strip derivation_basis across the whole turn.
+    split_collector = TurnPublicationCollector(
+        session_code="sess-split-rev",
+        username="alice",
+        tenant_id="default",
+        bk_biz_id=101,
+        turn_id="turn-split",
+    )
+    # Conclusion binds only authorized trace scope, while separate receipt 2 binds revoked log scope 7101.
+    ref_c1 = split_collector.publish(
+        "alert_conclusion",
+        full_proj["cards"][0]["data"],
+        title="结论",
+        source_alert_id=alert_id,
+        query_context={
+            "requires_alert_view": True,
+            "requires_incident_view": True,
+            "derivation_notes": "- 影响面分析：跨回执测试",
+            "derivation_scopes": [{"app_name": "synth_app_alpha"}],
+        },
+    )
+    ref_d1 = split_collector.publish(
+        "alert_dimension",
+        {"summary": {"content": "超长维度说明" * 35, "format": "markdown"}, "items": []},
+        title="维度",
+        source_alert_id=alert_id,
+        query_context={"requires_alert_view": True},
+    )
+    ref_l1 = split_collector.publish(
+        "alert_log",
+        full_proj["cards"][2]["data"],
+        title="日志",
+        source_alert_id=alert_id,
+        query_context={"requires_alert_view": True, "index_set_id": 7101},
+    )
+    split_collector.bind(assistant_message_id="msg-split")
+
+    split_records = [
+        {"role": "user", "content": "分步查看", "property": {"turn_id": "turn-split"}},
+        {
+            "role": "assistant",
+            "content": "",
+            "property": {
+                "turn_id": "turn-split",
+                "builtin_property": {
+                    "tool_calls": [
+                        {"id": "c-part-1", "function": {"name": "publish_alert_diagnosis", "arguments": "{}"}},
+                        {"id": "c-part-2", "function": {"name": "publish_alert_diagnosis", "arguments": "{}"}},
+                    ]
+                },
+            },
+        },
+        {
+            "role": "tool",
+            "content": tool_presentation.format_public_tool_result(
+                "publish_alert_diagnosis",
+                tool_presentation._ok_receipt(title="结论与维度", refs=[ref_c1, ref_d1]),
+            )[0],
+            "property": {"turn_id": "turn-split", "builtin_property": {"tool_call_id": "c-part-1"}},
+        },
+        {
+            "role": "tool",
+            "content": tool_presentation.format_public_tool_result(
+                "publish_alert_diagnosis",
+                tool_presentation._ok_receipt(title="日志", refs=[ref_l1]),
+            )[0],
+            "property": {"turn_id": "turn-split", "builtin_property": {"tool_call_id": "c-part-2"}},
+        },
+        {
+            "role": "assistant",
+            "content": "已展示结果。",
+            "property": {
+                "turn_id": "turn-split",
+                "builtin_property": {"message_id": "msg-split"},
+                "extra": {GENERATIVE_UI_EXTRA_KEY: [ref_c1, ref_d1, ref_l1]},
+            },
+        },
+        {"role": "user", "content": "继续追问", "property": {"turn_id": "turn-split-2"}},
+    ]
+    _, split_hist, _ = hermes_history.convert_session_context(
+        split_records, session_code="sess-split-rev", username="alice", bk_biz_id=101
+    )
+    split_tools = [json.loads(t["content"]) for t in split_hist if t["role"] == "tool"]
+    assert "derivation_basis" not in split_tools[0]["shown_evidence"][0]
+    assert split_tools[1]["shown_evidence"][0]["restricted"] is True
+
+    # Budget truncation before reaching the revoked card also withholds derivation_basis.
+    access_split = hermes_history.HistoryPublicationAccess("sess-split-rev", "alice", 101)
+    auth_pubs, _ = access_split.authorized([ref_c1, ref_d1, ref_l1], turn_id="turn-split")
+    truncated_enriched, _ = hermes_history._attach_shown_evidence_to_turn(
+        split_records[1:5],
+        auth_pubs,
+        access=access_split,
+        budget=360,
+    )
+    trunc_tool_0 = json.loads(truncated_enriched[1]["content"])
+    assert trunc_tool_0["shown_evidence"][-1] == {"truncated": True}
+    assert "derivation_basis" not in trunc_tool_0["shown_evidence"][0]
+    denied_scopes.clear()
+
+    # 3. Repeated and interleaved same-component publications (A -> A -> B and A -> B -> A) bind by publication_ids.
+    dup_collector = TurnPublicationCollector(
+        session_code="sess-dup-match",
+        username="alice",
+        tenant_id="default",
+        bk_biz_id=101,
+        turn_id="turn-dup",
+    )
+    metric_a = {
+        "result": {
+            "title": "合成 CPU 曲线 A",
+            "dimensions": [],
+            "series": [{"key": "cpu_a", "alias": "cpu_a", "datapoints": [[10, 1700000000000]]}],
+        }
+    }
+    metric_b = {
+        "result": {
+            "title": "合成内存曲线 B",
+            "dimensions": [],
+            "series": [{"key": "mem_b", "alias": "mem_b", "datapoints": [[20, 1700000000000]]}],
+        }
+    }
+    ref_a1 = dup_collector.publish("metric_series", deepcopy(metric_a), title="曲线 A")
+    ref_a2 = dup_collector.publish("metric_series", deepcopy(metric_a), title="曲线 A")
+    ref_b1 = dup_collector.publish("metric_series", deepcopy(metric_b), title="曲线 B")
+    assert ref_a1["publication_id"] == ref_a2["publication_id"]
+    assert ref_b1["publication_id"] != ref_a1["publication_id"]
+    assert len(dup_collector.refs) == 2
+    dup_collector.bind(assistant_message_id="msg-dup")
+
+    for order_label, receipt_refs in (
+        ("A_A_B", [[ref_a1, ref_a1], [ref_a2], [ref_b1]]),
+        ("A_B_A", [[ref_a1], [ref_b1], [ref_a2]]),
+    ):
+        t_calls = [
+            {"id": f"{order_label}-{i}", "function": {"name": "publish_metric_series_card", "arguments": "{}"}}
+            for i in range(3)
+        ]
+        t_rows = [
+            {
+                "role": "tool",
+                "content": tool_presentation.format_public_tool_result(
+                    "publish_metric_series_card",
+                    tool_presentation._ok_receipt(title=f"回执{i}", refs=r_list),
+                )[0],
+                "property": {"turn_id": "turn-dup", "builtin_property": {"tool_call_id": f"{order_label}-{i}"}},
+            }
+            for i, r_list in enumerate(receipt_refs)
+        ]
+        dup_records = [
+            {"role": "user", "content": "对比指标", "property": {"turn_id": "turn-dup"}},
+            {
+                "role": "assistant",
+                "content": "",
+                "property": {"turn_id": "turn-dup", "builtin_property": {"tool_calls": t_calls}},
+            },
+            *t_rows,
+            {
+                "role": "assistant",
+                "content": "已展示两条曲线。",
+                "property": {
+                    "turn_id": "turn-dup",
+                    "builtin_property": {"message_id": "msg-dup"},
+                    "extra": {GENERATIVE_UI_EXTRA_KEY: list(dup_collector.refs)},
+                },
+            },
+            {"role": "user", "content": "哪条更高？", "property": {"turn_id": "turn-dup-2"}},
+        ]
+        _, dup_hist, _ = hermes_history.convert_session_context(
+            dup_records, session_code="sess-dup-match", username="alice", bk_biz_id=101
+        )
+        dup_tools = [json.loads(t["content"]) for t in dup_hist if t["role"] == "tool"]
+        expected_titles = (
+            ["合成 CPU 曲线 A", "合成 CPU 曲线 A", "合成内存曲线 B"]
+            if order_label == "A_A_B"
+            else ["合成 CPU 曲线 A", "合成内存曲线 B", "合成 CPU 曲线 A"]
+        )
+        assert [len(item["shown_evidence"]) for item in dup_tools] == [1, 1, 1]
+        assert [item["shown_evidence"][0]["title"] for item in dup_tools] == expected_titles
+        assert all("publication_ids" not in item for item in dup_tools)

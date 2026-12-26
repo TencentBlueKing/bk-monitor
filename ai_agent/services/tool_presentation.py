@@ -644,7 +644,7 @@ def format_public_tool_result(tool_name: str, result) -> tuple[str, bool]:
         raw_title = str(parsed.get("title") or tool_display_name(tool_name))
         safe_title = sanitize_value(raw_title)
         clean_title = (safe_title if isinstance(safe_title, str) else tool_display_name(tool_name))[:160]
-        summary = {
+        summary: dict = {
             "status": str(parsed.get("status") or "staged"),
             "title": clean_title,
             "card_count": int(parsed.get("card_count") or 1),
@@ -652,6 +652,17 @@ def format_public_tool_result(tool_name: str, result) -> tuple[str, bool]:
                 parsed.get("components") or ([parsed.get("component")] if parsed.get("component") else [])
             ),
         }
+        raw_pub_ids = parsed.get("publication_ids")
+        if not isinstance(raw_pub_ids, list) and isinstance(parsed.get("publication_id"), str):
+            raw_pub_ids = [parsed["publication_id"]]
+        if isinstance(raw_pub_ids, list):
+            pub_ids = [
+                pid.strip()
+                for pid in raw_pub_ids
+                if isinstance(pid, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", pid.strip())
+            ]
+            if pub_ids:
+                summary["publication_ids"] = pub_ids
         return json.dumps(summary, ensure_ascii=False), False
 
     safe_result = sanitize_value(parsed)

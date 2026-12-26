@@ -1726,25 +1726,84 @@ def _incident_field_text(value: Any, *, summary: bool) -> str:
     return core if plain_core.startswith("最终结论") or next(sections, None) else text
 
 
+def _extract_incident_derivation_tail(analysis: dict) -> str:
+    raw_summary = analysis.get("incident_summary")
+    if not isinstance(raw_summary, str):
+        return ""
+    stripped = raw_summary.strip()
+    core = _incident_field_text(stripped, summary=True)
+    if core and len(stripped) > len(core):
+        return stripped[len(core) :].strip()[:1200]
+    return ""
+
+
+def _verified_incident_derivation(
+    analysis: dict,
+    *,
+    components: list[str],
+    cards: list[dict[str, Any]],
+    panel_errors: dict[str, str],
+    resource_permission,
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """仅在整份报告对所涉日志/Trace 资源均已明确绑定范围并通过鉴权时保存推导长文。"""
+    if components != ["report"] or resource_permission is None or panel_errors:
+        return None
+    tail = _extract_incident_derivation_tail(analysis)
+    if not tail or re.search(r"\bebpf\b", tail, re.IGNORECASE):
+        return None
+
+    tools = analysis.get("tool_call_results") if isinstance(analysis.get("tool_call_results"), dict) else {}
+    shown_trace = next(
+        (
+            c
+            for c in cards
+            if c.get("card_type") == "alert_trace" and isinstance(c.get("query_context"), dict) and c["query_context"]
+        ),
+        None,
+    )
+    shown_log = next(
+        (
+            c
+            for c in cards
+            if c.get("card_type") == "alert_log" and isinstance(c.get("query_context"), dict) and c["query_context"]
+        ),
+        None,
+    )
+    has_trace = (
+        bool(tools.get("trace_analysis"))
+        or bool(_markdown_text_value(analysis.get("trace_summary")))
+        or bool(re.search(r"trace|调用链|span", tail, re.IGNORECASE))
+    )
+    if has_trace and shown_trace is None:
+        return None
+    has_log = (
+        bool(tools.get("logs_analysis"))
+        or bool(_markdown_text_value(analysis.get("logs_summary")))
+        or bool(re.search(r"日志|\blogs?\b", tail, re.IGNORECASE))
+    )
+    if has_log and shown_log is None:
+        return None
+
+    scopes: list[dict[str, Any]] = []
+    if shown_trace is not None:
+        scopes.append(dict(shown_trace["query_context"]))
+    if shown_log is not None:
+        scopes.append(dict(shown_log["query_context"]))
+    if not scopes:
+        return None
+    return tail, scopes
+
+
 def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dict | None:
     # 故障结论适用于整个故障，不混入同一响应中的单告警摘要。
     fields = []
     seen_plain: set[str] = set()
-    derivation_tail = ""
-    raw_incident_summary = analysis.get("incident_summary")
     for key, label in (
         ("incident_summary", "故障结论："),
         ("incident_root_cause", "故障根因："),
         ("incident_handling_suggestions", "处理建议："),
     ):
         value = _incident_field_text(analysis.get(key), summary=key == "incident_summary")
-        if (
-            key == "incident_summary"
-            and isinstance(raw_incident_summary, str)
-            and value
-            and len(raw_incident_summary.strip()) > len(value)
-        ):
-            derivation_tail = raw_incident_summary.strip()[len(value) :].strip()
         plain = _strip_paired_bold(value)
         if value and plain and plain not in seen_plain:
             seen_plain.add(plain)
@@ -1752,14 +1811,11 @@ def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dic
     if not fields:
         return None
     fields.append({"label": "数据范围：", "value": f"关联故障 #{incident_id} 的已有分析，结论适用于整个故障。"})
-    card: dict[str, Any] = {
+    return {
         "card_type": "alert_conclusion",
         "title": f"告警 {alert_id} · 关联故障 #{incident_id}",
         "data": {"variant": "linked", "fields": fields},
     }
-    if derivation_tail:
-        card["query_context"] = {"derivation_notes": derivation_tail[:1200]}
-    return card
 
 
 def _evidence_summary(value: Any, panel: dict, incident_id: str | None) -> str:
@@ -2392,10 +2448,24 @@ def project_alert_analysis_result(
             "running_panels": [],
             "hint": "分析结果中不包含所选面板数据，请调用监控查询工具实时查证。",
         }
-    if panel_errors:
-        for card in cards:
-            if card.get("card_type") == "alert_conclusion" and isinstance(card.get("query_context"), dict):
-                card["query_context"].pop("derivation_notes", None)
+    if incident and not is_mock:
+        verified_derivation = _verified_incident_derivation(
+            analysis,
+            components=components,
+            cards=cards,
+            panel_errors=panel_errors,
+            resource_permission=resource_permission,
+        )
+        if verified_derivation is not None:
+            derivation_notes, derivation_scopes = verified_derivation
+            for card in cards:
+                if card.get("card_type") == "alert_conclusion":
+                    card["query_context"] = {
+                        **(card.get("query_context") or {}),
+                        "derivation_notes": derivation_notes,
+                        "derivation_scopes": derivation_scopes,
+                    }
+                    break
     if components == ["report"] and panel_notices:
         conclusion_card = next((c for c in cards if c.get("card_type") == "alert_conclusion"), None)
         fields = (conclusion_card.get("data") or {}).get("fields") if isinstance(conclusion_card, dict) else None

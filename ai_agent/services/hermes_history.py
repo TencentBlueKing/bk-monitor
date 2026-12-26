@@ -40,35 +40,34 @@ def _clean_digest_text(value, *, limit: int = 280) -> str:
     return compact
 
 
-def _check_panel_resource_permission(stored: dict, access) -> bool:
-    """对历史摘要中的关联日志索引集与 Trace 应用做单面板级二次原生资源鉴权，撤权后自动省略样本。"""
-    if access is None:
-        return True
-    card_type = str(stored.get("card_type") or "").strip()
-    qctx = stored.get("query_context") if isinstance(stored.get("query_context"), dict) else {}
-    tool_name = ""
-    scope: dict | None = None
-    scope_key = ""
-    if card_type == "alert_trace" and qctx.get("trusted_trace_source") != "apm_trace_detail":
-        app_name = str(qctx.get("app_name") or "").strip()
+def _resolve_scope_check_target(scope_obj: dict) -> tuple[str, dict, str] | None:
+    if not isinstance(scope_obj, dict):
+        return None
+    has_app = "app_name" in scope_obj
+    has_log = "index_set_id" in scope_obj or "index_set_ids" in scope_obj
+    if has_app and has_log:
+        return None
+    if has_app:
+        app_name = str(scope_obj.get("app_name") or "").strip()
         if app_name:
-            tool_name = "search_spans"
-            scope = {"app_name": app_name}
-            scope_key = f"app:{app_name}"
-    elif card_type in ("alert_log", "log_records"):
-        idx_ids = qctx.get("index_set_ids")
-        idx_id = qctx.get("index_set_id")
-        if isinstance(idx_ids, list) and idx_ids and all(type(i) is int for i in idx_ids):
-            tool_name = "search_logs"
-            scope = {"target_type": "scene", "index_set_ids": list(idx_ids)}
-            scope_key = f"scene:{','.join(map(str, idx_ids))}"
-        elif type(idx_id) is int and idx_id > 0:
-            tool_name = "search_logs"
-            scope = {"index_set_id": idx_id}
-            scope_key = f"idx:{idx_id}"
-    if not tool_name or scope is None:
-        return True
+            return "search_spans", {"app_name": app_name}, f"app:{app_name}"
+        return None
+    idx_ids = scope_obj.get("index_set_ids")
+    idx_id = scope_obj.get("index_set_id")
+    if isinstance(idx_ids, list) and idx_ids and all(type(i) is int and i > 0 for i in idx_ids):
+        return (
+            "search_logs",
+            {"target_type": "scene", "index_set_ids": list(idx_ids)},
+            f"scene:{','.join(map(str, idx_ids))}",
+        )
+    if type(idx_id) is int and idx_id > 0:
+        return "search_logs", {"index_set_id": idx_id}, f"idx:{idx_id}"
+    return None
 
+
+def _verify_native_resource_scope(stored: dict, tool_name: str, scope: dict, scope_key: str, access) -> bool:
+    if access is None:
+        return False
     cache = getattr(access, "_panel_perm_cache", None)
     if cache is None:
         cache = {}
@@ -115,7 +114,39 @@ def _check_panel_resource_permission(stored: dict, access) -> bool:
     return allowed
 
 
-def _extract_card_digest(stored: dict, *, access=None) -> dict | None:
+def _check_panel_resource_permission(stored: dict, access) -> bool:
+    """对历史摘要中的关联日志索引集与 Trace 应用做单面板级二次原生资源鉴权，撤权后自动省略样本。"""
+    card_type = str(stored.get("card_type") or "").strip()
+    qctx = stored.get("query_context") if isinstance(stored.get("query_context"), dict) else {}
+    target: tuple[str, dict, str] | None = None
+    if card_type == "alert_trace" and qctx.get("trusted_trace_source") != "apm_trace_detail":
+        if isinstance(qctx.get("app_name"), str) and qctx["app_name"].strip():
+            target = _resolve_scope_check_target({"app_name": qctx["app_name"]})
+    elif card_type in ("alert_log", "log_records"):
+        if "index_set_ids" in qctx or "index_set_id" in qctx:
+            target = _resolve_scope_check_target({k: qctx[k] for k in ("index_set_ids", "index_set_id") if k in qctx})
+            if target is None:
+                return False
+    if target is None:
+        return True
+    return _verify_native_resource_scope(stored, *target, access)
+
+
+def _can_restore_derivation_notes(stored: dict, qctx: dict, access) -> bool:
+    """推导长文必须绑定非空资源范围，且所有关联资源在当前请求均通过原生二次鉴权。"""
+    if access is None:
+        return False
+    scopes = qctx.get("derivation_scopes")
+    if not isinstance(scopes, list) or not scopes:
+        return False
+    for raw_scope in scopes:
+        target = _resolve_scope_check_target(raw_scope)
+        if target is None or not _verify_native_resource_scope(stored, *target, access):
+            return False
+    return True
+
+
+def _extract_card_digest(stored: dict, *, access=None, allow_derivation: bool = True) -> dict | None:
     if not isinstance(stored, dict):
         return None
     card_type = str(stored.get("card_type") or "").strip()
@@ -173,8 +204,9 @@ def _extract_card_digest(stored: dict, *, access=None) -> dict | None:
                 fields_out.append({"label": lbl, "value": val})
         if fields_out:
             out["conclusion_fields"] = fields_out
-        if derivation := _clean_digest_text(qctx.get("derivation_notes"), limit=650):
-            out["derivation_basis"] = derivation
+        if allow_derivation and (derivation := _clean_digest_text(qctx.get("derivation_notes"), limit=650)):
+            if _can_restore_derivation_notes(stored, qctx, access):
+                out["derivation_basis"] = derivation
         if isinstance(data.get("suggestions"), list):
             suggs = [_clean_digest_text(s, limit=140) for s in data["suggestions"][:3] if _clean_digest_text(s)]
             if suggs:
@@ -303,6 +335,7 @@ def summarize_authorized_publications(
     *,
     access=None,
     max_chars: int = _MAX_SHOWN_EVIDENCE_CHARS,
+    allow_derivation: bool = True,
 ) -> list[dict]:
     """将当轮已通过权限复核的展示内容提炼为紧凑证据摘要，消除后续追问时的模型上下文失忆。"""
     from ai_agent.services.tool_presentation import sanitize_value
@@ -311,7 +344,7 @@ def summarize_authorized_publications(
         return []
     extracted: list[dict] = []
     seen_ids: set[str] = set()
-    has_restricted_panel = False
+    has_restricted_panel = not allow_derivation
     for stored in records or ():
         if not isinstance(stored, dict):
             continue
@@ -320,7 +353,7 @@ def summarize_authorized_publications(
             continue
         if pub_id:
             seen_ids.add(pub_id)
-        item = _extract_card_digest(stored, access=access)
+        item = _extract_card_digest(stored, access=access, allow_derivation=allow_derivation)
         if item is None:
             continue
         if item.get("restricted") is True:
@@ -527,6 +560,29 @@ def _parse_staged_tool_payload(row) -> dict | None:
     return parsed if isinstance(parsed, dict) and parsed.get("status") == "staged" else None
 
 
+def _extract_receipt_publication_ids(parsed: dict) -> tuple[bool, list[str]]:
+    has_id_field = "publication_ids" in parsed or "publication_id" in parsed
+    if not has_id_field:
+        return False, []
+    raw_ids = parsed.get("publication_ids")
+    if not isinstance(raw_ids, list):
+        raw_ids = [parsed["publication_id"]] if isinstance(parsed.get("publication_id"), str) else []
+    unique_ids: list[str] = []
+    seen: set[str] = set()
+    for item in raw_ids:
+        if not isinstance(item, str):
+            continue
+        pid = item.strip()
+        if pid and pid not in seen:
+            seen.add(pid)
+            unique_ids.append(pid)
+    return True, unique_ids
+
+
+def _strip_internal_staged_fields(parsed: dict) -> dict:
+    return {k: v for k, v in parsed.items() if k not in ("publication_ids", "publication_id")}
+
+
 def _attach_shown_evidence_to_turn(
     records,
     authorized_pubs: list[dict],
@@ -540,20 +596,40 @@ def _attach_shown_evidence_to_turn(
     if not staged_rows:
         return list(records), 0
 
-    turn_limit = min(_MAX_SHOWN_EVIDENCE_CHARS, budget)
-    updates: dict[int, str] = {}
-    used_chars = 0
+    # 先对整轮全部已绑定展示记录做统一二次资源复核，避免跨回执或字符预算截断漏剥推导长文。
+    turn_allow_derivation = not any(
+        not _check_panel_resource_permission(pub, access) for pub in authorized_pubs if isinstance(pub, dict)
+    )
 
-    if len(staged_rows) == 1:
-        idx, parsed = staged_rows[0]
-        digest = summarize_authorized_publications(authorized_pubs, access=access, max_chars=turn_limit)
-        if digest:
-            used_chars = len(json.dumps(digest, ensure_ascii=False, separators=(",", ":")))
-            updates[idx] = json.dumps({**parsed, "shown_evidence": digest}, ensure_ascii=False)
-    else:
-        remaining_pubs = list(authorized_pubs)
-        for idx, parsed in staged_rows:
-            if not remaining_pubs or used_chars >= turn_limit:
+    pub_by_id: dict[str, dict] = {}
+    for pub in authorized_pubs:
+        if not isinstance(pub, dict):
+            continue
+        pid = str(pub.get("publication_id") or "").strip()
+        if pid and pid not in pub_by_id:
+            pub_by_id[pid] = pub
+
+    matched_by_row: dict[int, list[dict]] = {}
+    claimed_ids: set[str] = set()
+    legacy_rows: list[tuple[int, dict]] = []
+    for idx, parsed in staged_rows:
+        has_ids, pids = _extract_receipt_publication_ids(parsed)
+        if has_ids:
+            row_pubs = [pub_by_id[pid] for pid in pids if pid in pub_by_id]
+            claimed_ids.update(pid for pid in pids if pid in pub_by_id)
+            if row_pubs:
+                matched_by_row[idx] = row_pubs
+        else:
+            legacy_rows.append((idx, parsed))
+
+    if legacy_rows:
+        remaining_pubs = [
+            pub
+            for pub in authorized_pubs
+            if isinstance(pub, dict) and str(pub.get("publication_id") or "").strip() not in claimed_ids
+        ]
+        for idx, parsed in legacy_rows:
+            if not remaining_pubs:
                 break
             expected_count = max(1, int(parsed.get("card_count") or 1))
             comps = [str(c) for c in (parsed.get("components") or ()) if isinstance(c, str) and c]
@@ -566,17 +642,45 @@ def _attach_shown_evidence_to_turn(
                     else:
                         leftover.append(pub)
                 remaining_pubs = leftover
-            if not matched:
+            else:
                 matched = remaining_pubs[:expected_count]
                 remaining_pubs = remaining_pubs[expected_count:]
-            digest = summarize_authorized_publications(
-                matched,
-                access=access,
-                max_chars=max(0, turn_limit - used_chars),
+            if matched:
+                matched_by_row[idx] = matched
+
+    # 优先保障包含尚未分配过的展示对象的回执获得预算，防止同轮重复发布 A 后挤占后续新对象 B 的摘要额度。
+    emitted_pub_keys: set[str] = set()
+    primary_order: list[tuple[int, dict]] = []
+    duplicate_order: list[tuple[int, dict]] = []
+    for idx, parsed in staged_rows:
+        row_pubs = matched_by_row.get(idx)
+        if not row_pubs:
+            continue
+        row_keys = [str(pub.get("publication_id") or "").strip() or f"anon:{id(pub)}" for pub in row_pubs]
+        if any(k not in emitted_pub_keys for k in row_keys):
+            primary_order.append((idx, parsed))
+            emitted_pub_keys.update(row_keys)
+        else:
+            duplicate_order.append((idx, parsed))
+
+    turn_limit = min(_MAX_SHOWN_EVIDENCE_CHARS, budget)
+    updates: dict[int, str] = {}
+    used_chars = 0
+    for idx, parsed in [*primary_order, *duplicate_order]:
+        if used_chars >= turn_limit:
+            break
+        digest = summarize_authorized_publications(
+            matched_by_row[idx],
+            access=access,
+            max_chars=max(0, turn_limit - used_chars),
+            allow_derivation=turn_allow_derivation,
+        )
+        if digest:
+            used_chars += len(json.dumps(digest, ensure_ascii=False, separators=(",", ":")))
+            updates[idx] = json.dumps(
+                {**_strip_internal_staged_fields(parsed), "shown_evidence": digest},
+                ensure_ascii=False,
             )
-            if digest:
-                used_chars += len(json.dumps(digest, ensure_ascii=False, separators=(",", ":")))
-                updates[idx] = json.dumps({**parsed, "shown_evidence": digest}, ensure_ascii=False)
 
     if not updates:
         return list(records), 0
@@ -683,6 +787,8 @@ def convert_session_context(records, *, session_code="", username="", bk_biz_id=
                 turns.append(turn)
                 binary_flags.append(bool(role == "user" and has_binary))
         elif role == "tool" and (call_id := protocol_field(record, "tool_call_id")):
+            if isinstance(content, str) and (staged := _parse_staged_tool_payload(record)):
+                content = json.dumps(_strip_internal_staged_fields(staged), ensure_ascii=False)
             turns.append({"role": "tool", "tool_call_id": str(call_id), "content": content})
             binary_flags.append(False)
     for index in range(len(turns) - 1, -1, -1):
