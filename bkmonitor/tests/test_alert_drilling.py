@@ -128,6 +128,47 @@ def test_get_clustering_log_uses_signature_dimension_without_pattern_level() -> 
     assert not {"signature", "__log_signature", "__log_cluster_publish_revision"} & record.keys()
 
 
+def test_get_clustering_log_skips_empty_dimension_values() -> None:
+    alert = _clustering_alert(["signature", "server_cluster", "ServiceName"], [], {"signature": "abc"})
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([{"log": "hello", "signature": "abc"}], 1)
+    search_pattern = MagicMock(return_value=[{"pattern": "hello", "owners": [], "remark": []}])
+
+    with (
+        patch("bkmonitor.utils.event_related_info.load_data_source") as load_data_source,
+        patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq),
+        patch(
+            "bkmonitor.utils.event_related_info.api",
+            new=SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+        ),
+    ):
+        load_data_source.return_value.init_by_query_config.return_value = log_data_source
+        content = get_clustering_log(
+            alert,
+            "1",
+            0,
+            60,
+            {"signature": ["abc"]},
+            ["signature"],
+            {"signature": "abc", "server_cluster": "b", "ServiceName": "", "missing": None},
+        )
+
+    expected_filters = [
+        {"field": "signature", "operator": "=", "value": "abc"},
+        {"field": "server_cluster", "operator": "=", "value": "b"},
+    ]
+    agg_condition = load_data_source.return_value.init_by_query_config.call_args.args[0]["agg_condition"]
+    assert agg_condition == [
+        {"key": "signature", "method": "eq", "value": ["abc"]},
+        {"key": "server_cluster", "method": "eq", "value": ["b"]},
+    ]
+    assert search_pattern.call_args.args[0]["addition"] == expected_filters
+    record = json.loads(content)
+    link_params = parse_qs(urlsplit(urlsplit(record["bklog_link"]).fragment).query)
+    assert json.loads(link_params["addition"][0]) == expected_filters
+
+
 def test_build_log_search_condition_merge_keyword_with_filters() -> None:
     result = build_log_search_condition(
         query_config={
@@ -166,6 +207,19 @@ def test_build_log_search_condition_keep_ui_mode_without_effective_keyword() -> 
     expected_addition = [{"field": "level", "operator": "=", "value": ["error"]}]
     assert empty_keyword_result == {"addition": expected_addition, "keyword": ""}
     assert wildcard_keyword_result == {"addition": expected_addition, "keyword": " * "}
+
+
+def test_build_log_search_condition_skips_empty_dimension_values() -> None:
+    result = build_log_search_condition(
+        query_config={"query_string": 'message: "failed"'},
+        dimensions={"service": "api", "ServiceName": "", "missing": None},
+        is_merge2keyword=True,
+    )
+
+    assert result == {
+        "addition": [],
+        "keyword": '(message: "failed") AND (service: "api")',
+    }
 
 
 def test_build_log_search_condition_keeps_separate_filters_by_default() -> None:

@@ -189,13 +189,18 @@ def get_clustering_log(
     sensitivity, signatures = next(iter(extra_filter_dict.items()))
     is_signature_field: bool = sensitivity == CLUSTERING_SIGNATURE_FIELD
     builtin_dimension_fields = ["sensitivity", "signature", "__dist_05"]
+    # 空维度值下推为精确匹配会按空字符串查询，无法命中日志，这里与 get_data_source_log 保持一致直接过滤。
+    dimensions = {
+        dimension_field: dimension_value
+        for dimension_field, dimension_value in dimensions.items()
+        if dimension_field not in builtin_dimension_fields and dimension_value not in ("", None)
+    }
 
     addition = [{"field": sensitivity, "operator": "=", "value": ",".join(str(signature) for signature in signatures)}]
     addition.extend(
         [
             {"field": dimension_field, "operator": "=", "value": dimension_value}
             for dimension_field, dimension_value in dimensions.items()
-            if dimension_field not in builtin_dimension_fields
         ]
     )
     params = {
@@ -221,7 +226,6 @@ def get_clustering_log(
                 + [
                     {"key": dimension_field, "method": "eq", "value": [dimension_value]}
                     for dimension_field, dimension_value in dimensions.items()
-                    if dimension_field not in builtin_dimension_fields
                 ],
             },
             bk_biz_id=alert.event.bk_biz_id,
@@ -253,7 +257,6 @@ def get_clustering_log(
                 [
                     {"field": dimension_field, "operator": "=", "value": dimension_value}
                     for dimension_field, dimension_value in dimensions.items()
-                    if dimension_field not in builtin_dimension_fields
                 ]
             )
             pattern_params = {
