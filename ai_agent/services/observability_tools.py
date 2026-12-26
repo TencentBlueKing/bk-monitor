@@ -204,9 +204,9 @@ def _event_samples(data: dict[str, Any], *, host_filtered: bool = False) -> dict
         "sample_count": len(items),
         "total": None,
         "display_hint": (
-            "row_keyword 仅过滤当前页样本，无法代表全量命中事件总数。直接用文字列出匹配样本，不调用发卡工具。"
+            "row_keyword 仅过滤当前页样本，无法代表全量命中事件总数。直接用文字列出匹配样本，不要调用结构化展示工具。"
             if host_filtered
-            else "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不调用发卡工具。"
+            else "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不要调用结构化展示工具。"
         ),
     }
     if host_filtered and upstream_total is not None:
