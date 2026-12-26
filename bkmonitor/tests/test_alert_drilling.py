@@ -277,13 +277,43 @@ def test_clustering_conditions_fallback_to_non_empty_filters_when_too_many_empty
     ]
 
 
-def test_clustering_fallback_skips_empty_dimension_when_sample_has_non_empty_value(mocker) -> None:
+def test_clustering_fallback_discards_mismatched_sample_from_other_group(mocker) -> None:
     dimensions = {"signature": "abc", "cluster": "a", **{f"label{i}": "" for i in range(4)}}
     alert = _clustering_alert(list(dimensions), [], dimensions)
     log_data_source = MagicMock(time_field="dtEventTimeStamp")
     uq = MagicMock()
-    uq.query_log.return_value = ([{"log": "hello", "signature": "abc", "label0": "non-empty", "label1": ""}], 1)
-    search_pattern = MagicMock(return_value=[{"pattern": "hello", "owners": [], "remark": []}])
+    uq.query_log.return_value = ([{"log": "other-group-log", "signature": "abc", "label0": "non-empty"}], 1)
+    search_pattern = MagicMock(return_value=[])
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, list(dimensions), dimensions)
+
+    expected_addition = [
+        {"field": "signature", "operator": "=", "value": "abc"},
+        {"field": "cluster", "operator": "=", "value": "a"},
+    ]
+    record = json.loads(content)
+    assert "log" not in record
+    link_params = parse_qs(urlsplit(urlsplit(record["bklog_link"]).fragment).query)
+    assert json.loads(link_params["addition"][0]) == expected_addition
+    assert search_pattern.call_args.args[0]["addition"] == expected_addition
+
+
+def test_clustering_fallback_keeps_matching_sample_and_restores_addition(mocker) -> None:
+    dimensions = {"signature": "abc", "cluster": "a", **{f"label{i}": "" for i in range(4)}}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([{"log": "empty-group-log", "signature": "abc", "label1": ""}], 1)
+    search_pattern = MagicMock(return_value=[])
 
     mocker.patch(
         "bkmonitor.utils.event_related_info.load_data_source"
@@ -299,14 +329,87 @@ def test_clustering_fallback_skips_empty_dimension_when_sample_has_non_empty_val
     expected_addition = [
         {"field": "signature", "operator": "=", "value": "abc"},
         {"field": "cluster", "operator": "=", "value": "a"},
+        {"field": "label0", "operator": "does not exists", "value": [""]},
         {"field": "label1", "operator": "=", "value": [""]},
         {"field": "label2", "operator": "does not exists", "value": [""]},
         {"field": "label3", "operator": "does not exists", "value": [""]},
     ]
     record = json.loads(content)
+    assert record["log"] == "empty-group-log"
     link_params = parse_qs(urlsplit(urlsplit(record["bklog_link"]).fragment).query)
     assert json.loads(link_params["addition"][0]) == expected_addition
     assert search_pattern.call_args.args[0]["addition"] == expected_addition
+
+
+@pytest.mark.parametrize("reverse_order", [False, True])
+@pytest.mark.parametrize(
+    ("group_by", "dimensions", "matching_group", "other_group"),
+    [
+        (
+            ["signature", "cluster", "service"],
+            {"signature": "abc", "cluster": "a", "service": ""},
+            ["a", ""],
+            ["a", "api"],
+        ),
+        (["signature", "service"], {"signature": "abc", "service": ""}, [], ["api"]),
+    ],
+)
+def test_clustering_search_pattern_matches_target_group_regardless_of_order(
+    reverse_order, group_by, dimensions, matching_group, other_group, mocker
+) -> None:
+    alert = _clustering_alert(group_by, [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([], 0)
+    patterns = [
+        {"group": other_group, "pattern": "other pattern", "owners": ["other"], "remark": []},
+        {"group": matching_group, "pattern": "target pattern", "owners": ["target"], "remark": []},
+    ]
+    if reverse_order:
+        patterns.reverse()
+    search_pattern = MagicMock(return_value=patterns)
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, group_by, dimensions)
+
+    record = json.loads(content)
+    assert record["pattern"] == "target pattern"
+    assert record["owners"] == "target"
+
+
+def test_clustering_search_pattern_skips_unmatched_group_without_dropping_record(mocker) -> None:
+    dimensions = {"signature": "abc", "cluster": "a", "service": ""}
+    alert = _clustering_alert(list(dimensions), [], dimensions)
+    log_data_source = MagicMock(time_field="dtEventTimeStamp")
+    uq = MagicMock()
+    uq.query_log.return_value = ([], 0)
+    search_pattern = MagicMock(
+        return_value=[{"group": ["a", "api"], "pattern": "other pattern", "owners": ["other"], "remark": []}]
+    )
+
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.load_data_source"
+    ).return_value.init_by_query_config.return_value = log_data_source
+    mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery", return_value=uq)
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_clustering_log(alert, "1", 0, 60, {"signature": ["abc"]}, list(dimensions), dimensions)
+
+    record = json.loads(content)
+    assert "bklog_link" in record
+    assert "pattern" not in record
+    assert "owners" not in record
 
 
 def test_build_log_search_condition_merge_keyword_with_filters() -> None:

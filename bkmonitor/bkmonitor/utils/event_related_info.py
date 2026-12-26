@@ -246,6 +246,28 @@ def _clustering_addition(dimensions: dict[str, Any], sample: dict[str, Any] | No
     return addition
 
 
+def _match_pattern_group(pattern: dict[str, Any], group_by: list[str], dimensions: dict[str, Any]) -> bool:
+    """按 group_by 顺序核对 search_pattern 返回的分组是否与当前告警维度一致。"""
+    if not group_by or "group" not in pattern:
+        return True
+
+    pattern_group = pattern["group"]
+    if not isinstance(pattern_group, list):
+        return False
+
+    expected = [
+        "" if _is_empty_dimension_value(dimensions.get(field)) else str(dimensions.get(field)) for field in group_by
+    ]
+    # 日志平台对单个空分组会将 "|".join([""]) == "" 折叠为 []。
+    if len(expected) == 1 and expected[0] == "" and pattern_group == []:
+        return True
+    if len(pattern_group) != len(expected):
+        return False
+
+    actual = ["" if _is_empty_dimension_value(value) else str(value) for value in pattern_group]
+    return actual == expected
+
+
 def get_clustering_log(
     alert: AlertDocument,
     index_set_id: str,
@@ -266,6 +288,8 @@ def get_clustering_log(
         for dimension_field, dimension_value in dimensions.items()
         if dimension_field not in builtin_dimension_fields
     }
+    empty_fields = [field for field, value in dimensions.items() if _is_empty_dimension_value(value)]
+    omitted_empty_fields = empty_fields if len(empty_fields) > _MAX_EMPTY_DIMENSION_EXPANSION else []
 
     # 查询关联日志，最多展示1条
     record = None
@@ -285,14 +309,19 @@ def get_clustering_log(
         # 显式指定降序，确保 limit=1 取到最接近告警时间的最新日志
         logs, __ = uq.query_log(start_time * 1000, end_time * 1000, limit=1)
         if logs:
-            record = logs[0]
-            for key in record.copy():
-                if key.startswith("__dist_") or (is_signature_field and key in SIGNATURE_RECORD_FIELDS):
-                    # 获取pattern
-                    if key == sensitivity and not is_signature_field:
-                        log_signature = record[key]
-                    # 去掉数据签名相关字段，精简显示内容
-                    record.pop(key)
+            sample = logs[0]
+            # 超限降级省略了空维度条件时，先校验样本确实属于当前空维度分组，避免串展其他分组日志。
+            if not any(
+                not _is_empty_dimension_value(_extract_sample_field(sample, field)) for field in omitted_empty_fields
+            ):
+                record = sample
+                for key in record.copy():
+                    if key.startswith("__dist_") or (is_signature_field and key in SIGNATURE_RECORD_FIELDS):
+                        # 获取pattern
+                        if key == sensitivity and not is_signature_field:
+                            log_signature = record[key]
+                        # 去掉数据签名相关字段，精简显示内容
+                        record.pop(key)
 
     except Exception as e:
         logger.exception(f"get alert[{alert.id}] log clustering new class log error: {e}")
@@ -329,9 +358,12 @@ def get_clustering_log(
                 record["group_by"] = group_by
 
             patterns = api.log_search.search_pattern(pattern_params)
-            if not patterns:
+            log_pattern = next(
+                (pattern for pattern in patterns if _match_pattern_group(pattern, group_by, dimensions)),
+                None,
+            )
+            if log_pattern is None:
                 return json.dumps(record, ensure_ascii=False)
-            log_pattern = patterns[0]
             record["pattern"] = log_pattern["pattern"]
             record["owners"] = ",".join(log_pattern["owners"])
             if log_pattern["remark"]:
