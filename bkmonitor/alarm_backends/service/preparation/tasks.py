@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -37,9 +36,9 @@ def refresh_aiops_sdk_depend_data(strategy_id, update_time: int = None, force: b
     try:
         TsDependPreparationProcess().process(strategy_id, update_time, force)
     except LockError:
-        logger.info("Failed to acquire lock. on strategy({}) with update time: {}".format(strategy_id, update_time))
+        logger.info(f"Failed to acquire lock. on strategy({strategy_id}) with update time: {update_time}")
     except Exception as e:
-        logger.exception("Process strategy({strategy_id}) exception, " "{msg}".format(strategy_id=strategy_id, msg=e))
+        logger.exception(f"Process strategy({strategy_id}) exception, {e}")
 
 
 @app.task(ignore_result=True, queue="celery_cron")
@@ -68,3 +67,11 @@ def maintain_all_aiops_sdk_depend_data():
             # 历史依赖准备就绪才开始检测
             if query_config["intelligent_detect"]["status"] == SDKDetectStatus.PREPARING:
                 refresh_aiops_sdk_depend_data(strategy_id)
+
+
+@app.task(ignore_result=True, queue="celery_cron")
+@backend_query_batch()
+def warmup_kpi_dimensions(strategy_id, revision, dimensions):
+    from alarm_backends.service.preparation.aiops.warmup import warmup_dimensions
+
+    warmup_dimensions(strategy_id, revision, dimensions)

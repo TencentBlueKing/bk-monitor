@@ -255,30 +255,32 @@ class TsDependPreparationProcess(BasePreparationProcess):
         strategy_records: list[dict],
         processed_dimensions: set,
         extra_config: dict = None,
+        warmup=None,
     ) -> None:
         item: Item = strategy.items[0]
         extra_config = extra_config or {}
 
         depend_data_by_dimensions = {}
+        cutoffs = {}
         is_structure = "agg_dimension" in item.query_configs[0]
         for item_record in strategy_records:
             if is_structure:
                 try:
-                    dimensions_key = tuple(item_record[dim] for dim in item.query_configs[0]["agg_dimension"])
+                    dimensions = {dim: item_record[dim] for dim in item.query_configs[0]["agg_dimension"]}
                 except KeyError:
-                    # 如果缺少维度，则认为数据无效，跳过
                     continue
             else:
-                dimensions_key = tuple(
-                    item_record[dim] for dim in item_record.keys() if dim not in ["_result_", "_time_"]
-                )
+                dimensions = {k: v for k, v in item_record.items() if k not in ("_result_", "_time_")}
+            if warmup is not None:
+                dimensions_key = tuple(sorted(dimensions.items()))
+                # 每段查询结果中，同一维度的数百个点只计算一次指纹。
+                if dimensions_key not in cutoffs:
+                    cutoffs[dimensions_key] = warmup.cutoff(dimensions)
+                if not 0 < item_record["_time_"] < cutoffs[dimensions_key]:
+                    continue
+            else:
+                dimensions_key = tuple(dimensions.values())
             if dimensions_key not in depend_data_by_dimensions:
-                if is_structure:
-                    dimensions = {dim: item_record[dim] for dim in item.query_configs[0]["agg_dimension"]}
-                else:
-                    dimensions = {
-                        dim: item_record[dim] for dim in item_record.keys() if dim not in ["_result_", "_time_"]
-                    }
                 depend_data_by_dimensions[dimensions_key] = {
                     "dimensions": dimensions,
                     "data": [],
@@ -290,6 +292,8 @@ class TsDependPreparationProcess(BasePreparationProcess):
                 }
             )
 
+        if warmup is not None:
+            warmup.check_current()
         serving_config = {
             "grey_to_bkfara": extra_config.get("grey_to_bkfara", False),
             "service_name": extra_config.get("service_name", "default"),

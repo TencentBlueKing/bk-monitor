@@ -487,6 +487,7 @@ class RangeRatioAlgorithmsCollection(BasicAlgorithmsCollection, HistoryPointFetc
 class SDKPreDetectMixin:
     GROUP_PREDICT_FUNC = None
     PREDICT_FUNC = None
+    WARMUP_KPI = False
 
     def detect(self, data_point):
         if data_point.item.query_configs[0]["intelligent_detect"].get("use_sdk", False):
@@ -507,12 +508,20 @@ class SDKPreDetectMixin:
             return self.detect_by_bkdata(data_point)
 
     def detect_by_sdk(self, data_point):
-        predict_result = self.PREDICT_FUNC(
-            data=[{"value": data_point.value, "timestamp": data_point.timestamp * 1000}],
-            dimensions=self.generate_dimensions(data_point),
-            bk_tenant_id=data_point.item.bk_tenant_id,
-            **self.generate_sdk_predict_params(),
-        )
+        dimensions = self.generate_dimensions(data_point)
+        try:
+            params = self.generate_sdk_predict_params()
+            if self.WARMUP_KPI:
+                params["interval"] = int(data_point.item.query_configs[0].get("agg_interval") or 60)
+            predict_result = self.PREDICT_FUNC(
+                data=[{"value": data_point.value, "timestamp": data_point.timestamp * 1000}],
+                dimensions=dimensions,
+                bk_tenant_id=data_point.item.bk_tenant_id,
+                **params,
+            )
+        except Exception as exc:
+            self.schedule_missing_history(data_point.item, [(dimensions, exc, data_point.timestamp)])
+            raise
         dimension_fields = getattr(data_point, "dimension_fields", None) or list(data_point.dimensions.keys())
 
         return self.detect_by_bkdata(
@@ -560,6 +569,17 @@ class SDKPreDetectMixin:
         dimensions["strategy_id"] = int(data_point.item.strategy.id)
         return dimensions
 
+    def schedule_missing_history(self, item, failures):
+        if not self.WARMUP_KPI or not failures:
+            return
+        try:
+            from alarm_backends.service.preparation.aiops.warmup import enqueue_missing_history
+
+            enqueue_missing_history(item, failures)
+        except Exception:
+            # 历史准备不可用时保留原始失败，也不能丢弃本批其他维度的正常预测。
+            logger.exception("Failed to enqueue KPI history for strategy(%s)", item.strategy.id)
+
     def pre_detect(self, data_points: list[DataPoint]) -> None:
         """生成按照dimension划分的预测输入数据，调用SDK API进行批量分组预测.
 
@@ -603,19 +623,19 @@ class SDKPreDetectMixin:
         metrics.AIOPS_DETECT_DIMENSION_COUNT.labels(**base_labels).set(dimension_count)
 
         start_time = time.time()
-        tasks = []
+        tasks = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=settings.AIOPS_SDK_PREDICT_CONCURRENCY) as executor:
             for predict_input in predict_inputs.values():
-                tasks.append(
-                    executor.submit(
-                        self.PREDICT_FUNC,
-                        **predict_input,
-                        interval=int(data_points[0].item.query_configs[0]["agg_interval"]),
-                        bk_tenant_id=item.bk_tenant_id,
-                        **self.generate_sdk_predict_params(),
-                    )
+                future = executor.submit(
+                    self.PREDICT_FUNC,
+                    **predict_input,
+                    interval=int(item.query_configs[0]["agg_interval"]),
+                    bk_tenant_id=item.bk_tenant_id,
+                    **self.generate_sdk_predict_params(),
                 )
+                tasks[future] = predict_input
 
+        failures = []
         error_counter = Counter()
         for future in concurrent.futures.as_completed(tasks):
             try:
@@ -623,6 +643,10 @@ class SDKPreDetectMixin:
                 for output_data in predict_result:
                     self._local_pre_detect_results[output_data["__index__"]] = output_data
             except Exception as e:
+                if self.WARMUP_KPI:
+                    request = tasks[future]
+                    before = min(point["timestamp"] for point in request["data"]) // 1000
+                    failures.append((request["dimensions"], e, before))
                 # 统计检测异常的策略
                 if isinstance(getattr(e, "data", None), dict) and "code" in e.data:
                     error_counter[e.data["code"]] += 1
@@ -630,6 +654,7 @@ class SDKPreDetectMixin:
                     error_counter[e.__class__.__name__] += 1
                 logger.warning(f"Predict error: {e}")
 
+        self.schedule_missing_history(item, failures)
         metrics.AIOPS_PRE_DETECT_LATENCY.labels(**base_labels).set(time.time() - start_time)
         total_error_count = 0
         for error_code, count in error_counter.items():

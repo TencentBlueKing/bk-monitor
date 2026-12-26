@@ -51,6 +51,7 @@ class IntelligentDetect(SDKPreDetectMixin, RangeRatioAlgorithmsCollection):
 
     GROUP_PREDICT_FUNC = api.aiops_sdk.kpi_group_predict
     PREDICT_FUNC = api.aiops_sdk.kpi_predict
+    WARMUP_KPI = True
     SAS_PREDICT_FUNC = api.aiops_sdk.sas_predict
 
     AUTO_ALERT_LEVEL_MODE = "auto"
