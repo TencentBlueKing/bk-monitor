@@ -36,6 +36,7 @@ from bkmonitor.documents.incident import (
     IncidentDocument,
     IncidentOperationDocument,
     IncidentSnapshotDocument,
+    bkfara_reason_time,
 )
 from bkmonitor.iam import ActionEnum, Permission
 from bkmonitor.utils.request import get_request, get_request_tenant_id, get_request_username
@@ -62,6 +63,7 @@ from fta_web.alert.resources import BaseTopNResource
 from fta_web.alert.serializers import AlertSearchSerializer
 from fta_web.alert.utils import slice_time_interval
 from fta_web.models.alert import SearchHistory, SearchType
+from monitor_web.incident.detail_snapshot import current_snapshot_for_display
 from monitor_web.incident.events.resources import IncidentEventsDetailResource, IncidentEventsSearchResource  # noqa
 from monitor_web.incident.metrics.resources import IncidentMetricsSearchResource  # noqa
 from monitor_web.incident.serializers import IncidentSearchSerializer
@@ -312,13 +314,20 @@ class IncidentBaseResource(Resource):
 
         return anomaly_count
 
-    def update_incident_document(self, incident_info: dict, update_time: arrow.Arrow) -> None:
+    def update_incident_document(
+        self, incident_info: dict, update_time: arrow.Arrow, *, reason_edited: bool = False
+    ) -> None:
         """更新故障记录，并记录故障流转
 
         :param incident_info: 需要更新的信息
         :param update_time: 更新时间
+        :param reason_edited: 编辑请求是否显式提交根因，包括清空
         """
         incident_document = IncidentDocument.get(incident_info["id"], fetch_remote=False)
+        # 编辑弹窗和关闭请求都可能回传原根因。写入前比较，避免无关操作推迟自动分析的生效时间。
+        reason_changed = reason_edited and (incident_info.get("incident_reason") or "") != (
+            incident_document.incident_reason or ""
+        )
         for incident_key, incident_value in incident_info.items():
             if incident_key == "status":
                 incident_value = self.normalize_incident_status(incident_value)
@@ -355,6 +364,11 @@ class IncidentBaseResource(Resource):
                         )
                 setattr(incident_document, incident_key, incident_value)
 
+        if reason_changed and self.is_bkfara_incident(incident_document):
+            incident_document.extra_info["bkfara_reason_time"] = max(
+                bkfara_reason_time(incident_document), int(update_time.timestamp)
+            )
+            incident_document.extra_info["bkfara_reason_manual"] = True
         incident_document.update_time = update_time.timestamp
         IncidentDocument.bulk_create([incident_document], action=BulkActionType.UPDATE)
 
@@ -733,7 +747,9 @@ class IncidentDetailResource(IncidentBaseResource):
         incident["snapshots"] = [item.to_dict() for item in self.get_incident_snapshots(incident)]
         incident["bk_biz_name"] = resource.cc.get_app_by_id(incident["bk_biz_id"]).name
         if len(incident["snapshots"]) > 0:
-            incident["current_snapshot"] = incident["snapshots"][-1]
+            incident["current_snapshot"] = current_snapshot_for_display(
+                incident["snapshots"][-1], incident.get("incident_reason")
+            )
             incident["alert_count"] = len(incident["snapshot"]["alerts"])
             incident["incident_root"] = self.get_incident_root_info(snapshot)
 
@@ -1564,6 +1580,8 @@ class EditIncidentResource(IncidentBaseResource):
         self.update_incident_document(
             incident_info,
             arrow.get(updated_incident["updated_at"]).replace(tzinfo=timezone.get_current_timezone().zone),
+            # 远端详情也会带回根因，只有用户显式编辑时才推进保护时间。
+            reason_edited="incident_reason" in validated_request_data,
         )
         return incident_info
 
