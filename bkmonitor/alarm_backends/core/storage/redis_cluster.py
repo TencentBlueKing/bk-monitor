@@ -10,13 +10,14 @@ specific language governing permissions and limitations under the License.
 
 import logging
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from time import monotonic
 
 from django.conf import settings
 from redis.exceptions import RedisError
 
 from alarm_backends.core.cluster import get_cluster
+from alarm_backends.core.storage import rebalance_gate as rebalance
 from alarm_backends.core.storage.redis import CACHE_BACKEND_CONF_MAP, Cache, gen_resilient_socket_conf
 from bkmonitor.models import CacheNode, CacheRouter
 
@@ -157,6 +158,11 @@ class RedisProxy(KeyRouterMixin):
         def handle(*args, **kwargs):
             exception = None
             strategy_id = self.strategy_id_from_command(*args, **kwargs)
+            if strategy_id in rebalance.ENROLLED:
+                keys = set()
+                with rebalance.gate(strategy_id).admit(self.backend, keys) as owner:
+                    client = self.get_client(rebalance.load_node(owner))
+                    return getattr(rebalance.TrackedClient(client, keys), name)(*args, **kwargs)
             cache_node = get_node_by_strategy_id(strategy_id)
             client = self.get_client(cache_node)
             command = getattr(client, name)
@@ -179,6 +185,7 @@ class PipelineProxy(KeyRouterMixin):
     def __init__(self, node_proxy, *args, **kwargs):
         self.node_proxy = node_proxy
         self._pipeline_pool = {}
+        self._deferred = []
         self.init_params = (args, kwargs)
         self.command_stack = []
         # 实例级快照：绑定本次 pipeline 批次，避免 thread-local pin 在入队失败/未 execute 时泄漏
@@ -187,6 +194,7 @@ class PipelineProxy(KeyRouterMixin):
     def begin_batch(self, *args, **kwargs):
         """开启新逻辑批次：丢弃上一批遗留状态（含原生 redis pipeline 已缓冲命令）。"""
         self.init_params = (args, kwargs)
+        self._deferred.clear()
         self.command_stack = []
         self._routing_snapshot = None
         for pipeline_instance in self._pipeline_pool.values():
@@ -214,7 +222,7 @@ class PipelineProxy(KeyRouterMixin):
         - 若外层已有 routing_snapshot()，复用其 routers 列表，保证嵌套一致。
         - command_stack 为空时丢弃遗留 snapshot（上一批失败且未入队成功）。
         """
-        if not self.command_stack and self._routing_snapshot is not None:
+        if not self.command_stack and not self._deferred and self._routing_snapshot is not None:
             self._routing_snapshot = None
 
         if self._routing_snapshot is not None:
@@ -229,6 +237,34 @@ class PipelineProxy(KeyRouterMixin):
         self._routing_snapshot = {"routers": STRATEGY_ROUTER_CACHE, "node_map": {}}
 
     def execute(self):
+        # Admission belongs to execute, never to enqueue. An abandoned batch
+        # cannot hold a fence and a batch crossing cutover resolves its new owner.
+        if not self._deferred:
+            return self._execute()
+        with ExitStack() as stack:
+            pending, self._deferred = self._deferred, []
+            keys = {}
+            for sid, _, _, _, _ in pending:
+                if sid in rebalance.ENROLLED:
+                    keys.setdefault(sid, set())
+            owners = {}
+            try:
+                for sid in sorted(keys):
+                    owner = stack.enter_context(rebalance.gate(sid).admit(self.node_proxy.backend, keys[sid]))
+                    owners[sid] = rebalance.load_node(owner)
+                for sid, name, args, kwargs, original in pending:
+                    node = owners.get(sid, original)
+                    pipe = self.pipeline_instance(node)
+                    if sid in owners:
+                        pipe = rebalance.TrackedClient(pipe, keys[sid])
+                    getattr(pipe, name)(*args, **kwargs)
+                    self.command_stack.append(node.id)
+            except Exception:
+                self.begin_batch(*self.init_params[0], **self.init_params[1])
+                raise
+            return self._execute()
+
+    def _execute(self):
         p_result = {}
         result = []
         try:
@@ -274,6 +310,9 @@ class PipelineProxy(KeyRouterMixin):
                     self._routing_snapshot["routers"],
                     self._routing_snapshot["node_map"],
                 )
+                if self._deferred or strategy_id in rebalance.ENROLLED:
+                    self._deferred.append((strategy_id, name, args, kwargs, cache_node))
+                    return self
                 pipeline = self.pipeline_instance(cache_node)
                 command = getattr(pipeline, name)
                 self.command_stack.append(cache_node.id)
@@ -363,6 +402,11 @@ def routed_client(proxy, key):
         return
     with routing_snapshot():
         strategy_id = proxy.strategy_id_from_key(key)
+        if strategy_id in rebalance.ENROLLED:
+            keys = set()
+            with rebalance.gate(strategy_id).admit(proxy.backend, keys) as owner:
+                yield rebalance.TrackedClient(proxy.get_client(rebalance.load_node(owner)), keys)
+            return
         node = get_node_by_strategy_id(strategy_id)
         yield proxy.get_client(node)
 
