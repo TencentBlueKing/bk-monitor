@@ -1730,12 +1730,21 @@ def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dic
     # 故障结论适用于整个故障，不混入同一响应中的单告警摘要。
     fields = []
     seen_plain: set[str] = set()
+    derivation_tail = ""
+    raw_incident_summary = analysis.get("incident_summary")
     for key, label in (
         ("incident_summary", "故障结论："),
         ("incident_root_cause", "故障根因："),
         ("incident_handling_suggestions", "处理建议："),
     ):
         value = _incident_field_text(analysis.get(key), summary=key == "incident_summary")
+        if (
+            key == "incident_summary"
+            and isinstance(raw_incident_summary, str)
+            and value
+            and len(raw_incident_summary.strip()) > len(value)
+        ):
+            derivation_tail = raw_incident_summary.strip()[len(value) :].strip()
         plain = _strip_paired_bold(value)
         if value and plain and plain not in seen_plain:
             seen_plain.add(plain)
@@ -1743,11 +1752,14 @@ def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dic
     if not fields:
         return None
     fields.append({"label": "数据范围：", "value": f"关联故障 #{incident_id} 的已有分析，结论适用于整个故障。"})
-    return {
+    card: dict[str, Any] = {
         "card_type": "alert_conclusion",
         "title": f"告警 {alert_id} · 关联故障 #{incident_id}",
         "data": {"variant": "linked", "fields": fields},
     }
+    if derivation_tail:
+        card["query_context"] = {"derivation_notes": derivation_tail[:1200]}
+    return card
 
 
 def _evidence_summary(value: Any, panel: dict, incident_id: str | None) -> str:
@@ -2380,6 +2392,10 @@ def project_alert_analysis_result(
             "running_panels": [],
             "hint": "分析结果中不包含所选面板数据，请调用监控查询工具实时查证。",
         }
+    if panel_errors:
+        for card in cards:
+            if card.get("card_type") == "alert_conclusion" and isinstance(card.get("query_context"), dict):
+                card["query_context"].pop("derivation_notes", None)
     if components == ["report"] and panel_notices:
         conclusion_card = next((c for c in cards if c.get("card_type") == "alert_conclusion"), None)
         fields = (conclusion_card.get("data") or {}).get("fields") if isinstance(conclusion_card, dict) else None

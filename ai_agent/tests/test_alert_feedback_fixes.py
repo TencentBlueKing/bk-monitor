@@ -2668,3 +2668,677 @@ def test_restricted_panel_notices_apply_links_cross_space_redaction_and_no_data(
         "value": "日志分析另有 2 类聚类结果（日志索引集 #9101），当前用户无权查看该日志索引集的分析数据（缺少日志检索（search_log_v2）权限）。",
     }
     _assert_no_private_leak(json.dumps(stored_malformed, ensure_ascii=False) + malformed_text)
+
+
+def test_prompts_and_receipts_forbid_ui_jargon_internal_codes_and_raw_timestamps():
+    from ai_agent.services import tool_presentation
+
+    prompt = tool_presentation.build_runtime_system_prompt(
+        bk_biz_id=101,
+        mounted_tool_names={
+            "execute_tool",
+            "publish_alert_diagnosis",
+            "publish_metric_series_card",
+        },
+        include_generative_ui=True,
+    )
+    assert "严禁在回复中提及「卡片」「诊断卡片」「结论面板」「面板」「组件」「回执」「已登记」「发卡」" in prompt
+    assert "analysis_task_missing" in prompt and "workspace_version_id" in prompt and "incident_version_id" in prompt
+    assert "shown_evidence" in prompt
+    assert "拒绝甩锅式免责腔" in prompt
+    assert "严禁向用户直接输出裸 Unix 秒/毫秒时间戳" in prompt
+    assert tool_presentation.tool_display_name("publish_alert_diagnosis") == "读取告警分析结果"
+    assert tool_presentation.tool_display_name("lookup_tool_schema") == "核对查询参数"
+    assert "提示用户查看卡片" not in prompt
+    assert "收到卡片登记回执后" not in prompt
+    assert "怎么分析出来的 / 依据是什么" in prompt
+    assert "询问最新实时状态" in prompt
+    assert "scope_limit=clue_only" in prompt
+    assert "换词复读一遍" in prompt
+
+    raw_receipt = tool_presentation._ok_receipt(
+        title="告警 17000000101 分析结果",
+        refs=[{"component": "alert.conclusion", "publication_id": "pub-synth-1"}],
+    )
+    parsed_receipt = json.loads(raw_receipt)
+    assert parsed_receipt["status"] == "staged"
+    assert parsed_receipt["card_count"] == 1
+    assert parsed_receipt["components"] == ["alert.conclusion"]
+    assert "已通过校验并登记" not in parsed_receipt["message"]
+    assert "勿提及卡片、面板、已登记、工具名或内部版本号" in parsed_receipt["message"]
+
+    public_json, is_err = tool_presentation.format_public_tool_result("publish_alert_diagnosis", raw_receipt)
+    assert is_err is False
+    public_summary = json.loads(public_json)
+    assert public_summary["title"] == "告警 17000000101 分析结果"
+    assert "诊断卡片" not in public_json
+
+
+def test_alert_info_model_view_normalizes_utc_anomaly_time_and_strips_internal_version(settings):
+    from ai_agent.services import tool_presentation
+    from ai_agent.services.alert_metric_query import alert_metric_query
+
+    settings.USE_TZ = True
+
+    # 1700000120 -> 2023-11-14 22:15:20 UTC / 2023-11-15 06:15:20+08:00
+    # 1700000221 -> 2023-11-14 22:17:01 UTC / 2023-11-15 06:17:01+08:00
+    # 1700000460 -> 2023-11-14 22:21:00 UTC / 2023-11-15 06:21:00+08:00
+    raw_alert = {
+        "id": "17000002210001",
+        "bk_biz_id": 101,
+        "alert_name": "synthetic_rpc_error_count",
+        "plugin_id": "bkmonitor",
+        "status": "RECOVERED",
+        "begin_time": 1700000120,
+        "first_anomaly_time": 1700000120,
+        "latest_time": 1700000120,
+        "create_time": 1700000221,
+        "end_time": 1700000460,
+        "update_time": 1700000460,
+        "graph_panel": {
+            "type": "graph",
+            "targets": [
+                {
+                    "data": {
+                        "expression": "a",
+                        "query_configs": [
+                            {
+                                "bk_biz_id": 101,
+                                "data_source_label": "custom",
+                                "data_type_label": "time_series",
+                                "table": "synth_app.__default__",
+                                "metrics": [{"field": "error_total", "method": "SUM", "alias": "a"}],
+                                "interval": 60,
+                                "group_by": ["service_name"],
+                                "where": [
+                                    {"key": "service_name", "method": "eq", "value": ["synth-api"], "condition": "and"}
+                                ],
+                            }
+                        ],
+                    }
+                }
+            ],
+        },
+        "extra_info": {
+            "incident_version_id": "1700000999_synthver",
+            "strategy": {
+                "id": 501,
+                "name": "合成服务错误计数策略",
+                "scenario": "application_check",
+                "labels": ["rpc", "gateway"],
+                "detects": [{"level": 1, "trigger_config": {"count": 1, "check_window": 5}}],
+                "items": [
+                    {
+                        "id": 601,
+                        "name": "error_total",
+                        "metric_type": "custom",
+                        "expression": "a",
+                        "algorithms": [
+                            {"level": 1, "type": "Threshold", "config": [[{"method": "gte", "threshold": 15}]]}
+                        ],
+                        "blob": "x" * 1600,
+                    }
+                ],
+                "notice": {"options": {"huge_blob": "y" * 1600}},
+            },
+            "origin_alarm": {
+                "trigger_time": 1700000221,
+                "data": {"time": 1700000120, "detect_time": 1700000221.25},
+                "anomaly": {
+                    "1": {
+                        "anomaly_message": "SUM(error_total) >= 15, current 24",
+                        "anomaly_time": "2023-11-14 22:17:01",
+                    }
+                },
+            },
+        },
+    }
+    metric_query = alert_metric_query(raw_alert, alert_id="17000002210001", bk_biz_id=101)
+    assert metric_query is not None
+    assert metric_query["time_range"]["start"].endswith("+08:00")
+    assert metric_query["time_range"]["end"].endswith("+08:00")
+
+    tool_result = {
+        "status": "success",
+        "tool_name": "get_alert_info",
+        "host_evidence": {"alert_metric_query": metric_query},
+        "data": raw_alert,
+    }
+    view = tool_presentation.bound_tool_result_for_model(tool_result, result_ref="ev-synth-alert")
+
+    # Original evidence object stays intact for TurnEvidenceStore consumers.
+    assert raw_alert["extra_info"]["incident_version_id"] == "1700000999_synthver"
+    assert "graph_panel" in raw_alert
+    assert "notice" in raw_alert["extra_info"]["strategy"]
+    assert raw_alert["extra_info"]["origin_alarm"]["anomaly"]["1"]["anomaly_time"] == "2023-11-14 22:17:01"
+
+    # Model-facing view strips internal version ID, compacts bulky graph_panel/strategy, and normalizes +08:00.
+    serialized = json.dumps(view, ensure_ascii=False)
+    assert "incident_version_id" not in serialized
+    assert "1700000999_synthver" not in serialized
+    assert "2023-11-14 22:17:01" not in serialized
+    assert "graph_panel" not in view["data"]
+    assert view["data"]["extra_info"]["strategy"] == {
+        "id": 501,
+        "name": "合成服务错误计数策略",
+        "scenario": "application_check",
+        "labels": ["rpc", "gateway"],
+        "detects": [{"level": 1, "trigger_config": {"count": 1, "check_window": 5}}],
+        "items": [
+            {
+                "id": 601,
+                "name": "error_total",
+                "metric_type": "custom",
+                "expression": "a",
+                "algorithms": [{"level": 1, "type": "Threshold", "config": [[{"method": "gte", "threshold": 15}]]}],
+            }
+        ],
+    }
+    assert view["data"]["extra_info"]["origin_alarm"]["anomaly"]["1"]["anomaly_time"] == "2023-11-15 06:17:01+08:00"
+    assert view["host_evidence"]["timezone"] == "Asia/Shanghai (UTC+08:00)"
+    assert list(view).index("host_evidence") < list(view).index("data")
+    assert view["host_evidence"]["alert_time_beijing"] == {
+        "first_anomaly_time": "2023-11-15 06:15:20+08:00",
+        "begin_time": "2023-11-15 06:15:20+08:00",
+        "create_time": "2023-11-15 06:17:01+08:00",
+        "latest_time": "2023-11-15 06:15:20+08:00",
+        "end_time": "2023-11-15 06:21:00+08:00",
+        "update_time": "2023-11-15 06:21:00+08:00",
+    }
+
+    # Custom third-party push already carrying local +08:00 naive wall time must not be shifted +8h twice.
+    custom_local = deepcopy(tool_result)
+    custom_local["data"]["plugin_id"] = "custom_push"
+    custom_local["data"]["extra_info"]["origin_alarm"]["anomaly"]["1"]["anomaly_time"] = "2023-11-15T06:17:01.250000"
+    local_view = tool_presentation.bound_tool_result_for_model(custom_local)
+    assert (
+        local_view["data"]["extra_info"]["origin_alarm"]["anomaly"]["1"]["anomaly_time"] == "2023-11-15 06:17:01+08:00"
+    )
+
+
+def test_history_scrubs_workspace_version_id_and_range_query_annotates_stat_beijing(monkeypatch, settings):
+    from contextlib import nullcontext
+
+    from ai_agent.services import hermes_history, observability_tools, tool_presentation
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, TurnPublicationCollector
+    from kernel_api.unified_mcp import permissions, registry
+
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    _mock_user_scope(monkeypatch)
+    monkeypatch.setitem(sys.modules, "hermes_core", SimpleNamespace(HermesTool=lambda **kw: SimpleNamespace(**kw)))
+    monkeypatch.setattr(
+        observability_tools,
+        "inprocess_request_scope",
+        lambda u, b: nullcontext(SimpleNamespace(user=u)),
+    )
+    monkeypatch.setattr(
+        registry,
+        "get_tool_registry",
+        lambda: SimpleNamespace(get=lambda _n: SimpleNamespace(iam_action="view_event_v2", native_only=False)),
+    )
+    monkeypatch.setattr(
+        permissions,
+        "session_permission_state",
+        lambda *a, **kw: {"authorized": True, "state": "granted", "authorization_source": "native"},
+    )
+    monkeypatch.setattr(permissions, "ensure_session_monitor_business_permission", lambda *a, **kw: None)
+
+    collector = TurnPublicationCollector(
+        session_code="sess-synth-hist",
+        username="alice",
+        tenant_id="default",
+        bk_biz_id=101,
+        turn_id="turn-1",
+    )
+    ref = collector.publish(
+        "alert_conclusion",
+        {
+            "variant": "linked",
+            "fields": [{"label": "故障根因：", "value": "合成根因结论"}],
+        },
+        title="关联故障结论",
+        source_alert_id="17000002210001",
+        query_context={"requires_alert_view": True, "requires_incident_view": True},
+    )
+    collector.bind(assistant_message_id="msg-1")
+
+    assistant_text = (
+        "已复用[关联故障 #90101]"
+        "(https://incident.example.test/bkcc_101/record/fault/90101?workspace_version_id=8801)"
+        "的分析结果，详情另见"
+        "[快照](https://incident.example.test/bkcc_101/record/fault/90101?workspace_version_id=8801&tab=graph)。"
+    )
+    records = [
+        {"role": "user", "content": "帮我分析告警 17000002210001", "property": {"turn_id": "turn-1"}},
+        {
+            "role": "assistant",
+            "content": assistant_text,
+            "property": {
+                "turn_id": "turn-1",
+                "builtin_property": {"message_id": "msg-1"},
+                "extra": {GENERATIVE_UI_EXTRA_KEY: [ref]},
+            },
+        },
+        {"role": "user", "content": "这个故障是怎么分析出来的？", "property": {"turn_id": "turn-2"}},
+    ]
+    _, model_history, current_q = hermes_history.convert_session_context(
+        records,
+        session_code="sess-synth-hist",
+        username="alice",
+        bk_biz_id=101,
+    )
+    assert current_q == "这个故障是怎么分析出来的？"
+    assert "workspace_version_id" not in json.dumps(model_history, ensure_ascii=False)
+    assert "https://incident.example.test/bkcc_101/record/fault/90101)" in model_history[1]["content"]
+    assert "https://incident.example.test/bkcc_101/record/fault/90101?tab=graph)" in model_history[1]["content"]
+    # Stored record remains untouched for frontend jump links.
+    assert "workspace_version_id=8801" in records[1]["content"]
+
+    # Model-mounted publish_alert_diagnosis omits workspace_version_id, while direct mode preserves it.
+    projected = project_alert_analysis_result(
+        {
+            "schema_version": "1.0",
+            "subject": {"type": "alert", "alert_id": "17000002210001"},
+            "status": "succeeded",
+            "source": {
+                "type": "incident_analysis",
+                "reuse_incident": True,
+                "mode": 1,
+                "incident_id": "90101",
+                "workspace_version_id": 8801,
+            },
+            "is_mock": False,
+            "analysis": {"incident_summary": "合成故障摘要"},
+        },
+        alert_id="17000002210001",
+        components=["report"],
+    )
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lambda **kw: deepcopy(projected))
+
+    llm_collector = TurnPublicationCollector(
+        session_code="sess-llm", username="alice", tenant_id="default", bk_biz_id=101, turn_id="t-llm"
+    )
+    llm_tool = next(
+        t
+        for t in tool_presentation.build_generative_ui_tools(llm_collector, for_model=True)
+        if t.name == "publish_alert_diagnosis"
+    )
+    llm_receipt = json.loads(asyncio.run(llm_tool.handler(alert_id="17000002210001", components=["report"])))
+    assert llm_receipt["evidence_summary"] == {"incident_id": "90101"}
+    assert "workspace_version_id" not in json.dumps(llm_receipt, ensure_ascii=False)
+
+    direct_collector = TurnPublicationCollector(
+        session_code="sess-direct", username="alice", tenant_id="default", bk_biz_id=101, turn_id="t-dir"
+    )
+    direct_tool = next(
+        t
+        for t in tool_presentation.build_generative_ui_tools(direct_collector, for_model=False)
+        if t.name == "publish_alert_diagnosis"
+    )
+    direct_receipt = json.loads(asyncio.run(direct_tool.handler(alert_id="17000002210001", components=["report"])))
+    assert direct_receipt["evidence_summary"] == {"incident_id": "90101", "workspace_version_id": 8801}
+
+    # Non-compacted execute_range_query annotates stat_time_beijing without mutating raw series or empty payload.
+    raw_metric = {
+        "status": "success",
+        "tool_name": "execute_range_query",
+        "data": {
+            "series": [
+                {
+                    "target": "synth_error_total",
+                    "datapoints": [[0, 1700000040000], [24, 1700000160000], [0, 1700000220000]],
+                    "stat": {
+                        "min": [1700000040000, 0],
+                        "max": [1700000160000, 24],
+                        "first": [1700000040000, 0],
+                        "last": [1700000220000, 0],
+                        "avg": [0, 8.0],
+                    },
+                }
+            ]
+        },
+    }
+    metric_view = tool_presentation.bound_tool_result_for_model(raw_metric)
+    assert metric_view["data"] == raw_metric["data"]
+    assert metric_view["host_evidence"]["timezone"] == "Asia/Shanghai (UTC+08:00)"
+    assert list(metric_view).index("host_evidence") < list(metric_view).index("data")
+    assert metric_view["host_evidence"]["stat_time_beijing"] == [
+        {
+            "series": "synth_error_total",
+            "min": "2023-11-15 06:14:00+08:00",
+            "max": "2023-11-15 06:16:00+08:00",
+            "first": "2023-11-15 06:14:00+08:00",
+            "last": "2023-11-15 06:17:00+08:00",
+        }
+    ]
+    empty_metric = {"tool_name": "execute_range_query", "data": {"series": []}}
+    assert tool_presentation.bound_tool_result_for_model(empty_metric, limit=800) == empty_metric
+
+
+def test_followup_turn_restores_authorized_shown_evidence_and_hides_on_permission_revocation(monkeypatch, settings):
+    from contextlib import nullcontext
+
+    from ai_agent.services import direct_diagnosis, hermes_history, observability_tools
+    from ai_agent.services.generative_ui import (
+        GENERATIVE_UI_EXTRA_KEY,
+        GENERATIVE_UI_PUBLICATION_MARKER,
+        TurnPublicationCollector,
+    )
+    from kernel_api.unified_mcp import permissions, registry
+
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    _mock_user_scope(monkeypatch)
+    monkeypatch.setattr(
+        observability_tools,
+        "inprocess_request_scope",
+        lambda u, b: nullcontext(SimpleNamespace(user=u)),
+    )
+    monkeypatch.setattr(
+        registry,
+        "get_tool_registry",
+        lambda: SimpleNamespace(get=lambda _n: SimpleNamespace(iam_action="view_event_v2", native_only=False)),
+    )
+    allow_incident = {"value": True}
+
+    def fake_biz_perm(*_a, **_kw):
+        from rest_framework.exceptions import PermissionDenied
+
+        if not allow_incident["value"]:
+            raise PermissionDenied("revoked")
+
+    monkeypatch.setattr(
+        permissions,
+        "session_permission_state",
+        lambda *a, **kw: {"authorized": True, "state": "granted", "authorization_source": "native"},
+    )
+    monkeypatch.setattr(permissions, "ensure_session_monitor_business_permission", fake_biz_perm)
+
+    alert_id = "17000002210001"
+    collector = TurnPublicationCollector(
+        session_code="sess-shown-ev",
+        username="alice",
+        tenant_id="default",
+        bk_biz_id=101,
+        turn_id="turn-1",
+    )
+    refs = collector.publish_many(
+        [
+            {
+                "card_type": "alert_conclusion",
+                "title": f"告警 {alert_id} · 关联故障 #90101",
+                "query_context": {
+                    "derivation_notes": "- 影响面分析：影响 5 个实例\n- 因果关系链：9 位时间戳参数非法 -> 下游拒绝 -> 触发错误计数告警"
+                },
+                "data": {
+                    "variant": "linked",
+                    "fields": [
+                        {
+                            "label": "故障结论：",
+                            "value": {
+                                "content": "${APMService:synth_gateway_web} 向下游查询引擎传入非法 9 位时间戳参数",
+                                "format": "markdown",
+                            },
+                        },
+                        {
+                            "label": "故障根因：",
+                            "value": {"content": "synth_gateway_web 参数校验缺失", "format": "markdown"},
+                        },
+                        {
+                            "label": "处理建议：",
+                            "value": {"content": "修复上游请求中的时间戳精度校验", "format": "markdown"},
+                        },
+                    ],
+                },
+            },
+            {
+                "card_type": "alert_dimension",
+                "title": "异常维度分析",
+                "data": {
+                    "summary": {"content": "异常集中在 synth_gateway_web 副本集", "format": "markdown"},
+                    "items": [
+                        {
+                            "id": "dim-1",
+                            "dimensions": {"service_name": "synth_gateway_web", "namespace": "prod"},
+                            "alertCount": 3,
+                            "score": 0.964,
+                        }
+                    ],
+                },
+            },
+            {
+                "card_type": "alert_trace",
+                "title": "Trace 分析",
+                "query_context": {"app_name": "synth_apm_app"},
+                "data": {
+                    "summary": {
+                        "content": "异常集中在 synth_gateway_web -> synth-query-engine，错误调用 46 条",
+                        "format": "markdown",
+                    },
+                    "items": [
+                        {
+                            "id": "tr-1",
+                            "serviceName": "synth_gateway_web",
+                            "spanName": "POST /query/ts",
+                            "traceId": "a" * 32,
+                            "spanId": "b" * 16,
+                            "error": "invalid timestamp length: 9",
+                            "logCount": 46,
+                        }
+                    ],
+                },
+            },
+            {
+                "card_type": "alert_log",
+                "title": "日志聚类分析",
+                "query_context": {"index_set_id": 7001},
+                "data": {
+                    "summary": {
+                        "content": "关联日志未见 50x、连接超时或连接池耗尽",
+                        "format": "markdown",
+                    },
+                    "items": [{"id": "lg-1", "pattern": "IAM 400 minor warning", "logCount": 2}],
+                },
+            },
+        ],
+        source_alert_id=alert_id,
+        query_context={"requires_alert_view": True, "requires_incident_view": True},
+    )
+    collector.bind(assistant_message_id="msg-turn-1")
+
+    call = {
+        "id": "call-diag-1",
+        "function": {
+            "name": "publish_alert_diagnosis",
+            "arguments": json.dumps({"alert_id": alert_id, "components": ["report"]}),
+        },
+    }
+    records = [
+        {"role": "user", "content": f"帮我分析告警 {alert_id}", "property": {"turn_id": "turn-1"}},
+        {
+            "role": "assistant",
+            "content": "",
+            "property": {"turn_id": "turn-1", "builtin_property": {"tool_calls": [call]}},
+        },
+        {
+            "role": "tool",
+            "content": json.dumps(
+                {
+                    "status": "staged",
+                    "title": f"告警 {alert_id} 分析结果",
+                    "card_count": 4,
+                    "components": ["alert.conclusion", "alert.dimension", "alert.trace", "alert.log"],
+                },
+                ensure_ascii=False,
+            ),
+            "property": {"turn_id": "turn-1", "builtin_property": {"tool_call_id": "call-diag-1"}},
+        },
+        {
+            "role": "assistant",
+            "content": (
+                "已复用[关联故障 #90101]"
+                "(https://incident.example.test/bkcc_101/record/fault/90101?workspace_version_id=8801)"
+                "的分析结果。以下结论适用于整个故障。"
+            ),
+            "property": {
+                "turn_id": "turn-1",
+                "builtin_property": {"message_id": "msg-turn-1"},
+                "extra": {GENERATIVE_UI_EXTRA_KEY: refs},
+            },
+        },
+        {"role": "user", "content": "这个故障是怎么分析出来的？你的依据是啥？", "property": {"turn_id": "turn-2"}},
+    ]
+
+    _, model_history, current_q = hermes_history.convert_session_context(
+        records,
+        session_code="sess-shown-ev",
+        username="alice",
+        bk_biz_id=101,
+    )
+    assert current_q == "这个故障是怎么分析出来的？你的依据是啥？"
+    tool_turn = next(t for t in model_history if t["role"] == "tool")
+    tool_payload = json.loads(tool_turn["content"])
+    shown = tool_payload["shown_evidence"]
+    assert len(shown) == 4
+    assert shown[0]["conclusion_fields"][0] == {
+        "label": "故障结论",
+        "value": "synth_gateway_web 向下游查询引擎传入非法 9 位时间戳参数",
+    }
+    assert "因果关系链" in shown[0]["derivation_basis"]
+    assert shown[1]["top_dimensions"][0]["dimensions"] == {"service_name": "synth_gateway_web", "namespace": "prod"}
+    assert shown[2]["app_name"] == "synth_apm_app"
+    assert shown[2]["trace_samples"][0]["error"] == "invalid timestamp length: 9"
+    assert shown[2]["trace_samples"][0]["count"] == 46
+    assert shown[3]["index_set_id"] == 7001
+    assert "${APMService:" not in tool_turn["content"]
+    assert "workspace_version_id" not in json.dumps(model_history, ensure_ascii=False)
+    # Original stored records remain untouched.
+    assert "shown_evidence" not in records[2]["content"]
+
+    # Direct incident_context reply uses natural colleague phrasing without UI jargon ("下方卡片").
+    ctx_reply = direct_diagnosis._reply(
+        {
+            GENERATIVE_UI_PUBLICATION_MARKER: True,
+            "card_count": 1,
+            "source_type": "incident_context",
+        },
+        "report",
+    )
+    assert "排查线索" in ctx_reply and "卡片" not in ctx_reply
+
+    # Revoking single-panel log index-set permission omits log_samples while keeping authorized conclusion/trace.
+    denied_tools = {"search_logs"}
+    monkeypatch.setattr(
+        permissions,
+        "session_permission_state",
+        lambda tool_def, *a, **kw: (
+            {"authorized": False, "state": "missing", "authorization_source": "native"}
+            if getattr(tool_def, "name", "") in denied_tools
+            else {"authorized": True, "state": "granted", "authorization_source": "native"}
+        ),
+    )
+    monkeypatch.setattr(
+        registry,
+        "get_tool_registry",
+        lambda: SimpleNamespace(get=lambda n: SimpleNamespace(name=n, iam_action="view_event_v2", native_only=False)),
+    )
+    _, partial_history, _ = hermes_history.convert_session_context(
+        records,
+        session_code="sess-shown-ev",
+        username="alice",
+        bk_biz_id=101,
+    )
+    partial_tool = json.loads(next(t for t in partial_history if t["role"] == "tool")["content"])
+    assert partial_tool["shown_evidence"][0]["conclusion_fields"][0]["label"] == "故障结论"
+    assert "derivation_basis" not in partial_tool["shown_evidence"][0]
+    assert partial_tool["shown_evidence"][3]["restricted"] is True
+    assert "7001" not in json.dumps(partial_tool["shown_evidence"][3], ensure_ascii=False)
+    assert "IAM 400" not in json.dumps(partial_tool["shown_evidence"][3], ensure_ascii=False)
+
+    # incident_context marks scope_limit="clue_only", preserves tail "受限证据：", and marks truncated card lists.
+    clue_digest = hermes_history.summarize_authorized_publications(
+        [
+            {
+                "publication_id": "pub-clue-1",
+                "card_type": "alert_conclusion",
+                "title": "关联故障线索",
+                "source_alert_id": alert_id,
+                "query_context": {"source_type": "incident_context"},
+                "spec": {
+                    "root": "card",
+                    "elements": {
+                        "card": {
+                            "props": {
+                                "data": {
+                                    "fields": [
+                                        *[{"label": f"字段{i}：", "value": f"合成值{i}"} for i in range(1, 6)],
+                                        {"label": "受限证据：", "value": "Trace 分析因无权未展示"},
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                },
+            },
+            {
+                "publication_id": "pub-clue-2",
+                "card_type": "alert_dimension",
+                "title": "维度线索",
+                "source_alert_id": alert_id,
+                "query_context": {"source_type": "incident_context"},
+                "spec": {
+                    "root": "card",
+                    "elements": {"card": {"props": {"data": {"summary": "合成超长摘要" * 40}}}},
+                },
+            },
+        ],
+        max_chars=380,
+    )
+    assert clue_digest[0]["source_type"] == "incident_context"
+    assert clue_digest[0]["scope_limit"] == "clue_only"
+    assert clue_digest[0]["conclusion_fields"][-1] == {"label": "受限证据", "value": "Trace 分析因无权未展示"}
+    assert clue_digest[-1] == {"truncated": True}
+
+    # Mock publication marks is_mock=True and never injects mock text as real diagnostic evidence.
+    mock_collector = TurnPublicationCollector(
+        session_code="sess-mock-ev",
+        username="alice",
+        tenant_id="default",
+        bk_biz_id=101,
+        turn_id="turn-m",
+    )
+    mock_ref = mock_collector.publish(
+        "alert_conclusion",
+        {"variant": "unlinked", "fields": [{"label": "原因：", "value": "假联调结论不应作为真实依据"}]},
+        title="联调结论",
+        source_alert_id=alert_id,
+        query_context={"requires_alert_view": True, "is_mock": True},
+    )
+    mock_collector.bind(assistant_message_id="msg-m")
+    mock_digest = hermes_history.summarize_authorized_publications(
+        [
+            {
+                **mock_ref,
+                "card_type": "alert_conclusion",
+                "title": "联调结论",
+                "source_alert_id": alert_id,
+                "query_context": {"requires_alert_view": True, "is_mock": True},
+                "spec": {"root": "card", "elements": {"card": {"props": {"data": {"fields": []}}}}},
+            }
+        ]
+    )
+    assert mock_digest[0]["is_mock"] is True and "假联调结论" not in json.dumps(mock_digest, ensure_ascii=False)
+
+    # Revoking VIEW_BUSINESS fails closed and withholds shown_evidence completely from subsequent turns.
+    denied_tools.clear()
+    allow_incident["value"] = False
+    _, revoked_history, _ = hermes_history.convert_session_context(
+        records,
+        session_code="sess-shown-ev",
+        username="alice",
+        bk_biz_id=101,
+    )
+    revoked_str = json.dumps(revoked_history, ensure_ascii=False)
+    assert "shown_evidence" not in revoked_str
+    assert "synth_gateway_web" not in revoked_str
+    assert "请重新查询告警分析以确认关联范围。" in revoked_str
