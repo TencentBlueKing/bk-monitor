@@ -591,6 +591,25 @@ def test_start_golang_drops_process_selector_and_selected_pids_disable_dynamic(w
     assert selector["config"]["enable_dynamic_collection"] is False
 
 
+@pytest.mark.parametrize(
+    ("collection_type", "collection_method"),
+    [("java_cpu", "java"), ("java_allocation", "java"), ("python_cpu", "python"), ("python_wall", "python")],
+)
+def test_start_java_and_python_require_process_selector(web, cmdb, collection_type, collection_method):
+    request = {"confirm": True, "bk_biz_id": 2, "collection_type": collection_type, "ips": ["127.0.0.1"]}
+    with pytest.raises(ValidationError):
+        facade.StartActiveProfilingResource().request(**request)
+    assert "SubmitTaskResource" not in web.calls
+
+    facade.StartActiveProfilingResource().request(
+        **request, process_selector={"type": "command", "config": {"match_pattern": "demo"}}
+    )
+    payload = web.calls["SubmitTaskResource"][0]
+    assert (payload["collection_method"], payload["collection_type"]) == (collection_method, collection_type)
+    assert payload["collector_config"] == {"duration_sec": 30}
+    assert payload["process_selector"]["config"]["match_pattern"] == "demo"
+
+
 def test_create_plan_converts_schedule_and_looks_up_task_id(web, cmdb):
     execute_at = int(time.time()) + 3600
     created = {"task_id": 501, "name": "nightly", "deployment_status": "deploying"}

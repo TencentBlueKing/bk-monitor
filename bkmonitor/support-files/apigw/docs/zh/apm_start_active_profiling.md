@@ -11,15 +11,17 @@
 | 字段名                   | 类型        | 是否必选 | 描述                                                                                         |
 |-----------------------|-----------|------|--------------------------------------------------------------------------------------------|
 | bk_biz_id             | int       | 是    | 业务ID                                                                                       |
-| collection_type       | str       | 是    | 采集类型：`native_cpu` 为 Perf 采集原生进程 CPU，须传 `process_selector`；`go_cpu` / `go_heap` 拉取 Go pprof 的 CPU / Heap，不传 `process_selector` |
+| collection_type       | str       | 是    | 采集类型：`native_cpu` 为 Perf 采集原生进程 CPU，`java_cpu` / `java_allocation` 采集 Java 进程的 CPU / 内存分配，`python_cpu` / `python_wall` 采集 Python 进程的 CPU / 墙上时间，都须传 `process_selector`；`go_cpu` / `go_heap` 拉取 Go pprof 的 CPU / Heap，不传 `process_selector` |
 | name                  | str       | 否    | 任务名称，最长 128 字符，默认为 `{采集类型}_{当前时间}`                                                         |
 | ips                   | list[str] | 否    | 目标主机内网 IP，在业务内解析；同一 IP 对应多台主机时报错，需改用 `bk_host_ids`。与 `bk_host_ids` 至少传一个                     |
 | bk_host_ids           | list[int] | 否    | 业务内的目标主机 ID                                                                                |
-| process_selector      | dict      | 否    | 进程选择器，`native_cpu` 必传，见下方说明                                                                 |
+| process_selector      | dict      | 否    | 进程选择器，`go_cpu` / `go_heap` 不传，其余类型必传，见下方说明                                                                 |
 | collector_config      | dict      | 否    | 采集参数，未传字段使用默认值，见下方说明                                                                       |
 | resource_guard_config | dict      | 否    | 资源保护参数，未传字段使用默认值，见下方说明                                                                     |
 
 #### process_selector
+
+Java、Python 只采集匹配结果中的 Java、Python 进程，其他进程自动忽略；一个都没有时该主机采集失败，`error_type` 为 `process_not_found`。
 
 | 字段名    | 类型   | 是否必选 | 描述                                                   |
 |--------|------|------|------------------------------------------------------|
@@ -41,7 +43,7 @@ config 字段：
 
 | 字段名          | 类型  | 适用类型                | 描述                            |
 |--------------|-----|---------------------|-------------------------------|
-| duration_sec | int | native_cpu / go_cpu | 采集时长(秒)，最大 300，默认 30          |
+| duration_sec | int | 除 go_heap 外的类型     | 采集时长(秒)，最大 300，默认 30          |
 | frequency_hz | int | native_cpu          | 采样频率(Hz)，默认 99                |
 | stack_unwind | str | native_cpu          | 栈回溯方式，`fp` 或 `dwarf`，默认 `fp`  |
 | ip_address   | str | go_cpu / go_heap    | 目标主机上的 pprof 地址，默认 127.0.0.1 |

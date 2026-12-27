@@ -402,7 +402,7 @@ def test_query_hosts_orders_by_scheduled_at_and_derives_outdate(query_rows):
     assert rows[0]["started_at"] is None
     assert rows[2]["task"] == {"name": "go-cpu-legacy", "schedule_type": "immediate"}
     assert [row["status"] for row in rows[3:]] == ["failed", "outdate"]
-    # 只有失败的行带失败类型和原始执行信息，供前端悬浮在状态上时展示、查看详情时展示原始信息
+    # 失败的行带失败类型和原始执行信息，供前端悬浮在状态上时展示、查看详情时展示原始信息
     assert [(row.get("error_type"), row.get("message")) for row in rows] == [
         (None, None),
         (None, None),
@@ -413,6 +413,36 @@ def test_query_hosts_orders_by_scheduled_at_and_derives_outdate(query_rows):
 
     page = QueryActiveProfilingHostsResource().request({**TIME_RANGE, "offset": 1, "limit": 2})["data"]
     assert host_keys(page) == [(RECENT_AT, 456), (MID_AT, 459)]
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_query_hosts_explains_partially_succeeded_rows(query_rows):
+    """部分成功的行说明哪些进程没采到、为什么；按展示状态判断，解析中和已过期的行不带，执行详情始终带"""
+    reason = {
+        "status": "partial_succeed",
+        "error_type": "processes_exited",
+        "message": "1 of 2 matched processes were no longer available: pid 2342 (order_api)",
+    }
+    cron_hosts = ActiveProfilingHostExecution.objects.filter(execution_id=query_rows.cron.id)
+    cron_hosts.filter(bk_host_id=456).update(**reason)
+    cron_hosts.filter(bk_host_id=457).update(started_at=NOW_MS - 32 * 1000, finished_at=NOW_MS - 1000, **reason)
+    ActiveProfilingHostExecution.objects.filter(execution_id=query_rows.expired.id, bk_host_id=456).update(**reason)
+
+    rows = [row for row in query_hosts() if row["scheduled_at"] != MID_AT]
+    assert [(row["bk_host_id"], row["status"], row.get("error_type"), row.get("message")) for row in rows] == [
+        (457, "parsing", None, None),
+        (456, "partial_succeed", "processes_exited", reason["message"]),
+        (458, "failed", "dispatch_failed", "agent not ready"),
+        (456, "outdate", None, None),
+    ]
+
+    detail = QueryActiveProfilingExecutionDetailResource().request(
+        {"bk_biz_id": 2, "task_id": 12, "scheduled_at": RECENT_AT}
+    )
+    assert [(host["status"], host["error_type"], host["message"]) for host in detail["hosts"]] == [
+        ("partial_succeed", "processes_exited", reason["message"]),
+        ("parsing", "processes_exited", reason["message"]),
+    ]
 
 
 @pytest.mark.django_db(databases="__all__")
@@ -1766,7 +1796,8 @@ def test_es_query_hosts_uses_latest_duplicated_event(host_query_apis):
     assert [row["status"] for row in query_es_hosts(EVENT_LIST_REQUEST)] == ["failed"]
 
 
-def test_es_query_hosts_returns_error_type_only_on_failed_rows(host_query_apis):
+def test_es_query_hosts_explains_failed_and_partially_succeeded_rows(host_query_apis):
+    reason = {"error_type": "java_attach_failed", "message": "pid 2342 (java): the JVM disables dynamic attach"}
     legacy_failed = finished_event("failed", 1788210801000, 1788210802000, message="perf unsuccessful")
     content = json.loads(legacy_failed["event"]["content"])
     # 旧版采集端不上报 error_type
@@ -1776,18 +1807,28 @@ def test_es_query_hosts_returns_error_type_only_on_failed_rows(host_query_apis):
     host_query_apis["events"].extend(
         [
             finished_event("failed", 1788411801000, 1788411802000, error_type="report_failed", message="send failed"),
+            finished_event(
+                "partial_succeed", HOST_QUERY_NOW - 32000, HOST_QUERY_NOW - 1000, scheduled_at=1788411700000, **reason
+            ),
+            finished_event("partial_succeed", 1788310801000, 1788310832000, scheduled_at=1788310900000, **reason),
             finished_event("succeed", 1788310801000, 1788310832000, scheduled_at=1788310800000),
             legacy_failed,
+            finished_event(
+                "partial_succeed", EXPIRE_BEFORE - 999, EXPIRE_BEFORE - 500, scheduled_at=EXPIRE_BEFORE - 1000, **reason
+            ),
         ]
     )
 
     rows = query_es_hosts(EVENT_LIST_REQUEST)
 
-    # 失败的行带原始执行信息，旧版采集端同样带上，成功的行不带
+    # 失败与部分成功的行带原始执行信息，旧版采集端的失败同样带上；成功、解析中和已过期的行不带，与 MySQL 查询一致
     assert [(row["status"], row.get("error_type"), row.get("message")) for row in rows] == [
         ("failed", "report_failed", "send failed"),
+        ("parsing", None, None),
+        ("partial_succeed", reason["error_type"], reason["message"]),
         ("succeed", None, None),
         ("failed", "", "perf unsuccessful"),
+        ("outdate", None, None),
     ]
 
 

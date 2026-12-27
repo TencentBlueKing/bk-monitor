@@ -46,6 +46,7 @@ from apm.constants import (
     ACTIVE_PROFILING_PRECALCULATE_LAG_MS,
     ACTIVE_PROFILING_PROCESS_TOPK_RECENT_ROWS,
     ACTIVE_PROFILING_PROFILE_SERVICE_NAME,
+    ACTIVE_PROFILING_REASON_STATUSES,
     ACTIVE_PROFILING_RUNNING_WINDOW_MS,
     ACTIVE_PROFILING_SUBSCRIPTION_STEP_ID,
     ACTIVE_PROFILING_SUCCEED_STATUSES,
@@ -922,11 +923,12 @@ class ActiveProfilingExecutionQueryHandler:
         task = {"name": execution.task_name, "schedule_type": execution.schedule_type}
         if execution.schedule_type != "immediate":
             task = {"task_id": execution.task_id, **task}
+        status = self._display_host_status(host)
         row = {
             "bk_host_id": host.bk_host_id,
             "ip": host.ip,
             "processes": host.processes,
-            "status": self._display_host_status(host),
+            "status": status,
             "started_at": host.started_at,
             "finished_at": host.finished_at,
             "duration_ms": self._get_duration_ms(execution),
@@ -936,13 +938,13 @@ class ActiveProfilingExecutionQueryHandler:
             "creator": execution.creator,
             "scheduled_at": host.scheduled_at,
         }
-        # 只有失败的行带失败类型和原始执行信息：前端悬浮在状态上时按类型给出展示文案，查看详情时展示原始信息；
-        # 旧版采集端不上报失败类型，为空串
-        if host.status == "failed":
+        # 失败与部分成功的行带失败类型和原始执行信息：前端悬浮在状态上时按类型给出展示文案，查看详情时展示原始信息；
+        # 按展示状态判断，部分成功在解析中或过期后不带。旧版采集端不上报失败类型，为空串
+        if status in ACTIVE_PROFILING_REASON_STATUSES:
             row["error_type"] = host.error_type
             row["message"] = host.message
         # 取消的行带执行信息，与执行详情一致显示取消人
-        elif host.status == "cancelled":
+        elif status == "cancelled":
             row["message"] = build_cancelled_message(host.cancelled_by)
         return row
 

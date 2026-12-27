@@ -24,6 +24,7 @@ from apm.constants import (
     ACTIVE_PROFILING_PARSING_MS,
     ACTIVE_PROFILING_PLANNED_SCHEDULE_TYPES,
     ACTIVE_PROFILING_PROCESS_TOPK_RECENT_ROWS,
+    ACTIVE_PROFILING_REASON_STATUSES,
     ACTIVE_PROFILING_RUNNING_WINDOW_MS,
     ACTIVE_PROFILING_STARTED_EVENT,
     ACTIVE_PROFILING_SUCCEED_STATUSES,
@@ -194,13 +195,14 @@ class ActiveProfilingEventQueryHandler:
         task = {"name": self._override_task_name(key, dimensions, overrides), "schedule_type": schedule_type}
         if task_id:
             task = {"task_id": int(task_id), **task}
-        # 只有失败和取消的行带执行信息，只有失败的行带失败类型，与 MySQL 查询的口径一致
-        if row["status"] not in ("failed", "cancelled"):
+        # 失败与部分成功的行带失败类型和执行信息，取消的行只带执行信息；按展示状态判断，与 MySQL 查询的口径一致
+        status = self._display_host_status(row)
+        if status not in (*ACTIVE_PROFILING_REASON_STATUSES, "cancelled"):
             del row["message"]
-        if row["status"] != "failed":
+        if status not in ACTIVE_PROFILING_REASON_STATUSES:
             del row["error_type"]
         row.update(
-            status=self._display_host_status(row),
+            status=status,
             task=task,
             collection_method=dimensions["collection_method"],
             collection_type=dimensions["collection_type"],
