@@ -29,6 +29,7 @@ from bkmonitor.utils.local import local
 from bkmonitor.utils.request import get_request, set_request
 from constants.common import DEFAULT_TENANT_ID
 from kernel_api.unified_mcp.permissions import (
+    _INLINE_SESSION_ATTESTATION,
     INTERNAL_FIELDS,
     AuthorizationUnavailable,
     authenticated_session_user,
@@ -42,17 +43,32 @@ from kernel_api.unified_mcp.registry import ToolDefinition, get_tool_registry
 logger = logging.getLogger("ai_whale")
 
 READ_CAPABILITIES = frozenset({"discovery", "query", "analysis", "detail", "relation"})
+# 按 Unified MCP 领域划分：开放观测数据、状态查询与元数据领域；
+# 涉及采集清洗配置、预计算规则配置及主机文件提取操作的领域暂不纳入。
 READ_CATEGORIES = (
     "metrics",
     "log",
     "alert",
     "event",
     "apm",
+    "rum",
+    "uptime_check",
     "dashboard",
     "relation",
     "alert_handling",
     "metadata",
 )
+DEFERRED_CONFIG_OPERATION_CATEGORIES = frozenset(
+    {
+        "log_collection",
+        "metric_collection",
+        "recording_rule",
+        "log_extract",
+    }
+)
+DEFAULT_LOOKUP_PAGE_SIZE = 25
+MAX_LOOKUP_PAGE_SIZE = 50
+OPTIONAL_TIME_RANGE_TOOLS = frozenset({"get_alert_event_ts", "list_rum_fields", "get_rum_statistics"})
 MAX_RESPONSE_BYTES = 240_000
 MAX_PAGE_SIZE = 100
 MAX_TIME_SPAN_SECONDS = 86_400
@@ -273,7 +289,12 @@ INLINE_OBSERVABILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "capability": {"type": "string", "enum": sorted(READ_CAPABILITIES)},
                 "tool_name": {"type": "string", "maxLength": 128},
                 "page": {"type": "integer", "minimum": 1, "maximum": 100},
-                "page_size": {"type": "integer", "minimum": 1, "maximum": 10, "default": 10},
+                "page_size": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_LOOKUP_PAGE_SIZE,
+                    "default": DEFAULT_LOOKUP_PAGE_SIZE,
+                },
             }
         ),
     },
@@ -310,6 +331,7 @@ INLINE_OBSERVABILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
                             ("table", "string"),
                             ("table_id", "string"),
                             ("target_type", "string"),
+                            ("task_id", "integer"),
                         )
                     }
                 ),
@@ -434,6 +456,7 @@ def inprocess_request_scope(user_ctx: CapturedUserContext, bk_biz_id: int):
     request.user = copy(user_ctx.user)
     request.biz_id = bk_biz_id
     request.skip_check = False
+    request._inline_session_attestation = _INLINE_SESSION_ATTESTATION
     try:
         set_request(request)
         yield request
@@ -586,7 +609,7 @@ class InlineObservabilitySession:
         category = args.get("category")
         capability = args.get("capability")
         page = int(args.get("page") or 1)
-        page_size = min(int(args.get("page_size") or 10), 10)
+        page_size = min(int(args.get("page_size") or DEFAULT_LOOKUP_PAGE_SIZE), MAX_LOOKUP_PAGE_SIZE)
 
         with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
             authenticated_session_user(scoped_request, self.biz_id_int)
@@ -656,12 +679,17 @@ class InlineObservabilitySession:
             contract = tool.schema_payload(registry.catalog_version)
             properties = (contract.get("input_schema") or {}).get("properties", {})
             if {"start_time", "end_time"}.issubset(properties):
+                time_required = tool_name not in OPTIONAL_TIME_RANGE_TOOLS
                 host_time_input = {
-                    "required": True,
+                    "required": time_required,
                     "parameter": "execute_tool.time_range",
                     "relative_example": {"lookback": 15, "unit": "minutes"},
                     "omit_tool_args": ["start_time", "end_time"],
-                    "instruction": "宿主生成真实时间戳；绝对窗口使用带时区偏移的 ISO 8601 start/end。format 依据本契约选择。",
+                    "instruction": (
+                        "宿主生成真实时间戳；绝对窗口使用带时区偏移的 ISO 8601 start/end。format 依据本契约选择。"
+                        if time_required
+                        else "可选时间窗口：不传时使用后端默认窗口；需指定窗口时传顶层 time_range（禁止手传 start_time/end_time）。"
+                    ),
                 }
             else:
                 host_time_input = {"required": False, "instruction": "该工具不使用 time_range。"}
@@ -923,8 +951,8 @@ class InlineObservabilitySession:
             from ai_agent.services.card_followup import followup_time_range
 
             effective_range = args.get("time_range") or followup_time_range(self.followup_context)
-            # The event time-series endpoint can resolve its own window from the alert.
-            if effective_range or tool_name != "get_alert_event_ts":
+            # Tools whose backend resource supplies a default window (e.g. alert event ts, RUM field discovery/stats) may omit time_range.
+            if effective_range or tool_name not in OPTIONAL_TIME_RANGE_TOOLS:
                 generated, time_window = self._time_values(effective_range, properties, contract.get("limits") or {})
                 values.update(generated)
         elif args.get("time_range"):

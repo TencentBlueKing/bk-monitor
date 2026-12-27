@@ -58,7 +58,11 @@ from bkmonitor.utils.request import get_request
 from core.drf_resource import api
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from kernel_api.serializers.mixins import TimeSpanValidationPassThroughSerializer
-from kernel_api.unified_mcp.permissions import _principal
+from kernel_api.unified_mcp.permissions import (
+    _principal,
+    authenticated_session_user,
+    is_attested_inline_session_request,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -772,7 +776,10 @@ class ActiveProfilingMCPMixin:
         if not bk_biz_id:
             raise ValidationError({"bk_biz_id": "A concrete business is required."})
         request = get_request(peaceful=True)
-        user = _principal(request, bk_biz_id)
+        if not self.requires_confirmation and is_attested_inline_session_request(request):
+            user = authenticated_session_user(request, bk_biz_id)
+        else:
+            user = _principal(request, bk_biz_id)
         if getattr(request, "mcp_permission_source", "none") not in {"legacy", "native"}:
             permission = Permission(user.username, bk_tenant_id=user.tenant_id)
             permission.skip_check = False

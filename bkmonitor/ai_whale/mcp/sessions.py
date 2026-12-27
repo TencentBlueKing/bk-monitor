@@ -177,6 +177,17 @@ _DIAGNOSIS_CARD_TOOL_MAP = {
     "alert_log": "search_logs",
     "alert_trace": "search_spans",
 }
+_RUM_APP_TOOLS = frozenset(
+    {
+        "list_rum_fields",
+        "search_rum_records",
+        "get_rum_record_detail",
+        "get_rum_timeline",
+        "get_rum_time_series",
+        "get_rum_statistics",
+        "get_rum_fields_topk",
+    }
+)
 
 
 def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
@@ -250,7 +261,9 @@ def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
         no_target = tool_name == "get_alert_traces" and args.get("no_apm_target") is True
         if no_target and (not context.get("alert_id") or "app_name" in context):
             return False
-        if not no_target and tool_name in {"get_alert_traces", "search_spans", "get_trace_detail"}:
+        if not no_target and (
+            tool_name in {"get_alert_traces", "search_spans", "get_trace_detail"} or tool_name in _RUM_APP_TOOLS
+        ):
             app = context.get("app_name")
             if not isinstance(app, str) or not app.strip() or app != app.strip():
                 return False
