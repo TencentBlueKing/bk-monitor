@@ -8,7 +8,6 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-import json
 import logging
 from itertools import chain
 from typing import List
@@ -33,7 +32,6 @@ class CMDBEnricher(BaseEventEnricher):
         ips = set()
         hosts = set()
         service_instance_ids = set()
-        candidate_biz_ids = set()
         biz_ip_fields = set()
         unassigned_targets = set()
 
@@ -57,7 +55,6 @@ class CMDBEnricher(BaseEventEnricher):
                     ips.add(HostIPManager.key_to_internal_value(ip_with_cloud_id[0]))
                     ev_biz = HostManager.positive_cmdb_biz_id(event.bk_biz_id)
                     if ev_biz:
-                        candidate_biz_ids.add(str(ev_biz))
                         for cand_cloud in (0, -1, 90000001, "other"):
                             biz_ip_fields.add(HostManager.biz_ip_key(ev_biz, ip_with_cloud_id[0], cand_cloud))
                 else:
@@ -67,12 +64,10 @@ class CMDBEnricher(BaseEventEnricher):
                     ):
                         unassigned_targets.add(tuple(ip_with_cloud_id))
                         continue
-                    hosts.add(HostManager.key_to_internal_value(ip_with_cloud_id[0], ip_with_cloud_id[1]))
-                    if str(ip_with_cloud_id[1]).strip() == "90000001":
-                        hosts.add(HostManager.key_to_internal_value(ip_with_cloud_id[0], -1))
                     ev_biz = HostManager.positive_cmdb_biz_id(event.bk_biz_id)
-                    if ev_biz:
-                        candidate_biz_ids.add(str(ev_biz))
+                    if not ev_biz:
+                        hosts.add(HostManager.key_to_internal_value(ip_with_cloud_id[0], ip_with_cloud_id[1]))
+                    else:
                         biz_ip_fields.add(HostManager.biz_ip_key(ev_biz, ip_with_cloud_id[0], ip_with_cloud_id[1]))
                         if str(ip_with_cloud_id[1]).strip() == "90000001":
                             biz_ip_fields.add(HostManager.biz_ip_key(ev_biz, ip_with_cloud_id[0], -1))
@@ -80,29 +75,8 @@ class CMDBEnricher(BaseEventEnricher):
                 service_instance_ids.add(ServiceInstanceManager.key_to_internal_value(event.target))
 
         self.unassigned_hosts = HostManager.get_unassigned_snapshot(unassigned_targets)
-        self.indexed_biz_ids = set()
-        self.biz_ip_cache = {}
-        if candidate_biz_ids:
-            biz_list = list(candidate_biz_ids)
-            pipeline = HostManager.cache.pipeline()
-            for biz_id in biz_list:
-                pipeline.hexists(HostManager.BIZ_IP_INDEX_KEY, biz_id)
-            self.indexed_biz_ids = {biz_id for biz_id, exists in zip(biz_list, pipeline.execute()) if exists}
-            if self.indexed_biz_ids and biz_ip_fields:
-                field_list = list(biz_ip_fields)
-                raw_id_lists = HostManager.cache.hmget(HostManager.BIZ_IP_CACHE_KEY, field_list)
-                for idx, raw_val in enumerate(raw_id_lists):
-                    if not raw_val:
-                        continue
-                    if isinstance(raw_val, bytes):
-                        raw_val = raw_val.decode("utf-8")
-                    try:
-                        parsed_ids = json.loads(raw_val)
-                    except Exception:
-                        parsed_ids = []
-                    self.biz_ip_cache[field_list[idx]] = parsed_ids
-                    if len(parsed_ids) == 1:
-                        hosts.add(str(parsed_ids[0]))
+        self.ready_biz_ids, self.pending_biz_ids, self.biz_ip_cache = HostManager.load_biz_ip_candidates(biz_ip_fields)
+        hosts.update(str(ids[0]) for ids in self.biz_ip_cache.values() if len(ids) == 1)
 
         self.ip_cache = HostIPManager.multi_get_with_dict(ips)
         self.service_instance_cache = ServiceInstanceManager.multi_get_with_dict(service_instance_ids)
@@ -172,6 +146,10 @@ class CMDBEnricher(BaseEventEnricher):
             bk_cloud_id = 0
             host = None
             matched_host_ids = set()
+            # 地址表重建中，裸 IP 也不能仅凭部分记录排除同址冲突。
+            if str(cm_biz_id) in self.pending_biz_ids:
+                event.set("ip", ip)
+                return event
             for h in self.get_host_by_ip(ip):
                 if cm_biz_id and getattr(h, "bk_biz_id", None) is not None and int(h.bk_biz_id) != cm_biz_id:
                     continue
@@ -188,7 +166,7 @@ class CMDBEnricher(BaseEventEnricher):
                 host = h
                 if h_id is not None:
                     matched_host_ids.add(h_id)
-            if cm_biz_id and str(cm_biz_id) in self.indexed_biz_ids:
+            if cm_biz_id and str(cm_biz_id) in self.ready_biz_ids:
                 for cand_cloud in (0, -1, 90000001, "other"):
                     c_ids = self.biz_ip_cache.get(HostManager.biz_ip_key(cm_biz_id, ip, cand_cloud), [])
                     if len(c_ids) > 1:
@@ -221,11 +199,11 @@ class CMDBEnricher(BaseEventEnricher):
 
             if not biz_id and bk_cloud_id.strip() in ("-1", "90000001"):
                 host = self.unassigned_hosts.get((ip, bk_cloud_id))
-            elif biz_id and str(biz_id) in self.indexed_biz_ids:
+            elif biz_id:
                 host = None
                 cloud = bk_cloud_id
                 ids = self.biz_ip_cache.get(HostManager.biz_ip_key(biz_id, ip, cloud))
-                if ids is None and str(cloud).strip() == "90000001":
+                if ids is None and str(cloud).strip() == "90000001" and str(biz_id) in self.ready_biz_ids:
                     cloud = -1
                     ids = self.biz_ip_cache.get(HostManager.biz_ip_key(biz_id, ip, cloud))
                 if ids and len(ids) == 1:
@@ -234,20 +212,6 @@ class CMDBEnricher(BaseEventEnricher):
                         host = candidate
             else:
                 host = self.get_host(ip, bk_cloud_id)
-                if (
-                    host
-                    and biz_id
-                    and biz_id > 0
-                    and getattr(host, "bk_biz_id", None) is not None
-                    and int(host.bk_biz_id) != biz_id
-                ):
-                    host = None
-                if not host and biz_id and biz_id > 0 and str(bk_cloud_id).strip() == "90000001":
-                    candidate = self.get_host(ip, -1)
-                    if candidate and (
-                        getattr(candidate, "bk_biz_id", None) is None or int(candidate.bk_biz_id) == biz_id
-                    ):
-                        host = candidate
 
         # 主机信息找不到
         if not host:

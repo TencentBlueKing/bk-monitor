@@ -28,6 +28,7 @@ from alarm_backends.core.control.record_parser import EventIDParser
 from alarm_backends.core.control.strategy import Strategy
 from alarm_backends.service.access.priority import PriorityChecker
 from alarm_backends.service.alert.manager.checker.base import BaseChecker
+from api.cmdb.default import UNASSIGNED_CLOUD_IDS, _canonical_host_ip
 from api.cmdb.define import TopoNode
 from bkmonitor.documents import AlertLog
 from bkmonitor.models import AlgorithmModel
@@ -290,6 +291,7 @@ class CloseStatusChecker(BaseChecker):
             return False
 
         target_dimensions = {}
+        host = None
         if alert.top_event["target_type"] == EventTargetType.HOST:
             ip = target_dimensions["ip"] = alert.top_event["ip"]
             bk_cloud_id = target_dimensions["bk_cloud_id"] = alert.top_event["bk_cloud_id"]
@@ -298,7 +300,16 @@ class CloseStatusChecker(BaseChecker):
             if bk_host_id and str(bk_host_id) != "0":
                 host = HostManager.get_bound_host(bk_host_id, alert.bk_biz_id)
             elif alert.bk_biz_id is not None and alert.bk_biz_id != "":
-                host = HostManager.get(ip, bk_cloud_id, bk_biz_id=alert.bk_biz_id)
+                cloud = str(bk_cloud_id).strip()
+                if cloud in {str(c) for c in UNASSIGNED_CLOUD_IDS} and str(alert.bk_biz_id) != "0":
+                    # 旧告警没有主机 ID，归属和目标匹配都依赖同一地址索引。
+                    address = (_canonical_host_ip(ip), cloud)
+                    resolved = HostManager.resolve_unassigned_targets(alert.bk_biz_id, {address})
+                    if address in resolved and resolved[address] is None:
+                        return False
+                    host = resolved.get(address)
+                else:
+                    host = HostManager.get(ip, bk_cloud_id, bk_biz_id=alert.bk_biz_id)
             else:
                 host = HostManager.get(ip, bk_cloud_id)
 
@@ -350,7 +361,7 @@ class CloseStatusChecker(BaseChecker):
 
         target_dimensions["bk_topo_node"] = {node.id for nodes in topo_link for node in nodes}
         for condition in conditions:
-            if condition and not condition.is_match(target_dimensions):
+            if condition and not condition.is_match(target_dimensions, closing_host=host):
                 logger.info(
                     "[close 处理结果] (closed) alert({}), strategy({}), 告警目标实例已不在监控目标范围内，告警关闭."
                     "当前TOPO: {}".format(

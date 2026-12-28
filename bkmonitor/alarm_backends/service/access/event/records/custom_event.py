@@ -144,8 +144,8 @@ class GseCustomStrEventRecord(EventRecord):
         try:
             dimensions["bk_target_ip"] = host_obj.bk_host_innerip
             dimensions["bk_target_cloud_id"] = host_obj.bk_cloud_id
-            # 同 IP 候选会随 CMDB 刷新变化，未分配区始终使用主机 ID 保持重放幂等。
-            if unassigned:
+            # 未分配区和仅靠 Agent 定位的无 IPv4 主机都需要在计算检测键前区分主机。
+            if unassigned or (by_agent and not host_obj.bk_host_innerip):
                 dimensions["bk_host_id"] = host_obj.bk_host_id
             if host_obj.topo_link:
                 dimensions["bk_topo_node"] = sorted({node.id for node in chain(*list(host_obj.topo_link.values()))})
