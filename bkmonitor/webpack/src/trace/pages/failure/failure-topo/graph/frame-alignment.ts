@@ -40,7 +40,7 @@ const motions = new WeakMap<Graph, () => void>();
 
 export function createFrameAlignment(graph: Graph, frames: DiffItem[]) {
   const plans = planOffsets(graph, frames);
-  const pendingEdges = new Map<Item, string>();
+  const pendingMovedIds = new Set<string>();
   let showingLatest = false;
   let alignedIndex = -1;
   let previous = 0;
@@ -52,14 +52,8 @@ export function createFrameAlignment(graph: Graph, frames: DiffItem[]) {
       plans.length = 0;
       // 锁定手动落点所在帧的偏移，避免 resize 再次居中抵消拖动。其他帧在补线后重新计算。
       if (alignedIndex >= 0) plans[alignedIndex] = { dx: previous, min: previous, max: previous };
-      for (const edge of graph.getEdges()) {
-        if (edge.isVisible()) continue;
-        const model = edge.getModel() as IEdge;
-        const source = String(model.source);
-        const target = String(model.target);
-        if (movedIds.has(source)) pendingEdges.set(edge, source);
-        else if (movedIds.has(target)) pendingEdges.set(edge, target);
-      }
+      // 保留完整 movedIds：后出现的非关联边也要按拖后位置重新避障。
+      for (const id of movedIds) pendingMovedIds.add(String(id));
     },
     reset(latest: boolean) {
       stopFrameMotion(graph);
@@ -71,15 +65,7 @@ export function createFrameAlignment(graph: Graph, frames: DiffItem[]) {
     align(index: number, playing: boolean) {
       if (!frames[index]) return;
       // 显隐已切换、尚未叠加本帧 dx，此时两端处于同一套历史坐标。
-      if (pendingEdges.size) {
-        const movedIds = new Set<string>();
-        for (const [edge, id] of pendingEdges) {
-          if (!edge.isVisible()) continue;
-          movedIds.add(id);
-          pendingEdges.delete(edge);
-        }
-        if (movedIds.size) refreshDragRoutes(graph, movedIds);
-      }
+      if (pendingMovedIds.size) refreshDragRoutes(graph, pendingMovedIds);
       plans[index] ??= planOffsets(graph, [frames[index]])[0];
       const plan = plans[index];
       if (!plan) return;
