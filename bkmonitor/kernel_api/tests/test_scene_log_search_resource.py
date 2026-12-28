@@ -354,7 +354,13 @@ def test_search_log_mcp_request_preserves_structured_400_for_scene_partial(monke
     ids=["omitted", "false", "true"],
 )
 def test_search_log_index_set_partial_results_passthrough(monkeypatch, extra, expected_present):
-    query_raw = Mock(return_value={"list": [], "total": 0})
+    partial_result = {
+        "list": [{"log": "partial"}],
+        "total": 1,
+        "status": {"code": "QUERY_RAW_PARTIAL", "message": "shard failure"},
+        "is_partial": True,
+    }
+    query_raw = Mock(return_value=partial_result if expected_present else {"list": [], "total": 0})
     monkeypatch.setattr(api.unify_query, "query_raw", query_raw)
     monkeypatch.setattr("kernel_api.resource.log_search.bk_biz_id_to_space_uid", lambda bk_biz_id: "bkcc__2")
     monkeypatch.setattr("kernel_api.resource.log_search.is_mcp_request", lambda: False)
@@ -366,12 +372,20 @@ def test_search_log_index_set_partial_results_passthrough(monkeypatch, extra, ex
 
     query_raw.assert_called_once()
     params = query_raw.call_args.kwargs
+    expected_keys = {"query_list", "metric_merge", "start_time", "end_time", "step", "limit", "_from", "space_uid"}
+    if expected_present:
+        expected_keys.add("allow_partial_es_results")
+    assert set(params) == expected_keys
     assert ("allow_partial_es_results" in params) is expected_present
     if expected_present:
         assert params["allow_partial_es_results"] is True
+        assert result == partial_result
+        assert result["status"]["code"] == "QUERY_RAW_PARTIAL"
+        assert result["is_partial"] is True
+    else:
+        assert result == {"list": [], "total": 0}
     assert "allow_partial_results" not in params
     assert serializer.validated_data == original_params
-    assert result == {"list": [], "total": 0}
 
 
 @override_settings(MCP_MAX_TIME_SPAN_SECONDS=86400)
@@ -398,6 +412,17 @@ def test_search_log_index_set_partial_results_maps_for_mcp_request(monkeypatch):
     query_uq.assert_called_once()
     assert query_uq.call_args.args[0] == "query_raw"
     params = query_uq.call_args.args[1]
+    assert set(params) == {
+        "query_list",
+        "metric_merge",
+        "start_time",
+        "end_time",
+        "step",
+        "limit",
+        "_from",
+        "space_uid",
+        "allow_partial_es_results",
+    }
     assert params["allow_partial_es_results"] is True
     assert "allow_partial_results" not in params
     assert result == partial_result

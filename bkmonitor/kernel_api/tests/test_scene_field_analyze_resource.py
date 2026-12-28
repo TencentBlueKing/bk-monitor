@@ -195,6 +195,10 @@ def test_index_set_partial_results_passthrough(monkeypatch, extra, expected_pres
 
     query_reference.assert_called_once()
     params = query_reference.call_args.kwargs
+    expected_keys = {"query_list", "metric_merge", "order_by", "step", "start_time", "end_time", "space_uid"}
+    if expected_present:
+        expected_keys.add("allow_partial_es_results")
+    assert set(params) == expected_keys
     assert ("allow_partial_es_results" in params) is expected_present
     if expected_present:
         assert params["allow_partial_es_results"] is True
@@ -226,6 +230,16 @@ def test_index_set_partial_results_maps_for_mcp_request(monkeypatch):
     query_uq.assert_called_once()
     assert query_uq.call_args.args[0] == "query_reference"
     params = query_uq.call_args.args[1]
+    assert set(params) == {
+        "query_list",
+        "metric_merge",
+        "order_by",
+        "step",
+        "start_time",
+        "end_time",
+        "space_uid",
+        "allow_partial_es_results",
+    }
     assert params["allow_partial_es_results"] is True
     assert "allow_partial_results" not in params
     assert result == partial_result

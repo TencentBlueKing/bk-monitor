@@ -800,12 +800,20 @@ def test_uq_operations_allow_partial_es_results_and_omit_by_default(all_uq, oper
     body = json.dumps({"list": [], "series": []}).encode()
     all_uq.transport.return_value = http_response(body)
     default_params = uq_params(operation)
-    all_uq.call(operation, default_params)
-    assert "allow_partial_es_results" not in all_uq.transport.call_args.kwargs["json"]
+    original_params = copy.deepcopy(default_params)
+
+    assert all_uq.call(operation, default_params) == json.loads(body)
+    assert all_uq.transport.call_count == 1
+    default_body = all_uq.transport.call_args.kwargs["json"]
+    assert "allow_partial_es_results" not in default_body
+    assert default_params == original_params
 
     all_uq.transport.return_value = http_response(body)
-    all_uq.call(operation, {**default_params, "allow_partial_es_results": True})
-    assert all_uq.transport.call_args.kwargs["json"]["allow_partial_es_results"] is True
+    assert all_uq.call(operation, {**default_params, "allow_partial_es_results": True}) == json.loads(body)
+    assert all_uq.transport.call_count == 2
+    enabled_body = all_uq.transport.call_args.kwargs["json"]
+    assert enabled_body["allow_partial_es_results"] is True
+    assert {key: value for key, value in enabled_body.items() if key != "allow_partial_es_results"} == default_body
 
 
 def test_uq_rejects_unknown_operation_and_invalid_parameters_before_network(all_uq):
