@@ -155,8 +155,9 @@ class BKDataAdoption:
     pattern_rt: str
     clustered_cluster_id: int
     pattern_cluster_id: int
-    # 仅独立清洗链路传入源表的 DataId，不占用自采的 bk_data_id。
+    # 旧调用按 DataId 推断模式。以 ResultTable 为源的独立链路可显式指定 append_clustered_only。
     source_data_id: int | None = None
+    result_mode: str | None = None
 
     def _local(self, *, lock=False):
         indexes = LogIndexSet.objects
@@ -187,6 +188,13 @@ class BKDataAdoption:
             and len(set(tables)) == len(tables),
             _("需提供独立且可回退的聚类表及有效的任务和集群"),
         )
+        mode = self.result_mode
+        if mode is None:
+            mode = "append_clustered_only" if self.source_data_id is not None else "append"
+        require(
+            mode == "append_clustered_only" or (mode == "append" and self.source_data_id is None),
+            _("聚类输出模式与源 DataId 不匹配"),
+        )
         runtime = LogClusteringRuntime(
             index_set_id=self.index_set_id,
             bk_biz_id=config.bk_biz_id,
@@ -206,7 +214,7 @@ class BKDataAdoption:
             },
             active_config={
                 **build_clustering_config(config.clustering_fields, config.filter_rules or []),
-                "result_mode": "append",
+                "result_mode": mode,
                 "clustered_rt": self.clustered_rt,
                 "pattern_rt": self.pattern_rt,
             },
@@ -214,7 +222,6 @@ class BKDataAdoption:
         if self.source_data_id is not None:
             require(type(self.source_data_id) is int and self.source_data_id > 0, _("源 DataId 无效"))
             runtime.sink["source_data_id"] = self.source_data_id
-            runtime.active_config["result_mode"] = "append_clustered_only"
         check_source(index, runtime)
         require(
             not LogClusteringOperation.objects.filter(
