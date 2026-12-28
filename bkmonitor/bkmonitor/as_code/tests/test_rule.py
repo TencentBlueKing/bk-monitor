@@ -682,7 +682,8 @@ def test_strategy_unparse_issue_config_round_trip():
     }
 
 
-def test_strategy_unparse_issue_config_disabled_emits_enabled_false():
+def test_strategy_parse_issue_config_disabled_treated_as_absent():
+    """is_enabled=False 与删除等价：不生成 issue_config，导出时也不再输出。"""
     parser = make_parser(notice_group_ids={"ops.yaml": 1})
     code_config = deepcopy(load_rule_config("issue_config.yaml"))
     code_config["issue_config"]["enabled"] = False
@@ -691,7 +692,9 @@ def test_strategy_unparse_issue_config_disabled_emits_enabled_false():
     strategy = Strategy(**parsed)
     unparsed = parser.unparse(strategy.to_dict())
 
-    assert unparsed["issue_config"]["enabled"] is False
+    assert parsed["issue_config"]["is_enabled"] is False
+    assert strategy.issue_config is None
+    assert "issue_config" not in unparsed
 
 
 def test_strategy_unparse_without_issue_config():
