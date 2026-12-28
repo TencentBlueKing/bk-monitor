@@ -12,12 +12,15 @@ from typing import Any
 
 from django.conf import settings
 from django.db.models import Count, Exists, OuterRef, Q
+from rest_framework import serializers
 
+from api.bkdata.default import list_bkbase_namespaces
 from bkmonitor.utils.user import single_tenant_backend_username
 from core.drf_resource import api
 from core.drf_resource.exceptions import CustomException
 from kernel_api.rpc import KernelRPCRegistry
 from kernel_api.rpc.functions.admin.common import (
+    SAFETY_LEVEL_WRITE,
     build_response,
     count_by_field,
     count_by_tenant_and_field,
@@ -38,7 +41,10 @@ from kernel_api.rpc.functions.admin.common import (
     serialize_value,
 )
 from metadata import config, models
+from metadata.resources.resources import _MANAGED_DATA_SOURCE_NAMESPACES, ApplyDataSourceResource
 
+FUNC_DATASOURCE_SHARE = "admin.datasource.share"
+FUNC_DATASOURCE_NAMESPACE_LIST = "admin.datasource.namespace_list"
 FUNC_DATASOURCE_LIST = "admin.datasource.list"
 FUNC_DATASOURCE_DETAIL = "admin.datasource.detail"
 FUNC_DATASOURCE_GSE_ROUTE = "admin.datasource.gse_route"
@@ -710,4 +716,92 @@ def get_data_id_config_component_config(params: dict[str, Any]) -> dict[str, Any
             "kind": kind,
             "name": name,
         },
+    )
+
+
+def _belongs_to_business(project: dict, bk_biz_id: int) -> bool:
+    spec = project.get("spec") or {}
+    return str(spec.get("bk_biz_id", spec.get("bkBizId"))) == str(bk_biz_id)
+
+
+@KernelRPCRegistry.register(
+    FUNC_DATASOURCE_NAMESPACE_LIST,
+    summary="Admin 查询业务可共享的 BKBase 项目",
+    description="按租户和所属业务筛选项目，排除平台受管命名空间。",
+    params_schema={
+        "bk_tenant_id": "必填，租户 ID",
+        "bk_biz_id": "必填，目标业务 ID",
+        "page": "页码，默认 1",
+        "page_size": "每页条数，默认 20，最大 100",
+    },
+)
+def list_datasource_namespaces(params: dict[str, Any]) -> dict[str, Any]:
+    tenant = require_bk_tenant_id(params)
+    biz_id = serializers.IntegerField(min_value=1).run_validation(params.get("bk_biz_id"))
+    page, page_size = normalize_pagination(params)
+    names = sorted(
+        {
+            project["metadata"]["name"]
+            for project in list_bkbase_namespaces(tenant)
+            if _belongs_to_business(project, biz_id)
+            and project["metadata"]["name"] not in _MANAGED_DATA_SOURCE_NAMESPACES
+        }
+    )
+    start = (page - 1) * page_size
+    items = [{"namespace": name, "bk_biz_id": biz_id} for name in names[start : start + page_size]]
+    return build_response(
+        operation="datasource.namespace_list",
+        func_name=FUNC_DATASOURCE_NAMESPACE_LIST,
+        bk_tenant_id=tenant,
+        data={"items": items, "total": len(names), "page": page, "page_size": page_size},
+    )
+
+
+class ShareDataSourceParams(ApplyDataSourceResource.RequestSerializer):
+    bk_tenant_id = serializers.CharField()
+    bk_biz_id = serializers.IntegerField(min_value=1)
+    alias = None
+    description = None
+
+    def validate_target_namespace(self, value):
+        # 项目详情接口将名称作为单个 URL 路径段。
+        if (
+            not isinstance(self.initial_data["target_namespace"], str)
+            or value in (".", "..")
+            or any(c in value for c in "/?#%\\")
+        ):
+            raise serializers.ValidationError("目标命名空间格式无效")
+        return super().validate_target_namespace(value)
+
+
+@KernelRPCRegistry.register(
+    FUNC_DATASOURCE_SHARE,
+    summary="Admin 共享数据源到 BKBase 项目",
+    description="写操作，按租户查询目标项目所属业务并共享已登记的 DataId。",
+    params_schema={
+        "bk_tenant_id": "必填，租户 ID",
+        "bk_data_id": "必填，数据源 ID",
+        "bk_biz_id": "必填，目标业务 ID",
+        "target_namespace": "必填，目标 BKBase 项目名称",
+    },
+)
+def share_datasource(params: dict[str, Any]) -> dict[str, Any]:
+    serializer = ShareDataSourceParams(data=params)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+    tenant = data["bk_tenant_id"]
+    # 选项列表可能来自缓存，手输与选择均以当前项目详情为准。
+    project = api.bkdata.get_namespace(bk_tenant_id=tenant, name=data["target_namespace"])
+    if not project or not _belongs_to_business(project, data["bk_biz_id"]):
+        raise CustomException(message="目标项目不存在或不属于所选业务")
+    try:
+        result = ApplyDataSourceResource().perform_request(data)
+    except ValueError as error:
+        raise CustomException(message=str(error)) from error
+    return build_response(
+        operation="datasource.share",
+        func_name=FUNC_DATASOURCE_SHARE,
+        bk_tenant_id=tenant,
+        safety_level=SAFETY_LEVEL_WRITE,
+        data=result,
     )
