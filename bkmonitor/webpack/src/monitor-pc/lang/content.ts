@@ -264,6 +264,8 @@ export default {
   图谱游走: 'Graph walk',
   原始异常评分: 'Original anomaly score',
   自身异常程度: 'Self anomaly score',
+  自身异常: 'Self anomaly',
+  上卷异常: 'Rollup anomaly',
   传播影响: 'Propagated impact',
   解释错误数: 'Explained errors',
   入口错误解释比例: 'Entrance error explanation ratio',

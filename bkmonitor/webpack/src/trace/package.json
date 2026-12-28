@@ -75,6 +75,7 @@
     "vue-json-pretty": "2.4.0",
     "vue-router": "^4.5.1",
     "vue-tippy": "^6.7.1",
+    "webcola": "3.4.0",
     "zod": "^4.3.6"
   },
   "keywords": [

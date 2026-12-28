@@ -39,6 +39,7 @@ import { useTopoTooltip } from './composables/use-topo-tooltip';
 import FailureTopoDetail from './detail/failure-topo-detail';
 import FeedbackCauseDialog from './feedback-cause-dialog';
 import LegendPopoverContent from './legend/legend-popover-content';
+import { currentFrameRootCauseSource } from './snapshot-analysis';
 import TopoTools from './toolbar/topo-tools';
 import FailureTopoTooltips from './tooltip/failure-topo-tooltips';
 
@@ -120,6 +121,7 @@ export default defineComponent({
 
     onUnmounted(() => {
       cleanupGraph();
+      tooltip.disposeNodeInfoTooltip();
       data.clearRefreshTimeout();
       timeline.cleanupTimeline();
       data.cleanupData();
@@ -145,30 +147,22 @@ export default defineComponent({
         if (val.length) {
           const graph = state.graphInstanceRef.value;
           if (!graph) return;
-          /** 清除之前节点状态 */
-          // biome-ignore lint/complexity/noForEach: <explanation>
-          graph.findAllByState('node', 'running').forEach?.(node => {
-            graph.setItemState(node, 'running', false);
-          });
-          interaction.navSelectNode.value?.forEach?.((item, index) => {
-            /** 多个节点只设置第一个节点为资源图节点 */
-            if (index === 0) {
-              if (item.entityId !== state.nodeEntityId.value) {
-                state.showResourceGraph.value = false;
-                state.showServiceOverview.value = false;
-                state.resourceNodeId.value = item.id;
-                state.nodeEntityId.value = item.entityId;
-                state.nodeEntityName.value = item.entity_name;
-              }
-              data.moveToCenterIfNeeded(
-                graph,
-                state.resourceNodeId.value,
-                state.graphRef.value!.clientWidth,
-                state.graphRef.value!.clientHeight
-              );
-            }
-            graph.setItemState(graph.findById(item.id), 'running', true);
-          });
+          const selectedNode = interaction.navSelectNode.value?.[0];
+          if (!selectedNode) return;
+          if (selectedNode.entityId !== state.nodeEntityId.value) {
+            state.showResourceGraph.value = false;
+            state.showServiceOverview.value = false;
+            state.resourceNodeId.value = selectedNode.id;
+            state.nodeEntityId.value = selectedNode.entityId;
+            state.nodeEntityName.value = selectedNode.entity_name;
+          }
+          data.moveToCenterIfNeeded(
+            graph,
+            state.resourceNodeId.value,
+            state.graphRef.value!.clientWidth,
+            state.graphRef.value!.clientHeight
+          );
+          interaction.highlightSelectedNode(selectedNode.id);
         }
       }
     );
@@ -270,6 +264,7 @@ export default defineComponent({
     };
   },
   render() {
+    const rootCauseFrame = currentFrameRootCauseSource(this.topoRawDataCache, this.timelinePosition);
     return (
       <div
         id='failure-topo'
@@ -431,6 +426,8 @@ export default defineComponent({
                 {this.showServiceOverview && !this.isPlay && (
                   <FailureTopoDetail
                     edge={this.edgeDetail}
+                    frameNodes={rootCauseFrame.nodes}
+                    graphAnalysis={rootCauseFrame.analysis}
                     isClickEdgeItem={this.isClickEdgeItem}
                     linkedEdges={this.curLinkedEdges}
                     model={this.nodeDetail}
