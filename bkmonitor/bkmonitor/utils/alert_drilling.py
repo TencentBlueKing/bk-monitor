@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 from django.conf import settings
 
 from bkmonitor.data_source import UnifyQuery, load_data_source
+from bkmonitor.data_source.data_source import has_signature_clustered_route
 from bkmonitor.documents import AlertDocument
 from bkmonitor.utils import time_tools
 from bkmonitor.utils.elasticsearch.handler import QueryStringGenerator
@@ -149,12 +150,19 @@ def get_log_clustering_time_range(alert: AlertDocument, clustering_type: str) ->
     return start_time, end_time
 
 
+def _has_signature_clustered_route_for_alert(alert: AlertDocument) -> bool:
+    """判断告警关联索引集是否已切换为小型化聚类路由（表内仅含 signature/__log_signature）。"""
+    _, index_set_id = get_log_clustering_info(alert.strategy or {})
+    return bool(index_set_id and has_signature_clustered_route(str(index_set_id)))
+
+
 def get_log_clustering_filter_dict(
     alert: AlertDocument, clustering_type: str, start_time: int | None = None, end_time: int | None = None
 ) -> dict[str, list[str]]:
     """提取日志聚类告警额外过滤条件。
 
-    返回格式为 ``{sensitivity: signatures}``，用于补充日志检索的过滤条件；小型化策略固定为 ``{"signature": signatures}``。
+    返回格式为 ``{sensitivity: signatures}``，用于补充日志检索的过滤条件；
+    小型化策略或已切换为小型化聚类路由的索引集固定为 ``{"signature": signatures}``。
     """
     if clustering_type in (ClusteringType.COUNT, ClusteringType.NEW_CLASS) and is_signature_clustering_strategy(
         get_alert_query_config_or_none(alert)
@@ -162,13 +170,20 @@ def get_log_clustering_filter_dict(
         signature = (alert.origin_alarm or {}).get("data", {}).get("dimensions", {}).get(CLUSTERING_SIGNATURE_FIELD)
         return {CLUSTERING_SIGNATURE_FIELD: [signature]} if signature else {}
 
+    use_signature_field: bool = clustering_type in (
+        ClusteringType.COUNT,
+        ClusteringType.NEW_CLASS,
+    ) and _has_signature_clustered_route_for_alert(alert)
+
     if clustering_type == ClusteringType.COUNT:
         try:
             dimensions: dict[str, Any] = alert.origin_alarm["data"]["dimensions"]
             if "__dist_05" in dimensions:
-                return {"__dist_05": [dimensions["__dist_05"]]}
+                field = CLUSTERING_SIGNATURE_FIELD if use_signature_field else "__dist_05"
+                return {field: [dimensions["__dist_05"]]}
 
-            return {dimensions.get("sensitivity", "__dist_05"): [dimensions["signature"]]}
+            field = CLUSTERING_SIGNATURE_FIELD if use_signature_field else dimensions.get("sensitivity", "__dist_05")
+            return {field: [dimensions["signature"]]}
         except Exception as e:
             logger.exception("[get_log_clustering_extra_filter_dict] get count dimension error: %s", e)
             return {}
@@ -190,8 +205,9 @@ def get_log_clustering_filter_dict(
         logger.exception("[get_log_clustering_extra_filter_dict] get new class dimension error: %s", e)
         sensitivity = "__dist_09"
 
+    filter_field: str = CLUSTERING_SIGNATURE_FIELD if use_signature_field else sensitivity
     if signatures:
-        return {sensitivity: signatures}
+        return {filter_field: signatures}
 
     if start_time is None or end_time is None:
         return {}
@@ -207,7 +223,7 @@ def get_log_clustering_filter_dict(
     signatures = uq.query_dimensions(
         dimension_field="signature", start_time=start_time * 1000, end_time=end_time * 1000, limit=1
     )
-    return {sensitivity: signatures}
+    return {filter_field: signatures}
 
 
 def build_log_search_condition(
