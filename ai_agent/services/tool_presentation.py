@@ -1557,6 +1557,7 @@ def build_generative_ui_tools(
                     "log_records", entry, title=title, sample_count=sample_count
                 )
                 complete_log_trend(data, entry, collector, user_ctx)
+                meta["match_count"] = data["result"]["matchCount"]
                 log_query_ctx = {}
                 if entry["tool_name"] == "search_logs":
                     scope = entry.get("resource_scope") or entry["arguments"]

@@ -9,6 +9,17 @@ from ai_agent.services.card_interactions import _resolve_window_ms, _to_window_b
 
 logger = logging.getLogger("ai_whale")
 _MAX_BUCKETS = 120
+_RAW_TOTAL_LIMIT = 10_000
+
+
+def log_total_may_be_capped(payload: dict) -> bool:
+    """未启用精确计数时，UQ 原始日志检索的 total 可能停在 ES 计数上限。"""
+    return (
+        payload.get("total") == _RAW_TOTAL_LIMIT
+        and not payload.get("total_exact")
+        and payload.get("matchCount") is None
+        and payload.get("match_count") is None
+    )
 
 
 def safe_log_query(value) -> str | None:
@@ -113,7 +124,7 @@ def _read_histogram(user, biz_id, index, query, conditions, start, end, step):
         )
 
 
-def _histogram_points(response, start, end, step_ms, total):
+def _histogram_points(response, start, end, step_ms):
     if not response or response.get("is_partial") or response.get("truncated") or response.get("error"):
         return []
     series = response.get("series") or []
@@ -125,13 +136,13 @@ def _histogram_points(response, start, end, step_ms, total):
         stamp = _to_window_bound_ms(stamp)
         if type(count) not in (int, float) or count < 0 or not float(count).is_integer():
             return []
-        # 区间右端点的空桶不属于本次统计，不应让整条曲线失效。
-        if stamp == end and count == 0:
-            continue
-        if not stamp or not start - step_ms < stamp < end or stamp in points:
+        if not stamp or not start - step_ms < stamp <= end or stamp in points:
             return []
         points[stamp] = int(count)
-    if len(points) > _MAX_BUCKETS + 1 or sum(points.values()) != total:
+    # 明细检索包含结束时刻。仅移除 date_histogram 在右边界额外返回的空桶。
+    if points.get(end) == 0:
+        del points[end]
+    if len(points) > _MAX_BUCKETS + 1:
         return []
     return [[points[stamp], stamp] for stamp in sorted(points)]
 
@@ -144,7 +155,7 @@ def _scene_points(payload, start, end, step_ms):
     counts = Counter()
     for row in rows:
         stamp = _to_window_bound_ms(row.get("dtEventTimeStamp"))
-        if not stamp or not start <= stamp < end:
+        if not stamp or not start <= stamp <= end:
             return []
         counts[stamp - stamp % step_ms] += 1
     return [[counts[stamp], stamp] for stamp in sorted(counts)]
@@ -192,7 +203,13 @@ def complete_log_trend(data, entry, collector, user):
             if timed_out:
                 logger.info("Log card trend timed out")
                 return
-            points = _histogram_points(response, start, end, step_ms, result["matchCount"])
+            points = _histogram_points(response, start, end, step_ms)
+            total = sum(count for count, _ in points)
+            # 仅允许同一检索的完整聚合上调可能被截断的原始计数。
+            if total > result["matchCount"] and log_total_may_be_capped(entry["data"]):
+                result["matchCount"] = total
+            elif total != result["matchCount"]:
+                return
         else:
             return
         if points:
