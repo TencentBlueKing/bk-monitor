@@ -2393,10 +2393,8 @@ class BaseIndexSetHandler:
         if self.category_id:
             self.index_set_obj.category_id = self.category_id
 
-        if self.index_set_obj.storage_cluster_id == self.storage_cluster_id:
-            old_storage_cluster_id = None
-        else:
-            old_storage_cluster_id = self.index_set_obj.storage_cluster_id
+        storage_changed = self.index_set_obj.storage_cluster_id != self.storage_cluster_id
+        old_storage_cluster_id = self.index_set_obj.storage_cluster_id if storage_changed else None
 
         self.index_set_obj.index_set_name = self.index_set_name
         self.index_set_obj.view_roles = self.view_roles
@@ -2517,7 +2515,9 @@ class BaseIndexSetHandler:
             parent_index_set_ids = self.index_set_obj.get_parent_index_set_ids()
             parent_index_sets = LogIndexSet.objects.filter(index_set_id__in=parent_index_set_ids)
             self.sync_router(list(parent_index_sets))
-        elif was_platform_index != self.index_set_obj.is_platform_index:
+        elif was_platform_index != self.index_set_obj.is_platform_index or (
+            self.scenario_id == Scenario.LOG and storage_changed
+        ):
             schedule_group_clustering_route_sync(self.index_set_obj.get_parent_index_set_ids())
 
         # 更新字段快照

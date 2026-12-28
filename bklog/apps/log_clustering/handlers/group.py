@@ -2,9 +2,6 @@
 
 from functools import cached_property
 
-from django.utils.translation import gettext as _
-from rest_framework.exceptions import ValidationError
-
 from apps.api import TransferApi
 from apps.log_clustering.constants import QUIX_SIGNATURE_FIELD, SIGNATURE_FIELD, ClusteringRuntimePhaseEnum as Phase
 from apps.log_clustering.handlers.quix.adapter import DISTANCE_THRESHOLD, build_store_targets
@@ -60,14 +57,13 @@ class GroupClusteringContext:
         members = (
             LogIndexSet.objects.filter(index_set_id__in=group.get_child_index_set_ids(), is_active=True, is_group=False)
             .order_by("index_set_id")
-            .values_list("index_set_id", "index_set_name", "space_uid", "is_platform_index")
+            .only("index_set_id", "index_set_name", "space_uid", "is_platform_index", "storage_cluster_id")
         )
         # 聚类路由只注册在组空间，不继承平台级子集的行过滤。
         self.children = {
-            pk: name for pk, name, space_uid, platform in members if space_uid == group.space_uid and not platform
+            child.pk: child for child in members if child.space_uid == group.space_uid and not child.is_platform_index
         }
-        self._excluded_ids = {pk for pk, *_ in members if pk not in self.children}
-        self.excluded_count = len(self._excluded_ids)
+        self.excluded_count = len(members) - len(self.children)
         runtimes = LogClusteringRuntime.objects.filter(
             bk_tenant_id=self.tenant_id, index_set_id__in=self.children
         ).only("index_set_id", "bk_tenant_id", "source_type", "table_id", "active_config", "phase")
@@ -78,24 +74,12 @@ class GroupClusteringContext:
             for rt in runtimes
             if rt.phase in (Phase.RUNNING.value, Phase.UPDATING.value) and rt.active_config
         }
-        self.transitioning = any(
-            rt.phase in (Phase.ENABLING.value, Phase.DISABLING.value, Phase.REOPENING.value) for rt in runtimes
-        )
-
-    def can_drill_down(self, signature_fields: set[str]):
-        if self.runtimes or not self.excluded_count:
-            return bool(self.runtimes)
-
-        # 普通日志也可能有 signature 字段。仅判断范围外成员是否在运行聚类，不把它们加入查询。
-        excluded = LogClusteringRuntime.objects.filter(
-            bk_tenant_id=self.tenant_id,
-            index_set_id__in=self._excluded_ids,
-            source_type=Scenario.LOG,
-            phase__in=(Phase.RUNNING.value, Phase.UPDATING.value),
-        ).exclude(active_config={})
-        if signature_fields == {SIGNATURE_FIELD} and not excluded.exists():
-            return False
-        raise ValidationError(_("索引组暂无可用于聚类下钻的同空间非平台级子集"))
+        # 暂无运行成员时，保留仍在组内的过渡成员路由，避免启用中的策略回落到普通日志表。
+        self.route_runtimes = self.runtimes or {
+            rt.index_set_id: rt
+            for rt in runtimes
+            if rt.phase in (Phase.DISABLING.value, Phase.REOPENING.value) and rt.active_config
+        }
 
     def summary(self):
         unsupported = self.bkdata_ids | set(
@@ -117,14 +101,14 @@ class GroupClusteringContext:
             "children": [
                 {
                     "index_set_id": key,
-                    "index_set_name": name,
+                    "index_set_name": child.index_set_name,
                     "status": "clustered"
                     if key in self.runtimes
                     else "unsupported_bkdata"
                     if key in unsupported
                     else "unconnected",
                 }
-                for key, name in self.children.items()
+                for key, child in self.children.items()
             ],
         }
 
@@ -154,14 +138,14 @@ class GroupClusteringContext:
         return UnifyQueryMappingHandler.get_rt_alias_settings(
             self.group_id,
             self.group.query_alias_settings,
-            required_table_ids={rt.table_id for rt in self.runtimes.values()},
+            required_table_ids={rt.table_id for rt in self.route_runtimes.values()},
         )[0]
 
     @cached_property
     def nanos_tables(self):
         return set(
             CollectorConfig.objects.filter(
-                table_id__in=[rt.table_id for rt in self.runtimes.values()], is_nanos=True
+                table_id__in=[rt.table_id for rt in self.route_runtimes.values()], is_nanos=True
             ).values_list("table_id", flat=True)
         )
 
@@ -172,7 +156,7 @@ class GroupClusteringContext:
             "origin_table_id": origin,
             "source_type": Scenario.LOG,
             "storage_type": STORAGE_CLUSTER_TYPE,
-            "follow_origin_storage": True,
+            "cluster_id": self.children[rt.index_set_id].storage_cluster_id,
             "is_enable": True,
             "index_set": origin.replace(".", "_"),
             "options": [{"name": "need_add_time", "value_type": "bool", "value": "true"}],
@@ -193,21 +177,20 @@ def sync_group_clustering_routes(group_id):
     space = {"space_type": space_type, "space_id": space_id}
     context = GroupClusteringContext(group)
     label = get_index_set_data_label(group_id)
-    if not group.is_deleted and context.runtimes:
+    if not group.is_deleted and context.route_runtimes:
         for kind in ("clustered", "pattern"):
             TransferApi.bulk_create_or_update_log_router(
                 {
                     **space,
                     "data_label": f"{label}_{kind}",
-                    "table_info": [context.table_info(rt, kind) for rt in context.runtimes.values()],
+                    "table_info": [context.table_info(rt, kind) for rt in context.route_runtimes.values()],
                 },
                 bk_tenant_id=context.tenant_id,
             )
         return
 
-    # 过渡期保留策略和订阅，但旧路由可能仍指向已移出的成员。
-    if group.is_deleted or not context.transitioning:
-        ClusteringAlertCleaner(group_id, is_group=True).run()
+    # 先删除策略，清理失败时保留路由供重试。
+    ClusteringAlertCleaner(group_id, is_group=True).run()
     labels = [f"{label}_clustered", f"{label}_pattern"]
     if group.is_deleted:
         ClusteringConfig.objects.filter(index_set_id=group_id, is_group=True).delete()

@@ -49,7 +49,7 @@ from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteri
 from apps.log_clustering.handlers.quix.query import (
     apply_query_scope,
     get_query_runtime,
-    get_signature_fields,
+    has_signature_filter,
     result_query,
 )
 from apps.log_search.constants import (
@@ -431,15 +431,15 @@ class SearchViewSet(APIViewSet):
         data = self.params_valid(SearchAttrSerializer)
         index_set = self.get_object()
         _apply_index_set_search_bk_biz_id(index_set, data, request)
-        signature_fields = get_signature_fields(data.get("addition", []))
-        if signature_fields and index_set.is_group:
-            if GroupClusteringContext(index_set).can_drill_down(signature_fields):
+        signature_filter = has_signature_filter(data.get("addition", []))
+        if signature_filter and index_set.is_group:
+            if GroupClusteringContext(index_set).runtimes:
                 apply_query_scope(index_set, data, request)
                 query_handler = result_query(index_set_id, GROUP_QUERY_CONFIG, data, allow_partial_results=True)
                 return Response(query_handler.search())
-        if signature_fields or "__dist_05" in (data.get("keyword") or ""):
+        elif signature_filter or "__dist_05" in (data.get("keyword") or ""):
             runtime = get_query_runtime(index_set_id)
-            if runtime and (signature_fields or runtime.is_bkdata):
+            if runtime and (signature_filter or runtime.is_bkdata):
                 apply_query_scope(index_set, data, request)
                 if not runtime.active_config:
                     raise serializers.ValidationError(_("聚类配置尚未生效"))

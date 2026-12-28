@@ -26,7 +26,7 @@ from apps.generic import APIViewSet
 from apps.iam import ActionEnum, ResourceEnum
 from apps.iam.handlers.drf import BatchIAMPermission, InstanceActionPermission
 from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext
-from apps.log_clustering.handlers.quix.query import apply_query_scope, get_signature_fields, result_query
+from apps.log_clustering.handlers.quix.query import apply_query_scope, has_signature_filter, result_query
 from apps.log_search.models import LogIndexSet
 from apps.log_trace.serializers import (
     AggsTermsSerializer,
@@ -182,10 +182,9 @@ class AggsViewSet(APIViewSet):
         }
         """
         data = self.params_valid(DateHistogramSerializer)
-        signature_fields = get_signature_fields(data.get("addition", []))
-        if signature_fields:
+        if has_signature_filter(data.get("addition", [])):
             group = LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first()
-            if group and GroupClusteringContext(group).can_drill_down(signature_fields):
+            if group and GroupClusteringContext(group).runtimes:
                 apply_query_scope(group, data, request)
                 query_handler = result_query(index_set_id, GROUP_QUERY_CONFIG, data, allow_partial_results=True)
                 return Response(query_handler.date_histogram())

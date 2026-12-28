@@ -1,13 +1,11 @@
-from datetime import datetime, timedelta, timezone as dt_timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.core.cache.backends.locmem import LocMemCache
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from jinja2 import Environment
-from rest_framework.exceptions import ValidationError as RequestValidationError
 
 from apps.exceptions import CreateOrUpdateLogRouterException, ValidationError
 from apps.log_clustering.constants import (
@@ -21,7 +19,7 @@ from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHan
 from apps.log_clustering.handlers.group import GroupClusteringContext, sync_group_clustering_routes
 from apps.log_clustering.handlers.group_pattern import GroupPatternHandler
 from apps.log_clustering.handlers.pattern import PatternHandler
-from apps.log_clustering.handlers.quix.query import ClusteredLogQuery, GroupLookupBudget, lookup_patterns
+from apps.log_clustering.handlers.quix.query import ClusteredLogQuery
 from apps.log_clustering.models import (
     ClusteringConfig,
     ClusteringRemark,
@@ -34,7 +32,7 @@ from apps.log_clustering.views.clustering_config_views import ClusteringConfigVi
 from apps.log_clustering.views.pattern_views import PatternViewSet
 from apps.log_search.constants import IndexSetDataType
 from apps.log_search.exceptions import GetAllFieldsException, PlatformIndexRouterSyncException
-from apps.log_search.handlers.index_set import BaseIndexSetHandler, IndexSetHandler
+from apps.log_search.handlers.index_set import BaseIndexSetHandler, IndexSetHandler, LogIndexSetHandler
 from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario
 from apps.log_search.views.aggs_views import AggsViewSet
 from apps.log_search.views.search_views import SearchViewSet
@@ -50,6 +48,7 @@ class TestGroupClustering(TestCase):
         for child_id in (1, 2, 3):
             LogIndexSet.objects.create(
                 index_set_id=child_id,
+                storage_cluster_id=child_id,
                 space_uid=self.group.space_uid,
                 index_set_name=str(child_id),
                 scenario_id=Scenario.LOG,
@@ -115,8 +114,11 @@ class TestGroupClustering(TestCase):
             [t["origin_table_id"] for t in pattern["table_info"]],
             ["test.index_set_1_pattern", "test.index_set_2_pattern"],
         )
+        for route in (clustered, pattern):
+            self.assertCountEqual([t["cluster_id"] for t in route["table_info"]], [1, 2])
+            for table in route["table_info"]:
+                self.assertNotIn("follow_origin_storage", table)
         for table in clustered["table_info"]:
-            self.assertTrue(table["follow_origin_storage"])
             self.assertIn({"field_name": "__log_signature", "query_alias": "signature"}, table["query_alias_settings"])
         payload = GroupClusteringContext(self.group).config_payload()
         self.assertEqual(payload["clustering_fields"], "")
@@ -132,6 +134,27 @@ class TestGroupClustering(TestCase):
         with self.assertRaises(ValidationError):
             ClusteringMonitorHandler(10).create_or_update_clustering_strategy(StrategiesType.NORMAL_STRATEGY, {})
 
+    @patch.object(BaseIndexSetHandler, "_schedule_index_sync")
+    @patch("apps.log_clustering.tasks.group.sync_group_routes.delay", side_effect=sync_group_clustering_routes)
+    @patch("apps.log_clustering.handlers.group.TransferApi")
+    def test_active_child_storage_switch_refreshes_both_routes_after_commit(self, api, delay, _):
+        child = LogIndexSet.objects.get(pk=1)
+        handler = LogIndexSetHandler(child.index_set_name, child.space_uid, 4, [], is_trace_log=False)
+        handler.index_set_obj = child
+        with self.captureOnCommitCallbacks(execute=True):
+            handler.update(preserve_active=True)
+            delay.assert_not_called()
+        delay.assert_called_once_with(10)
+        self.assertEqual(api.bulk_create_or_update_log_router.call_count, 2)
+        for call in api.bulk_create_or_update_log_router.call_args_list:
+            tables = call.args[0]["table_info"]
+            self.assertCountEqual([table["cluster_id"] for table in tables], [4, 2])
+
+        delay.reset_mock()
+        with self.captureOnCommitCallbacks(execute=True):
+            handler.update(preserve_active=True)
+        delay.assert_not_called()
+
     @patch("apps.log_clustering.handlers.group.TransferApi")
     def test_group_scope_excludes_other_spaces_and_platform_members(self, api):
         LogIndexSet.objects.filter(index_set_id=1).update(space_uid="bkcc__3")
@@ -146,22 +169,21 @@ class TestGroupClustering(TestCase):
         self.assertEqual([child["index_set_id"] for child in summary["children"]], [2])
         LogIndexSet.objects.filter(index_set_id=2).update(is_platform_index=True)
         self.assertEqual(GroupPatternHandler(self.group, self.query).pattern_search(), [])
-        for action in (SearchViewSet.search, AggsViewSet.date_histogram):
-            params = {**self.query, "addition": [{"field": "signature", "operator": "=", "value": "a"}]}
-            view = SimpleNamespace(params_valid=lambda _: params, get_object=lambda: self.group)
-            with self.assertRaises(RequestValidationError):
-                action(view, SimpleNamespace(data={}, query_params={}), index_set_id="10")
         sync_group_clustering_routes(10)
         self.assertEqual(api.clean_log_router.call_count, 2)
 
     @patch("apps.log_clustering.handlers.group.ClusteringAlertCleaner")
     @patch("apps.log_clustering.handlers.group.TransferApi")
-    def test_scope_change_during_reopen_removes_routes_but_keeps_strategies(self, api, cleaner):
+    def test_scope_change_during_reopen_keeps_only_eligible_routes(self, api, cleaner):
         LogIndexSet.objects.filter(index_set_id=1).update(is_platform_index=True)
         LogClusteringRuntime.objects.filter(index_set_id=2).update(phase="reopening")
         sync_group_clustering_routes(10)
         cleaner.assert_not_called()
-        self.assertEqual(api.clean_log_router.call_count, 2)
+        api.clean_log_router.assert_not_called()
+        self.assertEqual(api.bulk_create_or_update_log_router.call_count, 2)
+        for call in api.bulk_create_or_update_log_router.call_args_list:
+            (table,) = call.args[0]["table_info"]
+            self.assertIn("_c_2_", table["table_id"])
 
     @patch("apps.log_clustering.handlers.group.ClusteringAlertCleaner")
     @patch("apps.log_clustering.handlers.group.TransferApi")
@@ -169,20 +191,15 @@ class TestGroupClustering(TestCase):
         remaining = LogClusteringRuntime.objects.filter(index_set_id=2)
         remaining.update(phase="reopening")
         sync_group_clustering_routes(10)
-        self.assertEqual(api.bulk_create_or_update_log_router.call_count, 2)
+        for call in api.bulk_create_or_update_log_router.call_args_list:
+            (table,) = call.args[0]["table_info"]
+            self.assertIn("_c_1_", table["table_id"])
         api.reset_mock()
 
         LogIndexSetData.objects.filter(index_set_id=10, result_table_id="1").delete()
         sync_group_clustering_routes(10)
-        api.bulk_create_or_update_log_router.assert_not_called()
-        self.assertCountEqual(
-            [call.args[0]["data_label"] for call in api.clean_log_router.call_args_list],
-            ["bklog_index_set_10_pattern", "bklog_index_set_10_clustered"],
-        )
+        api.clean_log_router.assert_not_called()
         cleaner.assert_not_called()
-
-        remaining.update(phase="running")
-        sync_group_clustering_routes(10)
         self.assertCountEqual(
             [
                 table["origin_table_id"]
@@ -211,10 +228,9 @@ class TestGroupClustering(TestCase):
 
     @patch("apps.log_search.views.aggs_views.UnifyQueryFieldHandler")
     @patch("apps.log_search.views.search_views.UnifyQueryHandler")
-    def test_plain_signature_on_group_without_clustering_uses_normal_routes(self, search, histogram):
+    def test_signature_with_only_excluded_runtimes_uses_normal_routes(self, search, histogram):
         search.return_value.search.return_value = {}
         histogram.return_value.date_histogram.return_value = {}
-        LogClusteringRuntime.objects.all().delete()
         LogIndexSet.objects.filter(index_set_id=1).update(is_platform_index=True)
         LogIndexSet.objects.filter(index_set_id=2).update(space_uid="bkcc__3")
         request = SimpleNamespace(data={}, query_params={})
@@ -222,12 +238,9 @@ class TestGroupClustering(TestCase):
             for field in ("signature", "__log_signature", "__dist_05"):
                 params = {**self.query, "addition": [{"field": field, "operator": "is", "value": ["a"]}]}
                 view = SimpleNamespace(params_valid=lambda _: params, get_object=lambda: self.group)
-                if field == "signature":
-                    action(view, request, index_set_id="10")
-                    handler.assert_called_once_with(params, allow_partial_results=True)
-                else:
-                    with self.assertRaises(RequestValidationError):
-                        action(view, request, index_set_id="10")
+                handler.reset_mock()
+                action(view, request, index_set_id="10")
+                handler.assert_called_once_with(params, allow_partial_results=True)
 
     def test_report_serializers_keep_log_display_mode_and_group_by(self):
         config = {"log_col_show_type": "log", "group_by": ["host", "service"]}
@@ -352,7 +365,7 @@ class TestGroupClustering(TestCase):
 
     @patch("apps.log_clustering.handlers.group.TransferApi")
     @patch("apps.log_clustering.handlers.quix.cleanup.MonitorApi")
-    def test_transition_clears_routes_and_defers_group_binding_cleanup(self, monitor, api):
+    def test_transition_keeps_routes_until_group_binding_cleanup_succeeds(self, monitor, api):
         remark = ClusteringRemark.objects.create(bk_biz_id=2, signature="a", strategy_id=4, strategy_enabled=True)
         for key in (10, 11):
             SignatureStrategySettings.objects.create(
@@ -363,12 +376,12 @@ class TestGroupClustering(TestCase):
                 signature="a",
                 strategy_id=key,
             )
-        for phase in ("disabling", "reopening", "enabling"):
+        for phase in ("disabling", "reopening"):
             LogClusteringRuntime.objects.update(phase=phase)
             sync_group_clustering_routes(10)
         monitor.delete_alarm_strategy_v3.assert_not_called()
-        self.assertEqual(api.clean_log_router.call_count, 6)
-        api.clean_log_router.reset_mock()
+        api.clean_log_router.assert_not_called()
+        self.assertEqual(api.bulk_create_or_update_log_router.call_count, 4)
         LogClusteringRuntime.objects.update(phase="stopped")
         monitor.delete_alarm_strategy_v3.side_effect = ValueError
         with self.assertRaises(RuntimeError):
@@ -384,6 +397,16 @@ class TestGroupClustering(TestCase):
             [call.args[0]["data_label"] for call in api.clean_log_router.call_args_list],
             ["bklog_index_set_10_pattern", "bklog_index_set_10_clustered"],
         )
+
+    @patch("apps.log_clustering.handlers.group.ClusteringAlertCleaner")
+    @patch("apps.log_clustering.handlers.group.TransferApi")
+    def test_enabling_and_empty_transition_do_not_keep_routes(self, api, cleaner):
+        LogClusteringRuntime.objects.filter(index_set_id=1).update(phase="enabling")
+        LogClusteringRuntime.objects.filter(index_set_id=2).update(phase="reopening", active_config={})
+        sync_group_clustering_routes(10)
+        cleaner.return_value.run.assert_called_once()
+        api.bulk_create_or_update_log_router.assert_not_called()
+        self.assertEqual(api.clean_log_router.call_count, 2)
 
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi.save_alarm_strategy_v3")
     def test_new_series_and_count_use_group_route(self, save):
@@ -601,6 +624,8 @@ class TestGroupClustering(TestCase):
             self.assertIsNone(row["year_on_year_percentage"])
             self.assertEqual(reference.call_args.args[0]["query_list"][0]["table_id"], "bklog_index_set_10_clustered")
             self.assertEqual(reference.call_args.args[0]["query_list"][0]["field_name"], "signature")
+            for request in (reference.call_args_list[-2].args[0], raw.call_args_list[-1].args[0]):
+                self.assertEqual((request["start_time"], request["end_time"]), ("1735689600000", "1735693200000"))
             lookup = raw.call_args_list[-2].args[0]["query_list"][0]
             self.assertEqual(lookup["table_id"], "bklog_index_set_10_pattern")
             self.assertCountEqual(lookup["conditions"]["field_list"][0]["value"], ["1", "2"])
@@ -623,37 +648,42 @@ class TestGroupClustering(TestCase):
     )
     @patch("apps.log_search.models.LogIndexSet.get_indexes", return_value=[{"result_table_id": "test.source1"}])
     @patch("apps.log_unifyquery.handler.base.UnifyQueryApi.query_ts_raw")
-    def test_group_samples_keep_first_valid_hit_and_retry_only_missing_signatures(self, raw, *_):
+    def test_group_samples_keep_first_valid_hit_in_one_pass(self, raw, *_):
         handler = GroupPatternHandler(self.group, {**self.query, "group_by": ["host"]})
         rows = [{"signature": key, "group": ["node"]} for key in ("a", "b", "c")]
         self.enterContext(patch.object(PatternHandler, "pattern_search", return_value=rows))
         source = handler.context.table_id(1, "clustered")
         other = handler.context.table_id(2, "clustered")
-        raw.side_effect = [
-            {
-                "list": [
-                    {"signature": "a", "__result_table": source, "log": "first"},
-                    {"signature": "a", "__result_table": other, "payload": {"text": "second"}},
-                    *[{"signature": "a", "log": "unknown"}] * 4,
-                ]
-            },
-            {
-                "list": [
-                    {"signature": "b", "__result_table": other, "payload": {"text": "nested"}},
-                    *[{"signature": "b", "__result_table": source, "log": ""}] * 5,
-                ]
-            },
-            {"list": [{"signature": "c", "log": "unknown"}]},
-        ]
+        raw.return_value = {
+            "list": [
+                {"signature": "a", "__result_table": source, "log": "first"},
+                {"signature": "a", "__result_table": other, "payload": {"text": "second"}},
+                {"signature": "b", "__result_table": other, "payload": {"text": "nested"}},
+            ]
+        }
         self.assertEqual([row["origin_log"] for row in handler.pattern_search()], ["first", "nested", ""])
-        self.assertEqual(raw.call_count, 3)
-        for call, expected in zip(raw.call_args_list, [["a", "b", "c"], ["b", "c"], ["c"]]):
-            request = call.args[0]
-            self.assertEqual(request["limit"], 6)
-            query = request["query_list"][0]
-            self.assertEqual(query["collapse"], {"field": "signature"})
-            fields = {item["field_name"]: item["value"] for item in query["conditions"]["field_list"]}
-            self.assertEqual(fields, {"host": ["node"], "signature": expected})
+        raw.assert_called_once()
+        request = raw.call_args.args[0]
+        self.assertEqual(request["limit"], 3)
+        query = request["query_list"][0]
+        self.assertEqual(query["collapse"], {"field": "signature"})
+        fields = {item["field_name"]: item["value"] for item in query["conditions"]["field_list"]}
+        self.assertEqual(fields, {"host": ["node"], "signature": ["a", "b", "c"]})
+
+    @patch("apps.log_clustering.handlers.quix.query.result_query")
+    def test_group_samples_batch_signatures_per_group(self, query):
+        handler = GroupPatternHandler(self.group, {**self.query, "group_by": ["host"]})
+        rows = [{"signature": str(n), "group": ["x"]} for n in range(101)]
+        rows.append({"signature": "0", "group": ["y"]})
+        query.return_value.base_dict = {"query_list": [{}]}
+        query.return_value._deal_query_result.return_value = {"origin_log_list": []}
+        with patch.object(PatternHandler, "pattern_search", return_value=rows):
+            handler.pattern_search()
+        batches = [call.args[2]["addition"] for call in query.call_args_list]
+        self.assertEqual(
+            [(host["value"], len(signatures["value"])) for host, signatures in batches],
+            [(["x"], 100), (["x"], 1), (["y"], 1)],
+        )
 
     def test_origin_log_resolves_physical_tables_and_rejects_ambiguous_paths(self):
         handler = GroupPatternHandler(self.group, self.query)
@@ -669,108 +699,42 @@ class TestGroupClustering(TestCase):
         )
 
     @patch("apps.log_clustering.handlers.quix.query.UnifyQueryApi.query_ts_raw")
-    def test_duplicate_pattern_lookup_stops_at_batch_limit(self, raw):
-        def duplicates(params, **kwargs):
-            signature = params["query_list"][0]["conditions"]["field_list"][1]["value"][0]
-            return {"list": [{"signature": signature, "pattern": "p"}] * params["limit"]}
-
-        raw.side_effect = duplicates
-        budget = GroupLookupBudget(10)
-        signatures = [str(i) for i in range(500)]
-        records = lookup_patterns(signatures, "test", timezone.now(), list("0123456789"), 2, "", budget=budget)
-        self.assertEqual([row["signature"] for row in records], signatures[:4])
-        self.assertEqual(raw.call_count, 4)
-        self.assertEqual(raw.call_args.args[0]["limit"], 2000)
-        self.assertIn(("pattern", "batch_limit"), budget.incomplete)
-
-    @patch("apps.log_clustering.handlers.quix.query.UnifyQueryApi.query_ts_raw")
-    def test_group_lookup_sizes_batches_for_repeated_signatures(self, raw):
-        children = [str(i) for i in range(50)]
-        signatures = [str(i) for i in range(500)]
-
-        def duplicates(params, **kwargs):
-            pending = params["query_list"][0]["conditions"]["field_list"][1]["value"]
-            hits = [{"signature": key, "pattern": "p"} for key in pending for _ in children]
-            return {"list": hits[: params["limit"]]}
-
-        raw.side_effect = duplicates
-        budget = GroupLookupBudget(len(children))
-        records = lookup_patterns(signatures, "test", timezone.now(), children, 2, "", budget=budget)
-        self.assertCountEqual([row["signature"] for row in records], signatures)
-        self.assertFalse(budget.incomplete)
-        self.assertEqual(raw.call_count, 13)
-
-    @patch("apps.log_clustering.handlers.group_pattern.lookup_patterns")
     @patch("apps.log_clustering.handlers.quix.query.TransferApi.get_result_table_storage")
-    def test_group_pattern_window_requires_all_hot_and_batches_missing_policies(self, storage, lookup):
-        cache = LocMemCache(self.id(), {})
-        self.addCleanup(cache.clear)
-        self.enterContext(patch("apps.log_clustering.handlers.quix.query.cache", cache))
-        self.enterContext(patch("apps.log_clustering.handlers.quix.query.get_local_param", return_value="UTC"))
-        now = datetime(2025, 1, 1, 1, tzinfo=dt_timezone.utc)
-        self.enterContext(patch("apps.log_clustering.handlers.quix.query.timezone.now", return_value=now))
+    def test_group_pattern_lookup_uses_default_window_and_single_pass_batches(self, storage, raw):
+        set_local_param("time_zone", "UTC")
+        self.addCleanup(del_local_param, "time_zone")
+        self.toggle.return_value.feature_config = {"bkbase_quix": {"pattern_full_lookup": True}}
         handler = GroupPatternHandler(self.group, self.query)
-        handler.lookup_budget = GroupLookupBudget(2)
-
-        def start():
-            handler._signature_patterns(["a"])
-            return lookup.call_args.args[2].datetime
-
-        fallback = now - timedelta(hours=25)
-        config = {"pattern_full_lookup": [1]}
-        self.toggle.return_value.feature_config = {"bkbase_quix": config}
-        self.assertEqual(start(), fallback)
-        config["pattern_full_lookup"].append(2)
-        child = handler.context.runtimes[2]
-        child.active_config["pattern_rt"] = "test.independent"
-        self.assertEqual(start(), fallback)
-        del child.active_config["pattern_rt"]
+        signatures = [str(n) for n in range(101)]
+        raw.side_effect = [
+            {"list": [{"signature": "0", "pattern": str(i), "dtEventTimeStamp": i} for i in reversed(range(100))]},
+            {"list": []},
+        ]
+        now = datetime(2025, 1, 2, 12, tzinfo=UTC)
+        clocks = (now, now + timedelta(seconds=5))
+        with patch("apps.log_clustering.handlers.quix.query.timezone.now", side_effect=clocks):
+            (record,) = handler._signature_patterns(signatures)
+        self.assertEqual(record["pattern"], "99")
         storage.assert_not_called()
+        self.assertEqual(raw.call_count, 2)
+        for call, batch, current in zip(raw.call_args_list, (signatures[:100], signatures[100:]), clocks):
+            params = call.args[0]
+            self.assertEqual(params["limit"], len(batch))
+            self.assertEqual(params["query_list"][0]["conditions"]["field_list"][-1]["value"], batch)
+            start = datetime(2024, 12, 31, tzinfo=UTC)
+            self.assertEqual(params["start_time"], str(int(start.timestamp() * 1000)))
+            self.assertEqual(params["end_time"], str(int((current + timedelta(hours=1)).timestamp() * 1000)))
 
-        first, second = "test.index_set_1_pattern", "test.index_set_2_pattern"
-        storage.return_value = {
-            first: {"storage_config": {"retention": 7, "warm_phase_days": 0}},
-            second: {"storage_config": {"retention": 14, "warm_phase_days": 0}},
-        }
-        self.assertEqual(start(), now - timedelta(days=14))
-        self.assertEqual(start(), now - timedelta(days=14))
-        storage.assert_called_once()
-        self.assertCountEqual(storage.call_args.args[0]["result_table_list"].split(","), [first, second])
-
-        cache.delete(f"log_clustering:pattern_storage:{handler.context.tenant_id}:{second}")
-        storage.return_value = {}
-        self.assertEqual(start(), fallback)
-        self.assertEqual(storage.call_args.args[0]["result_table_list"], second)
-        storage.return_value = {second: {"storage_config": {"retention": 14, "warm_phase_days": 2}}}
-        self.assertEqual(start(), fallback)
-
-    @patch.object(GroupLookupBudget, "MAX_REQUESTS", 1)
     @patch("apps.log_clustering.handlers.quix.query.UnifyQueryApi.query_ts_raw")
-    def test_pattern_and_grouped_samples_share_lookup_budget(self, raw):
-        handler = GroupPatternHandler(self.group, {**self.query, "group_by": ["host"]})
-        buckets = [{"key": "a", "doc_count": 2, "group": key} for key in ("x", "y")]
-        raw.return_value = {"list": [{"signature": "a", "pattern": "p"}]}
-        with patch.object(handler, "_multi_query", return_value={"pattern_aggs": buckets}):
-            rows = handler.pattern_search()
-        self.assertEqual(raw.call_count, 1)
-        self.assertEqual(len(rows), 2)
-        for row in rows:
-            self.assertTrue(row["lookup_incomplete"])
-            self.assertEqual((row["pattern"], row["origin_log"]), ("p", ""))
-
-    @patch("apps.log_clustering.handlers.quix.query.GROUP_LOOKUP_INCOMPLETE")
-    @patch("apps.log_clustering.handlers.quix.query.UnifyQueryApi.query_ts_raw")
-    def test_partial_pattern_lookup_keeps_rows_and_reports_metric(self, raw, metric):
+    def test_partial_pattern_lookup_keeps_rows(self, raw):
         page = SimpleNamespace(params_valid=lambda _: {**self.query, "include_origin_log": False})
         request = SimpleNamespace(data={}, query_params={})
         raw.return_value = {"list": [], "status": {"code": "QUERY_RAW_PARTIAL"}}
         result = {"pattern_aggs": [{"key": "a", "doc_count": 2}]}
         with patch.object(GroupPatternHandler, "_multi_query", return_value=result):
             (row,) = PatternViewSet.search(page, request, "10").data
-        self.assertEqual(row["count"], 2)
-        self.assertTrue(row["lookup_incomplete"])
-        metric.labels.assert_called_once_with(kind="pattern", reason="partial")
-        metric.labels.return_value.inc.assert_called_once()
+        self.assertEqual((row["count"], row["pattern"]), (2, ""))
+        self.assertNotIn("lookup_incomplete", row)
 
     @patch("apps.log_clustering.tasks.group.sync_group_routes.delay")
     def test_backfill_dispatches_each_parent_once_after_commit(self, delay):
