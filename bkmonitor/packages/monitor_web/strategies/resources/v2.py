@@ -129,6 +129,7 @@ class GetStrategyListV2Resource(Resource):
             UNASSIGNED_CLOUD_ID,
             _canonical_host_ip,
             get_host_by_ip_compat,
+            get_unassigned_host_ids,
             host_inner_addresses,
         )
 
@@ -139,7 +140,7 @@ class GetStrategyListV2Resource(Resource):
                 cloud_int = int(raw_cloud_id)
             except (TypeError, ValueError):
                 return None
-            return UNASSIGNED_CLOUD_ID if cloud_int == LEGACY_UNASSIGNED_CLOUD_ID else cloud_int
+            return cloud_int
 
         hosts: List[Host] = get_host_by_ip_compat(bk_biz_id=bk_biz_id, ips=ips)
         topo_tree: TopoTree = api.cmdb.get_topo_tree(bk_biz_id=bk_biz_id)
@@ -164,6 +165,22 @@ class GetStrategyListV2Resource(Resource):
             for bk_module_id in host.bk_module_ids:
                 for topo_node in topo_link.get(f"module|{bk_module_id}", []):
                     topo_nodes.add((topo_node.bk_obj_id, topo_node.bk_inst_id))
+
+        # 配置按原区优先匹配。补查的同址主机仅用于判定唯一性，不能扩展用户查询的拓扑或 ID。
+        clouds = (LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID)
+        unassigned = {(ip, cloud) for ip, cloud in matched_ips if cloud in clouds}
+        if unassigned:
+            matched_ips.difference_update(unassigned)
+            addresses = sorted({ip for ip, _ in unassigned})
+            candidates = get_unassigned_host_ids(bk_biz_id, addresses)
+            for ip in addresses:
+                current = candidates[(ip, UNASSIGNED_CLOUD_ID)]
+                legacy = candidates[(ip, LEGACY_UNASSIGNED_CLOUD_ID)]
+                if len(current) == 1 and current & matched_host_ids:
+                    matched_ips.add((ip, UNASSIGNED_CLOUD_ID))
+                selected = legacy or current
+                if len(selected) == 1 and selected & matched_host_ids:
+                    matched_ips.add((ip, LEGACY_UNASSIGNED_CLOUD_ID))
 
         # 根据主机集群ID查询集群模板
         if bk_set_ids:

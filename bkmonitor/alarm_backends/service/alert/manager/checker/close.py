@@ -309,7 +309,10 @@ class CloseStatusChecker(BaseChecker):
                         return False
                     host = resolved.get(address)
                 else:
-                    host = HostManager.get(ip, bk_cloud_id, bk_biz_id=alert.bk_biz_id)
+                    # 普通区同样依赖业务地址索引，尚未发布完成时不能认定主机已删除。
+                    host = HostManager.get(ip, bk_cloud_id, bk_biz_id=alert.bk_biz_id, on_pending=HostManager._PENDING)
+                    if host is HostManager._PENDING:
+                        return False
             else:
                 host = HostManager.get(ip, bk_cloud_id)
 

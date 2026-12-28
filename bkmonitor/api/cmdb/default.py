@@ -316,6 +316,23 @@ def host_inner_addresses(host):
     )
 
 
+def get_unassigned_host_ids(bk_biz_id, addresses):
+    """批量核验业务下两个未分配区的实际候选，保留原区及同址冲突。"""
+    addresses = {_canonical_host_ip(ip) for ip in addresses}
+    addresses.discard("")
+    targets = [{"ip": ip, "bk_cloud_id": cloud} for ip in sorted(addresses) for cloud in UNASSIGNED_CLOUD_IDS]
+    candidates = defaultdict(set)
+    if targets:
+        for host in api.cmdb.get_host_by_ip(bk_biz_id=bk_biz_id, ips=targets):
+            if int(host.bk_biz_id) != int(bk_biz_id):
+                continue
+            for addr in host_inner_addresses(host):
+                ip = _canonical_host_ip(addr)
+                if ip in addresses:
+                    candidates[(ip, int(host.bk_cloud_id))].add(int(host.bk_host_id))
+    return candidates
+
+
 def get_host_by_ip_compat(bk_biz_id, ips, search_outer_ip=False, fields=None):
     """
     存量配置按 IP 查询主机的受控兼容辅助函数：

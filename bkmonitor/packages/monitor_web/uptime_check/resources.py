@@ -1320,6 +1320,8 @@ def get_node_host_dict(nodes):
         matched = None
         if node.bk_host_id:
             matched = by_host_id.get(node.bk_host_id)
+            if matched and int(matched.bk_biz_id) != int(node.bk_biz_id):
+                matched = None
         elif node.ip and node.plat_id is not None:
             canon_node_ip = _canonical_host_ip(node.ip)
             exact_matches = by_biz_ip_cloud.get((int(node.bk_biz_id), canon_node_ip, int(node.plat_id)), [])
@@ -1418,6 +1420,7 @@ class UptimeCheckBeatResource(Resource):
         from api.cmdb.default import (
             UNASSIGNED_CLOUD_IDS,
             _canonical_host_ip,
+            get_unassigned_host_ids,
             host_inner_addresses,
         )
 
@@ -1469,6 +1472,18 @@ class UptimeCheckBeatResource(Resource):
         pool.join()
         bad_agent = bad_agent_task.get()
 
+        # 拨测节点只覆盖部分主机。无 ID 心跳可能来自同址的非拨测主机，按业务批量核验。
+        check_addresses = defaultdict(set)
+        for beat in heartbeats:
+            if not beat or safe_int(beat.get("bk_host_id")):
+                continue
+            biz = safe_int(beat.get("bk_biz_id", request_data.get("bk_biz_id")))
+            cloud = safe_int(beat.get("bk_cloud_id"))
+            addr = _canonical_host_ip(beat.get("ip"))
+            if cloud in UNASSIGNED_CLOUD_IDS and any((biz, addr, c) in scoped for c in UNASSIGNED_CLOUD_IDS):
+                check_addresses[biz].add(addr)
+        verified = {biz: get_unassigned_host_ids(biz, ips) for biz, ips in check_addresses.items()}
+
         latest = {}
         for beat in heartbeats:
             if not beat:
@@ -1479,9 +1494,15 @@ class UptimeCheckBeatResource(Resource):
             if not host_id:
                 addr = _canonical_host_ip(beat.get("ip"))
                 ids = scoped.get((biz, addr, cloud))
-                if not ids and cloud in UNASSIGNED_CLOUD_IDS:
-                    other = next(value for value in UNASSIGNED_CLOUD_IDS if value != cloud)
-                    ids = scoped.get((biz, addr, other))
+                if cloud in UNASSIGNED_CLOUD_IDS:
+                    candidates = verified.get(biz, {})
+                    actual = candidates.get((addr, cloud))
+                    if not actual:
+                        other = next(value for value in UNASSIGNED_CLOUD_IDS if value != cloud)
+                        actual = candidates.get((addr, other))
+                        ids = scoped.get((biz, addr, other))
+                    if not actual or actual != ids:
+                        continue
                 if not ids or len(ids) != 1:
                     continue
                 host_id = next(iter(ids))
@@ -2722,42 +2743,31 @@ class ImportUptimeCheckNodeResource(Resource):
             from api.cmdb.default import get_host_by_ip_compat
 
             filters = {"is_deleted": False, "bk_biz_id": create_data["bk_biz_id"]}
-            if create_data.get("bk_host_id"):
-                node = UptimeCheckNode.objects.filter(bk_host_id=create_data["bk_host_id"], **filters)[:1]
+            # IP 会被复用。按地址导入时，先确定当前主机，再决定是否可复用已有的绑定节点。
+            host_id = create_data.get("bk_host_id")
+            if host_id:
+                node_obj = UptimeCheckNode.objects.filter(bk_host_id=host_id, **filters).first()
+                if not node_obj:
+                    result = api.cmdb.get_host_by_id(bk_host_ids=[host_id], bk_biz_id=create_data["bk_biz_id"])
             else:
-                cloud = int(create_data["plat_id"])
-                filters["ip"] = create_data["ip"]
-                node = UptimeCheckNode.objects.filter(plat_id=cloud, **filters)
-                if len(node) > 1 and (not node[0].bk_host_id or len({n.bk_host_id for n in node}) > 1):
-                    raise CustomException(_("业务下匹配到多台同IP主机，请提供bk_host_id"))
-            if node:
-                node_obj = node[0]
-            else:
-                if create_data.get("bk_host_id"):
-                    result = api.cmdb.get_host_by_id(
-                        bk_host_ids=[create_data["bk_host_id"]],
-                        bk_biz_id=create_data["bk_biz_id"],
-                    )
-                else:
-                    result = get_host_by_ip_compat(
-                        ips=[{"ip": create_data["ip"], "bk_cloud_id": create_data["plat_id"]}],
-                        bk_biz_id=create_data["bk_biz_id"],
-                    )
-                if not result:
-                    raise CustomException(_("业务下未找到唯一主机，请检查配置或提供bk_host_id"))
-                if len(result) > 1:
-                    raise CustomException(_("业务下匹配到多台同IP主机，请提供bk_host_id"))
                 node_obj = None
-                if not create_data.get("bk_host_id"):
-                    node_obj = UptimeCheckNode.objects.filter(
-                        is_deleted=False, bk_biz_id=create_data["bk_biz_id"], bk_host_id=result[0].bk_host_id
-                    ).first()
+                result = get_host_by_ip_compat(
+                    ips=[{"ip": create_data["ip"], "bk_cloud_id": create_data["plat_id"]}],
+                    bk_biz_id=create_data["bk_biz_id"],
+                )
+
+            if not node_obj:
+                if len(result) != 1 or not result[0].bk_host_id:
+                    raise CustomException(_("业务下未找到唯一主机，请检查配置或提供bk_host_id"))
+                host = result[0]
+                if not host_id:
+                    node_obj = UptimeCheckNode.objects.filter(bk_host_id=host.bk_host_id, **filters).first()
                 if not node_obj:
-                    node_obj = self._find_unbound_node(result[0], create_data["ip"], create_data["bk_biz_id"])
+                    node_obj = self._find_unbound_node(host, create_data["ip"], create_data["bk_biz_id"])
                 if not node_obj:
-                    create_data["bk_host_id"] = result[0].bk_host_id
-                    if result[0].bk_cloud_id is not None:
-                        create_data["plat_id"] = result[0].bk_cloud_id
+                    create_data["bk_host_id"] = host.bk_host_id
+                    if host.bk_cloud_id is not None:
+                        create_data["plat_id"] = host.bk_cloud_id
                     node_obj = UptimeCheckNode.objects.create(**create_data)
 
             node_obj.install_agent()

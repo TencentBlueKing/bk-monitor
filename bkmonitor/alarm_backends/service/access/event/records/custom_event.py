@@ -115,7 +115,7 @@ class GseCustomStrEventRecord(EventRecord):
                 if getattr(host_obj, "bk_agent_id", None) not in (None, "", agent_id):
                     return []
             elif unassigned:
-                host_obj = HostManager.get_global_unique(ip, bk_cloud_id, using_mem=True)
+                host_obj = HostManager.get_global_unique(ip, bk_cloud_id, using_mem=True, allow_legacy=not real_agent)
                 # 旧 Agent 删除后，地址可能已被其他主机复用。仅允许同一 Agent 补查。
                 if real_agent and getattr(host_obj, "bk_agent_id", None) != agent_id:
                     return []

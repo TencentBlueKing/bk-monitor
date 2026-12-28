@@ -364,7 +364,7 @@ class TestUptimeCheckAndJobCompat(TestCase):
         current = SimpleNamespace(id=2, plat_id=-1, bk_host_id=702, install_agent=mock.Mock())
         duplicate = SimpleNamespace(id=3, plat_id=-1, bk_host_id=703, install_agent=mock.Mock())
 
-        def run(nodes, cloud, exact=None, host_id=None):
+        def run(nodes, cloud, exact=None, host_id=None, created_host_id=None):
             def select(**filters):
                 self.assertEqual(filters["bk_biz_id"], 2)
                 if "bk_host_id" in filters:
@@ -400,9 +400,12 @@ class TestUptimeCheckAndJobCompat(TestCase):
                 if host_id:
                     target["bk_host_id"] = host_id
                 result = resource.import_node({"target_conf": target, "node_conf": {}}, 2)
-                if host_id:
+                if created_host_id:
+                    create.assert_called_once()
+                    self.assertEqual(create.call_args[1]["bk_host_id"], created_host_id)
+                elif host_id:
                     create.assert_not_called()
-                elif exact:
+                elif exact and not any(n.bk_host_id == exact.bk_host_id for n in nodes):
                     create.assert_called_once()
                     self.assertEqual(create.call_args[1]["bk_host_id"], 701)
                 return result
@@ -411,7 +414,16 @@ class TestUptimeCheckAndJobCompat(TestCase):
         self.assertEqual(run([current], LEGACY_UNASSIGNED_CLOUD_ID, exact)["detail"]["node_id"], 1)
         for nodes in ([legacy, current], [current, legacy]):
             self.assertEqual(run(nodes, -1)["detail"]["node_id"], 2)
-            self.assertEqual(run(nodes, LEGACY_UNASSIGNED_CLOUD_ID)["detail"]["node_id"], 1)
+            self.assertEqual(run(nodes, LEGACY_UNASSIGNED_CLOUD_ID, exact)["detail"]["node_id"], 1)
+            # 旧节点仍在库，原区主机已迁走，此时只能匹配 CMDB 中的当前主机。
+            self.assertEqual(run(nodes, LEGACY_UNASSIGNED_CLOUD_ID)["detail"]["node_id"], 2)
+        self.assertFalse(run([legacy], LEGACY_UNASSIGNED_CLOUD_ID)["result"])
+        with mock.patch("api.cmdb.default.get_host_by_ip_compat", return_value=[_make_host(703, bk_cloud_id=-1)]):
+            current.install_agent.reset_mock()
+            result = run([current], -1, created_host_id=703)
+            self.assertTrue(result["result"])
+            self.assertNotEqual(result["detail"]["node_id"], current.id)
+            current.install_agent.assert_not_called()
         self.assertEqual(run([current], LEGACY_UNASSIGNED_CLOUD_ID)["detail"]["node_id"], 2)
         unbound = SimpleNamespace(id=4, plat_id=-1, bk_host_id=None, install_agent=mock.Mock())
         self.assertEqual(run([unbound], -1, host_id=702)["detail"]["node_id"], 4)
@@ -444,13 +456,30 @@ class TestUptimeCheckAndJobCompat(TestCase):
 
             with mock.patch("monitor_web.uptime_check.resources.is_ipv6_biz", return_value=False), mock.patch.object(
                 GetBeatDataResource, "perform_request", side_effect=query
-            ), mock.patch.object(service, "get_bad_agent", return_value=[]):
+            ), mock.patch.object(service, "get_bad_agent", return_value=[]), mock.patch.object(
+                GetHostByIP, "perform_request", return_value=[host, other]
+            ):
                 status = service.return_with_dict(hosts=[host, other])
             self.assertEqual((status[711]["version"], status[711]["status"]), ("new", 0))
             self.assertEqual(status[712]["version"], "old")
             self.assertNotIn("127.0.0.1|-1", status)
             for cloud in ("-1", "90000001"):
                 self.assertIs(status["127.0.0.2|" + cloud], status[711])
+
+    def test_beat_does_not_borrow_an_unbound_hosts_signal(self):
+        from monitor_web.uptime_check.constants import BEAT_STATUS
+
+        node_host = _make_host(701, bk_cloud_id=LEGACY_UNASSIGNED_CLOUD_ID)
+        other = _make_host(702, bk_cloud_id=-1)
+        beat = dict(ip=node_host.bk_host_innerip, bk_cloud_id=-1, bk_biz_id=2, status=0)
+        service = UptimeCheckBeatResource()
+        with mock.patch.object(service, "get_bad_agent", return_value=[]), mock.patch.object(
+            service, "get_beat_data", side_effect=lambda **kw: kw["heartbeats"].append(beat)
+        ), mock.patch.object(GetHostByIP, "perform_request") as query:
+            query.return_value = [node_host, other]
+            self.assertEqual(service.return_with_dict(hosts=[node_host])[701]["status"], BEAT_STATUS["DOWN"])
+            query.return_value = [node_host]
+            self.assertEqual(service.return_with_dict(hosts=[node_host])[701]["status"], 0)
 
     def test_get_node_host_dict_isolates_same_ip_and_excludes_unrelated_hosts(self):
         node_biz2 = SimpleNamespace(
@@ -473,6 +502,45 @@ class TestUptimeCheckAndJobCompat(TestCase):
         self.assertEqual(mapping[("node", 1)].bk_host_id, 701)
         self.assertEqual(mapping[("node", 2)].bk_host_id, 702)
         self.assertNotIn(799, mapping)
+
+    def test_overview_heartbeat_uses_the_node_business_and_exact_cloud(self):
+        from monitor_web.overview import tools
+
+        node = SimpleNamespace(
+            id=1,
+            bk_biz_id=2,
+            ip="127.0.0.1",
+            plat_id=LEGACY_UNASSIGNED_CLOUD_ID,
+            bk_host_id=None,
+            name="node",
+            carrieroperator="",
+        )
+        info = SimpleNamespace(bk_biz_id=2, alerts=[], SCENARIO=["uptimecheck"])
+        other = _make_host(703, bk_cloud_id=-1, bk_biz_id=3)
+        old = _make_host(701, bk_cloud_id=LEGACY_UNASSIGNED_CLOUD_ID)
+        new = _make_host(702, bk_cloud_id=-1)
+        with mock.patch.object(tools.UptimeCheckNode.objects, "filter", return_value=[node]), mock.patch.object(
+            tools.UptimeCheckTask.objects, "filter", return_value=[]
+        ), mock.patch.object(tools.StrategyModel.objects, "filter", return_value=[]), mock.patch.object(
+            GetHostWithoutBiz, "perform_request"
+        ) as query, mock.patch.object(
+            tools, "resource", mock.MagicMock()
+        ) as resources:
+            beat = resources.uptime_check.uptime_check_beat.return_with_dict
+            beat.return_value = {701: {"status": 0}, 702: {"status": -1}, "127.0.0.1|90000001": {"status": 0}}
+
+            def status(hosts):
+                query.return_value = {"hosts": hosts}
+                return tools.UptimeCheckMonitorInfo.abnormal_info(info)["node"]["abnormal_nodes"][0]["status"]
+
+            self.assertEqual(status([other]), int(tools.BEAT_STATUS["INVALID"]))
+            node.bk_host_id = other.bk_host_id
+            self.assertEqual(status([other]), int(tools.BEAT_STATUS["INVALID"]))
+            beat.assert_not_called()
+            node.bk_host_id = None
+            self.assertEqual(status([new, old]), 0)
+            beat.assert_called_once_with(bk_biz_id=2, hosts=[old])
+            self.assertEqual(status([new]), -1)
 
     def test_adapt_new_node_id_and_beat_queries_support_ipv6_and_dual_unassigned_cloud(self):
         empty_qs = mock.MagicMock()
@@ -526,7 +594,9 @@ class TestUptimeCheckAndJobCompat(TestCase):
             side_effect=lambda biz_hosts, bk_biz_id, heartbeats, lock: heartbeats.append(
                 {"ip": "127.0.0.1", "bk_cloud_id": str(LEGACY_UNASSIGNED_CLOUD_ID), "status": 0, "version": "2.0"}
             ),
-        ), mock.patch.object(beat_res, "get_bad_agent", return_value={711, 712}):
+        ), mock.patch.object(beat_res, "get_bad_agent", return_value={711, 712}), mock.patch.object(
+            GetHostByIP, "perform_request", return_value=[host_unassigned, host_pure_v6]
+        ):
             status_map = beat_res.return_with_dict(bk_biz_id=2, hosts=[host_unassigned, host_pure_v6])
         self.assertEqual(status_map[711]["gse_status"], "-1")
         self.assertEqual(status_map["127.0.0.1|-1"]["gse_status"], "-1")
@@ -625,9 +695,41 @@ class TestMonitorWebResourcesCompat(TestCase):
             v2.QueryConfigModel.objects, "filter"
         ), mock.patch("api.cmdb.default.get_host_by_ip_compat", return_value=[host]), mock.patch.object(
             v2, "api", mock.MagicMock()
+        ), mock.patch.object(
+            GetHostByIP, "perform_request", return_value=[host]
         ):
             v2.GetStrategyListV2Resource.filter_by_ip([{"ip": "127.0.0.2", "bk_cloud_id": -1}], strategies, 2)
         self.assertEqual(strategies.filter.call_args[1]["id__in"], {2, 3})
+
+    def test_strategy_list_only_falls_back_from_legacy_when_exact_is_absent(self):
+        from monitor_web.strategies.resources import v2
+
+        old = _make_host(101, bk_cloud_id=LEGACY_UNASSIGNED_CLOUD_ID)
+        new = _make_host(102, bk_cloud_id=-1)
+        ip = old.bk_host_innerip
+        items = [
+            SimpleNamespace(strategy_id=i, target=[[{"field": "ip", "value": [{"ip": ip, "bk_cloud_id": cloud}]}]])
+            for i, cloud in enumerate((LEGACY_UNASSIGNED_CLOUD_ID, -1), 1)
+        ]
+        with mock.patch.object(v2.ItemModel.objects, "filter", return_value=items), mock.patch.object(
+            v2.QueryConfigModel.objects, "filter"
+        ), mock.patch("api.cmdb.default.get_host_by_ip_compat") as query, mock.patch.object(
+            v2, "api", mock.MagicMock()
+        ), mock.patch.object(
+            GetHostByIP, "perform_request"
+        ) as exact:
+            for host, candidates, expected in (
+                (old, [old], {1}),
+                (new, [new], {1, 2}),
+                (new, [new, old], {2}),
+                (old, [new, old], {1}),
+                (new, [new, _make_host(103, bk_cloud_id=-1)], set()),
+            ):
+                query.return_value = [host]
+                exact.return_value = candidates
+                strategies = mock.MagicMock()
+                v2.GetStrategyListV2Resource.filter_by_ip([{"ip": ip, "bk_cloud_id": host.bk_cloud_id}], strategies, 2)
+                self.assertEqual(strategies.filter.call_args[1]["id__in"], expected)
 
     def test_uptime_chart_exact_node_wins_over_alias(self):
         from monitor_web.scene_view.resources import uptime_check as scene

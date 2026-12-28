@@ -592,6 +592,95 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
         self.assertEqual(self._read_legacy_address(ip), (11, 11, True))
         self.assertEqual(HostManager.get(ip, old.bk_cloud_id).bk_host_id, 11)
 
+    def test_legacy_writer_never_selects_the_last_same_address_host(self):
+        for ids in ((11, 12), (12, 11)):
+            hosts = [_make_host(i, bk_cloud_id=LEGACY_UNASSIGNED_CLOUD_ID) for i in ids]
+            RefreshByBizMixin.cache_by_biz.__func__(HostManager, 2, HostManager.to_kv(hosts, True), force=True)
+            self.assertEqual(self._read_legacy_address("127.0.0.1"), (None, None, False))
+
+    def test_rollback_preserves_exact_addresses_added_by_legacy_writer(self):
+        for cloud in (0, 5, -1, LEGACY_UNASSIGNED_CLOUD_ID):
+            first = _make_host(11, ip="127.0.0.2", bk_cloud_id=cloud)
+            second = _make_host(12, bk_cloud_id=cloud)
+            HostManager.cache_by_biz(2, HostManager.to_kv([first], True), force=True)
+            RefreshByBizMixin.cache_by_biz.__func__(
+                HostManager, 2, HostManager.to_kv([first, second], True), force=True
+            )
+            self.assertEqual(HostManager.get(second.bk_host_innerip, cloud, bk_biz_id=2).bk_host_id, 12)
+            self.assertIsNone(HostManager.get(second.bk_host_innerip, cloud, bk_biz_id=3))
+
+    def test_legacy_writer_replaces_or_duplicates_an_indexed_address(self):
+        old = LEGACY_UNASSIGNED_CLOUD_ID
+        ip = "127.0.0.1"
+        for cloud in (old, -1):
+            a, b = (_make_host(hid, bk_cloud_id=cloud) for hid in (11, 12))
+            other = _make_host(13, ip="127.0.0.2", bk_cloud_id=cloud)
+            HostManager.clear()
+            HostManager.cache_by_biz(2, HostManager.to_kv([a], True), force=True)
+            for hosts in ([a, other, b], [b, other, a]):
+                RefreshByBizMixin.cache_by_biz.__func__(HostManager, 2, HostManager.to_kv(hosts, True), force=True)
+                self.assertIsNone(HostManager.get(ip, cloud, bk_biz_id=2))
+                self.assertEqual(HostManager.get(other.bk_host_innerip, cloud, bk_biz_id=2).bk_host_id, 13)
+                foreign = _make_host(14, bk_cloud_id=cloud, bk_biz_id=3)
+                RefreshByBizMixin.cache_by_biz.__func__(HostManager, 3, HostManager.to_kv([foreign], True), force=True)
+                self.assertIsNone(HostManager.get(ip, cloud, bk_biz_id=2))
+                self.assertEqual(HostManager.get(ip, cloud, bk_biz_id=3).bk_host_id, 14)
+            RefreshByBizMixin.cache_by_biz.__func__(HostManager, 2, HostManager.to_kv([b], True), force=True)
+            self.assertEqual(HostManager.get(ip, cloud, bk_biz_id=2).bk_host_id, 12)
+
+    def test_current_first_preserves_both_clouds_through_refresh_in_one_batch(self):
+        address = ("127.0.0.1", "-1")
+        old = (address[0], str(LEGACY_UNASSIGNED_CLOUD_ID))
+        with HostManager.target_resolution_batch():
+            HostManager.cache_by_biz(2, HostManager.to_kv([_make_host(11, bk_cloud_id=-1)], True), force=True)
+            self.assertEqual(HostManager.resolve_unassigned_targets(2, {address})[address].bk_host_id, 11)
+            HostManager.cache_by_biz(2, HostManager.to_kv([_make_host(12, bk_cloud_id=-1)], True), force=True)
+            hosts = HostManager.resolve_unassigned_targets(2, {old, address})
+            self.assertEqual([hosts[key].bk_host_id for key in (old, address)], [11, 11])
+
+    @override_settings(ENVIRONMENT="development")
+    def test_legacy_gse_requires_unique_exact_host_until_snapshot_published(self):
+        from api.cmdb.default import GetHostWithoutBizV2
+
+        def events(host):
+            raw = dict(
+                _utctime_=1600000000,
+                _value_=["a"],
+                _bizid_=0,
+                _cloudid_=host.bk_cloud_id,
+                _server_=host.bk_host_innerip,
+            )
+            strategy = SimpleNamespace(items=[SimpleNamespace(metric_ids=[GseCustomStrEventRecord.METRIC_ID])])
+            record = GseCustomStrEventRecord(raw, {2: {1: strategy}})
+            return [event for part in record.flat() for event in part.full()]
+
+        for cloud in (LEGACY_UNASSIGNED_CLOUD_ID, -1):
+            HostManager.clear()
+            host = _make_host(11, bk_cloud_id=cloud)
+            RefreshByBizMixin.cache_by_biz.__func__(HostManager, 2, HostManager.to_kv([host], True), force=True)
+            with mock.patch.object(GetHostWithoutBizV2, "perform_request") as query:
+                query.return_value = {"count": 1, "hosts": [dict(bk_host_id=11, bk_biz_id=2, bk_cloud_id=cloud)]}
+                self.assertEqual(len(events(host)), 1)
+                self.assertEqual(query.call_args[0][0]["bk_cloud_ids"], [cloud])
+                query.return_value = {"count": 2, "hosts": [dict(bk_host_id=11, bk_biz_id=2, bk_cloud_id=cloud)]}
+                self.assertFalse(events(host))
+                query.return_value = {"count": 1, "hosts": [dict(bk_host_id=12, bk_biz_id=2, bk_cloud_id=cloud)]}
+                self.assertFalse(events(host))
+                HostManager._publish_global_snapshot({})
+                query.reset_mock()
+                self.assertFalse(events(host))
+                query.assert_not_called()
+
+                # 旧版接管已发布过全局快照的业务后，新增原区地址仍可按 CMDB 唯一身份处理。
+                HostManager.cache_by_biz(2, {}, force=True)
+                RefreshByBizMixin.cache_by_biz.__func__(HostManager, 2, HostManager.to_kv([host], True), force=True)
+                query.return_value = {"count": 1, "hosts": [dict(bk_host_id=11, bk_biz_id=2, bk_cloud_id=cloud)]}
+                self.assertEqual(len(events(host)), 1)
+                HostManager._publish_global_snapshot(
+                    {HostManager.key_to_internal_value(host.bk_host_innerip, cloud): ""}
+                )
+                self.assertFalse(events(host))
+
     def test_legacy_writer_can_restore_original_cloud_after_rollback(self):
         ip = "127.0.0.1"
         old = _make_host(11, ip=ip, bk_cloud_id=LEGACY_UNASSIGNED_CLOUD_ID)
@@ -685,6 +774,13 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
                 with mock.patch.object(checker, "close") as close:
                     self.assertFalse(checker.check_target_not_included(alert, [item]))
                     close.assert_not_called()
+
+                    HostManager.cache.delete(HostManager.BIZ_IP_CACHE_KEY)
+                    self.assertFalse(checker.check_target_not_included(alert, [item]))
+                    close.assert_not_called()
+                    HostManager.cache_by_biz(2, {}, force=True)
+                    self.assertTrue(checker.check_target_not_included(alert, [item]))
+                    close.assert_called_once()
 
     def test_close_matches_secondary_ipv6_before_and_after_index_refresh(self):
         host = _make_host(11, ip="", ipv6="2001:db8::1", bk_cloud_id=-1)

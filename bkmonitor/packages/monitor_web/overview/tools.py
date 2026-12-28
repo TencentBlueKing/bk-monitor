@@ -18,7 +18,6 @@ from django.utils.translation import ugettext as _
 from bkm_space.errors import NoRelatedResourceError
 from bkmonitor.data_source import UnifyQuery, load_data_source
 from bkmonitor.models import StrategyModel
-from bkmonitor.utils.common_utils import host_key
 from bkmonitor.utils.thread_backend import InheritParentThread, run_threads
 from bkmonitor.utils.time_tools import hms_string, localtime, now
 from constants.data_source import DataSourceLabel, DataTypeLabel
@@ -441,24 +440,22 @@ class UptimeCheckMonitorInfo(BaseMonitorInfo):
 
         node_list = UptimeCheckNode.objects.filter(Q(bk_biz_id=self.bk_biz_id) | Q(is_common=True))
         abnormal_node = []
-        bk_host_ids = [node.bk_host_id for node in node_list if node.bk_host_id]
-        origin_ips = [node.ip for node in node_list if not node.bk_host_id]
-        ip_hosts = api.cmdb.get_host_without_biz(ips=origin_ips)["hosts"]
-        id_hosts = api.cmdb.get_host_without_biz(bk_host_ids=bk_host_ids)["hosts"]
-        all_hosts = ip_hosts + id_hosts
+        from monitor_web.uptime_check.resources import get_node_host_dict
 
-        node_status_mapping = resource.uptime_check.uptime_check_beat.return_with_dict(
-            bk_biz_id=self.bk_biz_id, hosts=all_hosts
-        )
+        # 公共节点按其所属业务定位，不能用无业务的地址别名读取其他主机的心跳。
+        node_hosts = get_node_host_dict(node_list)
+        hosts = {host.bk_host_id: host for host in node_hosts.values()}
+        node_status_mapping = {}
+        if hosts:
+            node_status_mapping = resource.uptime_check.uptime_check_beat.return_with_dict(
+                bk_biz_id=self.bk_biz_id, hosts=list(hosts.values())
+            )
 
         for node in node_list:
             status = int(BEAT_STATUS["INVALID"])
-            if node.bk_host_id:
-                status = node_status_mapping.get(node.bk_host_id, {}).get("status", status)
-            else:
-                status = node_status_mapping.get(host_key(ip=node.ip, bk_cloud_id=node.plat_id), {}).get(
-                    "status", status
-                )
+            host = node_hosts.get(("node", node.id))
+            if host:
+                status = node_status_mapping.get(host.bk_host_id, {}).get("status", status)
             abnormal_node.append(
                 {
                     "ip": node.ip,

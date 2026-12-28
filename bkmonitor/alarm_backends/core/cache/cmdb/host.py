@@ -13,6 +13,7 @@ import json
 import uuid
 from collections import defaultdict
 from contextlib import contextmanager
+from copy import copy
 from typing import Dict, List, Optional, Set
 
 from django.conf import settings
@@ -225,7 +226,7 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
         return host
 
     @classmethod
-    def get(cls, ip, bk_cloud_id=0, using_mem=False, using_api=False, bk_biz_id=None):
+    def get(cls, ip, bk_cloud_id=0, using_mem=False, using_api=False, bk_biz_id=None, on_pending=None):
         """
         :rtype: Host
         """
@@ -236,6 +237,7 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
                 bk_cloud_id=bk_cloud_id,
                 using_mem=using_mem,
                 using_api=using_api,
+                on_pending=on_pending,
             )
         return cls._get_global(ip=ip, bk_cloud_id=bk_cloud_id, using_mem=using_mem, using_api=using_api)
 
@@ -274,7 +276,7 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
     @classmethod
     def load_biz_ip_candidates(cls, fields):
         """批量返回已就绪业务、重建中业务、地址对应的主机 ID 列表。旧版业务仅允许原区精确匹配。"""
-        from api.cmdb.default import LEGACY_UNASSIGNED_CLOUD_ID
+        from api.cmdb.default import is_unassigned_cloud_id
 
         if not fields:
             return set(), set(), {}
@@ -304,11 +306,10 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
         for field, (biz, ip, cloud), raw in zip(fields, addresses, values):
             if biz in pending:
                 continue
-            if biz not in ready or (raw is None and cloud == str(LEGACY_UNASSIGNED_CLOUD_ID)):
-                # 旧刷新端只写主机对象。回滚后新索引可能仍在，跨区回退前核对原区精确键。
-                if cloud != "other":
-                    legacy[field] = (cls.key_to_internal_value(ip, cloud), biz, ip, cloud)
-            elif raw is not None:
+            # 回滚后各区都可能新增主机，未分配区还需防止同址替换或新增冲突被旧索引掩盖。
+            if cloud != "other" and (raw is None or is_unassigned_cloud_id(cloud)):
+                legacy[field] = (cls.key_to_internal_value(ip, cloud), biz, ip, cloud)
+            if raw is not None:
                 try:
                     ids = json.loads(raw)
                 except (TypeError, ValueError):
@@ -317,39 +318,84 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
                 candidates[field] = ids if isinstance(ids, list) else []
 
         if legacy:
-            candidates.update(cls._legacy_address_candidates(legacy, ready))
+            candidates.update(cls._legacy_address_candidates(legacy, candidates))
         return ready, pending, candidates
 
     @classmethod
-    def _legacy_address_candidates(cls, legacy, ready):
+    def _legacy_address_candidates(cls, legacy, indexed):
         hosts = cls.multi_get_with_dict({value[0] for value in legacy.values()})
         candidates = {}
-        conflicts = defaultdict(list)
+        matches = defaultdict(list)
         for field, (key, biz, ip, cloud) in legacy.items():
             host = hosts.get(key)
-            if not cls.matches_biz_address(host, int(biz), ip, cloud) or not host.bk_host_id:
+            if field in indexed and (not indexed[field] or getattr(host, "_has_biz_ip_index", False)):
                 continue
-            if biz in ready:
-                conflicts[biz].append((field, key, host.bk_host_id))
-            else:
-                candidates[field] = [host.bk_host_id]
+            if not host or not host.bk_host_id:
+                continue
+            if cls.matches_biz_address(host, int(biz), ip, cloud):
+                matches[biz].append((field, key, host.bk_host_id))
+            elif str(host.bk_biz_id) != biz and not getattr(host, "_has_biz_ip_index", False):
+                # 全局原始键可能被其他业务最后写入。只查目标业务清单，绝不沿用外业务的 ID。
+                matches[biz].append((field, key, None))
 
-        if conflicts:
-            # 仅当主表有原区对象而新索引缺失时批量查业务清单。定向刷新后主表可能尚未清理旧键。
-            businesses = list(conflicts)
-            memberships = cls.cache.hmget(cls.get_biz_cache_key(), businesses)
-            for biz, raw in zip(businesses, memberships):
-                try:
-                    members = json.loads(raw) if raw else None
-                    keys = set(members) if isinstance(members, list) else None
-                except (TypeError, ValueError):
-                    keys = None
-                for field, key, host_id in conflicts[biz]:
-                    if keys is None or (key in keys and str(host_id) not in keys):
-                        candidates[field] = []
-                    elif key in keys:
-                        candidates[field] = [host_id]
+        if not matches:
+            return candidates
+        businesses = list(matches)
+        memberships = cls.cache.hmget(cls.get_biz_cache_key(), businesses)
+        for biz, raw in zip(businesses, memberships):
+            try:
+                members = json.loads(raw) if raw else None
+            except (TypeError, ValueError):
+                members = None
+            candidates.update(cls._legacy_members(biz, members, matches[biz]))
         return candidates
+
+    @classmethod
+    def _legacy_members(cls, biz, members, matches):
+        """旧版 to_kv 按地址、ID 顺序插入。重复地址覆盖原值，但不会移动原键。"""
+        fields = {key: field for field, key, _ in matches}
+        pending = dict.fromkeys(fields.values(), [])
+        if not isinstance(members, list):
+            return pending
+        # X,11,Y,12,13 中，13 可能是 X 也可能是 Y 的同址主机。查 X 只需核实 11 和 13。
+        first = {}
+        extra = []
+        address = None
+        for key in members:
+            if not isinstance(key, str):
+                return pending
+            if key.isdigit():
+                if address is None:
+                    extra.append(key)
+                elif address in fields:
+                    first[address] = key
+                address = None
+            elif address is not None or "|" not in key:
+                return pending
+            else:
+                address = key
+        if address is not None:
+            return pending
+        if not first:
+            return {}
+        if not extra:
+            return {
+                field: [int(first[key])] if hid is None or first[key] == str(hid) else []
+                for field, key, hid in matches
+                if key in first
+            }
+
+        candidates = defaultdict(list)
+        ids = list(first.values()) + extra
+        for offset in range(0, len(ids), 500):
+            batch = ids[offset : offset + 500]
+            for host_id, host in zip(batch, cls.multi_get(batch)):
+                if not host or str(host.bk_biz_id) != biz or str(host.bk_host_id) != host_id:
+                    return pending
+                key = cls.key_to_internal_value(host.bk_host_innerip, host.bk_cloud_id)
+                if key in first:
+                    candidates[fields[key]].append(host.bk_host_id)
+        return {fields[key]: candidates[fields[key]] for key in first}
 
     @classmethod
     def resolve_unassigned_targets(cls, bk_biz_id, addresses):
@@ -409,7 +455,7 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
                 cache[(ip, legacy)] = cache[(ip, current)]
 
     @classmethod
-    def get_by_biz_ip(cls, bk_biz_id, ip, bk_cloud_id=0, using_mem=False, using_api=False):
+    def get_by_biz_ip(cls, bk_biz_id, ip, bk_cloud_id=0, using_mem=False, using_api=False, on_pending=None):
         """
         按业务隔离查询主机。缓存回退到 -1 前，必须通过完整索引确认原区不存在。
         """
@@ -449,17 +495,19 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
             keys.append(cls.biz_ip_key(biz_id, canon_ip, UNASSIGNED_CLOUD_ID))
         ready, pending, candidates = cls.load_biz_ip_candidates(keys)
         if str(biz_id) in pending:
-            return None
+            return on_pending
         if key not in candidates and len(keys) == 2 and str(biz_id) in ready:
             key, cloud_norm = keys[1], str(UNASSIGNED_CLOUD_ID)
         ids = candidates.get(key)
         host = None
         if ids is not None:
+            if not ids:
+                return on_pending
             if len(ids) != 1:
                 return None
             host = cls.get_by_id(ids[0], using_mem=using_mem)
             if not cls.matches_biz_address(host, biz_id, canon_ip, cloud_norm):
-                return None
+                return on_pending
 
         if host is None and using_api:
             from api.cmdb.default import get_host_by_ip_compat
@@ -487,7 +535,7 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
         return host
 
     @classmethod
-    def get_global_unique(cls, ip, bk_cloud_id=0, using_mem=False):
+    def get_global_unique(cls, ip, bk_cloud_id=0, using_mem=False, allow_legacy=False):
         """未分配区通过单次 HMGET 读取同一轮完整快照，普通区按需查业务索引。"""
         from api.cmdb.default import _canonical_host_ip, is_unassigned_cloud_id
 
@@ -511,7 +559,44 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
             host = cls.get_by_id(ids[0], using_mem=using_mem)
             return host if cls.matches_biz_address(host, biz_id, canon_ip, cloud) else None
 
-        return cls.get_unassigned_snapshot([(ip, cloud)]).get((ip, cloud))
+        target = (canon_ip, cloud)
+        host = cls.get_unassigned_snapshot([target], pending=cls._PENDING).get(target)
+        if not allow_legacy:
+            return None if host is cls._PENDING else host
+        return cls._legacy_event_host(canon_ip, cloud, host)
+
+    @classmethod
+    def _legacy_event_host(cls, ip, cloud, snapshot):
+        """旧写端没有全局快照。仅对原区精确命中的 GSE 事件核验全平台唯一性。"""
+        key = cls.key_to_internal_value(ip, cloud)
+        raw = cls.cache.hget(cls.CACHE_KEY, key)
+        host = cls.deserialize(raw) if raw else None
+        fallback = None if snapshot is cls._PENDING else snapshot
+        if not host or getattr(host, "_has_biz_ip_index", False):
+            return fallback
+        biz = cls.positive_cmdb_biz_id(host.bk_biz_id)
+        if not biz or not host.bk_host_id or not cls.matches_biz_address(host, biz, ip, cloud):
+            return fallback
+        if snapshot is not cls._PENDING:
+            # 已发布的空快照和明确歧义不能降级。仅兼容旧写端接管已建立索引的业务。
+            if not cls.cache.hexists(cls.BIZ_IP_INDEX_KEY, str(biz)):
+                return snapshot
+            if snapshot is None and cls.cache.hexists(cls.GLOBAL_IP_KEY, key):
+                return None
+        page = api.cmdb.get_host_without_biz_v2(ips=[ip], bk_cloud_ids=[int(cloud)], limit=2)
+        if page["count"] != 1 or len(page["hosts"]) != 1:
+            return None
+        current = page["hosts"][0]
+        if (
+            str(current["bk_host_id"]) != str(host.bk_host_id)
+            or int(current["bk_biz_id"]) != biz
+            or str(current["bk_cloud_id"]) != cloud
+        ):
+            return None
+        bound = cls.get_by_id(host.bk_host_id)
+        if cls.matches_biz_address(bound, biz, ip, cloud) and str(bound.bk_host_id) == str(host.bk_host_id):
+            return bound
+        return None
 
     @classmethod
     def get_unassigned_snapshot(cls, targets, pending=None):
@@ -631,7 +716,15 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
     def cache_by_biz(cls, bk_biz_id: str, objs_dict: dict, force: bool = False, snapshot=None) -> None:
         if not force and not cls.can_cache(bk_biz_id):
             return
-        super(HostManager, cls).cache_by_biz(bk_biz_id, objs_dict, force=True)
+        from api.cmdb.default import is_unassigned_cloud_id
+
+        # 标记新版写入的原区地址对象。旧进程接管后会自然覆盖此标记，避免常态逐条读取大业务清单。
+        primary = objs_dict.copy()
+        for key, host in objs_dict.items():
+            if "|" in key and is_unassigned_cloud_id(host.bk_cloud_id):
+                primary[key] = copy(host)
+                primary[key]._has_biz_ip_index = True
+        super(HostManager, cls).cache_by_biz(bk_biz_id, primary, force=True)
         cls._sync_biz_ip_cache(bk_biz_id, objs_dict, snapshot)
 
     @classmethod
