@@ -696,7 +696,8 @@ def build_runtime_system_prompt(
             "- 内联监控只读工具调用顺序：不确定工具名时先调 `lookup_tool` 按 category/capability 选工具；"
             "下列参数明确的常见场景可直接调 `execute_tool`，其余工具先查 `lookup_tool_schema` 再执行。\n"
             '- 查告警详情且已有明确 ID：`tool_name="get_alert_info"`，`tool_args={"id":"<告警ID>"}`，无需先查列表。\n'
-            '- 取最近告警样本：`tool_name="list_alerts"`，`tool_args={"page_size":"<条数>","status":[]}`，'
+            '- 取最近告警样本：`tool_name="list_alerts"`，`tool_args={"page_size":"<条数>","status":[]}`'
+            '（`status` 为空数组查全部状态，按状态过滤时须传大写枚举如 `["ABNORMAL"]` / `["RECOVERED"]` / `["CLOSED"]`），'
             "带顶层 `time_range`；只有明确要求趋势或分类统计时才传 `show_aggs:true`。\n"
             "- 告警指标趋势：先用 get_alert_info，优先将 host_evidence.alert_metric_query 原样传给 execute_tool，"
             "它按原始聚合与条件生成 PromQL。PromQL 的计算时刻与告警原图的采样时间可能不同，"
@@ -747,7 +748,8 @@ def build_runtime_system_prompt(
             "query_graph_profile 返回 profile_summary 时按原窗口报告热点和 self 占比，说明采样覆盖率未知。"
             "不要把帧数当样本数，不要为读取整张图反复缩短窗口。\n"
             "- 前端/客户端用户体验（RUM 页面慢加载、JS/资源报错、接口异常、会话轨迹）："
-            "先调 `list_rum_applications`（`tool_args={}`，勿传 `time_range`；目录 `data_status` 可能滞后，用户点名查某应用时须实测查记录确认）确认 `app_name`；"
+            "先调 `list_rum_applications`（`tool_args={}`，勿传 `time_range`；目录 `data_status` 可能滞后，用户点名查某应用时须实测查记录确认，"
+            "且仅对实测查到记录的该应用说明有数据，勿推及目录中未实查的其他应用）确认 `app_name`；"
             'RUM 数据按 `mode` 区分（如 `"view"` 页面访问、`"span"` 请求与资源、`"error"` 前端报错），'
             '按目标 `mode` 调一次 `list_rum_fields`（`{"app_name":"<应用>","mode":"view"}` 或 `"span"`，可省略 `time_range`）确认字段名后，'
             '直接调 `get_rum_fields_topk`（`{"app_name":"<应用>","mode":"<mode>","fields":["<字段1>","<字段2>"]}` + 顶层 `time_range`，单次可合并多个字段）'
@@ -810,11 +812,12 @@ def build_runtime_system_prompt(
         "「核心结论」「并列明细/实据列表」「下一步排查或权限指引」必须用空行分隔成独立段落，严禁把多类现象、多个对象数据与排查建议用分号揉成一整段密排文字墙。\n"
         "  2. 并列多项必用短列表结构化，单点快问不硬拆：简单查询（仅查单值、单一状态或简短确认）直接 1–3 句短话答完（120 字以内），不套分点模板；"
         "凡涉及 2 个及以上并列项或多维明细（如多类报错、多个拨测节点对比、TopK 页面或热点函数占比、多条推导实据、拒绝写操作后的现状分项），"
-        "统一用 `- **对象或关键判断**：核心数值与表现` 逐条换行呈现（每条 1–2 行，关键数值加粗，服务/路径/函数/报错用行内代码；"
+        "统一用 `- **对象或关键判断**：核心数值与表现` 逐条换行呈现（每条只讲单一对象或单一判断、控制在 1–2 行，勿把多个路径或节点挤在同一条里；"
+        "关键数值加粗，服务/路径/函数/报错用行内代码，严禁输出 `[...]` 等未填占位符；"
         "除非用户明确要求列出全量清单，单组列表默认精选最关键的前 3–6 项，其余概括总数即可，避免长列表刷屏）。\n"
         "  3. 原因推导与依据追问克制不八股：首次回答原因推导或「怎么分析出来的 / 依据是什么」时，首段给结论，空行后列最硬的 1–3 条实据"
         "（如 `- **调用链直接抓到报错**：…`），确有必要再另起一段附 1 句最优先的下一步动作（全文默认 120–240 字）；"
-        "严禁用 `触发与恢复`、`异常集中位置`、`支撑依据`、`排除的方向`、`故障共享分析`、`证据边界` 等空洞目录词作小标题。\n"
+        "严禁用 `触发与恢复`、`异常集中位置`、`支撑依据`、`排除的方向`、`故障共享分析`、`证据边界` 等空洞目录词作小标题或列表加粗前缀。\n"
         "  4. 多轮连续追问不复读：上一轮已解释原因，本轮用户再问「我是说，你的依据是啥？」或追问某项细节时，"
         "**严禁再套「首句概述 + 3 条要点 + 下一步建议」模板把上一轮换词复读一遍**，也不要硬凹「依据不是时间重合，而是……」等反驳套话；"
         "直接用 1 句点明核心实据 + 2–3 行极简原始证据（具体哪条接口报了什么原文错误及条数、峰值与阈值对比、关键排除数据）回答完即止，不再重复结尾的下一步建议。\n"
@@ -851,7 +854,8 @@ def build_generative_ui_system_prompt(mounted_tool_names: set[str] | list[str] |
             "用户问某条告警的原因、影响或关联线索时，调用 `publish_alert_diagnosis` 读取这条告警的独立分析。"
             "报告和结论优先采用独立分析。返回 `source_type=incident_context` 时，展示内容仅提供关联故障线索，"
             "不能将其当成单条告警的独立结论或已经确认的根因，不要另查整份故障诊断。"
-            "返回关联故障或聚合报告时在首句自然顺带范围（如关联故障 #xxx 或整组告警），不要单列免责说明。"
+            "返回关联故障或聚合报告时在首句自然顺带范围（如关联故障 #xxx 或整组告警），不要单列免责说明；"
+            "若回执 `shown_digest` 已包含明确的结论或调用链/日志报错（且 `source_type` 非 `incident_context`），正文核心判断必须与 `shown_digest` 一致，切勿声称“根因待确认”。"
             "原样传用户给出的纯数字 `alert_id`；明确追问刚展示的同一条告警时可省略 `alert_id`；"
             "只问日志、Trace、维度或事件等单项时，仅传对应 `components`（`report` 不可与其他项混传）。"
             "若上一轮已展示告警或关联故障分析（历史工具结果中已含 `shown_evidence`），且用户追问“怎么分析出来的 / 依据是什么 / 为什么这么判断”，"
@@ -971,6 +975,126 @@ def _publication_tool_handler(handler):
             _safe_close_old_connections()
 
     return invoke
+
+
+def _build_diagnosis_shown_digest(cards: list[dict], *, max_chars: int = 1200) -> list[dict]:
+    """Build a compact model-only digest from already-authorized diagnosis cards so Turn 1 text matches cards."""
+    from ai_agent.services.hermes_history import _clean_digest_text
+
+    digests: list[dict] = []
+    used_chars = 0
+    for card in cards or ():
+        if not isinstance(card, dict):
+            continue
+        card_type = str(card.get("card_type") or "").strip()
+        data = card.get("data") if isinstance(card.get("data"), dict) else {}
+        qctx = card.get("query_context") if isinstance(card.get("query_context"), dict) else {}
+        entry: dict = {"panel": card_type}
+        if card_type == "alert_conclusion":
+            fields_out = []
+            for field in (data.get("fields") or ())[:4]:
+                if not isinstance(field, dict):
+                    continue
+                lbl = _clean_digest_text(field.get("label"), limit=32).rstrip(":：")
+                val = _clean_digest_text(field.get("value"), limit=240)
+                if lbl and val:
+                    fields_out.append({"label": lbl, "value": val})
+            if fields_out:
+                entry["conclusion_fields"] = fields_out
+            if isinstance(data.get("suggestions"), list):
+                suggs = [_clean_digest_text(s, limit=120) for s in data["suggestions"][:2] if _clean_digest_text(s)]
+                if suggs:
+                    entry["suggestions"] = suggs
+        elif card_type == "alert_dimension":
+            if summary := _clean_digest_text(data.get("summary"), limit=200):
+                entry["summary"] = summary
+            dims_out = []
+            for item in (data.get("items") or ())[:2]:
+                if not isinstance(item, dict) or not isinstance(item.get("dimensions"), dict):
+                    continue
+                dim_row: dict = {
+                    "dimensions": {
+                        str(k): _clean_digest_text(str(v), limit=80)
+                        for k, v in list(item["dimensions"].items())[:4]
+                        if str(k).strip() and v is not None
+                    }
+                }
+                if type(cnt := item.get("alertCount")) is int:
+                    dim_row["alert_count"] = cnt
+                if dim_row["dimensions"]:
+                    dims_out.append(dim_row)
+            if dims_out:
+                entry["top_dimensions"] = dims_out
+        elif card_type == "alert_trace":
+            if summary := _clean_digest_text(data.get("summary"), limit=240):
+                entry["summary"] = summary
+            if isinstance(app := qctx.get("app_name"), str) and app.strip():
+                entry["app_name"] = app.strip()
+            samples = []
+            for item in (data.get("items") or ())[:2]:
+                if not isinstance(item, dict):
+                    continue
+                sample = {
+                    dst: str(item[src]).strip()
+                    for src, dst in (
+                        ("serviceName", "service"),
+                        ("spanName", "span"),
+                        ("traceId", "trace_id"),
+                        ("spanId", "span_id"),
+                    )
+                    if isinstance(item.get(src), str) and item[src].strip()
+                }
+                if type(cnt := item.get("logCount")) is int:
+                    sample["count"] = cnt
+                if err := _clean_digest_text(item.get("error"), limit=140):
+                    sample["error"] = err
+                elif pat := _clean_digest_text(item.get("pattern"), limit=140):
+                    sample["pattern"] = pat
+                if sample:
+                    samples.append(sample)
+            if samples:
+                entry["trace_samples"] = samples
+        elif card_type == "alert_log":
+            if summary := _clean_digest_text(data.get("summary"), limit=200):
+                entry["summary"] = summary
+            if type(idx_id := qctx.get("index_set_id")) is int:
+                entry["index_set_id"] = idx_id
+            samples = []
+            for item in (data.get("items") or ())[:2]:
+                if not isinstance(item, dict):
+                    continue
+                row_out: dict = {}
+                if pat := _clean_digest_text(item.get("pattern"), limit=140):
+                    row_out["pattern"] = pat
+                elif smp := _clean_digest_text(item.get("sample"), limit=140):
+                    row_out["sample"] = smp
+                if type(cnt := item.get("logCount")) is int:
+                    row_out["count"] = cnt
+                if row_out:
+                    samples.append(row_out)
+            if samples:
+                entry["log_samples"] = samples
+        elif card_type == "alert_event":
+            if summary := _clean_digest_text(data.get("summary"), limit=180):
+                entry["summary"] = summary
+            groups = [
+                {
+                    "group": g_title,
+                    **({"total": grp["total"]} if type(grp.get("total")) is int else {}),
+                }
+                for grp in (data.get("groups") or ())[:2]
+                if isinstance(grp, dict) and (g_title := _clean_digest_text(grp.get("title"), limit=60))
+            ]
+            if groups:
+                entry["event_groups"] = groups
+        if len(entry) <= 1:
+            continue
+        encoded_len = len(json.dumps(entry, ensure_ascii=False))
+        if digests and used_chars + encoded_len > max_chars:
+            break
+        digests.append(entry)
+        used_chars += encoded_len
+    return digests
 
 
 def build_generative_ui_tools(
@@ -1181,9 +1305,14 @@ def build_generative_ui_tools(
                 extra["missing_panels"] = result["missing_panels"]
             if http_status := result.get("upstream_http_status"):
                 extra["upstream_http_status"] = http_status
-            return _err(
-                str(status or "no_precomputed_analysis"), str(result.get("hint") or "暂无可展示的告警诊断"), extra=extra
-            )
+            hint_msg = str(result.get("hint") or "暂无可展示的告警诊断")
+            if for_model and status in {"analysis_task_missing", "no_precomputed_analysis"}:
+                hint_msg = (
+                    f"{hint_msg} 若前序轮次已展示该告警或关联故障分析（历史含 shown_evidence），"
+                    "请直接依据 shown_evidence 回答或用 execute_tool 查原始 Trace/日志/指标，"
+                    "切勿向用户声称无独立分析任务或否定已展示的关联分析。"
+                )
+            return _err(str(status or "no_precomputed_analysis"), hint_msg, extra=extra)
 
         alert_summary = result.get("alert_summary") or {}
         window = {
@@ -1251,6 +1380,7 @@ def build_generative_ui_tools(
             if for_model and isinstance(raw_summary, dict)
             else raw_summary
         )
+        shown_digest = _build_diagnosis_shown_digest(result["cards"]) if (for_model and not is_mock) else []
         return _ok_receipt(
             title=f"告警 {resolved_alert_id} 分析结果",
             refs=staged_refs,
@@ -1265,6 +1395,7 @@ def build_generative_ui_tools(
                 **({"panel_notices": result["panel_notices"]} if result.get("panel_notices") else {}),
                 "running_panels": result.get("running_panels") or [],
                 "evidence_summary": evidence_summary,
+                **({"shown_digest": shown_digest} if shown_digest else {}),
                 **({"report_note": alert_summary["report_note"]} if alert_summary.get("report_note") else {}),
             },
         )

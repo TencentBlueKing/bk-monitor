@@ -91,3 +91,78 @@ def test_profile_summary_survives_both_limits_without_shortening_time_range(monk
         assert result["truncated"] and result["host_query"] == query and result["result_ref"] == "ev-1"
         assert result["data"] == {"profile_summary": compact_profile(frame)}
     assert "profile_summary" not in frame
+
+
+def test_grafana_flame_diagrammer_formats_file_and_frozen_module_labels_with_separators(monkeypatch):
+    import json
+    from pathlib import Path
+    import sys
+    import types
+
+    from django.conf import settings
+
+    monkeypatch.setattr(settings, "APM_PROFILING_AGG_METHOD_MAPPING", {}, raising=False)
+    diagrams_dir = Path(__file__).resolve().parents[2] / "bkmonitor" / "packages" / "apm_web" / "profile" / "diagrams"
+    for pkg_name, pkg_path in (
+        ("apm_web", diagrams_dir.parents[1]),
+        ("apm_web.profile", diagrams_dir.parent),
+        ("apm_web.profile.diagrams", diagrams_dir),
+    ):
+        if pkg_name not in sys.modules:
+            pkg = types.ModuleType(pkg_name)
+            pkg.__path__ = [str(pkg_path)]
+            monkeypatch.setitem(sys.modules, pkg_name, pkg)
+
+    from apm_web.profile.diagrams.grafana_flame import GrafanaFlameDiagrammer
+    from apm_web.profile.diagrams.tree_converter import TreeConverter
+
+    stacktrace = [
+        {
+            "lines": [
+                {
+                    "function": {
+                        "systemName": "__subclasscheck__",
+                        "fileName": "<frozen abc>",
+                        "name": "__subclasscheck__",
+                    }
+                },
+                {
+                    "function": {
+                        "systemName": "__init__",
+                        "fileName": "rest_framework/fields.py",
+                        "name": "__init__",
+                    }
+                },
+                {
+                    "function": {
+                        "systemName": "do_syscall_64",
+                        "fileName": "",
+                        "name": "do_syscall_64",
+                    }
+                },
+            ]
+        }
+    ]
+    converter = TreeConverter()
+    converter.convert(
+        {
+            "list": [
+                {
+                    "sample_type": "cpu/nanoseconds",
+                    "dtEventTimeStamp": 1700000000000,
+                    "value": 400,
+                    "stacktrace": json.dumps(stacktrace),
+                }
+            ]
+        }
+    )
+    drawn = GrafanaFlameDiagrammer().draw(converter)
+    enum_labels = drawn["frame_data"]["schema"]["fields"][3]["config"]["type"]["enum"]["text"]
+    assert enum_labels == [
+        "total",
+        "do_syscall_64",
+        "rest_framework/fields.py:__init__",
+        "<frozen abc>:__subclasscheck__",
+    ]
+    summary = compact_profile(drawn["frame_data"])
+    assert summary["hotspots"] == [{"label": "<frozen abc>:__subclasscheck__", "self": 400, "share_pct": 100.0}]

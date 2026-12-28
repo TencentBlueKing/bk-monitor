@@ -252,10 +252,14 @@ def _extract_card_digest(stored: dict, *, access=None, allow_derivation: bool = 
                 )
                 if isinstance(item.get(src), str) and item[src].strip()
             }
+            if not out.get("app_name") and isinstance(item_app := item.get("appName"), str) and item_app.strip():
+                sample["app_name"] = item_app.strip()
             if type(cnt := item.get("logCount")) is int:
                 sample["count"] = cnt
             if err := _clean_digest_text(item.get("error"), limit=140):
                 sample["error"] = err
+            elif pat := _clean_digest_text(item.get("pattern"), limit=140):
+                sample["pattern"] = pat
             if sample:
                 samples.append(sample)
         if samples:
