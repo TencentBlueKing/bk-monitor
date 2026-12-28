@@ -76,9 +76,10 @@ class ClusteringReportHandler(BaseReportHandler):
     def clean_pattern(self, config: dict, time_config: dict, data: list, clustering_config: dict) -> dict:
         patterns = []
         new_patterns = []
+        is_group = clustering_config.get("is_group", False)
         for _data in data:
-            # 过滤掉空pattern
-            if not _data["pattern"]:
+            # 索引组按签名统计，模板反查未命中时仍保留计数和原文样例。
+            if not is_group and not _data["pattern"]:
                 continue
 
             _data["signature_url"] = self.generate_log_search_url(config, time_config, signature=_data["signature"])
@@ -120,7 +121,7 @@ class ClusteringReportHandler(BaseReportHandler):
             patterns or new_patterns
         ):
             rows = result["new_patterns"]["data"] + result["patterns"]["data"]
-            if clustering_config.get("is_group"):
+            if is_group:
                 # 子集的原文字段可能不同，同一签名在不同分组中也应使用各自的样例。
                 for row in rows:
                     row["pattern"] = row.get("origin_log") or row["pattern"]

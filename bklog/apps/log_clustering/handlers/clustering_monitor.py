@@ -830,10 +830,10 @@ class ClusteringMonitorHandler:
             }
         ]
 
-        notice_group = binding.notice_group_id and MonitorApi.search_user_groups(
+        notice_groups = binding.notice_group_id and MonitorApi.search_user_groups(
             {"bk_biz_ids": [self.bk_biz_id], "ids": [binding.notice_group_id]}
         )
-        if not notice_group:
+        if not notice_groups:
             log_index_set = LogIndexSet.objects.filter(index_set_id=label_index_set_id).first()
             group_name = _("{}#{}_日志聚类告警组").format(log_index_set.index_set_name, remark_obj.id)
             group = MonitorUtils.save_notice_group(
@@ -847,7 +847,9 @@ class ClusteringMonitorHandler:
             binding.notice_group_id = group["id"]
         else:
             if self.is_group and params["strategy_enabled"]:
-                MonitorUtils.sync_notice_owners(binding.notice_group_id, self.bk_biz_id, remark_obj.owners)
+                MonitorUtils.sync_notice_owners(
+                    binding.notice_group_id, self.bk_biz_id, remark_obj.owners, user_groups=notice_groups
+                )
             user_groups = [binding.notice_group_id]
 
         message_template = GROUP_PATTERN_NOTICE_TEMPLATE if self.is_group else PATTERN_MONITOR_MSG_BY_SWITCH

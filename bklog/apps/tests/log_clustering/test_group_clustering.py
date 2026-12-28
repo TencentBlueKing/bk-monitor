@@ -322,7 +322,7 @@ class TestGroupClustering(TestCase):
             apply_status=LogIndexSetData.Status.NORMAL,
         )
         aliases = [{"field_name": "log", "query_alias": "message"}]
-        self.enterContext(
+        resolve = self.enterContext(
             patch.object(IndexSetHandler, "get_rt_alias_settings", return_value=({"test.source1": aliases}, {}))
         )
         original = self.group.query_alias_settings
@@ -336,14 +336,36 @@ class TestGroupClustering(TestCase):
         delay.assert_not_called()
 
         route.reset_mock(side_effect=True)
+        resolve.reset_mock()
         with self.captureOnCommitCallbacks(execute=True):
             IndexSetHandler(10).update_alias_settings(aliases)
+            resolve.assert_called_once_with(10, aliases)
             route.assert_called_once()
             self.assertIn(aliases[0], route.call_args.args[0]["table_info"][0]["query_alias_settings"])
             delay.assert_not_called()
         delay.assert_called_once_with(10)
         self.group.refresh_from_db()
         self.assertEqual(self.group.query_alias_settings, aliases)
+
+        resolve.return_value = ({}, {})
+        IndexSetHandler(10).update_alias_settings([])
+        cleared = route.call_args.args[0]["table_info"][0]["query_alias_settings"]
+        self.assertEqual([alias["query_alias"] for alias in cleared], ["signature"])
+
+    @patch.object(BaseIndexSetHandler, "sync_router")
+    @patch("apps.log_clustering.tasks.group.sync_group_routes.delay")
+    def test_stop_child_only_refreshes_group_clustering_after_commit(self, delay, sync_router):
+        child = IndexSetHandler(1)
+        with self.captureOnCommitCallbacks(execute=True):
+            child.stop()
+            child.stop()
+            delay.assert_not_called()
+        delay.assert_called_once_with(10)
+        sync_router.assert_not_called()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            child.start()
+        sync_router.assert_called_once_with([self.group])
 
     @patch("apps.log_search.handlers.index_set.user_operation_record.delay")
     @patch("apps.log_clustering.tasks.group.sync_group_routes.delay", side_effect=sync_group_clustering_routes)
@@ -523,13 +545,21 @@ class TestGroupClustering(TestCase):
         remark.refresh_from_db()
         self.assertEqual(remark.owners, ["second"])
 
-    @patch("apps.log_clustering.utils.monitor.MonitorUtils.sync_notice_owners")
+    @override_settings(USE_NEW_MONITOR_APIGATEWAY=True)
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils.save_notice_group", return_value={"id": 6})
     @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi")
-    def test_pattern_binding_and_owner_changes(self, monitor, create, sync):
+    def test_pattern_binding_and_owner_changes(self, monitor, create):
+        self.enterContext(patch("apps.log_clustering.utils.monitor.MonitorApi", monitor))
         monitor.save_alarm_strategy_v3.return_value = {"id": 5}
         monitor.search_alarm_strategy_v3.return_value = {"strategy_config_list": [{"id": 5}]}
-        monitor.search_user_groups.return_value = [{"id": 6}]
+        monitor.search_user_groups.return_value = [{"id": 6, "bk_biz_id": 2, "name": "group"}]
+        sync = monitor.save_notice_group
+
+        def assert_notice_owner(owner):
+            saved = sync.call_args.kwargs["params"]
+            self.assertEqual((saved["id"], saved["bk_biz_id"]), (6, 2))
+            self.assertEqual(saved["duty_arranges"][0]["users"], [{"type": "user", "id": owner}])
+
         handler = GroupPatternHandler(self.group, {})
         params = {"signature": "a", "origin_pattern": "p", "groups": {}}
         handler.set_clustering_owner({**params, "owners": ["first"]})
@@ -561,12 +591,15 @@ class TestGroupClustering(TestCase):
         with self.assertRaises(ClusteringOwnersNotExistException):
             handler.set_clustering_owner({**params, "owners": []})
         handler.set_clustering_owner({**params, "owners": ["second"]})
-        sync.assert_called_once_with(6, 2, ["second"])
+        sync.assert_called_once()
+        assert_notice_owner("second")
         strategy.create_or_update_pattern_strategy({**params, "strategy_enabled": False})
         handler.set_clustering_owner({**params, "owners": ["third"]})
         self.assertEqual(sync.call_count, 1)
+        monitor.search_user_groups.reset_mock()
         strategy.create_or_update_pattern_strategy({**params, "strategy_enabled": True})
-        sync.assert_called_with(6, 2, ["third"])
+        monitor.search_user_groups.assert_called_once_with({"bk_biz_ids": [2], "ids": [6]})
+        assert_notice_owner("third")
         self.assertEqual(create.call_count, 1)
 
         self.enterContext(patch("apps.log_clustering.handlers.group.TransferApi"))
@@ -579,7 +612,7 @@ class TestGroupClustering(TestCase):
         ClusteringMonitorHandler(10).create_or_update_pattern_strategy({**params, "strategy_enabled": True})
         self.assertNotIn("id", monitor.save_alarm_strategy_v3.call_args.kwargs["params"])
         self.assertEqual(SignatureStrategySettings.objects.get().strategy_id, 7)
-        sync.assert_called_with(6, 2, ["fourth"])
+        assert_notice_owner("fourth")
         create.assert_called_once()
 
     @patch(

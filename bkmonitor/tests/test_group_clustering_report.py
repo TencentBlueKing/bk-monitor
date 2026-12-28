@@ -88,6 +88,18 @@ def test_unknown_change_excluded_by_direction(group_report, direction):
     assert [row["group"] for row in rows] == [["b"]]
 
 
+@pytest.mark.parametrize(("display", "expected"), [("log", "sample"), ("pattern", "")])
+def test_group_keeps_counts_and_sends_when_template_missing(group_report, display, expected):
+    handler, search = group_report
+    handler.report.scenario_config["log_col_show_type"] = display
+    search.search_pattern.return_value = [dict(pattern("a"), pattern="", origin_log="sample")]
+    params = handler.get_render_params()
+    patterns = params["all_patterns"]["patterns"]
+    assert patterns["pattern_count"] == patterns["log_count"] == 1
+    assert patterns["data"][0]["pattern"] == expected
+    assert handler.send_check(params)
+
+
 def test_empty_group_with_default_display_skips_send(group_report):
     handler, search = group_report
     handler.report.scenario_config.pop("log_col_show_type")
@@ -99,9 +111,10 @@ def test_empty_group_with_default_display_skips_send(group_report):
 def test_single_index_keeps_original_log_lookup(group_report):
     handler, search = group_report
     search.get_clustering_config.return_value = {"clustering_fields": "message"}
-    search.search_pattern.return_value = [pattern("a")]
+    search.search_pattern.return_value = [dict(pattern("b"), pattern=""), pattern("a")]
     search.search_index_set_log.return_value = {"list": [{"message": "single"}]}
     rows = handler.get_render_params()["all_patterns"]["patterns"]["data"]
+    assert len(rows) == 1
     assert rows[0]["pattern"] == "single"
     assert search.search_pattern.call_args.args[0]["bk_biz_id"] == handler.report.bk_biz_id
     assert search.search_index_set_log.call_args.args[0]["bk_biz_id"] == handler.report.bk_biz_id

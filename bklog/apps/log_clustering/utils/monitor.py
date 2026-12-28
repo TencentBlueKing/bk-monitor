@@ -63,9 +63,10 @@ class MonitorUtils:
         return MonitorApi.save_notice_group(params=params)
 
     @staticmethod
-    def sync_notice_owners(notice_group_id, bk_biz_id, owners):
+    def sync_notice_owners(notice_group_id, bk_biz_id, owners, *, user_groups=None):
         if settings.USE_NEW_MONITOR_APIGATEWAY:
-            user_groups = MonitorApi.search_user_groups({"bk_biz_ids": [bk_biz_id], "ids": [notice_group_id]})
+            if user_groups is None:
+                user_groups = MonitorApi.search_user_groups({"bk_biz_ids": [bk_biz_id], "ids": [notice_group_id]})
             if not user_groups:
                 logger.warning("聚类通知组不存在，跳过负责人同步 notice_group_id=%s", notice_group_id)
                 return

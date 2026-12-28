@@ -670,7 +670,8 @@ class IndexSetHandler(APIModel):
         if index_set.is_active:
             index_set.is_active = False
             index_set.save()
-            BaseIndexSetHandler.schedule_sync_router_by_ids(index_set.get_parent_index_set_ids())
+            # 暂停不改变普通路由的成员，只需重算父组的聚类覆盖范围。
+            schedule_group_clustering_route_sync(index_set.get_parent_index_set_ids())
 
     def start(self):
         """
@@ -1605,7 +1606,11 @@ class IndexSetHandler(APIModel):
             self.data.save()
             if self.data.is_group:
                 try:
-                    BaseIndexSetHandler.sync_router(self.data, raise_exception=True)
+                    BaseIndexSetHandler.sync_router(
+                        self.data,
+                        raise_exception=True,
+                        alias_mappings_by_id={self.data.index_set_id: query_alias_mappings} if alias_settings else None,
+                    )
                 except PlatformIndexRouterSyncException as exc:
                     reason = _("索引组 [ID:{index_set_id}] 别名下发失败，请重试").format(index_set_id=self.index_set_id)
                     raise CreateOrUpdateLogRouterException(
@@ -2236,7 +2241,13 @@ class BaseIndexSetHandler:
         return bool(config) and config.get("result_mode", "update_original") == "update_original"
 
     @classmethod
-    def sync_router(cls, index_sets: LogIndexSet | list[LogIndexSet], raise_exception: bool = False):
+    def sync_router(
+        cls,
+        index_sets: LogIndexSet | list[LogIndexSet],
+        raise_exception: bool = False,
+        *,
+        alias_mappings_by_id: dict[int, dict[str, list]] | None = None,
+    ):
         """创建结果表路由信息。
 
         平台级索引集的跨空间数据隔离完全靠这里下发的 query_router_config 生效，静默失败会让
@@ -2257,9 +2268,9 @@ class BaseIndexSetHandler:
                 analysis_data_label = f"{base_data_label}_analysis"
                 # 统一处理普通路由和图表分析路由
                 data_label_list = [base_data_label, analysis_data_label]
-                # 提前获取按RT粒度的别名配置（需要查询ES，避免在循环中重复调用）
-                rt_alias_mappings = None
-                if index_set.query_alias_settings:
+                # 保存别名时复用校验过的映射，避免二次查询失败导致下发内容与校验结果不一致。
+                rt_alias_mappings = (alias_mappings_by_id or {}).get(index_set.index_set_id)
+                if index_set.query_alias_settings and rt_alias_mappings is None:
                     try:
                         rt_alias_mappings, _ = IndexSetHandler.get_rt_alias_settings(
                             index_set.index_set_id, index_set.query_alias_settings
