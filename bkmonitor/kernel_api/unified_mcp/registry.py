@@ -1563,7 +1563,7 @@ def load_tool_registry(root: Path | None = None, *, native_tools: tuple[str, ...
                             "to the SaaS permission. Errors and invalid resource scopes never trigger fallback. "
                             "原 MCP 权限优先；只有明确无权时才检查 SaaS 权限，异常或资源越界不回退。"
                         )
-                        if NATIVE_PERMISSIONS[tool_name]["resource_type"] == "indices":
+                        if native_spec["resource_type"] == "indices" and tool_name not in LOG_CLUSTERING_REMARK_TOOLS:
                             if NATIVE_PERMISSIONS[tool_name].get("conditional"):
                                 description = (
                                     "In index-set mode the SaaS fallback only supports ordinary, non-grouped index "

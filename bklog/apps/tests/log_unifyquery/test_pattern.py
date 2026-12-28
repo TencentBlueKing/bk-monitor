@@ -5,51 +5,27 @@ from apps.log_unifyquery.handler.pattern import UnifyQueryPatternHandler
 
 class TestUnifyQueryPatternHandler(SimpleTestCase):
     def test_signature_alias_is_restored_without_group_dimension(self):
-        result = {
-            "series": [
-                {
-                    "group_keys": ["signature"],
-                    "group_values": ["255ede58d2a3390db8117bc61d23c39a"],
-                    "values": [[1784625000000, 14]],
-                }
-            ]
-        }
+        result = {"series": [{"group_keys": ["signature"], "group_values": ["s"], "values": [[0, 1]]}]}
 
         reordered = UnifyQueryPatternHandler.deal_with_result_clustering_dimensions_order(result, ["__dist_05"])
 
         self.assertEqual(reordered["series"][0]["group_keys"], ["__dist_05"])
-        self.assertEqual(reordered["series"][0]["group_values"], ["255ede58d2a3390db8117bc61d23c39a"])
+        self.assertEqual(reordered["series"][0]["group_values"], ["s"])
         self.assertEqual(
             UnifyQueryPatternHandler.handle_result_formats(reordered),
-            [{"key": "255ede58d2a3390db8117bc61d23c39a", "doc_count": 14, "group": "", "group_values": []}],
+            [{"key": "s", "doc_count": 1, "group": "", "group_values": []}],
         )
 
     def test_signature_alias_is_ordered_before_group_dimension(self):
-        result = {
-            "series": [
-                {
-                    "group_keys": ["path", "signature"],
-                    "group_values": ["/tmp/svm.log", "255ede58d2a3390db8117bc61d23c39a"],
-                    "values": [[1784625000000, 4]],
-                }
-            ]
-        }
+        result = {"series": [{"group_keys": ["field", "signature"], "group_values": ["a|b", "s"], "values": [[0, 2]]}]}
 
-        reordered = UnifyQueryPatternHandler.deal_with_result_clustering_dimensions_order(result, ["__dist_05", "path"])
-
-        self.assertEqual(reordered["series"][0]["group_keys"], ["__dist_05", "path"])
-        self.assertEqual(
-            reordered["series"][0]["group_values"],
-            ["255ede58d2a3390db8117bc61d23c39a", "/tmp/svm.log"],
+        reordered = UnifyQueryPatternHandler.deal_with_result_clustering_dimensions_order(
+            result, ["__dist_05", "field"]
         )
+
+        self.assertEqual(reordered["series"][0]["group_keys"], ["__dist_05", "field"])
+        self.assertEqual(reordered["series"][0]["group_values"], ["s", "a|b"])
         self.assertEqual(
             UnifyQueryPatternHandler.handle_result_formats(reordered),
-            [
-                {
-                    "key": "255ede58d2a3390db8117bc61d23c39a",
-                    "doc_count": 4,
-                    "group": "/tmp/svm.log",
-                    "group_values": ["/tmp/svm.log"],
-                }
-            ],
+            [{"key": "s", "doc_count": 2, "group": "a|b", "group_values": ["a|b"]}],
         )

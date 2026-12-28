@@ -56,7 +56,7 @@ from apps.log_clustering.exceptions import (
 from apps.log_clustering.handlers.dataflow.constants import OnlineTaskTrainingArgs
 from apps.log_search.models import Scenario
 from apps.models import OperateRecordModel, SoftDeleteModel
-from apps.utils.local import get_external_app_code
+from apps.utils.local import get_external_app_code, get_request_tenant_id
 
 
 class SampleSet(SoftDeleteModel):
@@ -727,8 +727,15 @@ class LogClusteringOperation(OperateRecordModel):
         verbose_name_plural = _("日志聚类轻量化操作记录")
 
     @classmethod
-    def reaccess_cutoff(cls, index_set_id):
-        """第二次及以后成功开启的时刻，首次开启或恢复时不额外截断。"""
+    def reaccess_cutoff(cls, index_set_id, *, runtime=None):
+        """仅 Quix 第二次及以后成功开启时截断历史，查询与各写入入口共用此边界。"""
+        if (
+            runtime is None
+            and not LogClusteringRuntime.objects.filter(
+                index_set_id=index_set_id, bk_tenant_id=get_request_tenant_id()
+            ).exists()
+        ):
+            return None
         opened_at = list(
             cls.objects.filter(
                 index_set_id=index_set_id,

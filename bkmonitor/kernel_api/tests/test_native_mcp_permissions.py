@@ -3365,9 +3365,6 @@ def test_global_exception_handlers_preserve_permission_state(handler_kind):
         handler = source_method(
             "core/drf_resource/exceptions.py",
             "custom_exception_handler",
-            CsrfTokenMismatch=source_method(
-                "core/drf_resource/exceptions.py", "CsrfTokenMismatch", PermissionDenied=PermissionDenied
-            ),
             Error=Error,
             APIException=APIException,
             CsrfTokenMismatch=source_method(
@@ -3711,7 +3708,11 @@ def direct_gateway(monkeypatch, request_factory, native_http, io):
             dispatch_tool=io.dispatch,
         )
         module = ModuleType("kernel_api.resource.unified_mcp")
-        module.ExecuteToolResource = lambda: NS(perform_request=lambda data: perform(NS(), data))
+
+        def execute_tool(data):
+            return perform(NS(), data)
+
+        module.ExecuteToolResource = lambda: NS(perform_request=execute_tool, request=execute_tool)
         monkeypatch.setitem(sys.modules, module.__name__, module)
         process = source_method(
             "kernel_api/middlewares/authentication.py",

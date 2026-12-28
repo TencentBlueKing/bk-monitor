@@ -290,9 +290,7 @@ def test_locked_sdk_loads_v2_definition_and_sends_mcp_servers(stage, is_public):
 def test_log_mcp_query_string_descriptions_include_wildcard_guidance():
     doc = yaml.safe_load((_APIGW_DIR / "resources/internal/user/log_mcp.yaml").read_text())
     operations = {
-        operation["operationId"]: operation
-        for methods in doc["paths"].values()
-        for operation in methods.values()
+        operation["operationId"]: operation for methods in doc["paths"].values() for operation in methods.values()
     }
     for op_id in ("search_logs", "analyze_field"):
         schema = operations[op_id]["requestBody"]["content"]["application/json"]["schema"]

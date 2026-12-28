@@ -59,7 +59,6 @@ from apps.log_clustering.models import (
     ClusteringConfig,
     ClusteringRemark,
     LogClusteringOperation,
-    LogClusteringRuntime,
     SignatureStrategySettings,
 )
 from apps.log_clustering.utils.pattern import (
@@ -75,7 +74,6 @@ from apps.utils.function import map_if
 from apps.utils.local import (
     get_external_app_code,
     get_local_param,
-    get_request_tenant_id,
     get_request_username,
 )
 from apps.utils.log import logger
@@ -104,15 +102,7 @@ class PatternHandler:
 
     @cached_property
     def remark_created_after(self):
-        """Quix 第二次及以后成功开启时截断历史。普通写接口和 Quix 查询使用相同的范围。"""
-        if (
-            not getattr(self, "runtime", None)
-            and not LogClusteringRuntime.objects.filter(
-                index_set_id=self._index_set_id, bk_tenant_id=get_request_tenant_id()
-            ).exists()
-        ):
-            return None
-        return LogClusteringOperation.reaccess_cutoff(self._index_set_id)
+        return LogClusteringOperation.reaccess_cutoff(self._index_set_id, runtime=getattr(self, "runtime", None))
 
     def pattern_search(self):
         """
@@ -706,22 +696,22 @@ class PatternHandler:
         """
         日志聚类-数据指纹 页面展示信息修改
         """
-        remark_obj = self._materialize_remark(params)
-
         owners = list(set(params.get("owners", [])))
-
-        if not remark_obj:
-            remark_obj = ClusteringRemark(
-                bk_biz_id=self._clustering_config.bk_biz_id,
-                signature=params["signature"],
-                origin_pattern=params["origin_pattern"],
-                groups=params["groups"],
-                group_hash=ClusteringRemark.convert_groups_to_groups_hash(params["groups"]),
-                owners=owners,
-            )
-        else:
-            remark_obj.owners = owners
-        remark_obj.save()
+        bk_biz_id = self._clustering_config.bk_biz_id
+        with ClusteringRemark.lock_group(bk_biz_id, params["groups"]):
+            remark_obj = self._materialize_remark(params)
+            if not remark_obj:
+                remark_obj = ClusteringRemark.objects.create(
+                    bk_biz_id=bk_biz_id,
+                    signature=params["signature"],
+                    origin_pattern=params["origin_pattern"],
+                    groups=params["groups"],
+                    group_hash=ClusteringRemark.convert_groups_to_groups_hash(params["groups"]),
+                    owners=owners,
+                )
+            else:
+                remark_obj.owners = owners
+                remark_obj.save(update_fields=["owners", "updated_at", "updated_by"])
 
         if not remark_obj.strategy_id or not remark_obj.strategy_enabled:
             return model_to_dict(remark_obj)
@@ -816,9 +806,11 @@ class PatternHandler:
                     group_dict=params["groups"],
                     group_fields=self._clustering_config.group_fields or [],
                 ).remark_source
+            # 继承的来源可能属于父分组，页面需要的是本次请求的目标行。
+            unchanged = {"changed": False, "signature": params["signature"], "groups": params["groups"]}
             affected = remark_obj.find_remark(target) if remark_obj else None
             if not affected or (method == "update" and params["new_remark"] == target["remark"]):
-                return {"changed": False, "remark": (remark_obj.remark or []) if remark_obj else []}
+                return {**unchanged, "remark": (remark_obj.remark or []) if remark_obj else []}
             if not exact:
                 # 物化与复核放进保存点：若父分组并发改动导致复核失败，回滚新建副本以保留继承关系。
                 sid = transaction.savepoint()
@@ -827,7 +819,7 @@ class PatternHandler:
                 if not affected:
                     remarks = list(remark_obj.remark or []) if remark_obj else []
                     transaction.savepoint_rollback(sid)
-                    return {"changed": False, "remark": remarks}
+                    return {**unchanged, "remark": remarks}
                 transaction.savepoint_commit(sid)
             if method == "update":
                 affected.update(remark=params["new_remark"], create_time=now)

@@ -225,6 +225,19 @@ def test_clustering_remark_registry_requires_confirmation(action):
     assert tool.input_schema["properties"]["groups"]["additionalProperties"] == {"type": "string"}
 
 
+@pytest.mark.parametrize("native", [True, False])
+def test_remark_scope_is_consistent_in_lookup_and_schema(native):
+    names = tuple(f"{action}_log_clustering_remark" for action in ("set", "update", "delete"))
+    registry = load_tool_registry(native_tools=names if native else ())
+    for name in names:
+        tool = registry.get(name)
+        for payload in (tool.summary(), tool.schema_payload(registry.catalog_version)):
+            assert "仅支持本业务普通索引集" in payload["description"]
+            assert "不支持跨空间、平台级或分组索引集" in payload["description"]
+            assert "需使用原 MCP 权限" not in payload["description"]
+            assert "require the original MCP permission" not in payload["description"]
+
+
 def test_registry_requires_confirmation_for_dashboard_writes():
     registry = load_tool_registry(
         Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"

@@ -411,6 +411,8 @@ class AuthenticationMiddleware(MiddlewareMixin):
                 tool_args = tool.normalize_standalone_args(tool_args)
             if tool.native_permission:
                 data = execute_native_tool(tool, tool_args, request)
+                if unified:
+                    data = {"status": "success", "tool_name": tool.name, "data": data, "meta": {"truncated": False}}
             else:
                 # Reuse Unified's schema and complete MCP action checks when SaaS fallback is disabled.
                 from kernel_api.resource.unified_mcp import ExecuteToolResource
@@ -418,12 +420,12 @@ class AuthenticationMiddleware(MiddlewareMixin):
                 _principal(request, tool_args.get(tool.resource_arg))
                 request.unified_mcp_permission_checked = False
                 request.skip_check = False
-                result = ExecuteToolResource().perform_request({"tool_name": tool.name, "tool_args": tool_args})
-                data = result["data"]
+                executor = ExecuteToolResource()
+                payload = {"tool_name": tool.name, "tool_args": tool_args}
+                # Unified 需校验带外层字段的完整响应，独立入口只返回内层结果。
+                data = executor.request(payload) if unified else executor.perform_request(payload)["data"]
                 request.mcp_permission_source = "exempt" if tool.permission_exempt else "legacy"
                 request.mcp_permission_action = "" if tool.permission_exempt else tool.iam_action
-            if unified:
-                data = {"status": "success", "tool_name": tool.name, "data": data, "meta": {"truncated": False}}
             renderer = (
                 MonitorJSONRenderer()
                 if not unified and tool.backend_path.startswith("/api/v3/meta/")

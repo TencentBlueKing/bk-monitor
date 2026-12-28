@@ -389,7 +389,7 @@ def test_search_omits_groups_without_failing_on_mismatched_group(monkeypatch, fi
 
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("unified", [False, True])
-@pytest.mark.parametrize("mode", ["success", "foreign", "query_override", "string_confirm"])
+@pytest.mark.parametrize("mode", ["success", "foreign", "query_override", "string_confirm", "size_limit"])
 def test_middleware_to_delete_request(context, monkeypatch, settings, native, unified, mode):
     """只替换网关验签、IAM 与外部 I/O，走中间件、实际分发和 Resource。"""
     from kernel_api.middlewares import authentication
@@ -398,6 +398,9 @@ def test_middleware_to_delete_request(context, monkeypatch, settings, native, un
     name = "delete_log_clustering_remark"
     settings.MCP_NATIVE_PERMISSION_TOOLS = [name] if native else []
     path = "/api/v4/unified_mcp/execute_tool/" if unified else f"/api/v4/log_search/{name}/"
+    if mode == "size_limit":
+        # 同一回执在独立入口可返回，套上 Unified 外层后超限。两种权限路径均应生效。
+        settings.MCP_MAX_RESPONSE_BYTES = 380
     args = arguments("delete")
     args["groups"] = {"app_id": "a", "app_code": "b", "bk_biz_id": "2"}
     if mode == "foreign":
@@ -430,7 +433,12 @@ def test_middleware_to_delete_request(context, monkeypatch, settings, native, un
     monkeypatch.setattr(permissions, "permission_state", native_check)
     context.send.return_value.json.return_value = {"data": {**receipt("delete"), "groups": args["groups"]}}
     response = middleware.process_view(req, SimpleNamespace())
-    if mode != "success":
+    if mode == "size_limit" and unified:
+        assert response.status_code == 400
+        assert json.loads(response.content)["data"]["reason"] == "result_too_large"
+        context.send.assert_called_once()
+        return
+    if mode not in ("success", "size_limit"):
         assert response.status_code == (403 if mode == "foreign" else 400)
         context.send.assert_not_called()
         return
@@ -629,7 +637,7 @@ def test_response_body_read_timeout_after_headers_maps_to_504(context, action):
 
 
 @pytest.mark.parametrize("action", ACTIONS)
-def test_chunked_body_protocol_timeout_maps_to_504_and_non_timeout_connection_error_stays_502(context, action):
+def test_chunked_body_protocol_timeout_maps_to_504(context, action):
     import requests as req
     from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
@@ -655,10 +663,19 @@ def test_chunked_body_protocol_timeout_maps_to_504_and_non_timeout_connection_er
     assert "search_log_clustering_pattern" in message
     assert "不要自动重试" in message
 
-    # 非超时的连接拒绝仍保持 ConnectionError -> 502，不被误判为 504。
-    context.send.side_effect = req.ConnectionError("Connection refused")
-    with pytest.raises(req.ConnectionError) as conn_exc:
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_connection_failure_requires_readback_before_retry(context, action):
+    from kernel_api.unified_mcp.errors import build_mcp_error
+
+    context.send.side_effect = requests.ConnectionError("synthetic connection detail")
+    with pytest.raises(log_api.ClusteringRemarkConnectionError) as exc:
         dispatch_tool(f"{action}_log_clustering_remark", arguments(action))
-    status_code, status, _message, _data = build_mcp_error(conn_exc.value, "trace-1", "req-1")
+    status_code, status, message, data = build_mcp_error(exc.value)
     assert status_code == 502
     assert status == "error"
+    assert data["error_code"] == 3300502
+    assert "search_log_clustering_pattern" in message and "本人备注" in message
+    assert "不要自动重试" in message and "retry later" not in message.lower()
+    assert "synthetic connection detail" not in message
+    context.send.assert_called_once()

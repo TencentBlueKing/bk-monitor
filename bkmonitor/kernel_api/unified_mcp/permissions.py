@@ -854,15 +854,19 @@ def _permission_state(tool, request, bk_biz_id, context, include_apply_guide, pr
         if not tool.dashboard_import:
             native_query = monitor.make_request(spec["action_id"], [native_resource])
     elif spec["system_id"] == "bk_log_search":
-        # 业务目录可见性是两种权限共用的归属边界，先于两种 IAM 判定；索引集类型与归属空间
-        # 只决定 SaaS 兜底能否使用，留到 MCP 明确无权后再解析，不能拦住有 MCP 权限的用户。
+        # 备注写入在两种权限模式下都要实时校验归属，不能复用外层只读查询的快照。
+        # 其他工具只在 MCP 明确无权后，才需要为 SaaS 兜底解析索引集类型与归属空间。
+        is_remark_write = tool.name in LOG_CLUSTERING_REMARK_TOOLS
         log_item, from_snapshot = _visible_log_index_set(
-            spec, user, bk_biz_id, context, native_request=request if principal is _principal else None
+            spec,
+            user,
+            bk_biz_id,
+            context,
+            native_request=request if principal is _principal and not is_remark_write else None,
         )
         if log_item is not None:
             result["resource"]["index_set_id"] = str(log_item.get("index_set_id"))
-            # 备注写入的权限探测与实际执行都只允许本业务的普通索引集。
-            if tool.name in LOG_CLUSTERING_REMARK_TOOLS:
+            if is_remark_write:
                 native_resource = _clustering_remark_index(spec, bk_biz_id, log_item)
     else:
         raise ImproperlyConfigured(f"Unsupported native MCP IAM system: {spec['system_id']}")

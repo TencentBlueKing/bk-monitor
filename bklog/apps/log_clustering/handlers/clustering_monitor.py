@@ -69,6 +69,7 @@ from apps.log_clustering.exceptions import (
 from apps.log_clustering.models import (
     ClusteringConfig,
     ClusteringRemark,
+    LogClusteringOperation,
     LogClusteringRuntime,
     SignatureStrategySettings,
 )
@@ -664,8 +665,11 @@ class ClusteringMonitorHandler:
             params=params,
         )
 
-    @atomic
     def save_pattern_strategy(self, table_id, params):
+        with ClusteringRemark.lock_group(self.clustering_config.bk_biz_id, params["groups"]):
+            return self._save_pattern_strategy(table_id, params)
+
+    def _save_pattern_strategy(self, table_id, params):
         # 策略：责任人可能来自继承，先物化成当前分组组合的记录再挂策略
         remark_obj = ClusteringRemark.materialize_inherited_remark(
             bk_biz_id=self.clustering_config.bk_biz_id,
@@ -674,6 +678,7 @@ class ClusteringMonitorHandler:
             groups=params["groups"],
             group_fields=self.clustering_config.group_fields or [],
             allow_inherit=is_remark_group_inherit_allowed(self.conf, self.clustering_config.bk_biz_id),
+            remark_created_after=LogClusteringOperation.reaccess_cutoff(self.index_set_id),
         )
 
         if not remark_obj:
@@ -687,24 +692,15 @@ class ClusteringMonitorHandler:
             result_data = MonitorApi.search_alarm_strategy_v3({"bk_biz_id": self.bk_biz_id, "conditions": conditions})
             if not result_data["strategy_config_list"]:
                 remark_obj.strategy_id = 0
-                remark_obj.save()
+                remark_obj.save(update_fields=["strategy_id", "updated_at", "updated_by"])
 
-        # 启动告警
         if params["strategy_enabled"]:
-            # 不存在责任人
             if not remark_obj.owners:
                 raise ClusteringOwnersNotExistException()
-            remark_obj.strategy_enabled = params["strategy_enabled"]
-            remark_obj.save()
-        # 停用告警
-        else:
-            # 不存在策略ID
-            if not remark_obj.strategy_id:
-                return {"strategy_id": None}
-            # 存在策略ID
-            else:
-                remark_obj.strategy_enabled = params["strategy_enabled"]
-                remark_obj.save()
+        elif not remark_obj.strategy_id:
+            return {"strategy_id": None}
+        remark_obj.strategy_enabled = params["strategy_enabled"]
+        remark_obj.save(update_fields=["strategy_enabled", "updated_at", "updated_by"])
 
         # 获取维度条件
         groups = params.get("groups", {})
@@ -790,7 +786,7 @@ class ClusteringMonitorHandler:
             )
             user_groups = [group["id"]]
             remark_obj.notice_group_id = group["id"]
-            remark_obj.save()
+            remark_obj.save(update_fields=["notice_group_id", "updated_at", "updated_by"])
         else:
             user_groups = [remark_obj.notice_group_id]
 
@@ -847,6 +843,6 @@ class ClusteringMonitorHandler:
         strategy = MonitorApi.save_alarm_strategy_v3(params=request_params)
         strategy_id = strategy["id"]
         remark_obj.strategy_id = strategy_id
-        remark_obj.save()
+        remark_obj.save(update_fields=["strategy_id", "updated_at", "updated_by"])
 
         return {"strategy_id": strategy_id}

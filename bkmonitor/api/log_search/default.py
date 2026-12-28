@@ -566,6 +566,16 @@ class SearchPatternResource(IndexSetResource):
     method = "POST"
 
 
+class ClusteringRemarkConnectionError(Error):
+    status_code = 502
+    code = 3300502
+    name = "ClusteringRemarkConnectionError"
+    message_tpl = (
+        "日志聚类备注写入时连接中断，结果未知。请先调用 search_log_clustering_pattern 核实目标分组的本人备注，"
+        "无法确认结果时不要自动重试。"
+    )
+
+
 class ClusteringRemarkTimeoutError(Error):
     """备注写入读超时：结果未知，明确指引调用方先回读核实且禁止自动重试。"""
 
@@ -629,8 +639,7 @@ class _PatternRemarkResource(IndexSetResource):
             if self._is_timeout_exception(exc):
                 raise ClusteringRemarkTimeoutError() from None
             if isinstance(exc, requests.ConnectionError):
-                # MCP 将连接错误映射为 502，避免携带下游地址或请求信息。
-                raise requests.ConnectionError("Clustering remark connection failed.") from None
+                raise ClusteringRemarkConnectionError() from None
             raise BKAPIError(
                 system_name=self.module_name, url=self.action, result="Clustering remark request failed."
             ) from None
