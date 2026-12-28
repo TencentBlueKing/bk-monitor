@@ -691,8 +691,8 @@ def test_session_message_examples_follow_the_same_turn():
         assert len(parts) == 3
         return [json.loads(part.split("```json\n", 1)[1].split("\n```", 1)[0]) for part in parts]
 
-    params = examples("请求参数示例")
-    results = [item["data"] for item in examples("响应示例")]
+    params = examples("0x04 请求参数示例")
+    results = [item["data"] for item in examples("0x06 响应示例")]
     modes = ["session", "process", "tool"]
     assert [row["mode"] for row in params] == [row["mode"] for row in results] == modes
     session, process, tool = results

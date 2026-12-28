@@ -1,15 +1,15 @@
-### 功能描述
+### 0x01 功能描述
 
 查询智能体会话记录。**首屏只加载问答**，用户展开某一轮或点击工具时，再加载该轮的执行过程或工具详情。
 
-### 请求地址
+### 0x02 请求地址
 
 | 调用入口 | 方法 | 路径 | 权限 |
 | --- | --- | --- | --- |
 | SaaS | POST | `/apm/llm/list_session_messages/` | 目标 APM 应用的查看权限 |
 | API 网关 | POST | `/app/apm/list_llm_session_messages/` | 调用方应用需获得接口授权 |
 
-### 请求参数
+### 0x03 请求参数
 
 | 字段名 | 类型 | 适用模式 | 必选 | 描述 |
 | --- | --- | --- | --- | --- |
@@ -20,9 +20,9 @@
 | trace_id | string | `process`、`tool` | 是 | 本轮的 Trace ID，取自上一步响应的 `links[].trace_id` |
 | span_id | string | `tool` | 是 | 取 `process` 响应中所选工具的 `links[].tool_span_id` |
 
-### 请求参数示例
+### 0x04 请求参数示例
 
-#### 打开会话（session）
+#### a. 打开会话（session）
 
 ```json
 {
@@ -33,7 +33,7 @@
 }
 ```
 
-#### 展开单轮执行过程（process）
+#### b. 展开单轮执行过程（process）
 
 ```json
 {
@@ -44,7 +44,7 @@
 }
 ```
 
-#### 查看工具详情（tool）
+#### c. 查看工具详情（tool）
 
 ```json
 {
@@ -56,11 +56,13 @@
 }
 ```
 
-### 响应参数
+### 0x05 响应参数
 
-#### 响应结构
+#### a. 响应结构
 
-`data.messages` 的类型为 `IMessageApi[]`。合并消息后，用 `transferMessageApi2Message` 转换为小鲸组件的输入。
+`data.messages` 遵循小鲸 `@blueking/chat-helper` 的 `IMessageApi[]` 定义。`data.mode` 和 `data.links` 由监控提供，用于分步加载和关联 Trace、Span。
+
+前端按 `message_id` 合并消息后，调用小鲸的 `transferMessageApi2Message` 转换为组件输入。
 
 ```ts
 import { transferMessageApi2Message, type IMessageApi } from '@blueking/chat-helper'
@@ -78,7 +80,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | data.messages | list | 按展示顺序排列的小鲸消息 |
 | data.links | list | 消息与 Trace、Span 的关联记录 |
 
-#### 消息字段（messages）
+#### b. 消息字段（messages）
 
 | 字段名 | 类型 | 描述 |
 | --- | --- | --- |
@@ -93,7 +95,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | duration | number | 工具执行耗时，单位为毫秒 |
 | error | string | 工具执行失败时采集到的错误信息 |
 
-#### 工具调用字段（messages[].tool_calls）
+#### c. 工具调用字段（messages[].tool_calls）
 
 | 字段名 | 类型 | 描述 |
 | --- | --- | --- |
@@ -105,7 +107,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | function.description | string | 工具描述，采集到时返回 |
 | function.function_type | string | 工具类型，可取 `function`、`skill`、`mcp` 或 `subagent` |
 
-#### 关联字段（links）
+#### d. 关联字段（links）
 
 工具调用和结果共用一条关联记录，分别通过 `message_id` 和 `tool_message_id` 定位。
 
@@ -125,7 +127,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | tool_status | string | `unknown` 表示执行状态未知，有结果正文也不能判定成功 |
 | content_state | string | 工具详情的加载状态，取值见下表 |
 
-#### 工具详情的加载状态
+#### e. 工具详情的加载状态
 
 | content_state | 含义 | 前端操作 |
 | --- | --- | --- |
@@ -133,9 +135,9 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | `loaded` | 已加载工具详情 | 按消息 ID 更新原消息，再次展开时复用结果 |
 | `unmatched` | 缺少唯一匹配的工具执行记录 | 保留模型发起的调用，标为“未匹配”，隐藏详情入口 |
 
-### 响应示例
+### 0x06 响应示例
 
-#### 会话问答（session）
+#### a. 会话问答（session）
 
 按 `links[].trace_id` 将消息分轮。问答按轮次开始时间升序排列。
 
@@ -182,7 +184,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 }
 ```
 
-#### 执行过程（process）
+#### b. 执行过程（process）
 
 将过程消息插在本轮最终回复之前。没有最终回复时，接在用户问题之后。
 
@@ -238,7 +240,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 }
 ```
 
-#### 工具详情（tool）
+#### c. 工具详情（tool）
 
 按 `message_id` 更新调用和结果，保留 `process` 返回的模型定位信息。若摘要中没有结果消息，将结果插在对应调用之后。
 
