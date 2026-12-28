@@ -417,6 +417,80 @@ def test_large_tool_receipt_keeps_server_reference_outside_clipped_display(
     assert "answer" not in str(hidden) and "已截断" not in str(hidden)
 
 
+@pytest.mark.parametrize(("allowed", "time_field"), [(True, "@timestamp"), (True, None), (False, None)])
+def test_log_histogram_rechecks_index_and_replays_without_another_read(
+    monkeypatch, interface, collector, allowed, time_field
+):
+    from asgiref.sync import async_to_sync
+    from bkm_space import utils
+    from bkmonitor.utils.request import get_request
+    from kernel_api.resource import mcp_uq
+    from kernel_api.unified_mcp import permissions
+
+    checks, queries = [], []
+
+    def authorize(tool, request, phase, client, iam_query, biz_id):
+        checks.append(
+            (tool.name, request.user.username, request.user.tenant_id, biz_id, iam_query.resources[0].id, phase)
+        )
+        return allowed
+
+    def query(operation, params):
+        queries.append((operation, get_request().user.username, params))
+        return {"series": [{"values": [[1704067200, 7], [1704067260, 5]]}]}
+
+    index = {
+        "index_set_id": 3,
+        "bk_biz_id": 7,
+        "space_uid": "space",
+        "is_group": False,
+        "is_platform_index": False,
+        "time_field": time_field,
+    }
+    catalog = Mock(return_value=[index])
+    monkeypatch.setattr(permissions, "log_index_sets", catalog)
+    monkeypatch.setattr(permissions, "_validate_business_scope", Mock())
+    monkeypatch.setattr(permissions, "_business_resource", Mock())
+    monkeypatch.setattr(permissions, "_monitor_permission", Mock())
+    monkeypatch.setattr(permissions, "_log_iam", Mock())
+    monkeypatch.setattr(permissions, "_checked_permission", authorize)
+    monkeypatch.setattr(utils, "bk_biz_id_to_space_uid", lambda biz: "space")
+    monkeypatch.setattr(utils, "space_uid_to_bk_biz_id", lambda uid: 7)
+    monkeypatch.setattr(mcp_uq, "query_uq", query)
+    monkeypatch.setattr(sessions, "authorize_observability_tool", Mock())
+    filters = {"field_list": [{"field_name": "__dist_05", "op": "eq", "value": ["example"]}]}
+    args = {"query_string": "error", "conditions": filters, "limit": 1, "offset": 2}
+    ref = collector.evidence_store.record(
+        "search_logs",
+        {"total": 12, "list": [{"log": "example"}]},
+        arguments=args,
+        resource_scope={"index_set_id": 3, "target_type": "index_set"},
+        time_window={"start_utc": "2024-01-01T00:00:00+00:00", "end_utc": "2024-01-01T00:02:00+00:00"},
+    )
+    tools = tool_presentation.build_generative_ui_tools(collector)
+    publish = next(t.handler for t in tools if t.name == "publish_log_records_card")
+    assert not queries
+    assert json.loads(async_to_sync(publish)(result_ref=ref))["status"] == "staged"
+    assert checks == [("search_logs", ACTOR.username, ACTOR.tenant_id, 7, "3", "native")]
+    catalog.assert_called_once()
+    if allowed:
+        ((operation, user, params),) = queries
+        assert (operation, user, params["space_uid"]) == ("query_reference", ACTOR.username, "space")
+        assert (params["start_time"], params["end_time"], params["step"]) == ("1704067200000", "1704067320000", "1m")
+        (item,) = params["query_list"]
+        assert item["table_id"] == "bklog_index_set_3_clustered"
+        assert item["field_name"] == (time_field or "dtEventTimeStamp")
+        assert item["query_string"] == "error" and item["conditions"] == filters
+        assert item["function"] == [{"method": "count"}, {"method": "date_histogram", "window": "1m"}]
+        assert not {"limit", "offset", "order_by"}.intersection(params.keys() | item.keys())
+    _stream_tools(
+        interface, collector, [("execute_tool", {"tool_name": "search_logs", "tool_args": args}, {"result_ref": ref})]
+    )
+    history = str(_web_history(interface))
+    assert "example" in history and "matchCount" in history and ("1704067260000" in history) == allowed
+    assert len(queries) == int(allowed)
+
+
 @pytest.mark.parametrize("tool", ["search_logs", "analyze_field"])
 @pytest.mark.parametrize("supplied", [False, True])
 def test_scene_replay_checks_all_routed_indices_and_ignores_caller_index(
@@ -2257,3 +2331,51 @@ def test_search_event_log_total_origin_processor_and_mcp_replay_permissions(monk
     checker2 = sessions._artifact_access_checker(ACTOR, 7)
     assert checker2(artifacts[0]) is False
     assert checker2(artifacts[1]) is True
+
+
+def test_rum_application_reauthorization_enforces_instance_scope(monkeypatch):
+    from ai_whale.mcp import identity
+    from kernel_api.unified_mcp import permissions as auth
+    from kernel_api.unified_mcp.registry import NATIVE_PERMISSIONS, load_tool_registry
+
+    registry = load_tool_registry(native_tools=tuple(NATIVE_PERMISSIONS))
+    monkeypatch.setattr("kernel_api.unified_mcp.registry.get_tool_registry", lambda: registry)
+    monkeypatch.setattr(auth, "_validate_business_scope", lambda user, biz_id: None)
+
+    for bad_app in ("", "  ", " trailing", None):
+        ctx = {} if bad_app is None else {"app_name": bad_app}
+        with pytest.raises(PermissionDenied):
+            identity.authorize_observability_tool(ACTOR, 7, "search_rum_records", resource_context=ctx)
+
+    called_states = []
+
+    def fake_session_perm(tool, request, bk_biz_id, context=None, include_apply_guide=False, *, native_only=False):
+        called_states.append((tool.name, context.get("app_name"), native_only))
+        allowed = context.get("app_name") == "allowed-web"
+        return {
+            "state": "granted" if allowed else "missing",
+            "authorized": allowed,
+            "authorization_source": "native" if allowed else "none",
+            "mode": "native_only",
+            "action_id": "view_rum_application_v2",
+            "apply_url": "https://iam.example.com/apply/rum",
+        }
+
+    monkeypatch.setattr(auth, "session_permission_state", fake_session_perm)
+    granted = identity.authorize_observability_tool(
+        ACTOR, 7, "search_rum_records", resource_context={"app_name": "allowed-web"}
+    )
+    assert granted["state"] == "granted"
+    assert called_states[-1] == ("search_rum_records", "allowed-web", True)
+
+    with pytest.raises(identity.ObservabilityPermissionDenied) as denied_exc:
+        identity.authorize_observability_tool(
+            ACTOR, 7, "search_rum_records", resource_context={"app_name": "denied-web"}
+        )
+    assert denied_exc.value.action_id == "view_rum_application_v2"
+    assert denied_exc.value.resource == {"app_name": "denied-web"}
+
+    check_tool = sessions._history_tool_access_checker(ACTOR, 7)
+    assert check_tool("search_rum_records", {"bk_biz_id": 7}) is False
+    assert check_tool("search_rum_records", {"bk_biz_id": 7, "app_name": "allowed-web"}) is True
+    assert check_tool("search_rum_records", {"bk_biz_id": 7, "app_name": "denied-web"}) is False

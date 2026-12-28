@@ -23,25 +23,31 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import Elkjs from 'elkjs';
+import { isDirectedEdge } from '../edge-relation';
 import { topologyEdgeId } from '../snapshot-analysis';
+import { layoutInParents } from './cola-layout';
+import {
+  type ComboBox,
+  type HierarchyIndex,
+  type NodePose,
+  buildHierarchy,
+  comboOuterRect,
+  containsRect,
+  nodeBoundsFromPose,
+  siblingOverlapCount,
+} from './topo-geometry';
+import { type EdgeRoute, rerouteMovedEdges, spreadExits } from './topo-routing';
+import { frameEdges, frameNodes } from './topology-history';
 
-import type { ITopoCombo } from '../types/topo';
-import type { Edge, VirtaulNode } from './format-topo-data';
+import type { DiffItem } from '../types/g6';
+import type { IEdge, ITopoCombo, ITopoData, ITopoNode } from '../types/topo';
 
 let subCombosMap: Record<string, number> = {};
-const space = 30;
-const nodeWidth = 162;
-const nodeHeight = 92;
 
 const setSubCombosMap = (val: any) => {
   subCombosMap = val;
 };
-/**
- * 用于判定Combo子节点数量，判定是否展示当前Combo
- * @param id
- * @returns
- */
+
 const filterSubCombo = id => id != null && id !== '' && (subCombosMap[id] ?? 0) > 0;
 
 const getRootCombos = data => {
@@ -52,437 +58,16 @@ const getRootCombos = data => {
   );
 };
 
-const defaultLayoutOptions = {
-  algorithm: 'stress',
-  'elk.direction': 'DOWN',
-  'elk.stress.desiredEdgeLength': '10',
-  'elk.radial.center': '0,0',
-  // // 调节分布每行展示节点数量
-  'org.eclipse.elk.aspectRatio': '3',
-  separateConnectedComponents: 'true',
+const getComboId = (str: string) => {
+  return str ? `ComboId_${str}` : null;
 };
 
-const childLayoutOption = {
-  'elk.algorithm': 'layered',
-  'elk.direction': 'RIGHT',
-};
-
-const subChildOption = {
-  'elk.algorithm': 'layered',
-  'elk.direction': 'RIGHT',
-  'elk.layered.layering.strategy': 'LONGEST_PATH',
-  'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
-  'elk.layered.mergeEdges': true,
-  'elk.spacing.edgeNode': nodeWidth,
-  'elk.spacing.nodeNode': nodeWidth,
-  'elk.layered.spacing.nodeNodeBetweenLayers': nodeWidth,
-  'org.eclipse.elk.aspectRatio': '3',
-  'elk.portAlignment.strategy': 'CENTER',
-  'org.eclipse.elk.nodePlacement.bk.fixedAlignment': 'CENTER',
-  'elk.layered.mergeHierarchyCrossingEdges': true,
-  'elk.spacing.builder': 'NETWORK_SIMPLEX',
-};
-
-// 将数据转换为 ELK 格式
-const convertToElkFormat = data => {
-  const elkEdges = [];
-
-  // 处理边（edges）
-  // biome-ignore lint/complexity/noForEach: <explanation>
-  data.edges.forEach(edge => {
-    elkEdges.push({
-      id: topologyEdgeId(edge),
-      sources: [edge.source],
-      targets: [edge.target],
-    });
-  });
-
-  // biome-ignore lint/complexity/noForEach: <explanation>
-  data.nodes.forEach(child => {
-    Object.assign(child, { layoutOptions: subChildOption });
-    // biome-ignore lint/complexity/noForEach: <explanation>
-    (child.children ?? []).forEach(subChild => {
-      if (subChild.isCombo) {
-        Object.assign(child, {
-          layoutOptions: {
-            'elk.algorithm': 'layered',
-            'elk.direction': 'DOWN',
-          },
-        });
-      }
-    });
-  });
-
-  const virtualEdges = [];
-
-  return {
-    id: 'superRoot',
-    children: data.nodes,
-    edges: elkEdges.concat(virtualEdges),
-    layoutOptions: childLayoutOption,
-  };
-};
-
-/**
- * 递归格式化布局数据
- * @param data
- * @param rootList
- * @returns
- */
-const getKlayGraphData = data => {
-  const elkData = convertToElkFormat(data);
-  return elkData;
-};
-
-const getFixedRect = node => {
-  const { height, width, isCombo, children, isRoot } = node;
-  const fixWidth = isCombo && !isRoot ? children.length * nodeWidth : width;
-  const fixHeight = isCombo && !isRoot ? nodeHeight : height;
-  return [fixWidth, fixHeight];
-};
-
-/**
- * 根据布局排列算法计算结果进行位置大小信息同步到节点配置
- * @param layouted
- * @param data
- */
-const updatePositionFromLayouted = (layouted, data, parent?, index?) => {
-  const { x, y, isCombo, id, children, comboId, subComboId = null } = layouted;
-  const queryId = isCombo ? (subComboId ?? comboId) : id;
-  const { combos, nodes } = data;
-  const target = (isCombo ? combos : nodes).find(n => n.id === queryId);
-
-  if (target) {
-    const [fixWidth, fixHeight] = getFixedRect(layouted);
-    const startX = parent?.x;
-    const startY = parent?.y;
-
-    const isVirtualBox = (parent?.isVirtual && parent?.isCombo && !parent?.isRoot) ?? false;
-
-    Object.assign(target, {
-      fixSize: [fixWidth, fixHeight],
-      width: fixWidth,
-      height: fixHeight,
-      x: isVirtualBox ? startX + index * nodeWidth : x,
-      y: isVirtualBox ? startY + (index % 2) * 30 : y,
-    });
-  }
-
-  children?.forEach((child, index) => updatePositionFromLayouted(child, data, layouted, index));
-};
-
-const setSubNodesX = (children: VirtaulNode[], startX: number) => {
-  children.forEach((node, index) => {
-    Object.assign(node, { x: startX - nodeWidth / 2 + index * nodeWidth });
-  });
-};
-
-const setSubNodesY = (children: VirtaulNode[], starY: number) => {
-  // biome-ignore lint/complexity/noForEach: <explanation>
-  children.forEach(node => {
-    Object.assign(node, { y: starY });
-  });
-};
-
-const fixNodeYOffset = (nodes, diff) => {
-  // biome-ignore lint/complexity/noForEach: <explanation>
-  nodes.forEach(node => {
-    node.y += diff;
-    if (node.children?.length) {
-      fixNodeYOffset(node.children, diff);
-    }
-  });
-};
-
-/**
- * 优化最终布局
- * @param layouted 计算之后的布局数据
- * @param data 原始数据
- * @param edges 按照分组处理之后的连线关系
- */
-const OptimizeLayout = (layouted, data, edges: Edge[]) => {
-  const globalNodes = [];
-  const groupByY = new Map<number, VirtaulNode[]>();
-  layouted.children.forEach((child, index) => {
-    const prevHeight = index > 0 ? layouted.children[index - 1].height : 0;
-    const diffY = child.y - child.height / 2 + prevHeight;
-    child.y = child.height / 2 + prevHeight;
-    fixNodeYOffset(child.children, diffY);
-  });
-  const rootNode = data.nodes.find(node => node.entity.is_root);
-  let rootBox = rootNode;
-
-  /**
-   * 将树形数据结构平铺 & 按照y轴分组
-   * @param root
-   */
-  const getNodes = (root: VirtaulNode) => {
-    const { y, isCombo, id, children, isRoot } = root;
-    const subNodes = isCombo && !isRoot ? children : edges.filter(edge => edge.source === id).map(edge => edge.target);
-    Object.assign(root, { subNodes, referenceRoot: getRootNodeReference(root) });
-    globalNodes.push(root);
-
-    if (!isRoot && id !== 'superRoot') {
-      if (!groupByY.has(y)) {
-        groupByY.set(y, []);
-      }
-
-      groupByY.get(y)?.push(root);
-    }
-
-    if (!isCombo || isRoot) {
-      children?.forEach(child => getNodes(child));
-    }
-  };
-
-  /**
-   * 根据实际连线关系，调整节点位置
-   * @param node 当前节点
-   * @param preLeveYVal 上层节点y轴值
-   * @param placement 相对于中心节点的相对位置
-   * @returns
-   */
-  const getCenterXByChildren = (node: VirtaulNode, preLeveYVal: number, placement) => {
-    const nodeChildren = node.subNodes.map(id => globalNodes.find(node => node.id === id));
-    const childList =
-      node.isCombo && !node.isRoot
-        ? []
-        : nodeChildren?.filter(child => child.y === preLeveYVal && child.x < rootNode.x);
-
-    if (!childList.length) {
-      return undefined;
-    }
-
-    childList.sort((a, b) => b.x - a.x);
-    const childLength = childList.length - 1;
-
-    const maxChildX = childList[0].x + childList[0].width;
-    const minChildX = childList[childLength].x;
-
-    /**
-     * 取三分之一处作为锚点
-     */
-    const split = 3;
-    if (placement === 'left') {
-      return maxChildX - (maxChildX + space - maxChildX) / split;
-    }
-    return minChildX + (maxChildX - minChildX + space) / split;
-  };
-
-  const getStartXSpace = key => {
-    const isRootNodeLevel = key === rootNode.y;
-
-    if (isRootNodeLevel) {
-      const rootNodeId = `v#_${rootNode.subComboId}` === rootNode.parentVid ? rootNode.parentVid : rootNode.id;
-      return globalNodes.find(node => node.id === rootNodeId)?.width ?? space;
-    }
-
-    return space;
-  };
-
-  /**
-   * 查找指定节点与中心节点的连线关系
-   * @param node
-   * @returns
-   */
-  const getRootNodeReference = (node: VirtaulNode) => {
-    const rootNodeId = `v#_${rootNode.subComboId}` === rootNode.parentVid ? rootNode.parentVid : rootNode.id;
-    return edges.filter(
-      edge =>
-        (edge.source === node.id && edge.target === rootNodeId) ||
-        (edge.target === node.id && edge.source === rootNodeId)
-    );
-  };
-
-  const getRootBox = () => {
-    const rootNodeId = `v#_${rootNode.subComboId}` === rootNode.parentVid ? rootNode.parentVid : rootNode.id;
-    rootBox = globalNodes.find(node => node.id === rootNodeId) ?? rootNode;
-  };
-  if (rootNode) {
-    getNodes(layouted);
-    getRootBox();
-
-    const { x } = rootNode;
-    let yKeys = [...groupByY.keys()];
-    yKeys.sort((a, b) => a - b);
-
-    const updateNodeY = (to, index) => {
-      // biome-ignore lint/complexity/noForEach: <explanation>
-      groupByY.get(yKeys[index]).forEach(node => {
-        Object.assign(node, { y: to });
-
-        if (node.isCombo && !node.isRoot) {
-          setSubNodesY(node.children, to);
-        }
-      });
-
-      groupByY.set(to, groupByY.get(yKeys[index]));
-      groupByY.delete(yKeys[index]);
-      yKeys[index] = to;
-    };
-
-    let diffValue = 0;
-    const nodeSpace = nodeHeight + space * 2;
-    for (let index = 0; index < yKeys.length; index++) {
-      if (index > 0 && groupByY.get(yKeys[index])[0].comboId === groupByY.get(yKeys[index - 1])[0].comboId) {
-        diffValue = yKeys[index] - yKeys[index - 1];
-        if (diffValue < nodeSpace) {
-          /** nodeHeight 为固定节点高度，但如果是一个子combo高度是不确定的，求的这一层级的最大高度和nodeHeight做对比  */
-          const maxHeight = Math.max(...groupByY.get(yKeys[index - 1]).map(node => node.height));
-          /** height > 间距表示可能出现重叠或者间距过小 */
-          const diffY = maxHeight - nodeSpace;
-          const to = yKeys[index - 1] + nodeSpace + (diffY > 0 ? diffY : 0);
-
-          updateNodeY(to, index);
-        }
-
-        if (diffValue > nodeSpace * 2) {
-          const to = yKeys[index] - diffValue + nodeSpace * 2;
-          updateNodeY(to, index);
-        }
-      }
-    }
-
-    yKeys = [...groupByY.keys()];
-    yKeys.sort((a, b) => b - a);
-    let preLeveYVal = null;
-    let preLeveNodeLength = null;
-    // biome-ignore lint/complexity/noForEach: <explanation>
-    yKeys.forEach(key => {
-      const nodes = groupByY.get(key);
-      const leftNodes = nodes.filter(node => node.x < x);
-      leftNodes.sort((a, b) => a.subNodes?.length - b.subNodes?.length);
-      leftNodes.sort((a, b) => b.referenceRoot.length - a.referenceRoot.length);
-
-      let lastOneX = x - getStartXSpace(key);
-      // biome-ignore lint/complexity/noForEach: <explanation>
-      leftNodes.forEach(node => {
-        if (node.id !== rootNode.id) {
-          const computedX = lastOneX - node.width - space;
-          const centerX = getCenterXByChildren(node, preLeveYVal, 'left') ?? computedX;
-
-          Object.assign(node, { x: centerX < computedX ? centerX : computedX });
-          lastOneX = node.x;
-          if (node.isCombo && !node.isRoot) {
-            setSubNodesX(node.children, node.x);
-          }
-        }
-      });
-
-      const rightNodes = nodes.filter(node => node.x >= x);
-      rightNodes.sort((a, b) => a.subNodes?.length - b.subNodes?.length);
-      rightNodes.sort((a, b) => b.referenceRoot.length - a.referenceRoot.length);
-
-      let rightX = x + getStartXSpace(key);
-      // biome-ignore lint/complexity/noForEach: <explanation>
-      rightNodes.forEach(node => {
-        if (node.id !== rootNode.id) {
-          const computedX = rightX + node.width;
-          const centerX = getCenterXByChildren(node, preLeveYVal, 'right') ?? computedX;
-
-          Object.assign(node, { x: centerX < computedX ? computedX : centerX });
-          rightX = node.x + node.width + space;
-          if (node.isCombo && !node.isRoot) {
-            setSubNodesX(node.children, node.x);
-          }
-        }
-      });
-      // 对于y轴都只存在一个节点同时x轴位置页一致，则为了避免一条直线使其形成偏移处理
-      if (nodes.length === 1 && preLeveNodeLength === 1 && Math.abs(nodes[0].x - groupByY.get(preLeveYVal)[0].x) < 5) {
-        Object.assign(nodes[0], { x: nodes[0].x + nodeWidth });
-      }
-      preLeveYVal = key;
-      preLeveNodeLength = nodes.length;
-    });
-  }
-
-  // 计算整体偏移量
-  const usefullNodes = globalNodes.filter(node => !node.isRoot && node.id !== 'superRoot');
-  const globalX = usefullNodes.map(node => node.x);
-  const globalMinX = Math.min(...globalX);
-  const globalMaxX = Math.max(...globalX);
-
-  const leftPdding = Math.max(...usefullNodes.filter(node => node.x === globalMinX).map(node => node.width));
-  const rightPadding = Math.max(...usefullNodes.filter(node => node.x === globalMaxX).map(node => node.width));
-  const globalWidth = globalMaxX - globalMinX + leftPdding + rightPadding;
-  // biome-ignore lint/complexity/noForEach: <explanation>
-  data.combos.forEach(combo => {
-    if (combo.parentId) return;
-    Object.assign(combo, {
-      width: globalWidth,
-      fixSize: [globalWidth, combo.height],
-    });
-  });
-  // Object.assign(data.combos[0], {
-  //   width: globalWidth,
-  //   fixSize: [globalWidth, data.combos[0].height],
-  // });
-  // Object.assign(data.combos[1], {
-  //   width: globalWidth,
-  //   fixSize: [globalWidth, data.combos[1].height],
-  // });
-
-  const paddingLeft = globalMinX < 0 ? -globalMinX : 0;
-
-  if (rootBox !== rootNode) {
-    setSubNodesX(rootBox.children, rootBox.x);
-  }
-
-  // biome-ignore lint/complexity/noForEach: <explanation>
-  globalNodes.forEach(node => {
-    const { x, y, isCombo, id, comboId, subComboId } = node;
-    const queryId = isCombo ? (subComboId ?? comboId) : id;
-    const { combos, nodes } = data;
-    const target = (isCombo ? combos : nodes).find(n => n.id === queryId);
-    if (target) {
-      Object.assign(target, { x: x + paddingLeft, y });
-      if (isCombo && !node.isRoot) {
-        //  如果combo中只有一个节点则优化节点居中即可
-        if (node.children.length === 1) {
-          node.children.forEach(child => {
-            child.x = target.x + target.width / 2 - child.width;
-          });
-        } else {
-          node.children.forEach((child, index) => {
-            child.x = target.x - target.width / 2 + index * child.width + 10;
-          });
-        }
-      }
-    }
-  });
-};
-
-/** 兼容动态combo数量 */
-const setRootComboStyle = (combos: ITopoCombo[], width, diffWidth = true) => {
-  const rootCombos = getRootCombos({ combos });
-  const maxWidth = diffWidth ? Math.max(...rootCombos.map(combo => combo.width ?? 0), width) : width;
-  rootCombos.forEach((combo, index) => {
-    const prevCombo = rootCombos[index - 1];
-    const diffHeight = prevCombo ? (prevCombo?.fixSize?.[1] || 0) - (combo.fixSize[1] + 30) : 0;
-    const y = index === 0 ? combo.fixSize[1] / 2 : prevCombo.fixSize[1] + prevCombo.y + combo.fixSize[1] / 2;
-    Object.assign(combo, {
-      width: maxWidth,
-      x: width / 2,
-      y: y - (diffHeight > 0 ? diffHeight : 0) / 2,
-      fixSize: [maxWidth, combo.height + 30],
-    });
-  });
-};
-
-/**
- * 计数SubCombo
- * 如果Combo下面只有一个节点时不需要展示Combo
- * @param nodes
- * @returns
- */
 const getSubComboCountMap = (nodes: any[]) => {
   return nodes.reduce((map, node) => Object.assign(map, { [node.subComboId]: (map[node.subComboId] ?? 0) + 1 }), {});
 };
 
 const resolveSumbCombos = (sub_combos: ITopoCombo[]) => {
   const filterCombos = (sub_combos ?? []).filter(combo => filterSubCombo(combo.id));
-  // 这里接口给的鬼数据可能乱七八糟，各种重复
-  // 前端自己做数据去重吧，靠谱点
   const ids = new Set(filterCombos.map(combo => combo.id));
   return Array.from(ids).map(id => {
     const combo = filterCombos.find(combo => combo.id === id);
@@ -493,13 +78,12 @@ const resolveSumbCombos = (sub_combos: ITopoCombo[]) => {
       parentId: comboId,
       id,
       type: 'rect',
-      padding: 30,
       label,
       dataType,
       dimensions,
       style: {
         cursor: 'grab',
-        fill: '#4E4F52',
+        fill: '#34383d',
         radius: 6,
         stroke: '#4E4F52',
         opacity: 0.4,
@@ -514,10 +98,6 @@ const resolveSumbCombos = (sub_combos: ITopoCombo[]) => {
   });
 };
 
-const getComboId = (str: string) => {
-  return str ? `ComboId_${str}` : null;
-};
-
 const getTopoRawData = (combos, edges, nodes) => {
   const getNodeComboId = node => {
     return filterSubCombo(node.subComboId) ? `${node.subComboId}` : `${node.comboId}`;
@@ -528,42 +108,191 @@ const getTopoRawData = (combos, edges, nodes) => {
     edges: edges.map(edge => ({
       ...edge,
       id: topologyEdgeId(edge),
-      sources: [edge.source],
-      targets: [edge.target],
     })),
     nodes: nodes.map(node => ({
       ...node,
       id: `${node.id}`,
+      originComboId: node.originComboId ?? node.comboId,
       comboId: getNodeComboId(node),
     })),
   };
 };
 
-const getLayoutData = elkData => {
-  // 初始化 ELK 实例
-  const elk = new Elkjs();
+/** 最后一轮局部换位可能使整组偏向一侧。所有泳道共用同一个平移量，保留跨框对齐。 */
+function centerContent(poses: Map<string, NodePose>, combos: Map<string, ComboBox>) {
+  let left = Infinity;
+  let right = -Infinity;
+  let min = -Infinity;
+  let max = Infinity;
+  for (const node of poses.values()) {
+    left = Math.min(left, node.bounds.left);
+    right = Math.max(right, node.bounds.right);
+  }
+  if (!poses.size) return false;
+  const limit = (parent: ComboBox, start: number, end: number) => {
+    if (parent.parentId) return;
+    min = Math.max(min, parent.inner.left - start);
+    max = Math.min(max, parent.inner.right - end);
+  };
+  for (const node of poses.values()) limit(combos.get(node.parentId)!, node.bounds.left, node.bounds.right);
+  for (const box of combos.values()) {
+    if (box.parentId) limit(combos.get(box.parentId)!, box.left, box.left + box.width);
+  }
+  const root = [...combos.values()].find(box => !box.parentId)!;
+  const dx = Math.max(min, Math.min(max, root.left + (root.width - left - right) / 2));
+  if (Math.abs(dx) < 0.5) return false;
+  for (const node of poses.values()) {
+    node.x += dx;
+    node.bounds = nodeBoundsFromPose(node.x, node.y, node.box);
+  }
+  for (const box of combos.values()) {
+    if (!box.parentId) continue;
+    box.left += dx;
+    for (const rect of [box.inner, box.title]) {
+      rect.left += dx;
+      rect.right += dx;
+    }
+  }
+  return true;
+}
 
-  // 初步计算 Combo 尺寸
-  return elk
-    .layout(elkData, { layoutOptions: defaultLayoutOptions })
-    .then(layoutedGraph => {
-      return layoutedGraph;
-    })
-    .catch(error => {
-      console.error('Error: ', error);
-      return Promise.reject(error);
+function validateGeometry(hierarchy: HierarchyIndex, poses: Map<string, NodePose>, combos: Map<string, ComboBox>) {
+  for (const pose of poses.values()) {
+    let parentId: null | string = pose.parentId;
+    while (parentId) {
+      const parent = combos.get(parentId);
+      if (!parent || !containsRect(parent.inner, pose.bounds)) throw new Error('TOPO_LAYOUT_INVALID');
+      parentId = parent.parentId;
+    }
+  }
+  for (const combo of combos.values()) {
+    if (!combo.parentId) continue;
+    const parent = combos.get(combo.parentId);
+    if (!parent || !containsRect(parent.inner, comboOuterRect(combo))) throw new Error('TOPO_LAYOUT_INVALID');
+  }
+  const items = [
+    ...[...poses.values()].map(pose => ({ id: pose.id, parentId: pose.parentId, rect: pose.bounds })),
+    ...[...combos.values()].map(combo => ({ id: combo.id, parentId: combo.parentId, rect: comboOuterRect(combo) })),
+  ];
+  if (siblingOverlapCount(items) > 0) throw new Error('TOPO_LAYOUT_INVALID');
+  const roots = hierarchy.rootIds.map(id => combos.get(id)).filter(Boolean) as ComboBox[];
+  for (let i = 1; i < roots.length; i++) {
+    if (roots[i].top + 0.5 < roots[i - 1].top + roots[i - 1].height) throw new Error('TOPO_LAYOUT_INVALID');
+  }
+}
+
+function writeBack(
+  data: { combos: ITopoCombo[]; edges: IEdge[]; nodes: ITopoNode[] },
+  poses: Map<string, NodePose>,
+  combos: Map<string, ComboBox>,
+  routes: Map<string, EdgeRoute>
+) {
+  const fills = new Map(data.combos.map(combo => [String(combo.id), combo.style?.fill]));
+  for (const node of data.nodes ?? []) {
+    const pose = poses.get(String(node.id));
+    if (!pose) continue;
+    Object.assign(node, {
+      bounds: pose.bounds,
+      comboId: pose.parentId,
+      height: pose.box.height,
+      labelBackground: fills.get(pose.parentId),
+      layoutBox: pose.box,
+      width: pose.box.width,
+      x: pose.x,
+      y: pose.y,
     });
+  }
+  for (const combo of data.combos ?? []) {
+    const box = combos.get(String(combo.id));
+    if (!box) continue;
+    Object.assign(combo, {
+      fixSize: [box.width, box.height],
+      height: box.height,
+      // 外框尺寸已包含标题和内边距，禁用 G6 额外的默认 padding。
+      padding: [0, 0, 0, 0],
+      size: [box.width, box.height],
+      width: box.width,
+      x: box.left + box.width / 2,
+      y: box.top + box.height / 2,
+    });
+  }
+  for (const edge of data.edges ?? []) {
+    const route = routes.get(topologyEdgeId(edge));
+    if (!route) continue;
+    Object.assign(edge, {
+      controlPoints: route.path ? [] : route.points.slice(1, -1),
+      routePath: route.path,
+      routePoints: route.points,
+      sourceSide: route.sourceSide,
+      targetSide: route.targetSide,
+    });
+  }
+}
+
+const layoutTopology = async (data: ITopoData, canvasWidth = 0, center = false) => {
+  const hierarchy = buildHierarchy(data);
+  const edges = (data.edges ?? []).map(edge => ({
+    directed: isDirectedEdge(edge),
+    id: topologyEdgeId(edge),
+    source: String(edge.source),
+    target: String(edge.target),
+  }));
+  const { poses, combos, layouted, routes } = layoutInParents(hierarchy, edges, canvasWidth);
+  let paths = routes;
+  if (center && centerContent(poses, combos)) {
+    paths = rerouteMovedEdges(edges, poses, combos, new Set());
+    spreadExits(edges, poses, combos, paths);
+  }
+  validateGeometry(hierarchy, poses, combos);
+  writeBack(data, poses, combos, paths);
+  return { data, layouted };
 };
+
+/** G6 始终创建历史全集；最新帧仅提供另一套几何，不从图实例删除历史节点。 */
+async function layoutTimeline(data: ITopoData, width: number, frames: DiffItem[]) {
+  const frame = frames.at(-1);
+  const current = frame && frameNodes(frame);
+  const visible = data.nodes.filter(node => {
+    const state = current ? current.get(node.id) : node;
+    return state && !state.is_deleted;
+  });
+  const ids = new Set(visible.map(node => String(node.id)));
+  const links = frame && new Set(frameEdges(frame).map(topologyEdgeId));
+  const edges = data.edges.filter(
+    edge =>
+      ids.has(String(edge.source)) &&
+      ids.has(String(edge.target)) &&
+      (links ? links.has(topologyEdgeId(edge)) : !edge.is_deleted)
+  );
+  const parents = new Map(data.combos.map(box => [String(box.id), box.parentId]));
+  const occupied = new Set<string>();
+  for (const node of visible) {
+    let id = String(node.subComboId || node.comboId);
+    while (parents.has(id) && !occupied.has(id)) {
+      occupied.add(id);
+      id = String(parents.get(id));
+    }
+  }
+  const same =
+    visible.length === data.nodes.length && edges.length === data.edges.length && occupied.size === data.combos.length;
+  const history = await layoutTopology(data, width, same);
+  if (!visible.length || (same && frames.length < 2)) return history;
+  const latest = {
+    combos: data.combos.filter(box => occupied.has(String(box.id))).map(box => ({ ...box })),
+    nodes: visible.map(node => ({ ...node })),
+    edges: edges.map(edge => ({ ...edge })),
+  };
+  if (!same) await layoutTopology(latest, width, true);
+  return { ...history, latestLayout: latest };
+}
+
 export default {
-  getLayoutData,
   getComboId,
-  resolveSumbCombos,
-  getSubComboCountMap,
-  setRootComboStyle,
-  getKlayGraphData,
-  updatePositionFromLayouted,
-  getTopoRawData,
   getRootCombos,
+  getSubComboCountMap,
+  getTopoRawData,
+  layoutTimeline,
+  layoutTopology,
+  resolveSumbCombos,
   setSubCombosMap,
-  OptimizeLayout,
 };

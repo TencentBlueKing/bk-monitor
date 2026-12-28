@@ -25,8 +25,9 @@
  */
 
 import Alert from '../../../static/img/failure/icon-alert.svg';
-import NodeHost from '../../../static/img/failure/icon-BCSNode.svg';
+import NodeHostRaw from '../../../static/img/failure/icon-BCSNode.svg?raw';
 import BcsService from '../../../static/img/failure/icon-BCSService.svg';
+import BcsWorkload from '../../../static/img/failure/icon-BCSWorkload.svg';
 import Service from '../../../static/img/failure/icon-fuwu.svg';
 import Http from '../../../static/img/failure/icon-http.svg';
 import Other from '../../../static/img/failure/icon-mc-service-unknown.svg';
@@ -38,15 +39,20 @@ import Db from '../../../static/img/failure/icon-shujuku.svg';
 import Messaging from '../../../static/img/failure/icon-xiaoxizhongjianjian.svg';
 import Rpc from '../../../static/img/failure/icon-yuanchengfuwu.svg';
 
+/** 主机图标体积超过内联阈值，外链地址在页面里解码失败，改成 data URI */
+const nodeHostIcon = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(NodeHostRaw)}`;
+
 export const NODE_TYPE_SVG = {
   Idc: IdcSvg,
   IdcUnit: IdcSvg,
   Rack: RackSvg,
   BcsService,
+  BcsWorkload,
+  BkModule: Service,
   Service,
   Unknown: BcsService,
-  BkNodeHost: NodeHost,
-  BcsNode: NodeHost,
+  BkNodeHost: nodeHostIcon,
+  BcsNode: nodeHostIcon,
   BcsPod: PodSvg,
   Alert: Alert,
   http: Http,
@@ -65,6 +71,8 @@ export const NODE_TYPE_ICON = {
   BcsNode: 'icon-mc-bcs-node',
   BcsPod: 'icon-mc-pod',
   BcsService: 'icon-mc-bcs-service',
+  BcsWorkload: 'icon-mc-bcs-workload',
+  BkModule: 'icon-fuwumokuai',
   Unknown: 'icon-mc-bcs-service',
   http: 'icon-wangye',
   rpc: 'icon-yuanchengfuwu',
@@ -74,3 +82,15 @@ export const NODE_TYPE_ICON = {
   async_backend: 'icon-renwu',
   other: 'icon-mc-service-unknown',
 };
+
+/** 类型未进入上面两张表时，侧栏 / tooltip 使用的字体图标 */
+export const NODE_TYPE_ICON_FALLBACK = 'icon-mc-custom-scene';
+/** 与 icon-mc-custom-scene 相同字形，画布没有对应 svg */
+export const NODE_TYPE_ICON_FALLBACK_TEXT = '\ue6fb';
+
+const nodeTypeSvgMap = NODE_TYPE_SVG as Record<string, string>;
+const nodeTypeIconMap = NODE_TYPE_ICON as Record<string, string>;
+
+export const getNodeTypeSvg = (type: string) => nodeTypeSvgMap[type];
+
+export const getNodeTypeIconClass = (type: string) => nodeTypeIconMap[type] || NODE_TYPE_ICON_FALLBACK;

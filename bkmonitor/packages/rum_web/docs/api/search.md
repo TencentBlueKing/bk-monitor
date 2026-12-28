@@ -8,7 +8,7 @@
 
 | 参数名称     | 类型     | 必填 | 描述                     |
 |----------|--------|----|------------------------|
-| key      | String | 是  | 查询键，`*` 表示跨字段模糊检索，忽略 `operator` |
+| key      | String | 是  | 查询键，`*` 表示全文检索，忽略 `operator` |
 | operator | String | 是  | 操作符                    |
 | value    | Array  | 是  | 查询值列表，支持字符串、数值和布尔值  |
 | options  | Object | 否  | 操作符选项，见 Filter.options |
@@ -238,7 +238,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
 | origin_field         | String              | 顶层字段名（如 `attributes.url.full` 对应 `attributes`，`virtual.viewport` 对应 `virtual`）                  |
 | is_real              | Boolean             | 是否为真实字段（`true` 表示数据中实际存在的字段，`false` 表示计算/虚拟字段）                                                  |
 | is_searchable        | Boolean             | 是否支持搜索                                                                                          |
-| is_agg               | Boolean             | 是否支持字段分析。时间展示字段、记录 ID（含会话 ID、View ID）和 WebSocket 连接 ID 不作为分析维度。 |
+| is_agg               | Boolean             | 是否支持字段分析                                                                                      |
 | is_list              | Boolean             | 是否支持在列表中展示                                                                                      |
 | supported_operations | Array[Operation]    | 支持的操作符列表                                                                                        |
 | option_values        | Array[OptionValue]  | 预设枚举值列表（可选，分析/候选值显示 {alias}（{value}），列表只显示 {alias}）                                             |
@@ -325,7 +325,7 @@ GET /rum/search/view_config/?app_name=rum-demo&bk_biz_id=2
   "display_fields": ["span_name", "elapsed_time", "virtual.browser", "attributes.user.id", "end_time"],
   "resident_fields": [
     "attributes.session.id",
-    "trace_id",
+    "links.trace_id",
     "span_name",
     "resource.deployment.environment.name",
     "resource.user_agent.name",

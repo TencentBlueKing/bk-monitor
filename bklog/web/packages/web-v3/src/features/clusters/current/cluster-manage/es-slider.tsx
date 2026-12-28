@@ -1110,7 +1110,7 @@ export default defineComponent({
                         <TInput
                           data-test-id='esAccessFromBox_input_fillName'
                           maxlength={50}
-                          readonly={isDoris.value}
+                          disabled={isDoris.value}
                           value={basicFormData.value.display_name}
                           onChange={(val) => (basicFormData.value.display_name = String(val))}
                         />
@@ -1120,7 +1120,7 @@ export default defineComponent({
                       <TFormItem label={t('集群英文名称')} name='cluster_name' requiredMark>
                         <TInput
                           maxlength={50}
-                          readonly={isEdit.value}
+                          disabled={isEdit.value}
                           placeholder={t('支持字母、数字、下划线、连字符')}
                           value={basicFormData.value.cluster_name}
                           onChange={(val) => (basicFormData.value.cluster_name = String(val))}
@@ -1152,7 +1152,7 @@ export default defineComponent({
                           <TInput
                             class='address-input'
                             data-test-id='esAccessFromBox_input_fillDomainName'
-                            readonly={isEdit.value}
+                            disabled={isEdit.value}
                             value={basicFormData.value.domain_name}
                             onChange={(val) => (basicFormData.value.domain_name = String(val))}
                           />
@@ -1164,7 +1164,7 @@ export default defineComponent({
                           <TFormItem label={t('地址')} name='domain_name' requiredMark>
                             <TInput
                               data-test-id='esAccessFromBox_input_fillDomainName'
-                              readonly
+                              disabled
                               value={basicFormData.value.domain_name}
                             />
                           </TFormItem>
@@ -1174,7 +1174,7 @@ export default defineComponent({
                               data-test-id='esAccessFromBox_input_fillPort'
                               max={65_535}
                               min={0}
-                              readonly
+                              disabled
                               theme='normal'
                               value={basicFormData.value.port}
                             />
@@ -1189,7 +1189,7 @@ export default defineComponent({
                             data-test-id='esAccessFromBox_input_fillPort'
                             max={65_535}
                             min={0}
-                            readonly={isEdit.value}
+                            disabled={isEdit.value}
                             theme='normal'
                             value={basicFormData.value.port}
                             onChange={(val: number | string) => (basicFormData.value.port = String(val))}
@@ -1215,7 +1215,7 @@ export default defineComponent({
                         <TFormItem label={t('用户名')}>
                           <TInput
                             data-test-id='esAccessFromBox_input_fillUsername'
-                            readonly={isDoris.value}
+                            disabled={isDoris.value}
                             value={basicFormData.value.auth_info.username}
                             onChange={(val) => (basicFormData.value.auth_info.username = String(val))}
                           />

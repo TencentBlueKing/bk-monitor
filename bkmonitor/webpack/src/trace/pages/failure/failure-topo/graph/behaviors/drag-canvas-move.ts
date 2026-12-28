@@ -28,33 +28,16 @@
  * @file 画布拖拽行为
  * @description 注册 drag-canvas-move：根 combo 区域拖动画布，含边界留白与 combo label 位置同步
  */
-import { type ICombo, type IG6GraphEvent, registerBehavior } from '@antv/g6';
+import { type IG6GraphEvent, registerBehavior } from '@antv/g6';
 
-import type {
-  CanvasByPointResult,
-  ComboLabelPoint,
-  DragCanvasBehaviorContext,
-  DragCanvasComboRect,
-} from '../../types/g6';
+import { createDragFrame } from './drag-frame';
+
+import type { DragBehaviorContext } from '../../types/g6';
 
 /** 增加画布离画布上下左右的留白区域 */
 const GRAPH_DRAG_MARGIN = 100;
 
-export interface DragCanvasMoveOptions {
-  /** 根 combo 拖拽后的 label 位置 (Ref) */
-  rootComboMovePoint: { value: ComboLabelPoint };
-  /** 获取 combo 的画布坐标范围 */
-  getCanvasByPoint: (combo: ICombo) => CanvasByPointResult;
-  /** 移动 combo label 位置的函数 */
-  moveComboLabelPosition: (point: { x?: number; y?: number }) => void;
-}
-
-/**
- * 注册自定义拖拽行为
- */
-export function registerDragCanvasMove(options: DragCanvasMoveOptions): void {
-  const { rootComboMovePoint, moveComboLabelPosition, getCanvasByPoint } = options;
-
+export function registerDragCanvasMove(): void {
   registerBehavior('drag-canvas-move', {
     getEvents() {
       return {
@@ -65,122 +48,67 @@ export function registerDragCanvasMove(options: DragCanvasMoveOptions): void {
         mouseleave: 'onMouseLeave',
       };
     },
-    onMouseEnter(this: DragCanvasBehaviorContext, e: IG6GraphEvent) {
-      const itemType = e?.item?.getType();
-      const model = e?.item?.getModel();
-      /** 子combo/节点/和边不响应拖动 */
-      if (['node', 'edge'].includes(itemType) || (itemType === 'combo' && model?.parentId)) {
-        return;
-      }
-      const canvas = this.graph.get('canvas');
-      // 获取到画布实际的 DOM 元素
-      const el = canvas.get('el');
-      this.comboRect = { el };
-      this.comboRect.el.style.cursor = 'grab';
+    onMouseEnter(this: DragBehaviorContext, e: IG6GraphEvent) {
+      if (!this.drag && canPan(e)) this.graph.get('canvas').get('el').style.cursor = 'grab';
     },
-    onMouseDown(this: DragCanvasBehaviorContext, e: IG6GraphEvent) {
-      const itemType = e?.item?.getType();
-      const model = e?.item?.getModel();
-      if (['node', 'edge'].includes(itemType) || (itemType === 'combo' && model?.parentId)) {
-        return;
-      }
-      e.item &&
-        this.graph.updateItem(e.item, {
-          style: { cursor: 'grabbing' },
-        });
-      this.comboRect.el.style.cursor = 'grabbing';
-      this.dragging = true;
-
-      const combos = this.graph.getCombos().filter((combo: ICombo) => !combo.getModel().parentId);
-      let xCombo = combos[0];
-      let xComboWidth = 0;
-      combos.forEach((combo: ICombo) => {
-        const { width } = combo.getBBox();
-        if (width > xComboWidth) {
-          xCombo = combo;
-          xComboWidth = width;
-        }
-        if (rootComboMovePoint.value.x) {
-          (combo.getContainer() as any).shapeMap['text-shape'].attr({
-            x: rootComboMovePoint.value.x,
-          });
-        }
+    onMouseDown(this: DragBehaviorContext, e: IG6GraphEvent) {
+      finishPan.call(this);
+      if (!canPan(e)) return;
+      const { graph } = this;
+      const boxes = graph
+        .getCombos()
+        .filter(combo => combo.isVisible() && !combo.getModel().parentId)
+        .map(combo => combo.getBBox());
+      if (!boxes.length) return;
+      const el = graph.get('canvas').get('el') as HTMLElement;
+      el.style.cursor = 'grabbing';
+      const left = Math.min(...boxes.map(b => b.x));
+      const top = Math.min(...boxes.map(b => b.y));
+      const right = Math.max(...boxes.map(b => b.x + b.width));
+      const bottom = Math.max(...boxes.map(b => b.y + b.height));
+      let dx = 0;
+      let dy = 0;
+      const frame = createDragFrame(graph, () => {
+        const min = graph.getCanvasByPoint(left, top);
+        const max = graph.getCanvasByPoint(right, bottom);
+        const limit = (delta: number, start: number, end: number, size: number) =>
+          delta > 0
+            ? Math.min(delta, Math.max(0, GRAPH_DRAG_MARGIN - start))
+            : Math.max(delta, Math.min(0, size - GRAPH_DRAG_MARGIN - end));
+        const x = limit(dx, min.x, max.x, graph.getWidth());
+        const y = limit(dy, min.y, max.y, graph.getHeight() + 20);
+        dx = 0;
+        dy = 0;
+        if (x || y) graph.translate(x, y);
       });
-      const comboModel = combos[0].getModel() as { height: number; width: number };
-      this.comboRect = {
-        ...this.comboRect,
-        labelPoint: {
-          x: -(comboModel.width / 2 + 10),
-          y: -(comboModel.height / 2 + 30),
+      this.drag = {
+        move(x, y) {
+          dx += x;
+          dy += y;
+          frame.request();
         },
-        xCombo,
-        topCombo: combos[0],
-        bottomCombo: combos[combos.length - 1],
-        width: this.graph.getWidth(),
-        height: this.graph.getHeight() + 20,
+        finish() {
+          el.style.cursor = 'grab';
+          frame.finish();
+        },
       };
     },
-    onMouseMove(this: DragCanvasBehaviorContext, e: IG6GraphEvent) {
-      if (this.dragging) {
-        const comboRect = this.comboRect as DragCanvasComboRect & {
-          bottomCombo: ICombo;
-          height: number;
-          labelPoint: { x: number; y: number };
-          topCombo: ICombo;
-          width: number;
-          xCombo: ICombo;
-        };
-        // originalEvent 运行时为 MouseEvent，G6 类型标为 Event
-        let { movementX, movementY } = e.originalEvent as MouseEvent;
-        // 大于零向上拖动
-        if (movementY < 0) {
-          const { bottomRight } = getCanvasByPoint(comboRect.bottomCombo);
-          if (bottomRight.y + GRAPH_DRAG_MARGIN < comboRect.height) {
-            movementY = 0;
-          }
-        } else {
-          const { topLeft } = getCanvasByPoint(comboRect.topCombo);
-          if (topLeft.y - GRAPH_DRAG_MARGIN > 0) {
-            movementY = 0;
-          }
-        }
-
-        const { topLeft, bottomRight } = getCanvasByPoint(comboRect.xCombo);
-        /** 大于0向左拖动 */
-        if (movementX < 0) {
-          if (bottomRight.x + GRAPH_DRAG_MARGIN < comboRect.width) {
-            movementX = 0;
-          }
-        } else {
-          if (topLeft.x - GRAPH_DRAG_MARGIN > 0) {
-            movementX = 0;
-          }
-        }
-
-        this.graph.translate(movementX, movementY);
-      }
+    onMouseMove(this: DragBehaviorContext, e: IG6GraphEvent) {
+      if (!this.drag) return;
+      const { movementX, movementY } = e.originalEvent as MouseEvent;
+      this.drag.move(movementX, movementY);
     },
-    onMouseUp(this: DragCanvasBehaviorContext, e: IG6GraphEvent) {
-      if (!this.dragging) {
-        return;
-      }
-      this.dragging = false;
-      e.item?.getType() === 'combo' &&
-        this.graph.updateItem(e.item, {
-          style: { cursor: 'grab' },
-        });
-      this.comboRect.el.style.cursor = 'grab';
-      rootComboMovePoint.value.x && moveComboLabelPosition({ x: rootComboMovePoint.value.x });
-    },
-    onMouseLeave(this: DragCanvasBehaviorContext, e: IG6GraphEvent) {
-      if (this.dragging) {
-        e.item?.getType() === 'combo' &&
-          this.graph.updateItem(e.item, {
-            style: { cursor: 'grab' },
-          });
-        this.comboRect.el.style.cursor = 'grab';
-        this.dragging = false;
-      }
-    },
+    onMouseUp: finishPan,
+    onMouseLeave: finishPan,
   });
+}
+
+function canPan(e: IG6GraphEvent) {
+  const type = e.item?.getType();
+  return type !== 'node' && type !== 'edge' && !(type === 'combo' && e.item.getModel().parentId);
+}
+
+function finishPan(this: DragBehaviorContext) {
+  this.drag?.finish();
+  this.drag = undefined;
 }

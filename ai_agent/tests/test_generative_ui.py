@@ -241,6 +241,25 @@ def test_log_and_event_normalizers_enforce_totals_and_013_schema():
     validate_ui_spec(build_card_spec("event_records", event_data))
 
 
+@pytest.mark.parametrize(("stored_score", "allowed"), [(1, True), (1.0, True), (2, False), (True, False)])
+def test_dimension_publication_replays_after_json_roundtrip(monkeypatch, stored_score, allowed):
+    store = GenerativeUIPublicationStore
+    scope = {
+        "session_code": "branch",
+        "username": "reader",
+        "tenant_id": "tenant",
+        "bk_biz_id": 1,
+        "turn_id": "turn",
+    }
+    spec = build_card_spec("alert_dimension", {"items": [{"id": "a", "dimensions": {"group": "x"}, "score": 1.0}]})
+    record = store._prepare_record(**scope, card_type="alert_dimension", spec=spec)
+    record.update(status="bound", assistant_message_id="answer")
+    record["spec"]["elements"]["card"]["props"]["data"]["items"][0]["score"] = stored_score
+    monkeypatch.setattr(store, "_load_record", lambda publication_id: record)
+    result = store.get_authorized_for_mcp(record["publication_id"], **scope, assistant_message_id="answer")
+    assert (result is not None) == allowed
+
+
 def test_fence_filter_and_history_always_neutralize_forged_fences(settings):
     flt = GenerativeFenceStreamFilter()
     out = flt.feed("分析如下\n```gener") + flt.feed('ative_ui\n{"root":"x"}\n```\n结束') + flt.flush()

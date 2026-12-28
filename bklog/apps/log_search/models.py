@@ -21,6 +21,7 @@ the project delivered to anyone in the future.
 
 import datetime
 import hashlib
+import json
 import os
 import sys
 import time
@@ -95,6 +96,7 @@ from apps.log_search.exceptions import (
     CouldNotFindTemplateException,
     DefaultConfigNotAllowedDelete,
     GetAllFieldsException,
+    GrepRouteTargetTableNotReadyException,
     IndexSetNameDuplicateException,
     ScenarioNotSupportedException,
     SourceDuplicateException,
@@ -387,6 +389,7 @@ class LogIndexSet(SoftDeleteModel):
     pre_check_msg = models.TextField(_("预查询描述"), null=True)
     is_active = models.BooleanField(_("是否可用"), default=True)
     # 字段快照
+    GREP_ROUTE_FIELDS_SNAPSHOT_KEY = "grep_route_fields_snapshot"
     fields_snapshot = JsonField(_("字段快照"), default=None, null=True)
 
     #  是否trace索引集
@@ -905,9 +908,19 @@ class LogIndexSet(SoftDeleteModel):
         """
         取出或更新字段快照
         """
-        if not isinstance(self.fields_snapshot, dict) or not self.fields_snapshot or not use_snapshot:
+        if (
+            not isinstance(self.fields_snapshot, dict)
+            or not self.fields_snapshot
+            or not self.fields_snapshot.get("fields")
+            or not use_snapshot
+        ):
             self.sync_fields_snapshot()
-        return self.fields_snapshot
+        snapshot = self.fields_snapshot
+        if isinstance(snapshot, dict) and self.GREP_ROUTE_FIELDS_SNAPSHOT_KEY in snapshot:
+            public_snapshot = dict(snapshot)
+            public_snapshot.pop(self.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, None)
+            return public_snapshot
+        return snapshot
 
     def _get_fields_by_unify_query(self) -> dict:
         """字段快照统一经 unify-query 取字段。"""
@@ -935,11 +948,16 @@ class LogIndexSet(SoftDeleteModel):
         return result
 
     def sync_fields_snapshot(self):
+        old_snapshot = self.fields_snapshot if isinstance(self.fields_snapshot, dict) else {}
+        route_snapshot = old_snapshot.get(self.GREP_ROUTE_FIELDS_SNAPSHOT_KEY)
         fields = {}
         try:
             fields = self._get_fields_by_unify_query()
             fields = self.fields_to_string(fields=fields)
-            self.fields_snapshot = fields
+            snapshot = dict(fields)
+            if route_snapshot is not None:
+                snapshot[self.GREP_ROUTE_FIELDS_SNAPSHOT_KEY] = route_snapshot
+            self.fields_snapshot = snapshot
         except Exception as e:  # pylint: disable=broad-except
             # 如果字段获取失败，则不修改原来的值
             self.fields_snapshot = self.fields_snapshot or fields
@@ -947,6 +965,179 @@ class LogIndexSet(SoftDeleteModel):
         finally:
             self.save(update_fields=["fields_snapshot"])
         return fields
+
+    @staticmethod
+    def get_analysis_data_label(index_set_id) -> str:
+        """构造图表分析路由的数据标签。"""
+        return f"bklog_index_set_{index_set_id}_analysis"
+
+    @classmethod
+    def resolve_sql_query_data_label(cls, index_set_obj, *, is_native_doris: bool) -> str:
+        """按索引集存储形态解析 SQL/Grep 查询使用的 data label。"""
+        base_label = f"bklog_index_set_{index_set_obj.index_set_id}"
+        is_manual_connect_doris = bool(index_set_obj.support_doris and index_set_obj.doris_table_id)
+        if not is_manual_connect_doris and is_native_doris:
+            return base_label
+        return cls.get_analysis_data_label(index_set_obj.index_set_id)
+
+    @staticmethod
+    def _stable_sha256(value) -> str:
+        """对稳定的 JSON 载荷计算 SHA-256 十六进制摘要。"""
+        payload = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def get_grep_route_signature(self) -> str:
+        """仅使用已加载的内存字段计算路由配置签名。"""
+        payload = {
+            "support_doris": bool(self.support_doris),
+            "doris_table_id": self.doris_table_id or "",
+            "is_group": bool(self.is_group),
+        }
+        return self._stable_sha256(payload)
+
+    def get_grep_route_fields_snapshot(self, route_data_label):
+        """读取并校验当前 Grep 路由的字段快照，不匹配时返回 None。"""
+        base_snapshot = self.fields_snapshot if isinstance(self.fields_snapshot, dict) else {}
+        snapshot = base_snapshot.get(self.GREP_ROUTE_FIELDS_SNAPSHOT_KEY)
+        if not isinstance(snapshot, dict):
+            return None
+        if snapshot.get("route_data_label") != route_data_label:
+            return None
+        if snapshot.get("route_signature") != self.get_grep_route_signature():
+            return None
+        if not isinstance(snapshot.get("fields"), list) or not snapshot["fields"]:
+            return None
+        return snapshot
+
+    def _save_grep_route_fields_snapshot(self, route_snapshot):
+        """在 fields_snapshot 内更新或移除 Grep 路由字段子快照，保留默认字段快照。"""
+        snapshot = dict(self.fields_snapshot) if isinstance(self.fields_snapshot, dict) else {}
+        if route_snapshot is None:
+            snapshot.pop(self.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, None)
+        else:
+            snapshot[self.GREP_ROUTE_FIELDS_SNAPSHOT_KEY] = route_snapshot
+        self.fields_snapshot = snapshot
+        self.save(update_fields=["fields_snapshot"])
+
+    @classmethod
+    def invalidate_grep_route_fields_snapshots(cls, index_set_ids):
+        """清空指定索引集的 Grep 路由字段子快照，保留默认字段快照。"""
+        ids = {int(index_set_id) for index_set_id in index_set_ids if index_set_id is not None}
+        if not ids:
+            return
+        updated = []
+        for index_set in cls.objects.filter(index_set_id__in=ids):
+            snapshot = index_set.fields_snapshot
+            if not isinstance(snapshot, dict) or cls.GREP_ROUTE_FIELDS_SNAPSHOT_KEY not in snapshot:
+                continue
+            new_snapshot = dict(snapshot)
+            new_snapshot.pop(cls.GREP_ROUTE_FIELDS_SNAPSHOT_KEY, None)
+            index_set.fields_snapshot = new_snapshot
+            updated.append(index_set)
+        if updated:
+            cls.objects.bulk_update(updated, ["fields_snapshot"])
+
+    @staticmethod
+    def _intersect_route_fields(field_sets: list, time_field: str = "") -> dict:
+        """对逐表字段取交集，只保留所有表都存在且类型/可排序性一致的字段。"""
+        if not field_sets:
+            return {"fields": [], "time_field": ""}
+        common = {}
+        for index, fields in enumerate(field_sets):
+            names = {field["field_name"].lower(): field for field in fields}
+            if index == 0:
+                common = names
+                continue
+            next_common = {}
+            for key, field in common.items():
+                other = names.get(key)
+                if not other:
+                    continue
+                if (
+                    field.get("field_name") != other.get("field_name")
+                    or field.get("field_type") != other.get("field_type")
+                    or field.get("es_doc_values") is not other.get("es_doc_values")
+                ):
+                    continue
+                next_common[key] = field
+            common = next_common
+        ordered = [common[key] for key in sorted(common)]
+        time_candidates = []
+        if isinstance(time_field, str) and time_field.strip():
+            time_candidates.append(time_field.strip())
+        if not any(candidate.lower() == "dteventtimestamp" for candidate in time_candidates):
+            time_candidates.append("dtEventTimeStamp")
+        resolved_time_field = ""
+        for candidate in time_candidates:
+            for field in ordered:
+                if field["field_name"].lower() == candidate.lower() and field.get("es_doc_values") is True:
+                    resolved_time_field = field["field_name"]
+                    break
+            if resolved_time_field:
+                break
+        return {"fields": ordered, "time_field": resolved_time_field}
+
+    def sync_grep_route_fields_snapshot(self):
+        """按 Grep 实际路由逐表确认字段并保存交集快照，失败时保留或清理旧值。"""
+        from apps.log_search.handlers.index_set import BaseIndexSetHandler
+        from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
+
+        base_snapshot = self.fields_snapshot if isinstance(self.fields_snapshot, dict) else {}
+        snapshot = base_snapshot.get(self.GREP_ROUTE_FIELDS_SNAPSHOT_KEY)
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+        native_doris = LogIndexSet.batch_get_is_native_doris([self.index_set_id]).get(self.index_set_id, False)
+        route_data_label = LogIndexSet.resolve_sql_query_data_label(self, is_native_doris=native_doris)
+        signature = self.get_grep_route_signature()
+        base_changed = (
+            snapshot.get("route_data_label") != route_data_label
+            or snapshot.get("route_signature") != signature
+        )
+        if base_changed:
+            self._save_grep_route_fields_snapshot(None)
+        try:
+            enumerated_table_ids = BaseIndexSetHandler.enumerate_grep_route_tables(
+                self, is_analysis=route_data_label.endswith("_analysis")
+            )
+        except Exception:
+            # 枚举失败时无法确认表集合是否变化，清空旧路由子快照避免沿用可能过期的交集。
+            self._save_grep_route_fields_snapshot(None)
+            raise
+        unique_table_ids = list(dict.fromkeys(enumerated_table_ids))
+        table_ids = sorted(set(unique_table_ids))
+        table_ids_hash = self._stable_sha256(table_ids)
+        changed = base_changed or snapshot.get("table_ids_hash") != table_ids_hash
+        if changed:
+            self._save_grep_route_fields_snapshot(None)
+        if not unique_table_ids:
+            self._save_grep_route_fields_snapshot(None)
+            raise GrepRouteTargetTableNotReadyException(GrepRouteTargetTableNotReadyException.MESSAGE)
+        try:
+            field_sets = []
+            route_bk_biz_id = space_uid_to_bk_biz_id(self.space_uid)
+            for table_id in unique_table_ids:
+                fields = UnifyQueryMappingHandler.get_fields_by_table_id(route_bk_biz_id, table_id)
+                if not fields:
+                    raise ValueError("empty field map for target table")
+                field_sets.append(UnifyQueryMappingHandler.normalize_route_fields(fields))
+            route_time_field = UnifyQueryMappingHandler.get_time_field(self.index_set_id, self)
+            intersection = self._intersect_route_fields(field_sets, time_field=route_time_field or "")
+            if not intersection["fields"]:
+                raise ValueError("no common sortable fields for grep route")
+            route_snapshot = {
+                "route_data_label": route_data_label,
+                "route_signature": signature,
+                "table_ids_hash": table_ids_hash,
+                "table_count": len(table_ids),
+                "time_field": intersection["time_field"],
+                "fields": intersection["fields"],
+            }
+        except Exception:
+            if changed:
+                self._save_grep_route_fields_snapshot(None)
+            raise
+        self._save_grep_route_fields_snapshot(route_snapshot)
+        return route_snapshot
 
     @classmethod
     @atomic

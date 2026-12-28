@@ -30,7 +30,7 @@ import { Message, Popover } from 'bkui-vue';
 import { copyText } from 'monitor-common/utils/utils';
 import { useI18n } from 'vue-i18n';
 
-import { NODE_TYPE_ICON } from '../node-type-svg';
+import { getNodeTypeIconClass } from '../node-type-svg';
 import { canJumpByType, handleToLink, typeToLinkHandle } from '../utils';
 import { getApmServiceType, getNodeAttrs } from '../utils';
 import AggregatedEdgesList from './aggregated-edges-list';
@@ -156,7 +156,7 @@ export default defineComponent({
                       <i
                         class={[
                           'icon-monitor',
-                          NODE_TYPE_ICON[getApmServiceType(node?.entity)],
+                          getNodeTypeIconClass(getApmServiceType(node?.entity)),
                           isShowRootText && 'item-anomaly',
                           node?.entity?.is_on_alert && 'item-alert',
                         ]}
