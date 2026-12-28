@@ -1,5 +1,6 @@
 """验证会话问答与单轮过程的小鲸消息。"""
 
+import gzip
 import json
 from fnmatch import fnmatchcase
 from types import SimpleNamespace
@@ -9,13 +10,16 @@ from typing import cast
 import pytest
 from django.db.models import Q
 from rest_framework import serializers
+from rest_framework.test import APIRequestFactory
 
 from apm_web.llm.adapter import message_fields
 from apm_web.llm.adapter.utils import text_message
 from apm_web.llm.adapter.message_fields import adapt_messages
 from apm_web.llm.builders import messages
 from apm_web.llm.resources import ListSessionMessagesResource
+from apm_web.llm.views import LLMViewSet
 from bkmonitor.data_source.data_source import BkApmTraceDataSource, q_to_conditions
+from bkmonitor.views.renderers import MonitorJSONRenderer
 from constants.apm import LLMProduct
 from apm_web.strategy.dispatch.entity import EntitySet
 
@@ -174,6 +178,31 @@ def test_detached_tools_do_not_match_by_id_alone():
 
 
 REQUEST = {"bk_biz_id": 2, "app_name": "demo"}
+
+
+@pytest.mark.parametrize("params", [{"mode": "session", "session_id": "s"}, {"mode": "process", "trace_id": "t"}])
+@pytest.mark.parametrize(("encoding", "compressed"), [("br, gzip", True), ("gzip;q=0", False), (None, False)])
+def test_session_messages_negotiate_gzip(params, encoding, compressed):
+    payload = {"messages": [{"role": "assistant", "content": "回复" * 200}]}
+    if params["mode"] == "session":
+        payload["links"] = []
+    headers = {"HTTP_ACCEPT_ENCODING": encoding} if encoding else {}
+    request = APIRequestFactory().post(
+        "/apm/llm/list_session_messages/", {**REQUEST, **params}, format="json", **headers
+    )
+    LLMViewSet.generate_endpoint()
+    with (
+        patch.object(LLMViewSet, "get_permissions", return_value=[]),
+        patch.object(LLMViewSet, "renderer_classes", [MonitorJSONRenderer]),
+        patch.object(ListSessionMessagesResource, "request", return_value=payload),
+    ):
+        response = LLMViewSet.as_view({"post": "list_session_messages"})(request).render()
+
+    assert response.status_code == 200
+    assert "Accept-Encoding" in response["Vary"]
+    assert response.get("Content-Encoding") == ("gzip" if compressed else None)
+    body = gzip.decompress(response.content) if compressed else response.content
+    assert json.loads(body)["data"] == payload
 
 
 @pytest.mark.parametrize(

@@ -8,6 +8,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+from django.utils.decorators import decorator_from_middleware, method_decorator
+
 from apm_web.decorators import user_visit_record
 from apm_web.llm.resources import (
     CalculateByRangeResource,
@@ -22,6 +24,7 @@ from apm_web.llm.resources import (
 from apm_web.models import Application
 from bkmonitor.iam import ActionEnum, ResourceEnum
 from bkmonitor.iam.drf import InstanceActionForDataPermission
+from bkmonitor.middlewares.gzip import NegotiatedGZipMiddleware
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 
 
@@ -48,7 +51,12 @@ class LLMViewSet(ResourceViewSet):
             ],
         ),
         ResourceRoute("POST", ListSpansResource, endpoint="list_spans"),
-        ResourceRoute("POST", ListSessionMessagesResource, endpoint="list_session_messages"),
+        ResourceRoute(
+            "POST",
+            ListSessionMessagesResource,
+            endpoint="list_session_messages",
+            decorators=[method_decorator(decorator_from_middleware(NegotiatedGZipMiddleware))],
+        ),
         ResourceRoute("POST", ListToolCallsResource, endpoint="list_tool_calls"),
         ResourceRoute(
             "POST",

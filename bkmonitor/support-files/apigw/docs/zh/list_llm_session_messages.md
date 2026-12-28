@@ -49,7 +49,7 @@
 
 两种模式的 `data.messages` 均采用小鲸 `@blueking/chat-helper` 的 `IMessageApi[]` 格式。`session` 另返回监控侧的 `data.links`，用于按消息 ID 定位 Trace。
 
-单轮详情入口由监控页面提供。将过程消息插在本轮最终回复之前，再调用小鲸的转换函数。工具参数和结果已随过程返回，展开工具时直接展示。
+监控页面提供单轮详情入口，点击后请求 `process`。将过程消息插在本轮最终回复之前，再调用小鲸的转换函数。小鲸默认收起已加载的过程，展开工具时直接展示参数和结果。
 
 ```ts
 import { transferMessageApi2Message, type IMessageApi } from '@blueking/chat-helper'
@@ -60,7 +60,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | 字段名 | 类型 | 描述 |
 | --- | --- | --- |
 | result | bool | 请求是否成功 |
-| code | int | 返回码，`0` 表示成功 |
+| code | int | 返回码，成功时为 `200` |
 | message | string | 提示或错误信息 |
 | data | object | 本次查询的结果 |
 | data.messages | list | 按展示顺序排列的小鲸消息 |
@@ -101,8 +101,8 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 ```json
 {
   "result": true,
-  "code": 0,
-  "message": "",
+  "code": 200,
+  "message": "OK",
   "data": {
     "messages": [
       {
@@ -143,8 +143,8 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 ```json
 {
   "result": true,
-  "code": 0,
-  "message": "",
+  "code": 200,
+  "message": "OK",
   "data": {
     "messages": [
       {
