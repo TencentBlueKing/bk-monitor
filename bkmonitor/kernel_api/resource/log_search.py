@@ -227,6 +227,9 @@ class SearchLogResource(Resource):
         target_type = serializers.ChoiceField(
             choices=["index_set", "scene"], required=False, default="index_set", label="检索目标类型"
         )
+        allow_partial_results = serializers.BooleanField(
+            required=False, default=False, label="允许部分分片失败时返回部分结果"
+        )
         index_set_id = serializers.IntegerField(required=False, allow_null=True, label="索引集ID")
         # 场景检索的结果表路由条件。禁止空外层和空 AND 分组，避免 [] 或 [[]] 导致宽泛选表。
         table_id_conditions = serializers.ListField(
@@ -286,6 +289,10 @@ class SearchLogResource(Resource):
             if attrs.get("conditions") is not None:
                 raise serializers.ValidationError(
                     {"conditions": "conditions is not supported when target_type is scene; use query_string instead."}
+                )
+            if attrs.get("allow_partial_results"):
+                raise serializers.ValidationError(
+                    {"allow_partial_results": "allow_partial_results is not supported when target_type is scene."}
                 )
 
             return attrs
@@ -355,6 +362,7 @@ class SearchLogResource(Resource):
         end_time = validated_request_data.get("end_time")
         offset = validated_request_data.get("offset", 0)
         limit = validated_request_data.get("limit")
+        allow_partial_results = validated_request_data.get("allow_partial_results", False)
 
         logger.info(
             "SearchLogResource: try to search log, index_set_id->[%s], bk_biz_id->[%s], offset->[%s], limit->[%s]",
@@ -390,6 +398,8 @@ class SearchLogResource(Resource):
         }
         if order_by:
             query_params["order_by"] = order_by
+        if allow_partial_results:
+            query_params["allow_partial_es_results"] = True
 
         if is_mcp_request():
             from kernel_api.resource.mcp_uq import query_uq
@@ -466,6 +476,9 @@ class FieldAnalyzeResource(Resource):
         target_type = serializers.ChoiceField(
             choices=["index_set", "scene"], required=False, default="index_set", label="分析目标类型"
         )
+        allow_partial_results = serializers.BooleanField(
+            required=False, default=False, label="允许部分分片失败时返回部分结果"
+        )
         index_set_id = serializers.IntegerField(required=False, allow_null=True, label="索引集ID")
         # 场景分析的结果表路由条件，外层 OR、内层 AND，禁止空分组。
         table_id_conditions = serializers.ListField(
@@ -509,6 +522,10 @@ class FieldAnalyzeResource(Resource):
             if attrs.get("conditions") is not None:
                 raise serializers.ValidationError(
                     {"conditions": "conditions is not supported when target_type is scene; use query_string instead."}
+                )
+            if attrs.get("allow_partial_results"):
+                raise serializers.ValidationError(
+                    {"allow_partial_results": "allow_partial_results is not supported when target_type is scene."}
                 )
             return attrs
 
@@ -561,6 +578,7 @@ class FieldAnalyzeResource(Resource):
         conditions = validated_request_data.get("conditions")
         start_time = validated_request_data["start_time"]
         end_time = validated_request_data["end_time"]
+        allow_partial_results = validated_request_data.get("allow_partial_results", False)
 
         logger.info(
             "FieldAnalyzeResource: analyze field, index_set_id->[%s], field_name->[%s], bk_biz_id->[%s], "
@@ -588,6 +606,8 @@ class FieldAnalyzeResource(Resource):
             "end_time": end_time,
             "space_uid": space_uid,
         }
+        if allow_partial_results:
+            query_params["allow_partial_es_results"] = True
 
         if is_mcp_request():
             from kernel_api.resource.mcp_uq import query_uq
