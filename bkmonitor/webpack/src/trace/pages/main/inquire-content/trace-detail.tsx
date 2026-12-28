@@ -121,6 +121,14 @@ const TraceDetailProps = {
   },
 };
 
+type ErrorChildItem = {
+  filter_key: string;
+  filter_operator?: string;
+  filter_value: number | string | string[];
+  name: string;
+  type: string;
+};
+
 type IPanelEnum = 'flame' | 'llm' | 'log' | 'sequence' | 'statistics' | 'timeline' | 'topo';
 
 interface IState {
@@ -341,11 +349,12 @@ export default defineComponent({
           filter_value: child.filter_value,
           filter_operator: child.filter_operator,
           distribution: child.distribution,
-          // 模型执行错误会切到 LLM 观测，不受当前视图是否可分类限制；
-          // 其他分项需所在视图支持分类定位，统计接口不支持按子项过滤，统计视图下置灰
+          // 模型执行错误会切到 LLM 观测、其他调用错误会切到瀑布列表，均不受当前视图是否可分类限制；
+          // 其余扩展分项需所在视图支持分类定位，统计接口不支持按子项过滤，统计视图下置灰
           clickable:
             child.count > 0 &&
             (child.type === 'llm_error' ||
+              child.type === 'other_error' ||
               (isClassifyClickable.value && state.activePanel !== 'statistics')),
           isTotal: false,
         })),
@@ -613,7 +622,19 @@ export default defineComponent({
       const errorCard = traceData.value.span_classify.find(card => card.type === 'error');
       if (errorCard) handleSelectFilters(errorCard);
     };
-    /** 顶部分项点击统一入口：零值分项不可点击；仅模型执行错误需要切换标签页 */
+
+    /** 切到瀑布列表后待执行的「其他调用错误」定位条件 */
+    let pendingOtherErrorLocate: ErrorChildItem | null = null;
+    /** 点击「其他调用错误」：切到瀑布列表后按子项条件定位对应的 Span */
+    const handleOtherErrorClick = (item: ErrorChildItem) => {
+      if (state.activePanel === 'timeline') {
+        handleErrorChildClick(item);
+        return;
+      }
+      pendingOtherErrorLocate = item;
+      panelPreference.selectPanel('timeline');
+    };
+    /** 顶部分项点击统一入口：零值分项不可点击；模型执行错误切到 LLM 观测，其他调用错误切到瀑布列表 */
     const handleErrorItemClick = (item: {
       clickable: boolean;
       filter_key: string;
@@ -628,6 +649,8 @@ export default defineComponent({
         handleTotalErrorClick();
       } else if (item.type === 'llm_error') {
         handleLlmErrorClick(item);
+      } else if (item.type === 'other_error') {
+        handleOtherErrorClick(item);
       } else {
         handleErrorChildClick(item);
       }
@@ -652,16 +675,29 @@ export default defineComponent({
       icon: string
     ) => {
       const content = [
-        item.type === 'error' && icon ? <span key='icon' class={`error-item-icon icon-monitor icon-${icon}`} /> : undefined,
-        <span key='name' class='error-item-name'>{item.name}</span>,
-        <span key='count' class='error-item-count'>{item.count}</span>,
+        item.type === 'error' && icon ? (
+          <span
+            key='icon'
+            class={`error-item-icon icon-monitor icon-${icon}`}
+          />
+        ) : undefined,
+        <span
+          key='name'
+          class='error-item-name'
+        >
+          {item.name}
+        </span>,
+        <span
+          key='count'
+          class='error-item-count'
+        >
+          {item.count}
+        </span>,
       ];
       if (item.distribution) {
         return (
           <Popover
             key={item.id}
-            placement='top'
-            theme='light'
             v-slots={{
               default: () => (
                 <div
@@ -679,7 +715,10 @@ export default defineComponent({
                       const count = item.distribution?.[key] ?? 0;
                       const label = key === 'AGENT' ? 'Agent' : key === 'LLM' ? t('模型') : t('工具');
                       return (
-                        <div key={key} class={['distribution-item', { 'is-zero': !count }]}>
+                        <div
+                          key={key}
+                          class={['distribution-item', { 'is-zero': !count }]}
+                        >
                           <span class='distribution-label'>{label}</span>
                           <span class='distribution-count'>{count}</span>
                         </div>
@@ -689,6 +728,8 @@ export default defineComponent({
                 </div>
               ),
             }}
+            placement='top'
+            theme='light'
           />
         );
       }
@@ -703,7 +744,7 @@ export default defineComponent({
       );
     };
     // 切换视图
-    const handleTabChange = (v: IPanelEnum) => {
+    const handleTabChange = async (v: IPanelEnum) => {
       state.activePanel = v;
       state.filterSpanIds = [];
       state.filterSpanSubTitle = '';
@@ -727,7 +768,15 @@ export default defineComponent({
       store.updateTraceViewFilterTab(v);
       if (traceDetailElem.value) (traceDetailElem.value as any).scrollTop = 0;
       handleResize();
-      cancelFilter();
+      await cancelFilter();
+      if (v === 'timeline' && pendingOtherErrorLocate) {
+        const item = pendingOtherErrorLocate;
+        pendingOtherErrorLocate = null;
+        await nextTick();
+        handleErrorChildClick(item);
+      } else if (v !== 'timeline') {
+        pendingOtherErrorLocate = null;
+      }
 
       // TODO 目前只有拓扑图和表格统计存在对比 对比时禁用显示过滤
       if (state.isCompareView) {
@@ -1410,9 +1459,17 @@ export default defineComponent({
           {spanClassify?.map((card, index) =>
             /* 错误卡片：始终展示「总错误」+ 各子项（children 为空时仅总错误），子项按接口数组顺序展开 */
             card.type === 'error' ? (
-              <div key={index} class='error-classify-group'>
+              <div
+                key={index}
+                class='error-classify-group'
+              >
                 {this.errorItemList.map((item, i) => [
-                  i > 0 ? <span key={`${item.id}-divider`} class='error-divider' /> : undefined,
+                  i > 0 ? (
+                    <span
+                      key={`${item.id}-divider`}
+                      class='error-divider'
+                    />
+                  ) : undefined,
                   this.renderErrorItem(item, card.icon),
                 ])}
               </div>
