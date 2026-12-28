@@ -65,6 +65,11 @@ export default defineComponent({
       () => props.observation.searchMatchSpanIds.value[props.observation.searchActiveIndex.value] || ''
     );
 
+    /** 分类定位条件名称：条件态下搜索框展示该名称而非关键词 */
+    const errorClassifyLabel = computed(() =>
+      props.observation.isErrorClassifyActive.value ? props.observation.errorClassifyFilter.value?.label || '' : ''
+    );
+
     const handleViewDetail = (span: LlmSpanRowView) => {
       emit('showSpanDetail', span);
     };
@@ -91,6 +96,7 @@ export default defineComponent({
       ...props.observation,
       trendVisible,
       activeSearchSpanId,
+      errorClassifyLabel,
       handleTrendLegendToggle,
       handleViewDetail,
       handleToolSearch,
@@ -115,6 +121,7 @@ export default defineComponent({
               <ExecutionToolbar
                 conversationId={this.conversationId}
                 counts={this.kindCounts}
+                errorClassifyLabel={this.errorClassifyLabel}
                 filter={this.filter}
                 keyword={this.keyword}
                 searchActiveIndex={this.searchActiveIndex}
