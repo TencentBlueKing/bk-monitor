@@ -49,6 +49,9 @@ import {
 } from './resolve-grep-request';
 import type { GrepRequestResult } from './types';
 import { axiosInstance } from '@/platform/http/index';
+import { parsePermissionFailure, reportPermissionFailure } from '@/platform/http/permission';
+import { permissionDescription, permissionScope } from '@/shared/lib/permission-actions';
+import i18n from '@/platform/i18n/i18n';
 
 
 import './grep-cli.scss';
@@ -160,6 +163,18 @@ export default defineComponent({
       }
 
       const requestId = ++listRequestId;
+      const currentScope = permissionScope(store);
+      const handleDenial = (error: unknown) => {
+        const failure = parsePermissionFailure(error);
+        if (!failure) return false;
+        if (currentScope() && active.value) {
+          reportPermissionFailure(failure);
+          grepRequestResult.value.has_more = false;
+          grepRequestResult.value.is_error = !grepRequestResult.value.list.length;
+          grepRequestResult.value.exception_msg = i18n.t(permissionDescription(failure));
+        }
+        return true;
+      };
       grepRequestResult.value.is_loading = true;
       grepRequestResult.value.is_error = false;
       grepRequestResult.value.exception_msg = '';
@@ -175,6 +190,7 @@ export default defineComponent({
       const params: any = {
         method: 'post',
         url: `/search/index_set/${store.indexId}/grep_query/`,
+        permissionMode: 'local',
         cancelToken: requestCancelToken,
         withCredentials: true,
         baseURL: baseUrl,
@@ -213,8 +229,10 @@ export default defineComponent({
         .then((resp: any) => {
           if (requestId !== listRequestId) return;
           if (resp.data && !resp.message) {
-            return readBlobRespToJson(resp.data).then(({ data, result, message }) => {
+            return readBlobRespToJson(resp.data).then(body => {
               if (requestId !== listRequestId) return;
+              if (handleDenial(body)) return;
+              const { data, result, message } = body;
               if (result) {
                 const list = Array.isArray(data.list) ? data.list : [];
                 grepRequestResult.value.has_more = list.length === 100;
@@ -254,7 +272,7 @@ export default defineComponent({
           grepRequestResult.value.exception_msg = resp.message;
         })
         .catch((err: any) => {
-          if (requestId !== listRequestId || err?.message === 'canceled') {
+          if (requestId !== listRequestId || err?.message === 'canceled' || handleDenial(err)) {
             return;
           }
           grepRequestResult.value.is_error = true;

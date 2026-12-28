@@ -339,6 +339,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
   import { utcFormatDate, copyMessage } from '@/shared/lib/util';
+  import { presentPermission } from '@/shared/lib/permission-actions';
   import { operatorMappingObj, operatorMapping } from '@/features/collection/access/components/log-filter/type';
 
 
@@ -499,7 +500,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       handleClickEdit() {
         if (!this.editAuth && this.editAuthData) {
-          useApplicationStore().updateState({ authDialogData: this.editAuthData });
+          presentPermission(useApplicationStore(), this.editAuthData);
           return;
         }
         const params = {};
@@ -525,7 +526,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       async handleGetToken() {
         if (!this.editAuth && this.editAuthData) {
-          useApplicationStore().updateState({ authDialogData: this.editAuthData });
+          presentPermission(useApplicationStore(), this.editAuthData);
           return;
         }
         try {

@@ -42,8 +42,8 @@ _SUPPLEMENT_KIND = {
     "metric_log_trace": "metric_log_trace",
 }
 _TIMELINE_NOTES = {
-    "analysis_task_missing": "暂未查到这条告警的独立分析任务。",
-    "no_precomputed_analysis": "暂时没有可展示的独立分析结论。",
+    "analysis_task_missing": "暂未查到这条告警的预置分析报告。",
+    "no_precomputed_analysis": "暂时没有可展示的自动分析结论。",
     "running": "这条告警仍在分析中。",
     "alert_analysis_failed": "这条告警的独立分析执行失败，暂时无法确认原因。",
     "alert_analysis_timeout": "读取独立分析超时，暂时无法确认原因。",
@@ -246,7 +246,7 @@ def _scope_reply(receipt):
                 label = (
                     f"[{label}]({host}/{quote(scope, safe='')}/record/fault/{incident}?workspace_version_id={version})"
                 )
-        return f"已复用{label}的分析结果。以下结论适用于整个故障。"
+        return f"已复用{label}的分析结果，下面适用于整个故障。"
     if count := summary.get("alert_group_count"):
         members = summary.get("related_alert_ids") or []
         host = getattr(settings, "BK_MONITOR_HOST", "").rstrip("/")
@@ -261,7 +261,7 @@ def _scope_reply(receipt):
             if summary.get("group_incomplete")
             else f"本次共分析 {count} 条告警"
         )
-        text = f"{scope}，当前告警 {receipt['alert_id']}。以下内容适用于整组告警。"
+        text = f"{scope}，当前告警 {receipt['alert_id']}。下面覆盖整组告警。"
         if links:
             text += "\n\n关联告警 " + "、".join(links) + "。"
         if recovering := summary.get("recovering_alert_ids"):
@@ -275,19 +275,26 @@ def _reply(receipt, component):
         if receipt.get("is_mock") or receipt.get("source_type") == "mock":
             return _MOCK_REPLY
         if scope := _scope_reply(receipt):
-            return scope + (receipt.get("report_note") or "")
-        if receipt.get("source_type") == "incident_context":
-            return "暂无这条告警的独立分析。下方卡片展示关联故障的排查线索，单条告警的根因仍需核实。"
-        result = REPORT_REPLY if component == "report" else PANEL_REPLY
-        return result + (receipt.get("report_note") or "")
-    if receipt.get("panel_errors") and receipt.get("error") in {
+            base = scope + (receipt.get("report_note") or "")
+        elif receipt.get("source_type") == "incident_context":
+            base = "这条告警暂无单独分析，先参考关联故障的排查线索；具体原因还要结合实时监控数据核实。"
+        else:
+            result = REPORT_REPLY if component == "report" else PANEL_REPLY
+            base = result + (receipt.get("report_note") or "")
+        if receipt.get("panel_notices") or receipt.get("panel_errors"):
+            from ai_agent.services.alert_diagnosis_cards import format_panel_permission_reply
+
+            if notice := format_panel_permission_reply(receipt.get("panel_notices"), receipt.get("panel_errors")):
+                return f"{base}\n\n{notice}"
+        return base
+    if (receipt.get("panel_notices") or receipt.get("panel_errors")) and receipt.get("error") in {
         "permission_denied",
         "authorization_unavailable",
         "unsupported_log_index_set",
     }:
-        from ai_agent.services.alert_diagnosis_cards import panel_permission_hint
+        from ai_agent.services.alert_diagnosis_cards import format_panel_permission_reply
 
-        return panel_permission_hint(receipt["panel_errors"])
+        return format_panel_permission_reply(receipt.get("panel_notices"), receipt.get("panel_errors"))
     return {
         "permission_denied": "当前用户无权查看该告警，请核对所属空间和告警查看权限。",
         "incident_permission_denied": _TIMELINE_NOTES["incident_permission_denied"],
@@ -297,8 +304,8 @@ def _reply(receipt, component):
         "manual_unavailable": "无法确认手动分析任务，请回到发起分析的会话查看进度。",
         "manual_submission_unavailable": "暂时无法保存分析请求，本次未提交，请稍后重试。",
         "not_found": "未找到这条告警，请核对告警 ID。",
-        "analysis_task_missing": "暂未查到这条告警的独立分析任务，可先查询告警详情。",
-        "no_precomputed_analysis": "暂无对应的分析结果，可继续查询这条告警的原始观测数据。",
+        "analysis_task_missing": "暂未查到这条告警的预置分析报告，可继续查看告警详情与实时监控数据。",
+        "no_precomputed_analysis": "暂无现成的自动分析结论，可继续查看这条告警的实时指标、日志或调用链。",
         "alert_analysis_subject_mismatch": "无法确认分析结果属于这条告警，已停止展示。请核对告警 ID 后重试。",
         "unexpected_mock_result": "分析服务返回了测试数据或无效来源，已停止展示，请检查数据源配置。",
         "alert_analysis_timeout": "读取独立分析超时，请稍后重试，或先查看告警详情。",
@@ -816,11 +823,14 @@ def log_events(plan, question, span, *, match_traces):
         yield from _finish(question, str(error), span, True)
         return
     if summary.samples:
+        fields = ("total", "series", "pattern", "is_partial", "truncated")
+        card_data = {key: entry["data"][key] for key in fields if key in entry["data"]}
         ref = plan["store"].record(
             entry["tool_name"],
-            {"total": entry["data"]["total"], "samples": summary.samples},
+            {**card_data, "samples": summary.samples},
             arguments=entry["arguments"],
             time_window=entry["time_window"],
+            resource_scope=entry.get("resource_scope"),
         )
         if not (yield from _publish(plan["publish"], ref, "告警时段异常日志")):
             yield from _finish(question, "已查到日志，但样本保存失败，请稍后重试。", span, True)

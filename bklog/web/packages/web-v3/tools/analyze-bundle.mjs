@@ -35,7 +35,7 @@ async function main() {
       const owners = suffix => chunks.filter(chunk => chunk.modules.some(module => module.id.split('?')[0].endsWith(suffix))).map(chunk => chunk.file);
       const retrieval = owners('/features/retrieval/retrieve-hub.tsx');
       const trend = owners('/shared/composables/use-trend-chart.ts');
-      const rum = chunks.filter(chunk => chunk.modules.some(module => module.id.includes('/@blueking/open-telemetry/'))).map(chunk => chunk.file);
+      const rum = chunks.filter(chunk => chunk.modules.some(module => module.id.includes('/@blueking/rum-web/'))).map(chunk => chunk.file);
       const scenarios = {
         entry: summarizeChunks(chunks, entry),
         entryWithRum: summarizeChunks(chunks, [...entry, ...rum]),

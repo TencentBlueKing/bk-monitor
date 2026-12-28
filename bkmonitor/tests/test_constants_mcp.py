@@ -88,6 +88,7 @@ class TestGetMcpPermissionActionByServerName:
             ("bkmonitorv3-prod-dashboard-edit", "using_dashboard_mcp"),
             ("bk-monitor-prod-profiling-query", "using_apm_mcp"),
             ("bk-monitor-prod-profiling-collect", "using_profiling_collect_mcp"),
+            ("bk-monitor-prod-log-clustering-edit", "using_log_mcp"),
             ("bkmonitorv3-stage-log-query", "using_log_mcp"),
             ("bk-monitor-prod-log-scene-search", "using_log_mcp"),
             ("bk-monitor-prod-log-extract", "using_log_extract_mcp"),

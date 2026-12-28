@@ -1,9 +1,12 @@
-from django.test import TestCase
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
+
+from django.test import SimpleTestCase, TestCase
 
 from apps.exceptions import GrepParseError
 from apps.log_search.handlers.search.chart_handlers import ChartHandler
+from apps.log_search.models import LogIndexSet, Scenario
 from apps.log_search.utils import add_highlight_mark
+from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
 from apps.utils.grep_syntax_parse import grep_parser
 
 
@@ -336,3 +339,233 @@ class TestGrepLogic(TestCase):
                 grep_nodes=grep_parser(param["grep_query"]),
             )
             self.assertEqual(result, param["excepted"])
+
+
+class TestGetOrderByClausePagination(SimpleTestCase):
+    """分页稳定次级排序字段的 get_order_by_clause 精确断言。"""
+
+    def test_pagination_fields_appended_after_user_order_and_alias_mapping(self):
+        result = ChartHandler.get_order_by_clause(
+            index_set_id=INDEX_SET_ID,
+            sort_list=[["level", "asc"], ["app_label", "asc"]],
+            alias_mappings={"app_label": "__ext.app.label"},
+            pagination_fields=["dtEventTimeStamp", "gseIndex", "iterationIndex", "serverIp", "path"],
+        )
+
+        self.assertEqual(
+            result,
+            " ORDER BY level ASC, CAST(__ext['app']['label'] AS TEXT) ASC, "
+            "dtEventTimeStamp DESC, gseIndex DESC, iterationIndex DESC, serverIp DESC, path DESC",
+        )
+
+    def test_pagination_fields_dedup_after_alias_mapping_case_insensitive(self):
+        result = ChartHandler.get_order_by_clause(
+            index_set_id=INDEX_SET_ID,
+            sort_list=[["dteventtimestamp", "asc"], ["ts_alias", "desc"], ["gseIndex", "desc"]],
+            alias_mappings={"ts_alias": "dtEventTimeStamp"},
+            pagination_fields=["dtEventTimeStamp", "gseIndex", "iterationIndex", "serverIp"],
+        )
+
+        self.assertEqual(
+            result,
+            " ORDER BY dteventtimestamp ASC, dtEventTimeStamp DESC, gseIndex DESC, "
+            "iterationIndex DESC, serverIp DESC",
+        )
+
+    def test_pagination_fields_are_not_rewritten_by_alias_mappings(self):
+        result = ChartHandler.get_order_by_clause(
+            index_set_id=INDEX_SET_ID,
+            sort_list=[["level", "asc"]],
+            alias_mappings={"gseIndex": "level"},
+            pagination_fields=["gseIndex"],
+        )
+
+        self.assertEqual(result, " ORDER BY level ASC, gseIndex DESC")
+
+
+class TestGetOrderByClauseDefaultSort(TestCase):
+    """空 sort_list 默认排序回退后再追加次级字段。"""
+
+    def test_empty_sort_list_falls_back_then_appends_pagination_fields(self):
+        index_set = LogIndexSet.objects.create(
+            index_set_name="grep_order_by_default_sort",
+            space_uid="bkcc__2",
+            scenario_id=Scenario.ES,
+            time_field="event_time",
+        )
+
+        result = ChartHandler.get_order_by_clause(
+            index_set_id=index_set.index_set_id,
+            sort_list=[],
+            alias_mappings={},
+            pagination_fields=["gseIndex", "iterationIndex"],
+        )
+
+        self.assertEqual(result, " ORDER BY event_time DESC, gseIndex DESC, iterationIndex DESC")
+
+
+class TestRouteFieldNormalization(SimpleTestCase):
+    """路由字段归一化与可排序判定的精确断言。"""
+
+    def test_normalize_route_fields_maps_sql_types_and_excludes_unsortable(self):
+        fields = [
+            {"field_name": "dtEventTimeStamp", "field_type": "bigint", "is_agg": False},
+            {"field_name": "serverIp", "field_type": "varchar(128)", "is_agg": False},
+            {"field_name": "log", "field_type": "text", "is_analyzed": True, "is_agg": False},
+            {"field_name": "__shard_key__", "field_type": "bigint", "is_agg": False},
+            {"field_name": "nested_field", "field_type": "nested", "is_agg": False},
+        ]
+
+        result = UnifyQueryMappingHandler.normalize_route_fields(fields)
+
+        self.assertEqual(
+            result,
+            [
+                {"field_name": "dtEventTimeStamp", "field_type": "date", "es_doc_values": True},
+                {"field_name": "serverIp", "field_type": "keyword", "es_doc_values": True},
+            ],
+        )
+
+    def test_is_route_sortable_field_requires_confirmed_sortability(self):
+        self.assertIs(
+            UnifyQueryMappingHandler.is_route_sortable_field(
+                {"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}
+            ),
+            True,
+        )
+        self.assertIs(
+            UnifyQueryMappingHandler.is_route_sortable_field(
+                {"field_name": "gseIndex", "field_type": "long", "es_doc_values": "true"}
+            ),
+            False,
+        )
+        self.assertIs(
+            UnifyQueryMappingHandler.is_route_sortable_field(
+                {"field_name": "log", "field_type": "text", "es_doc_values": True}
+            ),
+            False,
+        )
+        self.assertIs(
+            UnifyQueryMappingHandler.is_route_sortable_field(
+                {"field_name": "localTime", "field_type": "keyword", "es_doc_values": True}
+            ),
+            False,
+        )
+
+    def test_normalize_route_fields_keeps_unanalyzed_text_and_excludes_complex_types(self):
+        fields = [
+            {"field_name": "plain_text", "field_type": "text", "is_agg": False},
+            {"field_name": "complex", "field_type": "array<int>", "is_agg": False},
+            {"field_name": "analyzed", "field_type": "text", "is_analyzed": True, "is_agg": False},
+        ]
+
+        result = UnifyQueryMappingHandler.normalize_route_fields(fields)
+
+        self.assertEqual(
+            result,
+            [{"field_name": "plain_text", "field_type": "keyword", "es_doc_values": True}],
+        )
+
+    def test_intersect_route_fields_requires_same_type_and_name_and_uses_custom_time_field(self):
+        field_sets = [
+            [
+                {"field_name": "event_time", "field_type": "date", "es_doc_values": True},
+                {"field_name": "mismatch", "field_type": "long", "es_doc_values": True},
+                {"field_name": "case_field", "field_type": "keyword", "es_doc_values": True},
+            ],
+            [
+                {"field_name": "event_time", "field_type": "date", "es_doc_values": True},
+                {"field_name": "mismatch", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "Case_Field", "field_type": "keyword", "es_doc_values": True},
+            ],
+        ]
+
+        result = LogIndexSet._intersect_route_fields(field_sets, time_field="event_time")
+
+        self.assertEqual(
+            result,
+            {
+                "fields": [{"field_name": "event_time", "field_type": "date", "es_doc_values": True}],
+                "time_field": "event_time",
+            },
+        )
+
+    def test_normalize_route_fields_lowercases_sql_types_before_mapping(self):
+        fields = [
+            {"field_name": "server_ip", "field_type": "VARCHAR(64)"},
+            {"field_name": "counter", "field_type": "BIGINT"},
+            {"field_name": "plain_text", "field_type": "TEXT"},
+            {"field_name": "event_time", "field_type": "DATETIME(3)"},
+        ]
+
+        result = UnifyQueryMappingHandler.normalize_route_fields(fields)
+
+        self.assertEqual(
+            result,
+            [
+                {"field_name": "server_ip", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "counter", "field_type": "long", "es_doc_values": True},
+                {"field_name": "plain_text", "field_type": "keyword", "es_doc_values": True},
+                {"field_name": "event_time", "field_type": "date", "es_doc_values": True},
+            ],
+        )
+
+    def test_normalize_route_fields_excludes_uppercase_complex_types(self):
+        fields = [
+            {"field_name": "extra", "field_type": "VARIANT"},
+            {"field_name": "arr", "field_type": "ARRAY<INT>"},
+            {"field_name": "analyzed", "field_type": "TEXT", "is_analyzed": True},
+        ]
+
+        self.assertEqual(UnifyQueryMappingHandler.normalize_route_fields(fields), [])
+
+    def test_normalize_route_fields_keeps_second_normalization_for_complex_types(self):
+        fields = [
+            {"field_name": "decimal_field", "field_type": "decimal(10,2)"},
+            {"field_name": "largeint_field", "field_type": "largeint"},
+            {"field_name": "json_field", "field_type": "json"},
+        ]
+
+        self.assertEqual(
+            UnifyQueryMappingHandler.normalize_route_fields(fields),
+            [
+                {"field_name": "decimal_field", "field_type": "double", "es_doc_values": True},
+                {"field_name": "largeint_field", "field_type": "long", "es_doc_values": True},
+            ],
+        )
+
+    def test_normalize_route_fields_ignores_non_string_field_type(self):
+        fields = [
+            {"field_name": "invalid", "field_type": 123},
+            {"field_name": "empty", "field_type": None},
+        ]
+
+        self.assertEqual(UnifyQueryMappingHandler.normalize_route_fields(fields), [])
+
+    def test_intersect_route_fields_merges_uppercase_and_lowercase_sql_types(self):
+        first = UnifyQueryMappingHandler.normalize_route_fields(
+            [{"field_name": "serverIp", "field_type": "VARCHAR(64)"}]
+        )
+        second = UnifyQueryMappingHandler.normalize_route_fields(
+            [{"field_name": "serverIp", "field_type": "VARCHAR(128)"}]
+        )
+
+        self.assertEqual(
+            LogIndexSet._intersect_route_fields([first, second]),
+            {
+                "fields": [{"field_name": "serverIp", "field_type": "keyword", "es_doc_values": True}],
+                "time_field": "",
+            },
+        )
+
+    def test_intersect_route_fields_merges_uppercase_bigint_and_lowercase_long(self):
+        upper = UnifyQueryMappingHandler.normalize_route_fields([{"field_name": "gseIndex", "field_type": "BIGINT"}])
+        lower = UnifyQueryMappingHandler.normalize_route_fields([{"field_name": "gseIndex", "field_type": "long"}])
+
+        self.assertEqual(
+            LogIndexSet._intersect_route_fields([upper, lower]),
+            {
+                "fields": [{"field_name": "gseIndex", "field_type": "long", "es_doc_values": True}],
+                "time_field": "",
+            },
+        )

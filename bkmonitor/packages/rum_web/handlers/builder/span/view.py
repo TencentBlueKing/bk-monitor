@@ -280,6 +280,12 @@ class ViewSpanBuilder(SpanBuilder):
     SECTIONS = (ViewKeyInfoListSection, ViewKeyInfoSection, ViewWebVitalsSection, ViewLoadingTimingSection)
 
     @classmethod
+    def _set_origin_field(cls, origin: dict[str, Any], name: str, value: Any) -> None:
+        if value is None and name.startswith(ViewTimingLayout.TIMING_PREFIX):
+            return
+        super()._set_origin_field(origin, name, value)
+
+    @classmethod
     def _prepare_flatten_data(
         cls, span: dict[str, Any], related_spans: Sequence[dict[str, Any]] = ()
     ) -> dict[str, Any]:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import logging
+import re
 from typing import Any
 from collections.abc import Mapping, Sequence
 from urllib.parse import urlencode
@@ -11,8 +12,14 @@ from urllib.parse import urlencode
 from blueapps.utils.request_provider import get_local_request
 from django.conf import settings
 from django.core.cache import cache
+from rest_framework.exceptions import NotFound
 
 from ai_agent.services.agui import cache_mutex
+from ai_agent.services.agui_history import (
+    EVIDENCE_SCOPES_KEY,
+    history_list,
+    record_has_tool_calls,
+)
 from ai_agent.services.generative_ui import (
     GENERATIVE_UI_EXTRA_KEY,
     GenerativeUIPublicationStore,
@@ -235,6 +242,107 @@ def list_monitor_llms(
     )
 
 
+_WHALE_CONTEXT_REF_RE = re.compile(r"(#whale-context=)([0-9a-f]{32})(\.[0-9]{1,2})\b")
+_BUILTIN_FIELDS = ("message_id", "tool_calls", "tool_call_id", "additional_kwargs", "error", "type", "duration")
+
+
+def _fork_write_property(row: Mapping[str, Any]) -> dict:
+    """平台读历史时将 builtin_property 展开到顶层，更新时却会整体替换 property。"""
+    prop = deepcopy(row["property"]) if isinstance(row.get("property"), dict) else {}
+    builtin = {key: deepcopy(row[key]) for key in _BUILTIN_FIELDS if key in row}
+    if builtin:
+        prop["builtin_property"] = {**builtin, **(prop.get("builtin_property") or {})}
+    return prop
+
+
+def _record_assistant_msg_id(row: Mapping[str, Any]) -> str:
+    prop = row.get("property") if isinstance(row.get("property"), Mapping) else {}
+    builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), Mapping) else {}
+    return str(builtin.get("message_id") or row.get("message_id") or row.get("id") or "")
+
+
+def _turn_bucket_keys_and_final_msg_ids(records: Sequence[Mapping[str, Any]]) -> tuple[list[str], dict[str, str]]:
+    """Group copied session records into turns and resolve each turn's final assistant message ID."""
+    keys: list[str] = []
+    final_msg_ids: dict[str, str] = {}
+    fallback_msg_ids: dict[str, str] = {}
+    synthetic_idx = 0
+    current_synthetic = ""
+    for row in records:
+        role = str(row.get("role") or "")
+        prop = row.get("property") if isinstance(row.get("property"), Mapping) else {}
+        tid = str(prop.get("turn_id") or "")
+        if tid:
+            key = tid
+            current_synthetic = ""
+        else:
+            if role == "user" or not current_synthetic:
+                synthetic_idx += 1
+                current_synthetic = f"legacy-{synthetic_idx}"
+            key = current_synthetic
+        keys.append(key)
+        if role in {"assistant", "ai"}:
+            msg_id = _record_assistant_msg_id(row)
+            if msg_id:
+                fallback_msg_ids[key] = msg_id
+                if not record_has_tool_calls(dict(row)):
+                    final_msg_ids[key] = msg_id
+    for key, msg_id in fallback_msg_ids.items():
+        final_msg_ids.setdefault(key, msg_id)
+    return keys, final_msg_ids
+
+
+def _resolve_fork_turn_boundary_content_id(
+    interface,
+    *,
+    session_code: str,
+    norm_cid: int | str,
+    username: str,
+) -> int | str:
+    """Verify source content ownership and align mid-turn tool/assistant IDs to the turn's final record."""
+    interface.retrieve_owned_chat_session(session_code, username=username)
+    src_records = list(interface.iter_chat_session_contents(session_code, username=username))
+    target_str = str(norm_cid)
+    hit_idx = next(
+        (
+            idx
+            for idx, row in enumerate(src_records)
+            if isinstance(row, Mapping) and row.get("id") is not None and str(row["id"]) == target_str
+        ),
+        None,
+    )
+    if hit_idx is None:
+        raise NotFound("会话内容不存在或无权访问")
+
+    target_row = src_records[hit_idx]
+    role = str(target_row.get("role") or "")
+    # AIDEV already advances role="user" to the end of its turn; only multi-row AG-UI
+    # assistant/tool items (e.g. group[0] tool_calls row) would otherwise truncate before the card row.
+    if role not in {"assistant", "ai", "tool"}:
+        return norm_cid
+
+    prop = target_row.get("property") if isinstance(target_row.get("property"), Mapping) else {}
+    target_turn_id = str(prop.get("turn_id") or "")
+    effective_cid: int | str = norm_cid
+    for nxt in src_records[hit_idx + 1 :]:
+        if not isinstance(nxt, Mapping):
+            break
+        nxt_role = str(nxt.get("role") or "")
+        if nxt_role in {"user", "info"}:
+            break
+        nxt_prop = nxt.get("property") if isinstance(nxt.get("property"), Mapping) else {}
+        nxt_turn_id = str(nxt_prop.get("turn_id") or "")
+        if target_turn_id:
+            if nxt_turn_id != target_turn_id:
+                break
+        elif nxt_turn_id or nxt_role not in {"assistant", "ai", "tool"}:
+            break
+        if nxt.get("id") is not None:
+            raw_id = nxt["id"]
+            effective_cid = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else str(raw_id)
+    return effective_cid
+
+
 def fork_monitor_session(
     interface,
     *,
@@ -244,10 +352,28 @@ def fork_monitor_session(
     bk_biz_id=None,
 ) -> dict[str, Any]:
     """Authorize source session & content_id, fork on AIDEV, and clone card/file bindings."""
-    from hermes_core.whale import fork_chat_session
+    from hermes_core.whale import fork_chat_session, normalize_fork_content_id
 
-    def authorize_source(src_code: str, norm_cid: int | str, actor: str) -> None:
-        interface._check_session_content_ids(src_code, [norm_cid], actor)
+    from ai_agent.services.observability_tools import capture_user_context
+
+    cleaned_src = str(session_code or "").strip()
+    cleaned_user = str(username or "").strip()
+    effective_content_id: Any = content_id
+    already_authorized = False
+    if cleaned_src and cleaned_user:
+        norm_cid = normalize_fork_content_id(content_id)
+        effective_content_id = _resolve_fork_turn_boundary_content_id(
+            interface,
+            session_code=cleaned_src,
+            norm_cid=norm_cid,
+            username=cleaned_user,
+        )
+        already_authorized = True
+
+    def authorize_source(src_code: str, check_cid: int | str, actor: str) -> None:
+        if already_authorized and src_code == cleaned_src and actor == cleaned_user:
+            return
+        interface._check_session_content_ids(src_code, [check_cid], actor)
 
     def on_forked(src_code: str, forked_session: Mapping[str, Any], actor: str) -> None:
         new_code = str(forked_session.get("session_code") or "").strip()
@@ -271,77 +397,194 @@ def fork_monitor_session(
         except Exception as exc:
             logger.warning("Monitor fork session preference clone skipped: %s", type(exc).__name__)
 
-        # 2. Clone Generative UI publication bindings for copied assistant records
+        # 2. Clone Generative UI publication bindings & rewrite evidence scopes across copied records
         try:
-            copied_records = list(interface.iter_chat_session_contents(new_code, username=actor))
+            copied_records = [
+                row for row in interface.iter_chat_session_contents(new_code, username=actor) if isinstance(row, dict)
+            ]
         except Exception as exc:
             logger.warning("Monitor fork unable to inspect copied records: %s", type(exc).__name__)
             return
 
-        updates: list[dict[str, Any]] = []
+        if not copied_records:
+            return
+
+        captured_ctx = capture_user_context()
+        effective_tenant = (
+            captured_ctx.tenant_id
+            if captured_ctx is not None and captured_ctx.username == actor and captured_ctx.tenant_id
+            else current_request_tenant_id()
+        )
         biz = normalize_bk_biz_id(bk_biz_id)
-        for row in copied_records:
-            if not isinstance(row, dict) or row.get("role") not in {"assistant", "ai"}:
+        turn_keys, turn_final_msg_ids = _turn_bucket_keys_and_final_msg_ids(copied_records)
+        # Map source publication_id -> (cloned_ref, bound_turn_id, bound_assistant_msg_id)
+        cloned_map: dict[str, tuple[dict[str, Any], str, str]] = {}
+
+        def _load_owned_source_pub(pub_id: str) -> dict[str, Any] | None:
+            src_pub = GenerativeUIPublicationStore._load_record(pub_id)
+            if not isinstance(src_pub, dict) or str(src_pub.get("session_code") or "") != src_code:
+                aliased = GenerativeUIPublicationStore.resolve_fork_alias(
+                    session_code=src_code,
+                    username=actor,
+                    publication_id=pub_id,
+                )
+                if aliased:
+                    src_pub = GenerativeUIPublicationStore._load_record(aliased)
+            if (
+                not isinstance(src_pub, dict)
+                or src_pub.get("status") != "bound"
+                or str(src_pub.get("session_code") or "") != src_code
+                or str(src_pub.get("username") or "") != actor
+            ):
+                return None
+            return src_pub
+
+        def _ensure_cloned(
+            pub_id: str, *, default_turn_id: str, default_msg_id: str
+        ) -> tuple[dict[str, Any], str, str] | None:
+            if pub_id in cloned_map:
+                return cloned_map[pub_id]
+            src_pub = _load_owned_source_pub(pub_id)
+            if src_pub is None:
+                return None
+            cloned_biz = src_pub.get("bk_biz_id") if src_pub.get("bk_biz_id") is not None else biz
+            bound_turn_id = default_turn_id or str(src_pub.get("turn_id") or "")
+            bound_msg_id = default_msg_id or str(src_pub.get("assistant_message_id") or "")
+            cloned_ref = GenerativeUIPublicationStore.save(
+                session_code=new_code,
+                username=actor,
+                bk_biz_id=cloned_biz,
+                require_biz_id=cloned_biz is not None,
+                tenant_id=str(src_pub.get("tenant_id") or effective_tenant),
+                turn_id=bound_turn_id,
+                assistant_message_id=bound_msg_id,
+                sequence=int(src_pub.get("sequence") or 0),
+                card_type=str(src_pub.get("card_type") or ""),
+                block_id=str(src_pub.get("block_id") or ""),
+                title=str(src_pub.get("title") or ""),
+                spec=deepcopy(src_pub.get("spec") or {}),
+                query_context=deepcopy(src_pub.get("query_context") or {}),
+                fallback_text=str(src_pub.get("fallback_text") or ""),
+                source_alert_id=str(src_pub.get("source_alert_id") or ""),
+            )
+            GenerativeUIPublicationStore.register_fork_alias(
+                session_code=new_code,
+                username=actor,
+                source_publication_id=pub_id,
+                cloned_publication_id=cloned_ref["publication_id"],
+            )
+            entry = (cloned_ref, bound_turn_id, bound_msg_id)
+            cloned_map[pub_id] = entry
+            return entry
+
+        # Pass 1: clone every unique bound source publication referenced by assistant messages
+        for row, t_key in zip(copied_records, turn_keys, strict=True):
+            if row.get("role") not in {"assistant", "ai"}:
                 continue
             prop = row.get("property") if isinstance(row.get("property"), dict) else None
             extra = prop.get("extra") if isinstance(prop, dict) and isinstance(prop.get("extra"), dict) else None
-            refs = extra.get(GENERATIVE_UI_EXTRA_KEY) if extra else None
-            if not isinstance(refs, list) or not refs:
+            if not extra:
                 continue
-            new_refs: list[Any] = []
-            changed = False
             turn_id = str(prop.get("turn_id") or "")
-            builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
-            assistant_msg_id = str(builtin.get("message_id") or row.get("id") or "")
-            for item in refs:
+            target_msg_id = turn_final_msg_ids.get(t_key) or _record_assistant_msg_id(row)
+            refs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) if GENERATIVE_UI_EXTRA_KEY in extra else None
+            for item in refs or ():
                 pub_id = item.get("publication_id") if isinstance(item, dict) else item
-                if not isinstance(pub_id, str) or not pub_id:
-                    new_refs.append(item)
-                    continue
-                src_pub = GenerativeUIPublicationStore._load_record(pub_id)
-                if (
-                    not isinstance(src_pub, dict)
-                    or src_pub.get("status") != "bound"
-                    or str(src_pub.get("session_code") or "") != src_code
-                    or str(src_pub.get("username") or "") != actor
-                ):
-                    new_refs.append(item)
-                    continue
-                cloned_biz = src_pub.get("bk_biz_id") if src_pub.get("bk_biz_id") is not None else biz
-                cloned_ref = GenerativeUIPublicationStore.save(
-                    session_code=new_code,
-                    username=actor,
-                    bk_biz_id=cloned_biz,
-                    require_biz_id=cloned_biz is not None,
-                    tenant_id=str(src_pub.get("tenant_id") or current_request_tenant_id()),
-                    turn_id=turn_id or str(src_pub.get("turn_id") or ""),
-                    assistant_message_id=assistant_msg_id or str(src_pub.get("assistant_message_id") or ""),
-                    sequence=int(src_pub.get("sequence") or 0),
-                    card_type=str(src_pub.get("card_type") or ""),
-                    block_id=str(src_pub.get("block_id") or ""),
-                    title=str(src_pub.get("title") or ""),
-                    spec=deepcopy(src_pub.get("spec") or {}),
-                    query_context=deepcopy(src_pub.get("query_context") or {}),
-                    fallback_text=str(src_pub.get("fallback_text") or ""),
-                    source_alert_id=str(src_pub.get("source_alert_id") or ""),
-                )
-                GenerativeUIPublicationStore.register_fork_alias(
-                    session_code=new_code,
-                    username=actor,
-                    source_publication_id=pub_id,
-                    cloned_publication_id=cloned_ref["publication_id"],
-                )
-                if isinstance(item, dict):
-                    new_refs.append({**item, "publication_id": cloned_ref["publication_id"]})
-                else:
-                    new_refs.append(cloned_ref["publication_id"])
-                changed = True
-            if changed and row.get("id") is not None:
-                updated_prop = {**prop, "extra": {**extra, GENERATIVE_UI_EXTRA_KEY: new_refs}}
+                if isinstance(pub_id, str) and pub_id:
+                    _ensure_cloned(pub_id, default_turn_id=turn_id, default_msg_id=target_msg_id)
+            scopes = history_list(extra.get(EVIDENCE_SCOPES_KEY)) if EVIDENCE_SCOPES_KEY in extra else None
+            for scope in scopes or ():
+                if isinstance(scope, dict) and isinstance(scope.get("publication_id"), str) and scope["publication_id"]:
+                    _ensure_cloned(
+                        scope["publication_id"],
+                        default_turn_id=str(scope.get("turn_id") or turn_id),
+                        default_msg_id=str(scope.get("assistant_message_id") or target_msg_id),
+                    )
+
+        if not cloned_map:
+            return
+
+        # Pass 2: rewrite publication references, evidence_scopes, and #whale-context anchors across all copied rows
+        updates: list[dict[str, Any]] = []
+        for row in copied_records:
+            if row.get("id") is None:
+                continue
+            role = row.get("role")
+            if role == "user":
+                raw_content = row.get("content")
+                if isinstance(raw_content, str) and "#whale-context=" in raw_content:
+                    new_content = _WHALE_CONTEXT_REF_RE.sub(
+                        lambda m: (
+                            f"{m.group(1)}{cloned_map[m.group(2)][0]['publication_id']}{m.group(3)}"
+                            if m.group(2) in cloned_map
+                            else m.group(0)
+                        ),
+                        raw_content,
+                    )
+                    if new_content != raw_content:
+                        updates.append(
+                            {
+                                "id": row["id"],
+                                "role": role,
+                                "content": new_content,
+                                "property": _fork_write_property(row),
+                                **({"status": row["status"]} if row.get("status") else {}),
+                            }
+                        )
+                continue
+
+            if role not in {"assistant", "ai"}:
+                continue
+            prop = row.get("property") if isinstance(row.get("property"), dict) else None
+            extra = prop.get("extra") if isinstance(prop, dict) and isinstance(prop.get("extra"), dict) else None
+            if not extra:
+                continue
+
+            updated_extra = dict(extra)
+            changed = False
+
+            if GENERATIVE_UI_EXTRA_KEY in extra:
+                refs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY))
+                if refs:
+                    new_refs: list[Any] = []
+                    refs_changed = False
+                    for item in refs:
+                        pub_id = item.get("publication_id") if isinstance(item, dict) else item
+                        if isinstance(pub_id, str) and pub_id in cloned_map:
+                            new_pid = cloned_map[pub_id][0]["publication_id"]
+                            new_refs.append({**item, "publication_id": new_pid} if isinstance(item, dict) else new_pid)
+                            refs_changed = True
+                        else:
+                            new_refs.append(item)
+                    if refs_changed:
+                        updated_extra[GENERATIVE_UI_EXTRA_KEY] = new_refs
+                        changed = True
+
+            if EVIDENCE_SCOPES_KEY in extra:
+                scopes = history_list(extra.get(EVIDENCE_SCOPES_KEY))
+                if scopes:
+                    new_scopes: list[Any] = []
+                    scopes_changed = False
+                    for scope in scopes:
+                        if isinstance(scope, dict) and scope.get("publication_id") in cloned_map:
+                            cloned_ref, _, bound_msg_id = cloned_map[scope["publication_id"]]
+                            rewritten = {**scope, "publication_id": cloned_ref["publication_id"]}
+                            if bound_msg_id and rewritten.get("assistant_message_id"):
+                                rewritten["assistant_message_id"] = bound_msg_id
+                            new_scopes.append(rewritten)
+                            scopes_changed = True
+                        else:
+                            new_scopes.append(scope)
+                    if scopes_changed:
+                        updated_extra[EVIDENCE_SCOPES_KEY] = new_scopes
+                        changed = True
+
+            if changed:
+                updated_prop = {**_fork_write_property(row), "extra": updated_extra}
                 updates.append(
                     {
                         "id": row["id"],
-                        "role": row["role"],
+                        "role": role,
                         "content": row.get("content", ""),
                         "property": updated_prop,
                         **({"status": row["status"]} if row.get("status") else {}),
@@ -358,7 +601,7 @@ def fork_monitor_session(
     return fork_chat_session(
         interface.api_client,
         session_code=session_code,
-        content_id=content_id,
+        content_id=effective_content_id,
         username=username,
         tenant_id=current_request_tenant_id(),
         bk_ticket=current_request_ticket(),

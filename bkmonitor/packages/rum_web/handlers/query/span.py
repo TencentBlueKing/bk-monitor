@@ -31,6 +31,8 @@ from semconv.rum.constants import RumSpanType
 class SpanQuery(BaseRumQuery):
     """原始 Span 查询。"""
 
+    TRACE_ID_FIELDS = ("trace_id", "links.trace_id")
+
     def query_timeline(self, filters: list[types.Filter], *, include_session: bool) -> list[dict[str, Any]]:
         """按 Span 类型读取展示字段，合并后截取全局排序的前 10000 条。"""
         limit = self.QUERY_MAX_LIMIT

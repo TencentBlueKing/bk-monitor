@@ -120,6 +120,7 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { ServicesInstance } from '@/platform/services';
 
   import { formatFileSize } from '@/shared/lib/util';
+  import { presentPermission } from '@/shared/lib/permission-actions';
   import EmptyStatus from '@/shared/ui/empty-status/index';
   import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
   export default {
@@ -197,7 +198,7 @@ import { ServicesInstance } from '@/platform/services';
       },
       handleClickEdit() {
         if (!this.editAuth && this.editAuthData) {
-          useApplicationStore().updateState({ authDialogData: this.editAuthData });
+          presentPermission(useApplicationStore(), this.editAuthData);
           return;
         }
         const params = {

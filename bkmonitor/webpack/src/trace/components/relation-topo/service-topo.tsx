@@ -64,6 +64,13 @@ interface IServiceTopoData {
   }[];
 }
 
+interface IClassify {
+  filter_key?: string;
+  filter_operator?: string;
+  filter_value?: number | string | string[];
+  type: string;
+}
+
 export default defineComponent({
   name: 'ServiceTopo',
   props: {
@@ -76,7 +83,7 @@ export default defineComponent({
       default: false,
     },
     classify: {
-      type: Object as PropType<Record<string, string>>,
+      type: Object as PropType<IClassify>,
       default: () => null,
     },
   },
@@ -193,12 +200,23 @@ export default defineComponent({
                 });
               });
             } else if (classify.type === 'error') {
-              // 从original_data 找出错误的span
+              // 从original_data 找出错误的span；带分项条件时按 filter_key / filter_operator / filter_value 进一步筛选
               const errIdSet = new Set();
+              const filterKey = classify.filter_key as string | undefined;
+              const expect = Array.isArray(classify.filter_value)
+                ? classify.filter_value
+                : [classify.filter_value];
               store.traceData.original_data.forEach(item => {
-                if (item?.status?.code === 2 && item.span_id) {
-                  errIdSet.add(item.span_id);
+                if (item?.status?.code !== 2 || !item.span_id) return;
+                if (filterKey && filterKey !== 'status.code') {
+                  const actual = filterKey
+                    .split('.')
+                    .reduce((value, key) => (value == null ? undefined : value[key]), item);
+                  const isIn = actual != null && expect.some(value => String(value) === String(actual));
+                  const matched = classify.filter_operator === 'not_in' ? !isIn : isIn;
+                  if (!matched) return;
                 }
+                errIdSet.add(item.span_id);
               });
               // 选中所有包含错误span的线
               const edgeSet = new Set();

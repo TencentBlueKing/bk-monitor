@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
@@ -23,7 +22,7 @@ the project delivered to anyone in the future.
 from collections import namedtuple
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from apps.log_search.handlers.biz import BizHandler
 
@@ -250,7 +249,7 @@ class HostInstance:
 NODE_INSTANCE_INFO = (NodeInstance.bk_obj_id, NodeInstance.bk_inst_id)
 NODE = namedtuple("Node", ["bk_biz_id", "bk_obj_id", "bk_inst_id", "bk_inst_name"])
 NODE_INSTANCE = NODE(NodeInstance.bk_biz_id, NodeInstance.bk_obj_id, NodeInstance.bk_inst_id, NodeInstance.bk_inst_name)
-NODE_NAME = "{}|{}".format(str(NodeInstance.bk_obj_id), str(NodeInstance.bk_inst_id))
+NODE_NAME = f"{str(NodeInstance.bk_obj_id)}|{str(NodeInstance.bk_inst_id)}"
 NODE_MAPPING = {NODE_NAME: {"node_link": [NODE_NAME], "bk_inst_name": NodeInstance.bk_inst_name}}
 
 HOST_LIST_AGENT = [HostInstance.host]
@@ -287,7 +286,7 @@ AGENT_STATUS_RESULT = {
 }
 
 
-class ExecDynamicGroup(object):
+class ExecDynamicGroup:
     """
     mock CCApi.execute_dynamic_group
     """
@@ -297,7 +296,7 @@ class ExecDynamicGroup(object):
         return DYNAMIC_GROUP_TO_INSTANCE.get(dynamic_group_id, [])
 
 
-class SearchDynamicGroup(object):
+class SearchDynamicGroup:
     """
     mock CCApi.search_dynamic_group
     """
@@ -335,3 +334,107 @@ class TestBiz(TestCase):
     def test_batch_get_agent_status(self):
         result = self.biz_handler.batch_get_agent_status((HOST_LIST_AGENT, NODE_INSTANCE, NODE_MAPPING))
         self.assertEqual(result, AGENT_STATUS_RESULT)
+
+    @override_settings(BK_SUPPLIER_ACCOUNT="")
+    def test_get_dynamic_group_without_supplier_account(self):
+        captured_params = []
+
+        class _ExecDynamicGroupWithoutSupplier:
+            def bulk_request(self, params=None):
+                captured_params.append(params)
+                return [{"bk_host_innerip": "127.0.0.1", "bk_cloud_id": 0}]
+
+        with patch("apps.api.CCApi.execute_dynamic_group", _ExecDynamicGroupWithoutSupplier()):
+            result = self.biz_handler.get_dynamic_group(dynamic_group_id_list=["dg-1"])
+
+        self.assertEqual(len(captured_params), 1)
+        self.assertNotIn("bk_supplier_account", captured_params[0]["fields"])
+        self.assertEqual(result["dg-1"], [{"ip": "127.0.0.1", "bk_cloud_id": 0, "bk_supplier_id": "0"}])
+
+    def test_get_biz_internal_module_does_not_pass_supplier_account(self):
+        captured_calls = []
+
+        def _mock_internal_module(params):
+            captured_calls.append(params)
+            return INNER_MODULES
+
+        with patch("apps.api.CCApi.get_biz_internal_module", side_effect=_mock_internal_module):
+            self.biz_handler.get_biz_internal_module()
+
+        with patch("apps.api.CCApi.get_biz_internal_module", side_effect=lambda p: captured_calls.append(p) or {}):
+            with patch("apps.api.CCApi.search_biz_inst_topo", return_value=BIZ_INST_TOPO):
+                self.biz_handler.get_biz_topo_tree()
+
+        self.assertEqual(len(captured_calls), 2)
+        for call_params in captured_calls:
+            self.assertNotIn("bk_supplier_account", call_params)
+
+    def test_host_dict_with_os_type_without_supplier_account(self):
+        with override_settings(BK_SUPPLIER_ACCOUNT=""):
+            result = self.biz_handler.host_dict_with_os_type(
+                {"bk_host_innerip": "127.0.0.1", "bk_cloud_id": 0, "bk_os_type": "1"}
+            )
+        self.assertEqual(result["bk_supplier_id"], "0")
+
+    def test_custom_supplier_account_fallback_when_cmdb_returns_only_requested_fields(self):
+        class _TrimmedDynamicGroup:
+            def bulk_request(self, params=None):
+                fields = set((params or {}).get("fields", []))
+                raw_host = {
+                    "bk_host_innerip": "127.0.0.1",
+                    "bk_cloud_id": 0,
+                    "bk_supplier_account": "vendor_from_cmdb",
+                }
+                return [{k: v for k, v in raw_host.items() if k in fields}]
+
+        with override_settings(BK_SUPPLIER_ACCOUNT="custom_vendor"):
+            with patch("apps.api.CCApi.execute_dynamic_group", _TrimmedDynamicGroup()):
+                dg_result = self.biz_handler.get_dynamic_group(dynamic_group_id_list=["dg-1"])
+            self.assertEqual(
+                dg_result["dg-1"],
+                [{"ip": "127.0.0.1", "bk_cloud_id": 0, "bk_supplier_id": "custom_vendor"}],
+            )
+
+            trimmed_hosts = [
+                {
+                    "bk_host_id": 1,
+                    "bk_host_innerip": "127.0.0.1",
+                    "bk_cloud_id": 0,
+                    "bk_os_name": "linux",
+                },
+                {
+                    "bk_host_id": 2,
+                    "bk_host_innerip": "127.0.0.2",
+                    "bk_cloud_id": 0,
+                    "bk_os_name": "linux",
+                    "bk_supplier_account": "explicit_vendor",
+                },
+            ]
+            with (
+                patch.object(BizHandler, "get_host_list_by_ip_list", return_value=trimmed_hosts),
+                patch.object(BizHandler, "get_agent_status", return_value={1: 0, 2: 0}),
+                patch.object(
+                    BizHandler,
+                    "list_clouds",
+                    return_value={"info": [{"bk_cloud_id": 0, "bk_cloud_name": "default"}]},
+                ),
+            ):
+                ip_result = self.biz_handler.get_host_instance_by_ip_list(
+                    [{"ip": "127.0.0.1", "bk_cloud_id": 0}, {"ip": "127.0.0.2", "bk_cloud_id": 0}]
+                )
+            self.assertEqual([item["bk_supplier_id"] for item in ip_result], ["custom_vendor", "explicit_vendor"])
+
+            topo_host = self.biz_handler.host_dict_with_os_type(
+                {"bk_host_innerip": "127.0.0.1", "bk_cloud_id": 0, "bk_os_type": "1"}
+            )
+            self.assertEqual(topo_host["bk_supplier_id"], "custom_vendor")
+
+            explicit_topo_host = self.biz_handler.host_dict_with_os_type(
+                {
+                    "bk_host_innerip": "127.0.0.2",
+                    "bk_cloud_id": 0,
+                    "bk_os_type": "1",
+                    "bk_supplier_account": "explicit_vendor",
+                }
+            )
+            self.assertEqual(explicit_topo_host["bk_supplier_id"], "explicit_vendor")

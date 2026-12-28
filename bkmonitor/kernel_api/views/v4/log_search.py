@@ -10,15 +10,18 @@ specific language governing permissions and limitations under the License.
 
 from core.drf_resource.viewsets import ResourceRoute, ResourceViewSet
 from kernel_api.resource.log_search import (
+    DeleteLogClusteringRemarkResource,
+    FieldAnalyzeResource,
     GetIndexSetFieldListResource,
     GetIndexSetListResource,
-    SearchLogResource,
-    SearchIndexSetContextResource,
-    FieldAnalyzeResource,
-    SearchLogClusteringPatternResource,
     GetSceneLogFieldsResource,
-    ListSceneDimensionValuesResource,
     ListLogScenesResource,
+    ListSceneDimensionValuesResource,
+    SearchIndexSetContextResource,
+    SearchLogClusteringPatternResource,
+    SearchLogResource,
+    SetLogClusteringRemarkResource,
+    UpdateLogClusteringRemarkResource,
 )
 
 
@@ -37,4 +40,7 @@ class LogSearchViewSet(ResourceViewSet):
         ResourceRoute("POST", FieldAnalyzeResource, endpoint="field_analyze"),
         ResourceRoute("POST", SearchIndexSetContextResource, endpoint="search_index_set_context"),
         ResourceRoute("POST", SearchLogClusteringPatternResource, endpoint="search_log_clustering_pattern"),
+        ResourceRoute("POST", SetLogClusteringRemarkResource, endpoint="set_log_clustering_remark"),
+        ResourceRoute("POST", UpdateLogClusteringRemarkResource, endpoint="update_log_clustering_remark"),
+        ResourceRoute("POST", DeleteLogClusteringRemarkResource, endpoint="delete_log_clustering_remark"),
     ]

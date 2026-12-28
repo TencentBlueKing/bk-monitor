@@ -1916,25 +1916,26 @@ class DataFlowHandler(BaseAiopsHandler):
                 .first()
             )
             if runtime:
-                from apps.log_clustering.handlers.quix.adoption import adoption_routes, publish_route
+                from apps.log_clustering.handlers.quix.adoption import adoption_routes, publish_route, route_biz_id
                 from apps.log_clustering.handlers.quix.bkdata import check_source
 
                 check_source(index_set, runtime)
+                biz_id = route_biz_id(index_set.space_uid)
                 result, pattern = adoption_routes(index_set, clustering_config, runtime)
-                publish_route(pattern, runtime.bk_tenant_id, runtime.bk_biz_id)
-                publish_route(result, runtime.bk_tenant_id, runtime.bk_biz_id)
+                publish_route(pattern, runtime.bk_tenant_id, biz_id)
+                publish_route(result, runtime.bk_tenant_id, biz_id)
                 return True
             if (
                 clustering_config.index_set_id == index_set_id
                 and clustering_config.storage_type == StorageTypeEnum.ELASTICSEARCH.value
                 and clustering_config.legacy_cluster_id(None)
             ):
-                from apps.log_clustering.handlers.quix.adoption import publish_route
+                from apps.log_clustering.handlers.quix.adoption import publish_route, route_biz_id
                 from apps.log_search.models import Space
 
                 tenant = Space.get_tenant_id(space_uid=index_set.space_uid, is_need_default=False)
                 route = cls._build_clustered_es_route_params(index_set, clustering_config)
-                publish_route(route, tenant, clustering_config.bk_biz_id)
+                publish_route(route, tenant, route_biz_id(index_set.space_uid))
                 return True
         # 构建路由参数需要查询存储集群，失败时同样不能下发路由，否则会落到默认 Doris 集群
         bulk_route_params = cls._build_clustered_bulk_route_params(index_set, clustering_config)

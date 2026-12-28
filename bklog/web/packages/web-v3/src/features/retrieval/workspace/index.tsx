@@ -74,8 +74,38 @@ export default defineComponent({
         throw error;
       });
     });
+    let aiPreloadCancel: (() => void) | undefined;
+    const scheduleAiPreload = () => {
+      if (aiDisposed || aiComponent.value || aiPreloadCancel || !store.features.isAiAssistantActive) {
+        return;
+      }
+      const runPreload = () => {
+        aiPreloadCancel = undefined;
+        if (!aiDisposed && store.features.isAiAssistantActive) {
+          RetrieveHelper.aiAssitantHelper.preloadAiAssitant();
+        }
+      };
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        const idleId = window.requestIdleCallback(runPreload, { timeout: 2000 });
+        aiPreloadCancel = () => window.cancelIdleCallback?.(idleId);
+      } else {
+        const timer = setTimeout(runPreload, 1500);
+        aiPreloadCancel = () => clearTimeout(timer);
+      }
+    };
+    watch(
+      () => store.features.isAiAssistantActive,
+      active => {
+        if (active) {
+          scheduleAiPreload();
+        }
+      },
+      { immediate: true },
+    );
     onBeforeUnmount(() => {
       aiDisposed = true;
+      aiPreloadCancel?.();
+      aiPreloadCancel = undefined;
       releaseAiLoader();
     });
 

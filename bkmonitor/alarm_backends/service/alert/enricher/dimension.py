@@ -229,7 +229,7 @@ class StandardTranslateEnricher(BaseAlertEnricher):
 
         if not separator:
             return ip, None
-        if bk_cloud_id.isdigit():
+        if bk_cloud_id == "-1" or bk_cloud_id.isdigit():
             return ip, int(bk_cloud_id)
         return ip, None
 

@@ -24,69 +24,59 @@
  * IN THE SOFTWARE.
  */
 
+import { computed, onScopeDispose, shallowRef, toValue, type MaybeRefOrGetter } from 'vue';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
-import {
-  computed,
-  onScopeDispose,
-  ref,
-  shallowRef,
-  toValue,
-  watch,
-  type MaybeRefOrGetter,
-  type WatchStopHandle,
-} from 'vue';
-import { deepEqual } from '@/shared/lib/util';
-import { toWorkerMessage } from '@/shared/lib/worker-message';
 import useLocale from '@/shared/composables/use-locale';
 
-/** The getter also follows replacement of an Options API form after loading.
- * Start observing on initialization: V2 ignores all changes before this point. */
 export function useSidebarDiff<Form extends object>(formData: MaybeRefOrGetter<Form>) {
   const { t } = useLocale();
-  const initCloneData = shallowRef<Form | null>(null);
-  const isChange = ref(false);
-  const isDataInit = ref(false);
-  const watchFormData = computed(() => ({ ...toValue(formData) }));
-  let stopWatch: WatchStopHandle | undefined;
-  onScopeDispose(() => stopWatch?.());
+  const session = shallowRef<ReturnType<typeof createChangeDetector>>();
+  const isDataInit = computed(() => !!session.value);
+  const isChange = computed(() => session.value?.hasChanges() ?? false);
+  let cancelPending: (() => void) | undefined;
+  onScopeDispose(() => {
+    cancelPending?.();
+    session.value = undefined;
+  });
 
   function initSidebarFormData() {
-    initCloneData.value = Object.fromEntries(
-      Object.entries(watchFormData.value).map(([key, value]) => [key, structuredClone(toWorkerMessage(value))]),
-    ) as Form;
-    isDataInit.value = true;
-    if (!stopWatch)
-      stopWatch = watch(
-        watchFormData,
-        current => {
-          if (!isChange.value && isDataInit.value && !deepEqual(current, initCloneData.value)) isChange.value = true;
-        },
-        { deep: true },
-      );
+    cancelPending?.();
+    const detector = createChangeDetector(() => toValue(formData));
+    detector.captureBaseline();
+    session.value = detector;
   }
 
   function isSidebarClosed(): Promise<boolean> {
+    // 重复点击只允许第一次调用方执行关闭，不能共用同一个成功结果。
+    if (cancelPending) return Promise.resolve(false);
+    if (session.value && !session.value.hasChanges()) {
+      session.value = undefined;
+      return Promise.resolve(true);
+    }
     return new Promise(resolve => {
-      const confirm = () => {
-        resolve(true);
-        isChange.value = false;
-        isDataInit.value = false;
+      const finish = (confirmed: boolean) => {
+        if (cancelPending !== cancel) return;
+        cancelPending = undefined;
+        if (confirmed) session.value = undefined;
+        resolve(confirmed);
       };
-      if (isChange.value) {
-        showConfirmation({
-          extCls: 'sideslider-close-cls',
-          title: t('确认离开当前页？'),
-          subTitle: t('离开将会导致未保存信息丢失'),
-          okText: t('离开'),
-          confirmFn: confirm,
-          cancelFn: () => resolve(false),
-        });
-      } else confirm();
+      const cancel = () => {
+        finish(false);
+        dialog?.close();
+      };
+      const dialog = showConfirmation({
+        extCls: 'sideslider-close-cls',
+        title: t('确认离开当前页？'),
+        subTitle: t('离开将会导致未保存信息丢失'),
+        okText: t('离开'),
+        confirmFn: () => finish(true),
+        cancelFn: () => finish(false),
+        onClose: () => finish(false),
+      });
+      cancelPending = cancel;
     });
   }
 
-  async function handleCloseSidebar(): Promise<boolean> {
-    return await isSidebarClosed();
-  }
-  return { initCloneData, isChange, isDataInit, isSidebarClosed, initSidebarFormData, handleCloseSidebar };
+  return { isChange, isDataInit, isSidebarClosed, initSidebarFormData, handleCloseSidebar: isSidebarClosed };
 }

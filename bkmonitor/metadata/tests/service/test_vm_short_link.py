@@ -191,3 +191,51 @@ def test_apply_vm_short_links_validates_data_labels(vm_short_link_context, data_
             data_labels=data_labels,
             refresh_router=False,
         )
+
+
+def test_short_link_multiple_query_routes(vm_short_link_context):
+    from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
+    from metadata.resources.vm import ApplyVMShortLinkResource, UpdateVMShortLinkResource
+
+    ctx = vm_short_link_context
+    params = dict(vmrts=[ctx["vmrt"]], bk_tenant_id=ctx["bk_tenant_id"], bk_biz_id=ctx["bk_biz_id"])
+    rules = [
+        {"space_type": "bkci", "filter_key": "project_code", "filter_value": "space_id"},
+        {"space_type": "bkcc", "exempt_owner": False},
+        {"space_type": "bkci"},
+    ]
+    for resource in (ApplyVMShortLinkResource, UpdateVMShortLinkResource):
+        field = resource.RequestSerializer().fields["query_router_config"]
+        assert field.run_validation(rules) == rules
+        assert field.run_validation(rules[0]) == rules[0]
+
+    apply_vm_short_links(**params, query_router_config=rules, is_global=True, refresh_router=False)
+    client = SpaceTableIDRedis()
+
+    def route(space_type, space_id, tenant=ctx["bk_tenant_id"]):
+        space = models.Space(space_type_id=space_type, space_id=space_id, bk_tenant_id=tenant)
+        return client._compose_vm_short_link_table_ids(space).get(ctx["table_id"])
+
+    owner = str(ctx["bk_biz_id"])
+    assert route("bkci", "demo") == {"filters": [{"project_code": "demo"}]}
+    assert route("bkcc", "2") == {"filters": [{"bk_biz_id": "2"}]}
+    assert route("bkcc", owner) == {"filters": [{"bk_biz_id": owner}]}
+    assert route("bkci", "demo", "other") is None
+    assert route("bksaas", "app") is None
+
+    update_vm_short_links(**params, query_router_config=rules[0], refresh_bkbase=False, refresh_router=False)
+    assert route("bkcc", owner) == {"filters": []}
+    assert route("bkcc", "2") is None
+    assert route("bkci", "demo") == {"filters": [{"project_code": "demo"}]}
+
+
+def test_short_link_query_route_inputs():
+    from metadata.resources.vm import VMQueryRouterField
+    from rest_framework.exceptions import ValidationError
+
+    rule = {"space_type": "bkci", "filter_key": "project_code", "filter_value": "space_id"}
+    for value in ([], [rule, None]):
+        with pytest.raises(ValidationError):
+            VMQueryRouterField().run_validation(value)
+        with pytest.raises(ValueError):
+            models.VMShortLinkRecord.normalize_query_router_config(value, "bkcc")

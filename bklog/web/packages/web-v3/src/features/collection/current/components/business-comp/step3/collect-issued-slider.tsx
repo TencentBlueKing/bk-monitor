@@ -291,10 +291,13 @@ export default defineComponent({
         loading.value = true;
       }
       const params = { collector_config_id: props.collectorConfigId };
-      ServicesInstance.collect.getIssuedClusterList({
+      ServicesInstance.collect.getIssuedClusterList(
+        {
           params,
           query: { task_id_list: curTaskIdList.value.join(',') },
-        })
+        },
+        ...(isPolling ? [{ permissionMode: 'silent' as const }] : []),
+      )
         .then(res => {
           const data = structuredClone(res.data.contents) || [];
           containerAllFailedIDList.value = [];
@@ -411,10 +414,13 @@ export default defineComponent({
       const cacheTimeNum = timerNum.value;
 
       try {
-        const res = await ServicesInstance.collect.getIssuedClusterList({
-          params,
-          query: { task_id_list: curTaskIdList.value.join(',') },
-        });
+        const res = await ServicesInstance.collect.getIssuedClusterList(
+          {
+            params,
+            query: { task_id_list: curTaskIdList.value.join(',') },
+          },
+          ...(isPolling === 'polling' ? [{ permissionMode: 'silent' as const }] : []),
+        );
 
         const data = res.data.contents || [];
         notReady.value = res.data.task_ready === false;

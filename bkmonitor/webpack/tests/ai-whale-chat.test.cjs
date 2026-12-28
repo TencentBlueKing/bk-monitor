@@ -124,6 +124,9 @@ function setup(t, initialBiz = 12) {
       };
       const agent = {
         info: ref(null),
+        models: ref([]),
+        pendingSteers: ref([]),
+        async getLlms() { return []; },
         isChatting: ref(false),
         async getAgentInfo() {
           request('agent/info/');
@@ -202,7 +205,7 @@ test('同一目标生成期间暂存诊断草稿，手工发送后仍有告警�
   assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
 });
 
-test('卡片追问沿用原会话且不注入告警，主动诊断同业务另一告警才新开会话', async t => {
+test('同业务切换告警时诊断和卡片追问沿用当前会话，告警上下文只属于各自的诊断消息', async t => {
   const { chat, state, handle } = setupWindow(t);
   const first = { alarmId: 'alert-a', bizId: 12 };
   await chat.ask('诊断 A', first);
@@ -214,8 +217,29 @@ test('卡片追问沿用原会话且不注入告警，主动诊断同业务另�
   assert.equal(state.chats[1].property?.extra?.context, undefined);
 
   await chat.ask('诊断 B', { alarmId: 'alert-b', bizId: 12 });
-  assert.notEqual(state.chats[2].sessionCode, state.chats[0].sessionCode);
+  assert.equal(state.chats[2].sessionCode, state.chats[0].sessionCode);
+  assert.deepEqual(alertFields(state.chats[0].property), { alert_id: 'alert-a', bk_biz_id: '12' });
   assert.deepEqual(alertFields(state.chats[2].property), { alert_id: 'alert-b', bk_biz_id: '12' });
+  assert.equal(state.history.length, 1);
+});
+
+test('同业务诊断下一条告警不打断正在生成的回复，手工发送草稿只带新告警', async t => {
+  const { chat, state } = setup(t);
+  await chat.ask('诊断 A', { alarmId: 'alert-a', bizId: 12 });
+  const stream = state.helpers.at(-1).agent.isChatting;
+  stream.value = true;
+  await chat.ask('诊断 B', { alarmId: 'alert-b', bizId: '12' });
+  assert.equal(stream.value, true);
+  assert.equal(state.chats.length, 1);
+  assert.equal(chat.session.inputValue.value, '诊断 B');
+
+  stream.value = false;
+  await vue.nextTick();
+  await chat.session.send(chat.session.inputValue.value);
+  await chat.session.send('继续提问');
+  assert.deepEqual(alertFields(state.chats[1].property), { alert_id: 'alert-b', bk_biz_id: '12' });
+  assert.equal(state.chats[2].property?.extra?.context, undefined);
+  assert.ok(state.chats.every(item => item.sessionCode === state.chats[0].sessionCode));
 });
 
 test('切空间后从空白会话开始，旧业务的历史记录不会被自动打开', async t => {
@@ -425,6 +449,8 @@ function setupWindow(t) {
       }),
     },
   };
+  deps['./diagnosis-cards'] = load('diagnosis-cards', deps);
+  deps['./use-ai-selection'] = load('use-ai-selection', deps);
   const mod = {};
   new Function('exports', 'require', 'document', windowComponent)(mod, id => deps[id] || {}, { body: {} });
   let handle;
@@ -445,6 +471,97 @@ function setupWindow(t) {
 }
 
 const settleWindow = () => new Promise(resolve => setImmediate(resolve));
+
+test('独立详情首次加载小鲸先注册再诊断，切告警时保留停靠且不自动提问', async t => {
+  const { handle, view, state } = setupWindow(t);
+  const store = { alarmId: vue.shallowRef('a'), bizId: vue.shallowRef(12) };
+  const enabled = vue.shallowRef(true);
+  let unmount;
+  const { useAiWhaleSidebar } = load('../../pages/alarm-center/alarm-detail/components/diagnostic-analysis/use-ai-whale-sidebar', {
+    vue: { ...vue, onBeforeUnmount: cb => { unmount = cb; } },
+    pinia: { storeToRefs: store => store },
+    '@/store/modules/alarm-center-detail': { useAlarmCenterDetailStore: () => store },
+    '@/components/ai-whale/handle': {
+      getExistingAiWhale: () => view.visible.value ? Promise.resolve(handle) : null,
+      getAiWhale: async () => handle,
+      subscribeAiWhaleEntryEnabled: listener => listener(true),
+    },
+  });
+  const scope = vue.effectScope();
+  const sidebar = scope.run(() => useAiWhaleSidebar(enabled));
+  t.after(() => { unmount(); scope.stop(); });
+  assert.equal(sidebar.docked.value, false);
+  assert.equal(view.sidebarAvailable.value, false);
+  await sidebar.diagnose();
+  assert.equal(sidebar.docked.value, true);
+  handle.dock({ alarmId: 'a', bizId: 12, el: { isConnected: true }, onClose: sidebar.closeSidebar });
+  await settleWindow();
+  store.alarmId.value = 'b';
+  await settleWindow();
+  assert.equal(sidebar.docked.value, true);
+  assert.equal(state.chats.length, 1);
+  view.switchMode('float');
+  assert.equal(sidebar.docked.value, false);
+  await sidebar.diagnose();
+  await settleWindow();
+  assert.equal(sidebar.docked.value, true);
+  assert.equal(state.chats.length, 2);
+  assert.equal(state.chats[1].sessionCode, state.chats[0].sessionCode);
+  assert.deepEqual(alertFields(state.chats.at(-1).property), { alert_id: 'b', bk_biz_id: '12' });
+  enabled.value = false;
+  await vue.nextTick();
+  await sidebar.diagnose();
+  assert.equal(sidebar.docked.value, false);
+  assert.equal(view.sidebarAvailable.value, false);
+  assert.equal(state.chats.length, 2);
+});
+
+test('告警详情首次诊断等占位节点就绪后直接停靠，生成中再点只填草稿，不重复停靠', async t => {
+  const { handle, view, chat, state } = setupWindow(t);
+  const alert = { alarmId: 'a', bizId: 12 };
+  let opens = 0;
+  handle.registerSidebar({ ...alert, onOpen: () => opens++ });
+  handle.diagnoseAlert({ ...alert, openInSidebar: true });
+  assert.equal(opens, 1);
+  assert.equal(view.visible.value, false);
+  const dock = handle.dock({ ...alert, el: { isConnected: true } });
+  await settleWindow();
+  assert.equal(view.visible.value, true);
+  assert.equal(view.windowMode.value, 'sidebar');
+  assert.equal(state.chats.length, 1);
+  assert.deepEqual(alertFields(state.chats[0].property), { alert_id: 'a', bk_biz_id: '12' });
+
+  const stream = state.helpers.at(-1).agent.isChatting;
+  stream.value = true;
+  handle.diagnoseAlert({ ...alert, openInSidebar: true });
+  await settleWindow();
+  assert.equal(opens, 1);
+  assert.equal(stream.value, true);
+  assert.equal(chat.session.inputValue.value, '帮我分析告警ID为a的告警事件');
+  assert.equal(state.chats.length, 1);
+  dock.undock();
+  assert.equal(view.visible.value, false);
+});
+
+test('加载期间详情关闭或切换告警、业务时丢弃过期的侧栏诊断，普通调用仍按原模式打开', async t => {
+  const { handle, view, state } = setupWindow(t);
+  const alert = { alarmId: 'a', bizId: 12 };
+  const diagnose = () => handle.diagnoseAlert({ ...alert, openInSidebar: true });
+  diagnose();
+  handle.registerSidebar({ ...alert, alarmId: 'b', onOpen: assert.fail });
+  diagnose();
+  handle.registerSidebar({ ...alert, bizId: 34, onOpen: assert.fail });
+  diagnose();
+  await settleWindow();
+  assert.equal(view.visible.value, false);
+  assert.equal(state.chats.length, 0);
+  handle.registerSidebar({ ...alert, onOpen: assert.fail });
+  handle.diagnoseAlert(alert);
+  await settleWindow();
+  assert.equal(view.windowMode.value, 'float');
+  assert.equal(view.visible.value, true);
+  assert.equal(state.chats.length, 1);
+});
 
 test('普通提问和页面消息在浮窗、停靠和全屏都不附加告警，停靠不改变当前诊断目标', async t => {
   const { handle, view, chat, state } = setupWindow(t);

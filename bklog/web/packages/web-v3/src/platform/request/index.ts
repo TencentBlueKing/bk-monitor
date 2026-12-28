@@ -26,6 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 import i18n from '@/platform/i18n/i18n';
 import { random } from '@/shared/lib/util';
 import { join } from '@/shared/global/utils/path';
@@ -121,18 +122,7 @@ const buildRequestConfig = (
   return { url: fullUrl, config: fetchConfig };
 };
 
-/**
- * @description 请求 API
- * @param args 请求参数
- * @param args.url 请求 URL
- * @param args.params 请求参数
- * @param args.method 请求方法
- * @param args.headers 请求头
- * @param args.signal AbortSignal 用于取消请求
- * @param args.skipSpaceUid 是否跳过自动注入空间id
- * @returns {Promise<Response>}
- */
-export const request = (args: {
+interface RequestOptions {
   url: string;
   params?: any;
   method?: 'POST' | 'GET' | 'PUT';
@@ -140,7 +130,11 @@ export const request = (args: {
   signal?: AbortSignal;
   skipTraceparent?: boolean;
   skipSpaceUid?: boolean;
-}) => {
+  /** 仅主动操作按需订阅；租户信息等后台请求默认静默。 */
+  onPermissionFailure?: (failure: PermissionFailure) => void;
+}
+
+const fetchResponse = (args: RequestOptions) => {
   const { url, params = {}, method = 'POST', headers = {}, signal, skipTraceparent, skipSpaceUid = false } = args;
   const { url: fullUrl, config } = buildRequestConfig(
     url,
@@ -154,6 +148,26 @@ export const request = (args: {
   return fetch(fullUrl, config);
 };
 
+const notifyPermission = (args: RequestOptions, status: number, body?: unknown) => {
+  if (!args.onPermissionFailure || args.signal?.aborted) return;
+  const failure = parsePermissionFailure(body, { status, source: args.url });
+  if (!failure) return;
+  try {
+    args.onPermissionFailure(failure);
+  } catch {
+    // 提示层异常不能替换原响应或解析错误。
+    console.warn('[bklog] Permission notification failed');
+  }
+  return failure;
+};
+
+/** 原始响应（含下载流）只检查状态码，响应体交给调用方读取。 */
+export const request = (args: RequestOptions): Promise<Response> =>
+  fetchResponse(args).then(response => {
+    notifyPermission(args, response.status);
+    return response;
+  });
+
 /**
  * @description 请求 API
  * @param url string
@@ -161,10 +175,26 @@ export const request = (args: {
  * @param method 'POST' | 'GET' | 'PUT'
  * @returns {Promise<FetchResponse<T>>}
  */
-export const requestJson = <T = any>(args: Parameters<typeof request>[0]): Promise<FetchResponse<T>> => {
-  return request(args)
-    .then(response => response.json())
-    .then(data => data as FetchResponse<T>);
+export const requestJson = async <T = any>(args: RequestOptions & {
+  /** 串行请求不能把未被权限回调接管、缺少 result 的 HTTP 错误当作下一步的成功输入。 */
+  rejectHttpErrors?: boolean;
+}): Promise<FetchResponse<T>> => {
+  const response = await fetchResponse(args);
+  let data: FetchResponse<T>;
+  try {
+    data = await response.json();
+  } catch (error) {
+    // 网关可能返回非 JSON 的 403，仍将原始解析异常交给调用方。
+    notifyPermission(args, response.status, error);
+    throw error;
+  }
+  const failure = notifyPermission(args, response.status, data);
+  if (args.rejectHttpErrors && !response.ok && !failure) {
+    throw Object.assign(new Error(data?.message || response.statusText || `HTTP ${response.status}`), {
+      status: response.status, code: data?.code,
+    });
+  }
+  return data;
 };
 
 /**
@@ -174,10 +204,19 @@ export const requestJson = <T = any>(args: Parameters<typeof request>[0]): Promi
  * @param method 'POST' | 'GET' | 'PUT'
  * @returns {Promise<string>}
  */
-export const requestText = (args: Parameters<typeof request>[0]): Promise<string> => {
-  return request(args)
-    .then(response => response.text())
-    .then(data => data);
+export const requestText = async (args: RequestOptions): Promise<string> => {
+  const response = await fetchResponse(args);
+  const text = await response.text();
+  let data: unknown;
+  if (args.onPermissionFailure && response.headers.get('content-type')?.includes('json')) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      // 文本接口允许非 JSON 内容。
+    }
+  }
+  notifyPermission(args, response.status, data);
+  return text;
 };
 
 /**
@@ -185,7 +224,7 @@ export const requestText = (args: Parameters<typeof request>[0]): Promise<string
  * @param args 请求参数
  * @returns {Promise<Response>} 返回 Response 对象，可以通过 response.blob() 获取 Blob
  */
-export const requestBlob = (args: Parameters<typeof request>[0]): Promise<Response> => {
+export const requestBlob = (args: RequestOptions): Promise<Response> => {
   const { headers = {} } = args;
   // 确保 Accept header 包含 application/json，以便后端返回正确的 Content-Type
   const blobHeaders = {

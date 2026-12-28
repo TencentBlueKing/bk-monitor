@@ -670,6 +670,7 @@ export default {
       axiosInstance
         .post(downRequestUrl, data, {
           responseType: 'blob',
+          permissionMode: 'global',
         })
         .then((res) => {
           const lightName = this.indexSetList.find((item) => item.index_set_id === this.routerIndexSet)?.lightenName;
@@ -765,7 +766,7 @@ export default {
       try {
         const request = buildExportRetryRequest(task);
         if (request.isSync) {
-          const res = await axiosInstance.post(request.url, request.config.data, { responseType: 'blob' });
+          const res = await axiosInstance.post(request.url, request.config.data, { responseType: 'blob', permissionMode: 'global' });
           blobDownload(res.data, getExportDownloadFileName(task, this.indexSetList));
         } else {
           const res = await submitExportWithSortConfirmation(this, request.service, request.config);
@@ -966,7 +967,10 @@ export default {
       }
 
       try {
-        const res = await queryUrl(requestConfig, { cancelToken });
+        const res = await queryUrl(requestConfig, {
+          cancelToken,
+          ...(isPolling && { permissionMode: 'silent' }),
+        });
         if (this.currentTaskCancelExecutor !== cancelExecutor || this.isComponentUnmounted) {
           return;
         }

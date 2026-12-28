@@ -17,6 +17,7 @@ from ai_agent.services.generative_ui import (
     resolve_canonical_card_type,
     sdk_component_catalog,
 )
+from ai_agent.services.log_records import complete_log_trend, safe_log_query
 from ai_agent.services.tool_presentation import _err, _ok_receipt
 
 _OBSERVABILITY_CARDS = {"alert_list", "event_records", "log_records", "metric_series"}
@@ -51,24 +52,45 @@ _CONTEXT_FIELDS = (
     "service_name",
     "index_set_id",
     "table_id",
+    "table",
     "query_string",
     "data_source_label",
     "data_type_label",
+)
+_TRIMMED_CONTEXT_FIELDS = frozenset(
+    {
+        "alert_id",
+        "app_name",
+        "trace_id",
+        "span_id",
+        "service_name",
+        "table_id",
+        "table",
+        "data_source_label",
+        "data_type_label",
+    }
 )
 
 
 def query_context_from_evidence(entry):
     arguments = {**(entry.get("arguments") or {}), **(entry.get("resource_scope") or {})}
-    selected = {
-        key: value
-        for key in _CONTEXT_FIELDS
-        if type(value := arguments.get(key)) in (str, int) and len(str(value)) <= 1000
-    }
+    selected = {}
+    for key in _CONTEXT_FIELDS:
+        value = arguments.get(key)
+        if key == "query_string" and entry.get("tool_name") == "search_logs":
+            value = safe_log_query(value)
+        if type(value) is int and len(str(value)) <= 1000:
+            selected[key] = value
+        elif isinstance(value, str) and value.strip() and len(value) <= 1000:
+            selected[key] = value.strip() if key in _TRIMMED_CONTEXT_FIELDS else value
     if arguments.get("target_type") == "scene":
         selected.pop("index_set_id", None)
         selected.update(target_type="scene", index_set_ids=(entry.get("resource_scope") or {}).get("index_set_ids", []))
     if entry.get("tool_name") == "get_alert_info" and str(arguments.get("id", "")).isdigit():
         selected["alert_id"] = str(arguments["id"])
+    tool_name = entry.get("tool_name")
+    if isinstance(tool_name, str) and tool_name.strip():
+        selected["source_tool"] = tool_name.strip()
     window = entry.get("time_window")
     if isinstance(window, dict):
         selected["time_window"] = window
@@ -230,6 +252,7 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                 "alert_conclusion_requires_evidence", "告警追问请使用 publish_alert_conclusion_card 核验后发布。"
             )
         context = query_context_from_evidence(entry) if entry else {}
+        receipt_extra = None
         try:
             trusted_evidence_card = False
             if entry and canonical in _OBSERVABILITY_CARDS:
@@ -248,6 +271,9 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                     if result_hint.get("dimensions") is not None:
                         extra_kwargs["dimensions"] = result_hint["dimensions"]
                 data, _ = extract_observability_from_evidence(canonical, entry, **extra_kwargs)
+                if canonical == "log_records":
+                    complete_log_trend(data, entry, collector, user)
+                    receipt_extra = {"match_count": data["result"]["matchCount"]}
                 props = {"data": data}
                 trusted_evidence_card = True
             if entry and canonical == "alert_trace" and entry["tool_name"] == "get_trace_detail":
@@ -262,8 +288,18 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                 return _err("component_props_required", "请查看组件参数契约并提供符合契约的数据。")
             sanitized_props = _without_actions(props)
             if trusted_evidence_card and isinstance(sanitized_props.get("data"), dict):
+                merged_event_query = (
+                    {**(entry.get("arguments") or {}), **(entry.get("resource_scope") or {})}
+                    if entry and canonical == "event_records"
+                    else None
+                )
                 sanitized_props["data"] = decorate_trusted_card_data(
-                    canonical, sanitized_props["data"], is_mock=False, bk_biz_id=collector.bk_biz_id
+                    canonical,
+                    sanitized_props["data"],
+                    bk_biz_id=collector.bk_biz_id,
+                    event_query=merged_event_query,
+                    time_window=entry.get("time_window") if entry else None,
+                    query_context=context,
                 )
 
             def stage_component(projected):
@@ -287,7 +323,7 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
             return _err("storage_error", str(error))
         except ValueError as error:
             return _err(getattr(error, "code", "validation_error"), str(error))
-        return _ok_receipt(title=ref["title"], refs=[ref])
+        return _ok_receipt(title=ref["title"], refs=[ref], extra=receipt_extra)
 
     return [
         HermesTool(

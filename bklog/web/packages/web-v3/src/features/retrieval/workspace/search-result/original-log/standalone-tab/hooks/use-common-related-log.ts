@@ -1,14 +1,15 @@
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
-import { computed, nextTick, onBeforeUnmount, ref, type Ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, type Ref } from 'vue';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
 
 import type { ServiceOperation } from '@/platform/services/runtime/service-client';
 import { getFlatObjValues } from '@/shared/lib/util';
 import useFieldNameHook from '@/shared/composables/use-field-name';
 import useLocale from '@/shared/composables/use-locale';
 
-import { retrieveRowCacheService } from '@/platform/persistence/index';
+import { retrieveRowCacheService, storageHealthService } from '@/platform/persistence/index';
 import { createRetrieveRowRenderMeta } from '@/platform/persistence/utils/retrieve-render-meta';
 
 import { getDefaultDisplayFields } from '../../components/data-filter/fields-config/default-display-fields';
@@ -46,6 +47,13 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
   const dataFilterRef = ref<any>();
   const scrollerRef = ref<HTMLElement>();
   const loading = ref(false);
+  const permissionIssue = shallowRef<{ failure: PermissionFailure; retry: () => void }>();
+  const handlePermission = (error: unknown, retry: () => void) => {
+    const failure = parsePermissionFailure(error);
+    if (!failure) return false;
+    permissionIssue.value = { failure, retry };
+    return true;
+  };
   const logList = ref<any[]>([]);
   const reverseLogList = ref<any[]>([]);
   const filterType = ref('include');
@@ -112,6 +120,7 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     });
 
   const resetLogs = () => {
+    permissionIssue.value = undefined;
     if (relatedQueryKey) {
       retrieveRowCacheService.clearQuery(relatedQueryKey).catch(error => {
         console.warn('[related-log] clear query rows failed', error);
@@ -132,7 +141,8 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     logList.value = formatList(rawList);
     reverseLogList.value = formatList(reverseRawList);
     writeRowsToCache(reverseRows.concat(normalRows), reverseLogList.value.concat(logList.value)).catch(error => {
-      console.warn('[related-log] cache rows failed', error);
+      if (error?.indexedDBFailure) storageHealthService.notifyCompatibilityIssue();
+      else console.warn('[related-log] cache rows failed', error);
     });
   };
 
@@ -141,7 +151,8 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     rawList.push(...rows);
     logList.value.push(...renderRows);
     writeRowsToCache(rows, renderRows).catch(error => {
-      console.warn('[related-log] cache append rows failed', error);
+      if (error?.indexedDBFailure) storageHealthService.notifyCompatibilityIssue();
+      else console.warn('[related-log] cache append rows failed', error);
     });
   };
 
@@ -150,7 +161,8 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     reverseRawList.unshift(...rows);
     reverseLogList.value.unshift(...renderRows);
     writeRowsToCache(rows, renderRows).catch(error => {
-      console.warn('[related-log] cache prepend rows failed', error);
+      if (error?.indexedDBFailure) storageHealthService.notifyCompatibilityIssue();
+      else console.warn('[related-log] cache prepend rows failed', error);
     });
   };
 
@@ -218,6 +230,7 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
   };
 
   const request = async (operation: ServiceOperation, data: Record<string, any>, requestId?: string) => {
+    permissionIssue.value = undefined;
     loading.value = true;
     try {
       return await operation(
@@ -227,6 +240,7 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
         },
         {
           catchIsShowMessage: false,
+          permissionMode: 'local',
           requestId,
         },
       );
@@ -252,6 +266,8 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     dataFilterRef,
     scrollerRef,
     loading,
+    permissionIssue,
+    handlePermission,
     logList,
     reverseLogList,
     filterType,

@@ -46,13 +46,14 @@ import RetrieveHelper, { RetrieveEvent } from '../../../retrieve-helper';
 import ExpandView from '../../components/result-cell-element/expand-view.vue';
 import OperatorTools from '../../components/result-cell-element/operator-tools.vue';
 import RetrieveLoader from '@/skeleton/retrieve-loader.vue';
-import { retrieveFieldCacheService, retrieveRowCacheService } from '@/storage';
+import { retrieveFieldCacheService, retrieveRowCacheService, storageHealthService } from '@/storage';
 import FullRowViewer from './full-row-viewer.vue';
 import ScrollTop from '../../components/scroll-top/index';
 import useSelectionSearch from '../../hooks/use-selection-search';
 import useTextAction from '../../hooks/use-text-action';
 import LogCell from './log-cell';
 import LogResultException from './log-result-exception';
+import IndexeddbTroubleshooting from './indexeddb-troubleshooting';
 import {
   COLLECTOR_SOURCE_F,
   LOG_SOURCE_F,
@@ -533,34 +534,55 @@ export default defineComponent({
           return;
         }
 
-        retrieveRowCacheService.getRenderEntries(keysToLoad).then(entries => {
-          const isCurrentTask =
-            taskToken === renderTaskToken &&
-            queryKey === (indexSetQueryResult.value?.row_query_key ?? '') &&
-            targetKeys.every((key, index) => key === rowKeys.value[index]) &&
-            (!startIndex ||
-              Array.from({ length: startIndex }).every(
-                (_, index) => renderList[index]?.[ROW_KEY] === targetKeys[index],
-              ));
-          if (!isCurrentTask) {
-            return;
-          }
+        retrieveRowCacheService.getRenderEntries(keysToLoad).then(
+          entries => {
+            const isCurrentTask =
+              taskToken === renderTaskToken &&
+              queryKey === (indexSetQueryResult.value?.row_query_key ?? '') &&
+              targetKeys.every((key, index) => key === rowKeys.value[index]) &&
+              (!startIndex ||
+                Array.from({ length: startIndex }).every(
+                  (_, index) => renderList[index]?.[ROW_KEY] === targetKeys[index],
+                ));
+            if (!isCurrentTask) {
+              return;
+            }
 
-          const nextRows = entries.flatMap((entry, index) =>
-            entry
-              ? [
-                  {
-                    item: entry.row,
-                    renderMeta: entry.renderMeta as RetrieveRowRenderMeta | undefined,
-                    [ROW_KEY]: keysToLoad[index] ?? getRowCacheKey(entry.row, startIndex + index),
-                  },
-                ]
-              : [],
-          );
-          renderList = startIndex ? renderList.concat(nextRows) : nextRows;
-          localUpdateCounter.value += 1;
-          nextTick(RetrieveHelper.updateMarkElement.bind(RetrieveHelper));
-        });
+            const nextRows = entries.flatMap((entry, index) =>
+              entry
+                ? [
+                    {
+                      item: entry.row,
+                      renderMeta: entry.renderMeta as RetrieveRowRenderMeta | undefined,
+                      [ROW_KEY]: keysToLoad[index] ?? getRowCacheKey(entry.row, startIndex + index),
+                    },
+                  ]
+                : [],
+            );
+            renderList = startIndex ? renderList.concat(nextRows) : nextRows;
+            localUpdateCounter.value += 1;
+            nextTick(RetrieveHelper.updateMarkElement.bind(RetrieveHelper));
+          },
+          error => {
+            if (taskToken !== renderTaskToken || queryKey !== (indexSetQueryResult.value?.row_query_key ?? '')) return;
+            if (startIndex && error?.indexedDBFailure) {
+              store.commit('updateIndexSetQueryResult', {
+                indexedDBFailure: { ...error.indexedDBFailure, stage: 'read' },
+              });
+              storageHealthService.notifyCompatibilityIssue();
+              return;
+            }
+            renderList = [];
+            localUpdateCounter.value += 1;
+            store.commit('updateIndexSetQueryResult', {
+              row_keys: [],
+              cached_count: 0,
+              is_error: true,
+              exception_msg: error.message,
+              indexedDBFailure: error.indexedDBFailure,
+            });
+          },
+        );
         return;
       }
 
@@ -1477,6 +1499,7 @@ export default defineComponent({
      * 2) 本地已展示完当前已拉取数据 → 发起后端 append 分页（单飞）
      */
     const loadMoreTableData = () => {
+      if (indexSetQueryResult.value.indexedDBFailure) return Promise.resolve(false);
       // IntersectionObserver 与 wheel 预加载可能在同一帧命中。Promise 锁用于保证后端分页严格单飞，
       // 不依赖会被渲染定时器重置的 isRequesting，避免后一请求取消前一请求。
       if (paginationRequestPromise) {
@@ -2375,6 +2398,20 @@ export default defineComponent({
         return null;
       }
 
+      const failure = indexSetQueryResult.value.indexedDBFailure;
+      if (rowKeys.value.length && failure && !isLoading.value) {
+        return (
+          <IndexeddbTroubleshooting
+            failure={failure}
+            message=''
+            retrySearch={() => {
+              store.commit('updateIndexSetQueryResult', { indexedDBFailure: undefined });
+              if (failure.stage === 'read') setRenderList(pageIndex.value * pageSize.value);
+              else void loadMoreTableData();
+            }}
+          />
+        );
+      }
       return (
         <LogResultException
           message={exceptionMsg.value}

@@ -9,15 +9,21 @@ specific language governing permissions and limitations under the License.
 """
 
 import logging
+import math
 from typing import Any
 
 from apm_web.event.resources import (
     EventLogsResource as APMEventLogsResource,
+    EventTotalResource as APMEventTotalResource,
     EventViewConfigResource as APMEventViewConfigResource,
 )
 from kernel_api.resource.mcp_response import MCPResource as Resource
 from packages.monitor_web.grafana.resources.event import GetDataSourceConfigResource
-from packages.monitor_web.data_explorer.event.resources import EventLogsResource, EventViewConfigResource
+from packages.monitor_web.data_explorer.event.resources import (
+    EventLogsResource,
+    EventTotalResource,
+    EventViewConfigResource,
+)
 from kernel_api.serializers.mixins import TimeSpanValidationPassThroughSerializer
 from rest_framework import serializers
 
@@ -123,6 +129,29 @@ class SearchEventLogResource(EventScopeResource):
         config_keys = ["data_source_label", "data_type_label", "table", "query_string"]
         return {key: data[key] for key in config_keys}
 
+    @classmethod
+    def _query_event_total(cls, total_params: dict[str, Any], *, is_apm: bool) -> int | None:
+        """在不吞掉查询异常的前提下统计同一查询窗口的真实事件总数。"""
+        try:
+            resource = APMEventTotalResource() if is_apm else EventTotalResource()
+            validated = resource.validate_request_data(total_params)
+            base_total = EventTotalResource()
+            total_data = (
+                base_total.handle_response_data(validated)
+                if base_total.is_return_default_early(validated)
+                else base_total.perform_request(validated)
+            )
+        except Exception as exc:
+            logger.warning("SearchEventLogResource: failed to query event total: %s", type(exc).__name__)
+            return None
+        raw_total = total_data.get("total") if isinstance(total_data, dict) else None
+        if isinstance(raw_total, bool) or not isinstance(raw_total, int | float) or not math.isfinite(raw_total):
+            return None
+        total = int(raw_total)
+        if total < 0 or float(raw_total) != total:
+            return None
+        return total
+
     def perform_request(self, validated_request_data: dict[str, Any]) -> dict[str, Any]:
         logger.info(
             "SearchEventLogResource: try to search event log,bk_biz_id->[%s]", validated_request_data["bk_biz_id"]
@@ -131,14 +160,32 @@ class SearchEventLogResource(EventScopeResource):
         # 提取顶层参数
         top_level_keys = ["start_time", "end_time", "bk_biz_id", "limit", "offset", "sort"]
         query_params: dict[str, Any] = {
-            "query_configs": [query_config],
+            "query_configs": [dict(query_config)],
             **{key: validated_request_data[key] for key in top_level_keys},
+        }
+        total_params: dict[str, Any] = {
+            "query_configs": [dict(query_config)],
+            "start_time": validated_request_data["start_time"],
+            "end_time": validated_request_data["end_time"],
+            "bk_biz_id": validated_request_data["bk_biz_id"],
         }
 
         # 如果传入了 APM 参数，则调用 APM 资源类
-        if validated_request_data.get("app_name") and validated_request_data.get("service_name"):
-            query_params["app_name"] = validated_request_data["app_name"]
-            query_params["service_name"] = validated_request_data["service_name"]
-            return APMEventLogsResource().request(query_params)
+        is_apm = bool(validated_request_data.get("app_name") and validated_request_data.get("service_name"))
+        if is_apm:
+            for params in (query_params, total_params):
+                params["app_name"] = validated_request_data["app_name"]
+                params["service_name"] = validated_request_data["service_name"]
+            result = APMEventLogsResource().request(query_params)
+        else:
+            result = EventLogsResource().request(query_params)
 
-        return EventLogsResource().request(query_params)
+        if isinstance(result, dict):
+            rows = result.get("list") if isinstance(result.get("list"), list) else []
+            total = self._query_event_total(total_params, is_apm=is_apm)
+            offset = max(0, int(validated_request_data.get("offset") or 0))
+            min_expected = len(rows) + (offset if rows and not is_apm else 0)
+            if total is not None and total < min_expected:
+                total = None
+            result = {**result, "total": total}
+        return result

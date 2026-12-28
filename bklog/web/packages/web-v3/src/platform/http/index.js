@@ -35,6 +35,11 @@ import { useApplicationStore } from '@/app/state/domains/application-store';
 import { messageWarn } from '@/shared/lib/message';
 import { bus } from '@/shared/lib/bus';
 import { showCaughtApiError } from '@/shared/lib/collector-api-error';
+import { permissionDescription, permissionScope, presentPermission } from '@/shared/lib/permission-actions';
+import {
+  installPermissionReporter, isLegacyPermissionCode, parsePermissionFailure, permissionEvent, reportPermissionFailure,
+  shouldRejectPermission,
+} from '@/platform/http/permission';
 import { makeMessage, readBlobRespToJson } from '@/shared/lib/util';
 import i18n from '@/platform/i18n/i18n';
 import serviceList from '@/platform/http/service-registry.ts';
@@ -50,6 +55,7 @@ import RequestQueue from './request-queue';
 
 
 const baseURL = window.AJAX_URL_PREFIX || '/api/v1';
+installPermissionReporter(failure => presentPermission(useApplicationStore(), failure));
 
 // 用于防止 租户不一致(3641001) 错误弹窗重复显示
 let hasShownTenantMismatchWarning = false;
@@ -77,6 +83,7 @@ function getRequestContext() {
 axiosInstance.interceptors.request.use(
   config => {
     const context = config.fromCache && config.cacheContext ? config.cacheContext : getRequestContext();
+    config.isCurrentPermissionScope ??= permissionScope(useApplicationStore());
     const isRelativeUrl = !/^(https?:)?\/\//.test(config.url || '');
     if (isRelativeUrl && !config.headers['X-Bk-Language-Code']) {
       config.headers['X-Bk-Language-Code'] = context.locale ?? i18n.getLocale();
@@ -127,7 +134,14 @@ axiosInstance.interceptors.response.use(
           return responsePromise(resp, { globalError: true });
         });
       }
-
+      // File-only exports otherwise save a JSON rejection as a file. Query blobs have their own
+      // lossless JSON reader; do not read them here or touch successful attachments.
+      const contentType = response.data.type || response.headers?.['content-type'] || '';
+      if (response.config.permissionMode === 'global' && /\bjson\b/i.test(contentType) &&
+          !response.headers?.['content-disposition']) {
+        const body = await readBlobRespToJson(response.data).catch(() => undefined);
+        if (parsePermissionFailure(body)) return responsePromise(body);
+      }
       return response;
     }
 
@@ -142,11 +156,12 @@ axiosInstance.interceptors.response.use(
       return Promise.reject(new Error(`${e}`));
     };
     if (error?.response?.data instanceof Blob) {
-      return readBlobRespToJson(error.response.data).then(resp => {
+      return readBlobRespToJson(error.response.data).catch(() => ({})).then(resp => {
         return handleReject(
           {
             ...(error ?? {}),
-            response: resp,
+            message: error.message,
+            response: { ...error.response, data: resp },
           },
           { globalError: true, catchIsShowMessage: true, ...error.config },
           reject,
@@ -251,6 +266,8 @@ function getPromise(method, url, data, userConfig = {}) {
   if (signal?.aborted) abort();
   else signal?.addEventListener?.('abort', abort, { once: true });
   config.signal = controller.signal;
+  // Capture before Axios schedules its interceptors, but after computing the serializable cache key.
+  config.isCurrentPermissionScope = permissionScope(useApplicationStore());
 
   const promise = new Promise((resolve, reject) => {
     http.$request
@@ -293,6 +310,46 @@ function getPromise(method, url, data, userConfig = {}) {
   return promise;
 }
 
+function ownsGlobalPermission(config) {
+  return (config.permissionMode ?? 'global') === 'global' && !config.signal?.aborted &&
+    (config.isCurrentPermissionScope?.() ?? true);
+}
+
+// A request has one presentation owner. Local consumers still receive the structured rejection.
+function rejectPermission(failure, body, config, reject, original) {
+  const message = i18n.t(permissionDescription(failure));
+  // Callers may render error.message directly. Keep the server diagnostic out of UI state.
+  const cause = typeof body?.message === 'string' ? { message: body.message } : undefined;
+  const error = Object.assign(new Error(message, { cause }), {
+    code: body?.code ?? failure.code,
+    status: failure.status,
+    data: body?.data ?? {},
+    permission: failure.apply_data,
+    permissionFailure: failure,
+    response: original?.response,
+  });
+  if (ownsGlobalPermission(config)) {
+    const showMessage = config.globalError !== false && config.catchIsShowMessage !== false;
+    if (/\/iam\/meta\/(?:check_allowed|get_apply_data)\/?(?:\?|$)/.test(config.url ?? '')) {
+      // An unavailable IAM service is not a negative authorization decision.
+      const lookupMessage = i18n.t('permission_lookup_failed');
+      if (showMessage) showCaughtApiError(lookupMessage, config.headers?.Traceparent, { catchIsShowMessage: true });
+      return reject(new Error(lookupMessage));
+    }
+    if (failure.kind === 'restricted') {
+      if (showMessage) showCaughtApiError(message, config.headers?.Traceparent);
+      return reject(error);
+    }
+    // Legacy events and the IAM dialog are not ordinary error toasts. A declared local/silent
+    // owner still takes precedence, and the fallback only runs when nobody handled the event.
+    const event = config.globalError !== false && permissionEvent(failure.code);
+    const legacyDialog = !original && isLegacyPermissionCode(body?.code) && failure.subject === 'current';
+    if (event && bus.events?.[event]?.length) bus.$emit(event, body?.data);
+    else if (legacyDialog || showMessage) reportPermissionFailure(failure);
+  }
+  return reject(error);
+}
+
 /**
  * 处理 http 请求成功结果
  *
@@ -303,6 +360,10 @@ function getPromise(method, url, data, userConfig = {}) {
  */
 function handleResponse({ config, response, resolve, reject, status }) {
   const { code } = response;
+  if (code !== 0 && shouldRejectPermission(code, config.globalError)) {
+    const failure = parsePermissionFailure(response, { source: config.url, status });
+    if (failure) return rejectPermission(failure, response, config, reject);
+  }
   if (code === undefined) {
     if (status === 200) {
       resolve(response, config);
@@ -310,15 +371,7 @@ function handleResponse({ config, response, resolve, reject, status }) {
       reject({ message: response.message, code, data: response.data || {} });
     }
   } else {
-    if (code === '9900403') {
-      reject({ message: response.message, code, data: response.data || {} });
-      useApplicationStore().updateState({
-        authDialogData: {
-          apply_url: response.data.apply_url,
-          apply_data: response.permission,
-        },
-      });
-    } else if (code !== 0 && config.globalError) {
+    if (code !== 0 && config.globalError) {
       handleReject({ message: response.message, code, data: response.data || {} }, config, reject);
     } else {
       resolve(config.originalResponse ? response : response.data, config);
@@ -340,13 +393,29 @@ function handleReject(error, config, reject) {
   }
 
   const traceparent = config?.headers?.Traceparent;
+  // Business envelopes were already classified in handleResponse before projecting their fields.
+  if (error.response) {
+    const { status, data } = error.response;
+    const failure = parsePermissionFailure(error, { source: config.url });
+    if (failure) return rejectPermission(failure, data, config, reject, error);
+    if (status === 403) {
+      const message = data?.message || error.message || i18n.t('permission_access_restricted');
+      if (config.globalError !== false && config.catchIsShowMessage !== false && config.permissionMode !== 'silent' &&
+          !config.signal?.aborted && (config.isCurrentPermissionScope?.() ?? true)) {
+        showCaughtApiError(message, traceparent);
+      }
+      return reject(Object.assign(new Error(message), {
+        code: data?.code ?? error.code, status, data: data?.data, response: error.response,
+      }));
+    }
+  }
 
   // 捕获 http status 错误
   if (config.globalError && error.response) {
     // status 是 httpStatus
     const { status, data } = error.response;
     const nextError = {
-      message: data.message ?? error.message ?? '401 Authorization Required',
+      message: data?.message ?? error.message ?? '401 Authorization Required',
       response: error.response,
       status,
     };
@@ -357,7 +426,7 @@ function handleReject(error, config, reject) {
         window.location.href = `${window.BK_PLAT_HOST.replace(/\/$/g, '')}/login/`;
       };
       const loginData = error.response.data;
-      if (loginData.has_plain) {
+      if (loginData?.has_plain) {
         try {
           const { login_url: loginUrl } = loginData;
           showLoginModal({ loginUrl });
@@ -383,18 +452,11 @@ function handleReject(error, config, reject) {
 
   // 捕获业务 code 错误
   const { code } = error;
-  if (code === '9900403') {
-    return reject(new Error(error.message));
-  }
 
   if (config.globalError && code !== 0) {
     const message = error.response?.data?.message || error.message || i18n.t('系统出现异常');
     if (code !== 0 && code !== '0000' && code !== '00') {
-      if (code === 4003) {
-        bus.$emit('show-apply-perm', error.data);
-      } else if (code === 4005) {
-        bus.$emit('show-apply-perm-modal', error.data);
-      } else if (code === '3621602') {
+      if (code === '3621602') {
         return 1;
       } else if (code === 3641001) {
         const tenantMismatch = resolveTenantMismatchPayload({
@@ -422,7 +484,7 @@ function handleReject(error, config, reject) {
             hasShownTenantMismatchWarning = false;
           }, 3000);
         }
-      } else {
+      } else if (!error.response) {
         showCaughtApiError(message, traceparent, {
           catchIsShowMessage: config.catchIsShowMessage,
         });

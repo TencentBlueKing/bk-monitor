@@ -70,6 +70,7 @@ function createClient(t, getLocale = () => 'en') {
   globalThis.window = { location: { hash: '' } };
   const store = {};
   const errors = [];
+  const { bus } = loadTypeScript(new URL('../src/shared/lib/bus.ts', import.meta.url));
   t.after(() => {
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
@@ -78,10 +79,10 @@ function createClient(t, getLocale = () => 'en') {
   const { default: http, axiosInstance } = loadTypeScript(new URL('../src/platform/http/index.js', import.meta.url), {
     '@/app/state/domains/application-store': { useApplicationStore: () => store },
     '@/shared/lib/message': { messageWarn: message => errors.push(message) },
-    '@/shared/lib/bus': {},
+    '@/shared/lib/bus': { bus },
     '@/shared/lib/collector-api-error': { showCaughtApiError: message => errors.push(message) },
-    '@/shared/lib/util': {},
-    '@/platform/i18n/i18n': { getLocale },
+    '@/shared/lib/util': { readBlobRespToJson: async blob => JSON.parse(await blob.text()) },
+    '@/platform/i18n/i18n': { getLocale, t: key => key },
     '@/platform/http/service-registry.ts': {
       a: { read: { url: '/a', method: 'GET' }, write: { url: '/b', method: 'post' } },
     },
@@ -98,10 +99,164 @@ function createClient(t, getLocale = () => 'en') {
     new Promise((resolve, reject) => {
       config.signal.addEventListener('abort', () => reject(new axios.CanceledError()), { once: true });
       config.cancelToken?.subscribe(reject);
-      calls.push({ config, finish: () => resolve({ config, status: 200, data: { code: 0 } }) });
+      calls.push({
+        config,
+        finish: (data = { code: 0 }) => resolve({ config, status: 200, data }),
+        fail: (status, data) => reject({ config, response: { status, data } }),
+      });
     });
-  return { http, calls, store };
+  return { http, calls, store, axiosInstance, bus, errors };
 }
+
+test('IAM lookup failures stop at one error, and existing permission event listeners own the interaction', async t => {
+  const { axiosInstance, calls, store, bus, errors } = createClient(t);
+  store.updateState = t.mock.fn();
+  for (const name of ['get_apply_data', 'check_allowed']) {
+    const request = axiosInstance.post(`/iam/meta/${name}/`, {}, { signal: new AbortController().signal });
+    await setImmediate();
+    calls.at(-1).finish({ code: '9900403', result: false });
+    await assert.rejects(request, /permission_lookup_failed/);
+    assert.deepEqual(errors.splice(0), ['permission_lookup_failed']);
+  }
+  const handler = t.mock.fn();
+  bus.$once('show-apply-perm', handler);
+  const request = axiosInstance.get('/read', { signal: new AbortController().signal });
+  await setImmediate();
+  calls.at(-1).finish({ code: 4003, data: { action: 'read' } });
+  await assert.rejects(request, error => error.code === 4003);
+  assert.deepEqual(handler.mock.calls[0].arguments, [{ action: 'read' }]);
+  assert.equal(store.updateState.mock.callCount(), 0);
+  assert.equal(calls.length, 3);
+});
+
+test('legacy permission events bypass the ordinary toast switch, but respect ownership and opt-out', async t => {
+  const { http, calls, store, bus } = createClient(t);
+  store.updateState = t.mock.fn();
+  for (const [code, event] of [[4003, 'show-apply-perm'], [4005, 'show-apply-perm-modal']]) {
+    const listener = t.mock.fn();
+    bus.$on(event, listener);
+    const body = { code, result: false, data: { action: 'read' } };
+    for (const options of [{ catchIsShowMessage: false }, { permissionMode: 'silent' }, { permissionMode: 'local' }, { globalError: false }]) {
+      const request = http.request('a/read', {}, options);
+      await setImmediate();
+      calls.at(-1).finish(body);
+      if (options.globalError === false) assert.deepEqual(await request, body);
+      else await assert.rejects(request, err => err.code === code);
+    }
+    assert.deepEqual(listener.mock.calls.map(call => call.arguments), [[body.data]]);
+  }
+  assert.equal(store.updateState.mock.callCount(), 0);
+});
+
+test('legacy IAM rejection still presents structured applications independently of ordinary error handling', async t => {
+  const { http, calls, store } = createClient(t);
+  const dialogs = [];
+  store.updateState = state => dialogs.push(state.authDialogData);
+  const permission = { actions: [{ name: 'read' }] };
+  const body = { code: '9900403', result: false, data: { apply_url: '/apply' }, permission };
+  for (const options of [{ globalError: false }, { catchIsShowMessage: false }, { permissionMode: 'local' }, { permissionMode: 'silent' }]) {
+    const request = http.request('a/read', {}, options);
+    await setImmediate();
+    calls.at(-1).finish(body);
+    await assert.rejects(request, err => err.code === body.code && err.data.apply_url === '/apply');
+  }
+  assert.deepEqual(dialogs.map(item => [item.apply_url, item.apply_data]), [['/apply', permission], ['/apply', permission]]);
+});
+
+test('business, HTTP and file permission errors have one owner and do not reissue the request', async t => {
+  const { http, calls, store, axiosInstance, errors } = createClient(t);
+  const dialogs = [];
+  store.updateState = payload => dialogs.push(payload.authDialogData);
+  const body = { code: 9900403, result: false, permission: { actions: [{ name: 'read' }] }, data: { apply_url: '/apply' } };
+  for (const [config, count] of [[{}, 1], [{ permissionMode: 'local' }, 1], [{ catchIsShowMessage: false }, 1], [{ permissionMode: 'silent' }, 1]]) {
+    const request = http.request('a/read', {}, config);
+    await setImmediate();
+    calls.at(-1).finish(body);
+    await assert.rejects(request, err => err.permissionFailure.subject === 'current' && err.code === body.code);
+    assert.equal(dialogs.length, count);
+  }
+  assert.equal(dialogs[0].apply_url, '/apply');
+  const file = axiosInstance.get('/file', { responseType: 'blob', permissionMode: 'global', signal: new AbortController().signal });
+  await setImmediate();
+  calls.at(-1).finish(new Blob([JSON.stringify(body)], { type: 'application/json' }));
+  await assert.rejects(file, err => err.permissionFailure.code === '9900403');
+  const download = http.request('a/read');
+  await setImmediate();
+  calls.at(-1).fail(403, new Blob(['not JSON']));
+  await assert.rejects(download, err => err.status === 403 && err.permissionFailure.kind === 'restricted');
+  assert.deepEqual(errors.splice(0), ['permission_access_restricted']);
+  assert.equal(dialogs.length, 2);
+  assert.equal(calls.length, 6);
+});
+
+test('an HTTP 403 with a diagnostic keeps its original message and never opens IAM', async t => {
+  const { http, calls, store, errors } = createClient(t);
+  store.updateState = t.mock.fn();
+  const body = { message: 'invalid request', code: 'OTHER' };
+  for (const config of [{}, { permissionMode: 'silent' }, { catchIsShowMessage: false }, { globalError: false }]) {
+    const request = http.request('a/read', {}, config);
+    await setImmediate();
+    calls.at(-1).fail(403, config.permissionMode ? new Blob([JSON.stringify(body)]) : body);
+    await assert.rejects(request, err =>
+      err.message === body.message && err.status === 403 && !err.permissionFailure && err.response.data.code === body.code);
+    assert.deepEqual(errors.splice(0), Object.keys(config).length ? [] : [body.message]);
+  }
+  assert.equal(store.updateState.mock.callCount(), 0);
+});
+
+test('permission rejection preserves diagnostics separately from display and ignores stale resources', async t => {
+  const { http, calls, store } = createClient(t);
+  const dialogs = [];
+  store.updateState = ({ authDialogData }) => dialogs.push(authDialogData);
+  const body = { code: '9900403', message: 'server detail', data: { reason: 'test' } };
+  window.location.hash = '#/retrieve/A?start_time=1&end_time=2';
+  const request = http.request('a/read');
+  await setImmediate();
+  window.location.hash = '#/retrieve/A?start_time=3&end_time=4&addition=x&keyword=y';
+  calls[0].finish(body);
+  await assert.rejects(request, err => {
+    assert.equal(err.message, 'permission_unknown_subject');
+    assert.equal(err.cause?.message, body.message);
+    assert.equal(err.code, body.code);
+    assert.deepEqual(err.data, body.data);
+    assert.equal(JSON.stringify(err).includes(body.message), false);
+    return true;
+  });
+  assert.equal(dialogs.length, 1);
+  assert.equal(JSON.stringify(dialogs).includes(body.message), false);
+  const stale = http.request('a/read');
+  await setImmediate();
+  window.location.hash = '#/retrieve/B';
+  calls[1].fail(403, body);
+  await assert.rejects(stale, err => err.permissionFailure.code === body.code && err.response.data.message === body.message);
+  assert.equal(dialogs.length, 1);
+});
+
+test('business error fallback cannot reclassify a response after dropping its result flag', async t => {
+  const { http, calls, store, errors } = createClient(t);
+  store.updateState = t.mock.fn();
+  const request = http.request('a/read');
+  await setImmediate();
+  calls[0].finish({ code: 4003, result: true, message: 'ordinary error' });
+  await assert.rejects(request, error => !error.permissionFailure);
+  assert.deepEqual(errors.splice(0), ['ordinary error']);
+  assert.equal(store.updateState.mock.callCount(), 0);
+});
+
+test('a late rejection cannot open a dialog in a different space and opt-out stays resolved', async t => {
+  const { http, calls, store } = createClient(t);
+  store.updateState = t.mock.fn();
+  const request = http.request('a/read');
+  await setImmediate();
+  store.spaceUid = 'other';
+  calls[0].finish({ code: '9900403', result: false, data: null });
+  await assert.rejects(request, err => err.permissionFailure.subject === 'unknown');
+  const raw = http.request('a/read', {}, { globalError: false });
+  await setImmediate();
+  calls[1].finish({ code: 9900403, result: false });
+  assert.equal((await raw).code, 9900403);
+  assert.equal(store.updateState.mock.callCount(), 0);
+});
 
 test('internal requests respect explicit language and use the locale captured for cache matching', async t => {
   let locale = 'en';

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -21,6 +22,7 @@ from jsonschema import Draft7Validator, Draft202012Validator, ValidationError as
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from ai_agent.services.agent_timing import DIRECTORY_TOOLS, TIMING_TOOLS, project_timing
+from ai_agent.services.log_records import log_total_may_be_capped
 from ai_agent.services.metric_series import normalize_metric_series
 from ai_agent.services.query_summary import compact_query_result, enrich_strategy_result
 from ai_agent.services.trace_summary import annotate_trace_result, trace_detail_summary
@@ -28,6 +30,7 @@ from bkmonitor.utils.local import local
 from bkmonitor.utils.request import get_request, set_request
 from constants.common import DEFAULT_TENANT_ID
 from kernel_api.unified_mcp.permissions import (
+    _INLINE_SESSION_ATTESTATION,
     INTERNAL_FIELDS,
     AuthorizationUnavailable,
     authenticated_session_user,
@@ -41,17 +44,32 @@ from kernel_api.unified_mcp.registry import ToolDefinition, get_tool_registry
 logger = logging.getLogger("ai_whale")
 
 READ_CAPABILITIES = frozenset({"discovery", "query", "analysis", "detail", "relation"})
+# 按 Unified MCP 领域划分：开放观测数据、状态查询与元数据领域；
+# 涉及采集清洗配置、预计算规则配置及主机文件提取操作的领域暂不纳入。
 READ_CATEGORIES = (
     "metrics",
     "log",
     "alert",
     "event",
     "apm",
+    "rum",
+    "uptime_check",
     "dashboard",
     "relation",
     "alert_handling",
     "metadata",
 )
+DEFERRED_CONFIG_OPERATION_CATEGORIES = frozenset(
+    {
+        "log_collection",
+        "metric_collection",
+        "recording_rule",
+        "log_extract",
+    }
+)
+DEFAULT_LOOKUP_PAGE_SIZE = 25
+MAX_LOOKUP_PAGE_SIZE = 50
+OPTIONAL_TIME_RANGE_TOOLS = frozenset({"get_alert_event_ts", "list_rum_fields", "get_rum_statistics"})
 MAX_RESPONSE_BYTES = 240_000
 MAX_PAGE_SIZE = 100
 MAX_TIME_SPAN_SECONDS = 86_400
@@ -174,8 +192,15 @@ def _dashboard_rows(folders):
     ]
 
 
-def _event_samples(data):
-    """事件检索只返回当前页，不能用 limit、样本数或过滤后的条数推算命中总数。"""
+def _valid_event_total(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        return None
+    total = int(value)
+    return total if total >= 0 and float(value) == total else None
+
+
+def _event_samples(data: dict[str, Any], *, host_filtered: bool = False) -> dict[str, Any]:
+    """裁剪事件检索的模型展示字段；无可靠命中总数或经过本地二次过滤时禁止推断总数发卡。"""
 
     def display(field):
         if isinstance(field, dict):
@@ -184,12 +209,26 @@ def _event_samples(data):
 
     keys = ("time", "source", "event_name", "type", "target", "event.content")
     items = [{key: display(row[key]) for key in keys if key in row} for row in data["list"] if isinstance(row, dict)]
-    return {
+    upstream_total = _valid_event_total(data.get("total"))
+    if not host_filtered and upstream_total is not None:
+        return {
+            "list": items,
+            "sample_count": len(items),
+            "total": upstream_total,
+        }
+    out: dict[str, Any] = {
         "list": items,
         "sample_count": len(items),
         "total": None,
-        "display_hint": "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不调用发卡工具。",
+        "display_hint": (
+            "row_keyword 仅过滤当前页样本，无法代表全量命中事件总数。直接用文字列出匹配样本，不要调用结构化展示工具。"
+            if host_filtered
+            else "仅有本页样本，未返回命中总数。直接用文字列出时间、事件和目标，不要调用结构化展示工具。"
+        ),
     }
+    if host_filtered and upstream_total is not None:
+        out["upstream_total"] = upstream_total
+    return out
 
 
 def schema_outline(schema: dict[str, Any], *, limit: int = 3000) -> dict[str, Any]:
@@ -251,7 +290,12 @@ INLINE_OBSERVABILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "capability": {"type": "string", "enum": sorted(READ_CAPABILITIES)},
                 "tool_name": {"type": "string", "maxLength": 128},
                 "page": {"type": "integer", "minimum": 1, "maximum": 100},
-                "page_size": {"type": "integer", "minimum": 1, "maximum": 10, "default": 10},
+                "page_size": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_LOOKUP_PAGE_SIZE,
+                    "default": DEFAULT_LOOKUP_PAGE_SIZE,
+                },
             }
         ),
     },
@@ -288,6 +332,7 @@ INLINE_OBSERVABILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
                             ("table", "string"),
                             ("table_id", "string"),
                             ("target_type", "string"),
+                            ("task_id", "integer"),
                         )
                     }
                 ),
@@ -412,6 +457,7 @@ def inprocess_request_scope(user_ctx: CapturedUserContext, bk_biz_id: int):
     request.user = copy(user_ctx.user)
     request.biz_id = bk_biz_id
     request.skip_check = False
+    request._inline_session_attestation = _INLINE_SESSION_ATTESTATION
     try:
         set_request(request)
         yield request
@@ -564,7 +610,7 @@ class InlineObservabilitySession:
         category = args.get("category")
         capability = args.get("capability")
         page = int(args.get("page") or 1)
-        page_size = min(int(args.get("page_size") or 10), 10)
+        page_size = min(int(args.get("page_size") or DEFAULT_LOOKUP_PAGE_SIZE), MAX_LOOKUP_PAGE_SIZE)
 
         with inprocess_request_scope(self.user_ctx, self.biz_id_int) as scoped_request:
             authenticated_session_user(scoped_request, self.biz_id_int)
@@ -634,12 +680,17 @@ class InlineObservabilitySession:
             contract = tool.schema_payload(registry.catalog_version)
             properties = (contract.get("input_schema") or {}).get("properties", {})
             if {"start_time", "end_time"}.issubset(properties):
+                time_required = tool_name not in OPTIONAL_TIME_RANGE_TOOLS
                 host_time_input = {
-                    "required": True,
+                    "required": time_required,
                     "parameter": "execute_tool.time_range",
                     "relative_example": {"lookback": 15, "unit": "minutes"},
                     "omit_tool_args": ["start_time", "end_time"],
-                    "instruction": "宿主生成真实时间戳；绝对窗口使用带时区偏移的 ISO 8601 start/end。format 依据本契约选择。",
+                    "instruction": (
+                        "宿主生成真实时间戳；绝对窗口使用带时区偏移的 ISO 8601 start/end。format 依据本契约选择。"
+                        if time_required
+                        else "可选时间窗口：不传时使用后端默认窗口；需指定窗口时传顶层 time_range（禁止手传 start_time/end_time）。"
+                    ),
                 }
             else:
                 host_time_input = {"required": False, "instruction": "该工具不使用 time_range。"}
@@ -858,8 +909,16 @@ class InlineObservabilitySession:
         else:
             values["bk_biz_id"] = self.biz_id
 
-        if tool_name == "list_alerts" and "show_aggs" in properties:
-            values.setdefault("show_aggs", False)
+        if tool_name == "list_alerts":
+            if "show_aggs" in properties:
+                values.setdefault("show_aggs", False)
+            if isinstance(values.get("status"), list):
+                values["status"] = [
+                    upper
+                    if isinstance(item, str) and (upper := item.strip().upper()) in {"ABNORMAL", "RECOVERED", "CLOSED"}
+                    else item
+                    for item in values["status"]
+                ]
 
         # Enforce pagination bounds <= 100
         for key in ("page_size", "limit", "size", "per_page"):
@@ -888,6 +947,14 @@ class InlineObservabilitySession:
                         "query_limit_exceeds_100",
                         f"分页参数 {key} 不能超过 {MAX_PAGE_SIZE}。",
                     )
+                if field.get("type") == "string" and type(values[key]) is int:
+                    values[key] = str(count)
+        if (
+            (properties.get("page") or {}).get("type") == "string"
+            and type(values.get("page")) is int
+            and values["page"] >= 1
+        ):
+            values["page"] = str(values["page"])
 
         # Host-managed time_range generation
         time_window = None
@@ -901,8 +968,8 @@ class InlineObservabilitySession:
             from ai_agent.services.card_followup import followup_time_range
 
             effective_range = args.get("time_range") or followup_time_range(self.followup_context)
-            # The event time-series endpoint can resolve its own window from the alert.
-            if effective_range or tool_name != "get_alert_event_ts":
+            # Tools whose backend resource supplies a default window (e.g. alert event ts, RUM field discovery/stats) may omit time_range.
+            if effective_range or tool_name not in OPTIONAL_TIME_RANGE_TOOLS:
                 generated, time_window = self._time_values(effective_range, properties, contract.get("limits") or {})
                 values.update(generated)
         elif args.get("time_range"):
@@ -991,8 +1058,19 @@ class InlineObservabilitySession:
             # Follow-ups may inherit the actual resource from a server-bound card.
             resource_scope = {
                 key: values[key]
-                for key in ("index_set_id", "app_name", "service_name", "alert_id", "id", "dashboard_uid", "table_id")
-                if type(values.get(key)) in (int, str)
+                for key in (
+                    "index_set_id",
+                    "app_name",
+                    "service_name",
+                    "alert_id",
+                    "id",
+                    "dashboard_uid",
+                    "table_id",
+                    "table",
+                    "data_source_label",
+                    "data_type_label",
+                )
+                if type(values.get(key)) is int or (isinstance(values.get(key), str) and values[key].strip())
             }
             if tool_name in {"search_logs", "analyze_field"}:
                 resource_scope["target_type"] = target_type
@@ -1152,6 +1230,10 @@ class InlineObservabilitySession:
                     "不能据此推断真实独立事件数或断言业务无异常。"
                 ),
             }
+            if resource_scope.get("target_type") == "index_set" and log_total_may_be_capped(final_data):
+                facts["total_scope"] += (
+                    "明细计数可能已达上限，不能视为精确总数。若日志卡回执给出更大的 match_count，以聚合计数为准。"
+                )
             if all(isinstance(row, dict) and "dtEventTimeStamp" in row and "log" in row for row in rows):
                 facts["distinct_timestamp_content_pairs"] = len(
                     {
@@ -1426,6 +1508,12 @@ def build_inline_observability_tools(
                 elif evidence_store is not None and not is_error and name == "execute_tool":
                     # Record full data payload so publish_*_card(result_ref=...) can project without truncation.
                     evidence_payload = res.get("data") if isinstance(res, dict) and "data" in res else res
+                    if (
+                        underlying_name == "search_event_log"
+                        and isinstance(evidence_payload, dict)
+                        and res.get("host_filter")
+                    ):
+                        evidence_payload = {**evidence_payload, "total": None, "host_filtered": True}
                     ref_id = evidence_store.record(
                         underlying_name,
                         evidence_payload,
@@ -1448,8 +1536,8 @@ def build_inline_observability_tools(
                 # 保留本轮原始证据；只给模型发送展示字段，避免重复的原始事件和查询配置挤占预算。
                 if not is_error and res.get("tool_name") == "search_event_log":
                     data = res.get("data")
-                    if isinstance(data, dict) and data.get("total") is None and isinstance(data.get("list"), list):
-                        res = {**res, "data": _event_samples(data)}
+                    if isinstance(data, dict) and isinstance(data.get("list"), list):
+                        res = {**res, "data": _event_samples(data, host_filtered=bool(res.get("host_filter")))}
                 bounded = (
                     bound_tool_result_for_model(res)
                     if is_error

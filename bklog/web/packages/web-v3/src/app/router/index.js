@@ -174,22 +174,6 @@ export default (spaceId, bkBizId, externalMenu) => {
 
   // 路由前置守卫：处理外部跳转和重定向
   router.beforeEach((to, _, next) => {
-    if (to.name === 'retrieve') {
-      // 路由参数可能包含 Vue Proxy，通知父窗口失败也应继续本次导航。
-      try {
-        window.parent.postMessage(
-          toWorkerMessage({
-            _MONITOR_URL_PARAMS_: to.params,
-            _MONITOR_URL_QUERY_: to.query,
-            _LOG_TO_MONITOR_: true,
-            _MONITOR_URL_: window.MONITOR_URL,
-          }),
-          '*',
-        );
-      } catch (error) {
-        console.warn('Failed to notify parent of retrieval route change', error?.name);
-      }
-    }
     if (
       readRuntimeFlag('IS_EXTERNAL') &&
       !['retrieve', 'client-log-search', 'extract-home', 'extract-create', 'extract-clone', 'un-authorized'].includes(
@@ -215,10 +199,23 @@ export default (spaceId, bkBizId, externalMenu) => {
     console.warn('externalMenu JSON.stringify error', e);
   }
 
-  // 路由后置钩子：每次路由切换后上报路由日志
-  router.afterEach(to => {
-    if (to.name === 'exception') {
-      return;
+  // 取消或被替代的导航不能修改嵌入方地址，也不应上报访问成功。
+  router.afterEach((to, _from, failure) => {
+    if (failure || to.name === 'exception') return;
+    if (to.name === 'retrieve') {
+      try {
+        window.parent.postMessage(
+          toWorkerMessage({
+            _MONITOR_URL_PARAMS_: to.params,
+            _MONITOR_URL_QUERY_: to.query,
+            _LOG_TO_MONITOR_: true,
+            _MONITOR_URL_: window.MONITOR_URL,
+          }),
+          '*',
+        );
+      } catch (error) {
+        console.warn('Failed to notify parent of retrieval route change', error?.name);
+      }
     }
     reportLogStore.reportRouteLog({
       route_id: to.name,

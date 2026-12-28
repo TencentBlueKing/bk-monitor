@@ -17,7 +17,7 @@ from rest_framework import serializers
 from bkm_space.validate import validate_bk_biz_id
 from bkmonitor.commons.tools import batch_request
 from bkmonitor.utils.request import get_request, get_request_tenant_id
-from bkmonitor.utils.user import get_admin_username
+from bkmonitor.utils.user import get_backend_username
 from core.drf_resource.contrib.api import APIResource
 from core.errors.alarm_backends import EmptyAssigneeError
 from core.errors.iam import APIPermissionDeniedError
@@ -47,7 +47,7 @@ class JobBaseResource(six.with_metaclass(abc.ABCMeta, APIResource)):
 
         assignee = params.pop("assignee", None)
         if assignee is None:
-            assignee = [get_admin_username(get_request_tenant_id())]
+            assignee = [get_backend_username(bk_tenant_id=get_request_tenant_id())]
 
         if not assignee:
             self.report_api_failure_metric(

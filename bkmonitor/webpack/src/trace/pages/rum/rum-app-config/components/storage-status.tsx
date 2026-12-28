@@ -25,7 +25,7 @@
  */
 import { type PropType, computed, defineComponent, shallowRef } from 'vue';
 
-import { Message } from 'bkui-vue';
+import { Dialog, Input, Message } from 'bkui-vue';
 import { byteConvert } from 'monitor-common/utils';
 import { useI18n } from 'vue-i18n';
 
@@ -44,9 +44,18 @@ import EmptyStatus from '@/components/empty-status/empty-status';
 import TextOverflowCopy from '@/components/text-overflow-copy/text-overflow-copy';
 
 import type { BaseTableColumn } from '../../../trace-explore/components/trace-explore-table/typing';
-import type { IIndicesInfo, IRumAppConfig, IStorageField, IStorageInfo } from '../../typings/rum-app-config';
+import type {
+  IIndicesInfo,
+  IRumAppConfig,
+  IRumClusterItem,
+  IStorageField,
+  IStorageInfo,
+} from '../../typings/rum-app-config';
 
 import './storage-status.scss';
+
+type LimitField = 'es_number_of_replicas' | 'es_retention' | 'es_shards';
+type StorageDraft = Omit<IStorageInfo, LimitField> & Partial<Record<LimitField, number | string>>;
 
 /** 索引信息表格列名映射 */
 export const indicesInfoTableColumnKey = {
@@ -81,7 +90,7 @@ export default defineComponent({
     clusterLoading: Boolean,
     /** ES集群列表 */
     clusterList: {
-      type: Array as PropType<{ storage_cluster_id: string; storage_display_name: string }[]>,
+      type: Array as PropType<IRumClusterItem[]>,
       default: () => [],
     },
   },
@@ -107,61 +116,133 @@ export default defineComponent({
       return props.clusterList.map(item => ({ label: item.storage_display_name, value: item.storage_cluster_id }));
     });
 
-    /** 校验各个字段是否符合规范 */
-    const checkField = (value: number | string, field: keyof IStorageInfo) => {
-      const numValue = Number(value);
-      switch (field) {
-        case 'es_number_of_replicas':
-          if (numValue < 0) return { isPass: false, msg: t('最小副本数不能小于0') };
-          if (numValue > 1) return { isPass: false, msg: t('最大副本数不能超过1') };
-          break;
-        case 'es_slice_size':
-          if (numValue < 1) return { isPass: false, msg: t('索引切分大小不能小于1') };
-          break;
-        case 'es_shards':
-          if (numValue < 1) return { isPass: false, msg: t('分片数不能小于1') };
-          if (numValue > 3) return { isPass: false, msg: t('最大分片数不能超过3') };
-          break;
-        default:
-          break;
+    /** 集群 ID 在接口与下拉中可能是 number 或 string */
+    const isSameClusterId = (left?: number | string, right?: number | string) =>
+      left !== undefined && right !== undefined && String(left) === String(right);
+
+    const findCluster = (clusterId?: number | string) =>
+      props.clusterList.find(item => isSameClusterId(item.storage_cluster_id, clusterId));
+
+    const saving = shallowRef(false);
+    const adjustment = shallowRef<StorageDraft | null>(null);
+    const fields = [
+      { key: 'es_retention', name: t('过期天数'), min: 1 },
+      { key: 'es_shards', name: t('分片数'), min: 1 },
+      { key: 'es_number_of_replicas', name: t('副本数'), min: 0 },
+    ] as const;
+
+    /** 仅使用完整且有效的集群上限。副本数上限可以是 0。 */
+    const getLimits = (cluster?: IRumClusterItem) => {
+      const config = cluster?.setup_config;
+      if (!config || props.clusterLoading) return;
+      const limits = {
+        es_retention: config.retention_days_max,
+        es_shards: config.es_shards_max,
+        es_number_of_replicas: config.number_of_replicas_max,
+      };
+      if (fields.every(({ key, min }) => Number.isSafeInteger(limits[key]) && limits[key] >= min)) return limits;
+    };
+    const currentLimits = computed(() => getLimits(findCluster(storageData.value.es_storage_cluster)));
+    const retentionDaysMax = computed(() => currentLimits.value?.es_retention);
+    const storageLimitEditable = computed(() => !!currentLimits.value && !saving.value);
+    const unavailableMessage = computed(() => t('无法获取该集群的存储上限，请刷新或选择其他集群'));
+
+    const validInteger = (value: number | string, min: number) =>
+      /^\d+$/.test(String(value).trim()) && Number.isSafeInteger(Number(value)) && Number(value) >= min;
+
+    const fieldError = (field: LimitField, value: number | string, max: number, switching = false) => {
+      const { name, min } = fields.find(item => item.key === field);
+      if (!validInteger(value, min)) {
+        if (switching) return t('请先补全或修正{name}', { name });
+        return min === 0 ? t('填写非负整数') : t('输入正整数');
       }
-      return { isPass: true, msg: '' };
+      if (Number(value) <= max) return '';
+      if (switching) return t('当前设置的{name}超过最大值{max}, 请调整后再切换集群', { name, max });
+      if (field === 'es_retention') return t('最大自定义天数为{n}天', { n: max });
+      return field === 'es_shards' ? `${t('最大分片数不能超过')}${max}` : `${t('最大副本数不能超过')}${max}`;
     };
 
-    /**
-     *  处理字段编辑，请求接口更新数据，成功返回true，失败返回false
-     * @param value
-     * @param field
-     * @returns
-     */
-    const handleFieldChange = async (value: number | string, field: keyof IStorageInfo) => {
-      const res = checkField(value, field);
-      if (!res.isPass) return res;
-      const isSuccess = await updateAppStorageConfig({
-        bk_biz_id: props.detail?.bk_biz_id,
-        app_name: props.detail?.app_name,
-        span_datasource_config: {
-          ...storageData.value,
-          [field]: value,
-        },
-      })
-        .then(() => {
-          storageRequest.data.value = {
-            ...storageData.value,
-            [field]: value,
-          };
-          Message({
-            message: t('修改成功'),
-            theme: 'success',
-          });
-          return true;
-        })
-        .catch(() => false);
-
-      return {
-        isPass: isSuccess,
-        msg: '',
+    /** setup 整组替换存储配置，成功后按请求快照回显，避免不同字段的保存结果相互覆盖。 */
+    const saveStorage = async (draft: StorageDraft) => {
+      const invalid = fields.find(({ key, min }) => !validInteger(draft[key], min));
+      if (invalid) return { isPass: false, msg: t('请先补全或修正{name}', { name: invalid.name }) };
+      const snapshot: IStorageInfo = {
+        ...draft,
+        es_retention: Number(draft.es_retention),
+        es_number_of_replicas: Number(draft.es_number_of_replicas),
+        es_shards: Number(draft.es_shards),
       };
+      saving.value = true;
+      try {
+        await updateAppStorageConfig({
+          bk_biz_id: props.detail.bk_biz_id,
+          app_name: props.detail.app_name,
+          span_datasource_config: snapshot,
+        });
+        storageRequest.data.value = snapshot;
+        Message({ message: t('修改成功'), theme: 'success' });
+        return { isPass: true, msg: '' };
+      } catch {
+        return { isPass: false, msg: '' };
+      } finally {
+        saving.value = false;
+      }
+    };
+
+    /** 无法逐项修正时，保留目标集群的草稿，取消和保存失败都不改变当前配置。 */
+    const targetCluster = computed(() => findCluster(adjustment.value?.es_storage_cluster));
+    const adjustmentFields = computed(() => {
+      const limits = getLimits(targetCluster.value);
+      if (!adjustment.value || !limits) return [];
+      return fields.map(({ key, name }) => ({
+        key,
+        name,
+        max: limits[key],
+        error: fieldError(key, adjustment.value[key], limits[key]),
+      }));
+    });
+    const updateAdjustment = (field: LimitField, value: number | string) => {
+      if (adjustment.value && !saving.value) adjustment.value = { ...adjustment.value, [field]: value };
+    };
+    const cancelAdjustment = () => {
+      if (!saving.value) adjustment.value = null;
+    };
+    const confirmAdjustment = async () => {
+      if (!adjustment.value || saving.value || !adjustmentFields.value.length) return;
+      if (adjustmentFields.value.some(item => item.error)) return;
+      const result = await saveStorage(adjustment.value);
+      if (result.isPass) adjustment.value = null;
+    };
+
+    const handleFieldChange = async (value: number | string, field: keyof IStorageInfo) => {
+      if (saving.value || adjustment.value) {
+        if (saving.value) Message({ message: t('保存中...'), theme: 'warning' });
+        return { isPass: false, msg: '' };
+      }
+      const draft = { ...storageData.value, [field]: value };
+      if (field === 'es_storage_cluster') {
+        const limits = getLimits(findCluster(value));
+        if (!limits) return { isPass: false, msg: unavailableMessage.value };
+        for (const { key } of fields) {
+          const error = fieldError(key, draft[key], limits[key], true);
+          if (!error) continue;
+          // 历史配置缺少多项时，单项保存仍会缺字段，必须一次补齐。
+          if (!currentLimits.value || fields.filter(item => !validInteger(draft[item.key], item.min)).length > 1) {
+            adjustment.value = draft;
+            // 关闭集群下拉编辑态，由弹窗接管确认，暂不发起保存。
+            return { isPass: true, msg: '' };
+          }
+          Message({ message: error, theme: 'error' });
+          return { isPass: false, msg: '' };
+        }
+      } else if (field === 'es_slice_size') {
+        if (Number(value) < 1) return { isPass: false, msg: t('索引切分大小不能小于1') };
+      } else {
+        if (!currentLimits.value) return { isPass: false, msg: unavailableMessage.value };
+        const msg = fieldError(field, value, currentLimits.value[field]);
+        if (msg) return { isPass: false, msg };
+      }
+      return saveStorage(draft);
     };
 
     /** 判断行数据是否满足筛选条件 */
@@ -395,6 +476,16 @@ export default defineComponent({
       storageData,
       storageDataLoading,
       clusterOptions,
+      retentionDaysMax,
+      storageLimitEditable,
+      saving,
+      adjustment,
+      targetCluster,
+      adjustmentFields,
+      updateAdjustment,
+      cancelAdjustment,
+      confirmAdjustment,
+      unavailableMessage,
       handleFieldChange,
       indicesInfoColumns,
       indicesInfoDataLoading,
@@ -419,6 +510,9 @@ export default defineComponent({
           />
           {!this.storageRequest.error.value && (
             <div class='storage-status-content'>
+              {!this.storageDataLoading && !this.clusterLoading && !this.saving && !this.storageLimitEditable && (
+                <div class='storage-limit-tip'>{this.unavailableMessage}</div>
+              )}
               <div class='storage-info-row'>
                 <div class='storage-info-item'>
                   <EditableField
@@ -431,7 +525,7 @@ export default defineComponent({
                 <div class='storage-info-item'>
                   <EditableField
                     confirm={v => this.handleFieldChange(v, 'es_storage_cluster')}
-                    editable={!this.clusterLoading}
+                    editable={!this.clusterLoading && !this.saving}
                     label={this.t('存储集群')}
                     options={this.clusterOptions}
                     skeletonLoading={this.storageDataLoading}
@@ -444,8 +538,9 @@ export default defineComponent({
                 <div class='storage-info-item'>
                   <EditableField
                     confirm={v => this.handleFieldChange(v, 'es_retention')}
+                    editable={this.storageLimitEditable}
                     label={this.t('过期时间')}
-                    maxExpired={3}
+                    maxExpired={this.retentionDaysMax ?? 0}
                     skeletonLoading={this.storageDataLoading}
                     suffix={this.t('天')}
                     type='expired'
@@ -455,6 +550,7 @@ export default defineComponent({
                 <div class='storage-info-item'>
                   <EditableField
                     confirm={v => this.handleFieldChange(v, 'es_number_of_replicas')}
+                    editable={this.storageLimitEditable}
                     label={this.t('副本数')}
                     skeletonLoading={this.storageDataLoading}
                     value={this.storageData.es_number_of_replicas}
@@ -465,6 +561,7 @@ export default defineComponent({
                 <div class='storage-info-item'>
                   <EditableField
                     confirm={v => this.handleFieldChange(v, 'es_shards')}
+                    editable={this.storageLimitEditable}
                     label={this.t('分片数')}
                     skeletonLoading={this.storageDataLoading}
                     value={this.storageData.es_shards}
@@ -473,6 +570,7 @@ export default defineComponent({
                 <div class='storage-info-item'>
                   <EditableField
                     confirm={v => this.handleFieldChange(v, 'es_slice_size')}
+                    editable={!this.saving}
                     label={this.t('索引切分大小')}
                     skeletonLoading={this.storageDataLoading}
                     suffix='G'
@@ -483,6 +581,44 @@ export default defineComponent({
             </div>
           )}
         </div>
+
+        <Dialog
+          beforeClose={() => !this.saving}
+          confirmText={this.t('确认切换')}
+          isLoading={this.saving}
+          isShow={!!this.adjustment}
+          quickClose={false}
+          title={this.t('确认切换存储集群')}
+          onClosed={this.cancelAdjustment}
+          onConfirm={this.confirmAdjustment}
+        >
+          {this.adjustment && (
+            <div class='rum-storage-adjustment'>
+              {this.adjustmentFields.length
+                ? this.t('请按集群 {name} 的上限调整参数，确认后将一起保存并切换集群。', {
+                    name: this.targetCluster.storage_display_name || this.targetCluster.storage_cluster_id,
+                  })
+                : this.unavailableMessage}
+              {this.adjustmentFields.map(({ key, name, max, error }) => (
+                <label
+                  key={key}
+                  class='adjustment-field'
+                >
+                  <span>{name}</span>
+                  <Input
+                    disabled={this.saving}
+                    modelValue={this.adjustment[key] ?? ''}
+                    onUpdate:modelValue={value => this.updateAdjustment(key, value)}
+                  />
+                  <span class='adjustment-limit'>
+                    {key === 'es_retention' ? this.t('最大{max}天', { max }) : this.t('最大{max}个', { max })}
+                  </span>
+                  {error && <span class='adjustment-error'>{error}</span>}
+                </label>
+              ))}
+            </div>
+          )}
+        </Dialog>
 
         <div class='physical-index'>
           <div class='storage-status-title'>{this.t('物理索引')}</div>

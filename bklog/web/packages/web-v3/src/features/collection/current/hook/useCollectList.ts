@@ -33,6 +33,7 @@ import { useCollectionStore } from '@/app/state/domains/collection-store';
 import { computed, ref } from 'vue';
 
 import * as authorityMap from '@/shared/lib/authority-map';
+import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
 import { projectManages } from '@/shared/lib/util';
 
 import { useRouter, useRoute } from "vue-router";
@@ -41,9 +42,7 @@ import type {
   CollectOperateType,
   CollectTypeKey,
   IAuthApplyDataParams,
-  ICheckAllowedResponse,
   ICollectListRowData,
-  IGetApplyDataResponse,
 } from '../type';
 
 type IndexSetId = number | string;
@@ -104,31 +103,23 @@ export const useCollectList = () => {
     });
   };
 
+  const buildSpaceCreateApplyData = (): IAuthApplyDataParams => ({
+    action_ids: [authorityMap.CREATE_COLLECTION_AUTH],
+    resources: [{ type: 'space', id: spaceUid.value }],
+  });
+
   /**
    * 是否有创建权限
    */
   const checkCreateAuth = async () => {
     try {
-      const res = (await store.checkAllowed({
-        action_ids: [authorityMap.CREATE_COLLECTION_AUTH],
-        resources: [
-          {
-            type: 'space',
-            id: spaceUid.value,
-          },
-        ],
-      })) as ICheckAllowedResponse;
+      const res = await checkPermission(store, buildSpaceCreateApplyData());
       isAllowedCreate.value = Boolean(res?.isAllowed);
     } catch (err) {
       console.log(err);
       isAllowedCreate.value = false;
     }
   };
-
-  const buildSpaceCreateApplyData = (): IAuthApplyDataParams => ({
-    action_ids: [authorityMap.CREATE_COLLECTION_AUTH],
-    resources: [{ type: 'space', id: spaceUid.value }],
-  });
 
   const buildCollectionApplyData = (actionId: string, collectorId: IndexSetId | undefined): IAuthApplyDataParams => ({
     action_ids: [actionId],
@@ -146,8 +137,7 @@ export const useCollectList = () => {
   const getOptionApplyData = async (paramData: IAuthApplyDataParams) => {
     try {
       isTableLoading.value = true;
-      const res = (await store.getApplyData(paramData)) as IGetApplyDataResponse;
-      store.updateState({ authDialogData: res.data });
+      await requestPermission(store, paramData);
     } catch (err) {
       console.log(err);
     } finally {

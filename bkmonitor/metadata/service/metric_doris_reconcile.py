@@ -71,7 +71,11 @@ def ensure_running(pipeline, storage, binding):
         "template_key": option.template_key,
         "sources": {"raw": physical_ref(source)},
         "targets": {"aggregate": physical_ref(binding)},
-        "params": {**pipeline.layout, "lookback_minutes": option.lookback_minutes},
+        "params": {
+            **pipeline.layout,
+            "lookback_minutes": option.lookback_minutes,
+            "schedule_offset_seconds": option.schedule_offset_seconds,
+        },
     }
     jobs = DorisJobConfig.objects.filter(data_link_id=pipeline.data_link_id, cluster_id=storage.storage_cluster_id)
     job = jobs.filter(name=pipeline.output.name).first()

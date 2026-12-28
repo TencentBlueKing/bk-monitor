@@ -23,7 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent, nextTick, ref } from 'vue';
+import { defineComponent, nextTick, onMounted, ref } from 'vue';
 
 import AIBlueking from '@blueking/ai-blueking';
 import { configureNativeSdkComponent } from '@/platform/compat/native-sdk-vue';
@@ -33,7 +33,6 @@ import { random } from '@/shared/lib/util';
 import { AI_BLUEKING_QUERY_STRING, AI_BLUEKING_SHORTCUTS } from './ai-type';
 
 import '@blueking/ai-blueking/dist/vue3/style.css';
-import { isEqual } from 'lodash-es';
 import './ai-assistant.scss';
 
 // The Vue3 declarations require persisted agent-command fields for this method.
@@ -100,10 +99,11 @@ export default defineComponent({
   setup(_props, { expose, emit }) {
     const aiBlueking = ref<NativeAiInstance | null>(null);
 
-    let chatid = random(10);
+    let openSeq = 0;
+    let needsNewSession = false;
 
     const isShow = ref(false);
-    const isUpdated = ref(true);
+    const isAutoSubmitting = ref(false);
 
     const defaultOptions = {
       defaultWidth: 400,
@@ -112,7 +112,7 @@ export default defineComponent({
       defaultLeft: undefined,
       draggable: true,
       title: undefined,
-      defaultChatInputPosition: undefined,
+      defaultChatInputPosition: 'bottom' as const,
       maxWidth: 1000,
       showCompressionIcon: true,
       showMoreIcon: true,
@@ -123,7 +123,39 @@ export default defineComponent({
     const aiAssitantOptions = ref<IAssitantOptions>({ ...defaultOptions });
 
     const apiUrl = `${window.AJAX_URL_PREFIX || '/api/v1'}ai_assistant`;
+    // 初始先传空字符串，挂载后再切到 apiUrl，利用 SDK 的 watch(url) 在空闲期静默预热 initSession（不弹出面板）
+    const activeApiUrl = ref('');
     const shortcuts = ref<any[]>([...AI_BLUEKING_SHORTCUTS]);
+
+    const ensureApiUrlReady = async () => {
+      if (!activeApiUrl.value) {
+        activeApiUrl.value = apiUrl;
+        await nextTick();
+      }
+    };
+
+    onMounted(() => {
+      nextTick(() => {
+        if (!activeApiUrl.value) {
+          activeApiUrl.value = apiUrl;
+        }
+      });
+    });
+
+    // 固定 requestOptions 对象引用，避免每次重渲染触发 SDK 内部 deep watch 重置配置
+    const requestOptions = {
+      beforeRequest: (data: Record<string, any>) => {
+        return {
+          ...data,
+          headers: {
+            // The shipped fetch runtime uses `headers`; its declaration
+            // currently spells this field `header`.
+            ...('headers' in data && data.headers && typeof data.headers === 'object' ? data.headers : {}),
+            Traceparent: `00-${random(32, 'abcdef0123456789')}-${random(16, 'abcdef0123456789')}-01`,
+          },
+        };
+      },
+    };
 
     /** ai-blueking 内部 stop/abort 的已知噪音，不影响业务继续打开助手 */
     const isIgnorableAiBluekingError = (error: unknown) => {
@@ -152,32 +184,109 @@ export default defineComponent({
       }
     };
 
-    /**
-     * 打开面板。handleShow 内部会对当前 session 执行 stop/abort，
-     * 无进行中请求时也会抛出 AbortError，需吞掉后继续后续 shortcut。
-     */
-    const safeHandleShow = () => {
+    const hasVisibleSessionMessages = () => {
+      const instance = aiBlueking.value as (NativeAiInstance & { sessionContents?: unknown }) | null;
+      const contents = instance?.sessionContents as { value?: unknown[] } | unknown[] | undefined;
+      const list = Array.isArray(contents)
+        ? contents
+        : contents && typeof contents === 'object' && Array.isArray(contents.value)
+          ? contents.value
+          : [];
+      return list.length > 0;
+    };
+
+    /** 清空前端残留的引用文本与消息展示态，清空前先记录是否已有历史消息以保障新建独立会话 */
+    const clearTransientState = () => {
+      if (hasVisibleSessionMessages()) {
+        needsNewSession = true;
+      }
       try {
-        return Promise.resolve(aiBlueking.value?.handleShow(undefined, { isTemporary: true })).catch(error => {
-          if (!isIgnorableAiBluekingError(error)) {
-            throw error;
-          }
-        });
+        aiBlueking.value?.setCiteText?.('');
+      } catch {
+        // ignore
+      }
+      const instance = aiBlueking.value as (NativeAiInstance & { sessionContents?: unknown }) | null;
+      const contents = instance?.sessionContents as { value?: unknown[] } | unknown[] | undefined;
+      if (Array.isArray(contents)) {
+        contents.splice(0, contents.length);
+      } else if (contents && typeof contents === 'object' && Array.isArray(contents.value)) {
+        contents.value = [];
+      }
+    };
+
+    /** 构造 shortcut：从静态模板深拷贝，仅在入参有效时覆写，保留模板预设必填默认值（如 context_count: 10） */
+    const buildShortcut = (
+      template: (typeof AI_BLUEKING_SHORTCUTS)[number] | (typeof AI_BLUEKING_QUERY_STRING)[number],
+      args: Record<string, any>,
+    ) => {
+      const shortcut = structuredClone(template);
+      shortcut.components.forEach(comp => {
+        const value = args?.[comp.key];
+        if (value !== undefined && value !== null && value !== '') {
+          comp.default = typeof value === 'object' ? JSON.stringify(value).replace(/<\/?mark>/gim, '') : String(value);
+        }
+      });
+      return shortcut;
+    };
+
+    const canShortcutAutoSubmit = (
+      shortcut: (typeof AI_BLUEKING_SHORTCUTS)[number] | (typeof AI_BLUEKING_QUERY_STRING)[number],
+    ) => {
+      return shortcut.components.every(
+        comp => !comp.required || (comp.default !== undefined && comp.default !== null && comp.default !== ''),
+      );
+    };
+
+    /**
+     * 秒开面板：走 handleShow() 默认快分支（第 0ms 同步显示面板），
+     * 避免 handleShow(undefined, { isTemporary: true }) 把面板显示压在 7 个串行接口之后导致 5s+ 白等。
+     * 若当前会话已有过对话或历史消息，则在面板已可见状态下新建独立空会话，确保上下文 0 污染。
+     */
+    const safeHandleShow = async (requireFreshSession = true, isStale?: () => boolean) => {
+      await ensureApiUrlReady();
+      if (isStale?.()) return;
+      try {
+        await Promise.resolve(aiBlueking.value?.handleShow?.());
       } catch (error) {
         if (!isIgnorableAiBluekingError(error)) {
           throw error;
         }
-        return Promise.resolve();
+      }
+      if (isStale?.()) return;
+      if (requireFreshSession && (needsNewSession || hasVisibleSessionMessages())) {
+        try {
+          await aiBlueking.value?.addNewSession?.();
+          if (!isStale?.()) {
+            needsNewSession = false;
+          }
+        } catch (error) {
+          if (!isIgnorableAiBluekingError(error)) {
+            console.warn('[bklog-ai-assistant] addNewSession failed', error);
+          }
+        }
       }
     };
 
     const hiddenAiAssistant = () => {
+      openSeq += 1;
+      isAutoSubmitting.value = false;
       aiBlueking.value?.handleClose?.();
     };
 
     const handleClose = () => {
+      openSeq += 1;
       isShow.value = false;
+      isAutoSubmitting.value = false;
+      clearTransientState();
       emit('close');
+    };
+
+    const clearAutoSubmitting = () => {
+      isAutoSubmitting.value = false;
+    };
+
+    const markSessionUsed = () => {
+      needsNewSession = true;
     };
 
     const handleShow = () => {
@@ -186,39 +295,41 @@ export default defineComponent({
     };
 
     /**
-     * 设置AI助手开始
+     * 设置AI助手开始（通过递增序号防连点串台，每次开启均停旧流、清残留态并新建独立临时会话）
      * @param sendMsg 是否发送消息
      * @param args 消息内容
      */
-    const setAiStart = (sendMsg = false, args: IRowSendData) => {
-      chatid = random(10);
-      if (sendMsg) {
-        safeHandleShow().then(() => {
-          const shortcut = structuredClone(AI_BLUEKING_SHORTCUTS[0]);
-          shortcut.components.forEach(comp => {
-            const value = args[comp.key];
-            if (value) {
-              comp.default = typeof value === 'object' ? JSON.stringify(value).replace(/<\/?mark>/gim, '') : value;
-            }
-          });
-
-          aiBlueking.value?.handleShortcutClick?.({
-            shortcut,
-            source: 'popup',
-          });
-        });
+    const showAiAssistant = async (sendMsg = false, args: IRowSendData) => {
+      const seq = ++openSeq;
+      const isStale = () => seq !== openSeq;
+      if (isShow.value) {
+        await handleStop();
+        if (isStale()) return;
       }
-    };
-
-    const showAiAssistant = (sendMsg = false, args: IRowSendData) => {
-      if (isShow.value && chatid) {
-        handleStop().finally(() => {
-          setAiStart(sendMsg, args);
-        });
+      clearTransientState();
+      if (!sendMsg) {
+        isAutoSubmitting.value = false;
         return;
       }
-
-      setAiStart(sendMsg, args);
+      isAutoSubmitting.value = true;
+      try {
+        await safeHandleShow(true, isStale);
+        if (isStale()) return;
+        const shortcut = buildShortcut(AI_BLUEKING_SHORTCUTS[0], args as Record<string, any>);
+        if (!canShortcutAutoSubmit(shortcut)) {
+          isAutoSubmitting.value = false;
+        }
+        needsNewSession = true;
+        aiBlueking.value?.handleShortcutClick?.({
+          shortcut,
+          source: 'popup',
+        });
+      } catch (error) {
+        if (!isStale()) {
+          isAutoSubmitting.value = false;
+        }
+        throw error;
+      }
     };
 
     const handleShortcutFilter = () => {
@@ -230,13 +341,19 @@ export default defineComponent({
      * @param msg
      */
     const sendMessage = (msg: string) => {
+      isAutoSubmitting.value = false;
       if (!isShow.value) {
-        safeHandleShow().then(() => {
+        const seq = ++openSeq;
+        const isStale = () => seq !== openSeq;
+        safeHandleShow(true, isStale).then(() => {
+          if (isStale()) return;
+          needsNewSession = true;
           aiBlueking.value?.handleSendMessage(msg);
         });
         return;
       }
 
+      needsNewSession = true;
       aiBlueking.value?.handleSendMessage(msg);
     };
 
@@ -245,8 +362,12 @@ export default defineComponent({
      * @param text
      */
     const setCiteText = (text: string) => {
+      isAutoSubmitting.value = false;
       if (!isShow.value) {
-        safeHandleShow().then(() => {
+        const seq = ++openSeq;
+        const isStale = () => seq !== openSeq;
+        safeHandleShow(true, isStale).then(() => {
+          if (isStale()) return;
           aiBlueking.value?.setCiteText(text);
         });
         return;
@@ -255,12 +376,29 @@ export default defineComponent({
       aiBlueking.value?.setCiteText(text);
     };
 
-    const isSameOptions = (options: Partial<IAssitantOptions> = {}) => {
-      return isEqual(aiAssitantOptions.value, options);
+    const syncGeometry = (options: IAssitantOptions) => {
+      const instance = aiBlueking.value as
+        | (NativeAiInstance & {
+            updatePositionAndSize?: (x: number, y: number, w: number, h: number) => void;
+          })
+        | null;
+      if (!instance) return;
+      const width = options.defaultWidth ?? defaultOptions.defaultWidth;
+      const top = options.defaultTop ?? 0;
+      const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1440;
+      const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 900;
+      const left = options.defaultLeft !== undefined ? options.defaultLeft : Math.max(0, viewportWidth - width);
+      const height = options.defaultHeight !== undefined ? options.defaultHeight : Math.max(400, viewportHeight - top);
+      if (typeof instance.updatePositionAndSize === 'function') {
+        instance.updatePositionAndSize(left, top, width, height);
+      } else {
+        instance.updatePosition?.(left, top);
+        instance.updateSize?.(width, height);
+      }
     };
 
     /**
-     * 更新选项
+     * 更新选项（复用 AIBlueking 实例，不再销毁重建，保留 SDK 初始化与 agentInfo 缓存）
      * @param options 选项
      * @param type 类型 log_analysis 日志解读，query_string_generate 自然语言转查询语句
      * @returns
@@ -272,26 +410,13 @@ export default defineComponent({
         shortcuts.value = [...AI_BLUEKING_SHORTCUTS];
       }
 
-      const newOptions = {
+      const newOptions: IAssitantOptions = {
         ...defaultOptions,
         ...options,
       };
-
-      if (isSameOptions(newOptions)) {
-        return Promise.resolve(true);
-      }
-
-      isUpdated.value = false;
-      isShow.value = false;
-
-      return new Promise<boolean>(resolve => {
-        aiAssitantOptions.value = newOptions;
-        // 等 AIBlueking 销毁后再挂载，并再等一帧确保 ref 可用
-        nextTick(() => {
-          isUpdated.value = true;
-          nextTick(() => resolve(true));
-        });
-      });
+      aiAssitantOptions.value = newOptions;
+      syncGeometry(newOptions);
+      return Promise.resolve(true);
     };
 
     /**
@@ -319,25 +444,27 @@ export default defineComponent({
      * 自然语言转查询语句
      * @param args
      */
-    const queryStringShowAiAssistant = (args: IQueryStringSendData) => {
-      safeHandleShow().then(() => {
-        const shortcut = structuredClone(AI_BLUEKING_QUERY_STRING[0]);
-        shortcut.components.forEach(comp => {
-          const value = args[comp.key];
-          if (value) {
-            comp.default = typeof value === 'object' ? JSON.stringify(value).replace(/<\/?mark>/gim, '') : value;
-          }
+    const queryStringShowAiAssistant = async (args: IQueryStringSendData) => {
+      const seq = ++openSeq;
+      const isStale = () => seq !== openSeq;
+      isAutoSubmitting.value = false;
+      if (isShow.value) {
+        await handleStop();
+        if (isStale()) return;
+      }
+      clearTransientState();
+      await safeHandleShow(true, isStale);
+      if (isStale()) return;
+      const shortcut = buildShortcut(AI_BLUEKING_QUERY_STRING[0], args as Record<string, any>);
+      try {
+        needsNewSession = true;
+        aiBlueking.value?.handleShortcutClick?.({
+          shortcut,
+          source: 'popup',
         });
-
-        try {
-          aiBlueking.value?.handleShortcutClick?.({
-            shortcut,
-            source: 'popup',
-          });
-        } catch (error) {
-          console.error(error);
-        }
-      });
+      } catch (error) {
+        console.error(error);
+      }
     };
 
     expose({
@@ -345,7 +472,11 @@ export default defineComponent({
       close: hiddenAiAssistant,
       sendMessage,
       setCiteText,
-      show: () => safeHandleShow(),
+      show: () => {
+        const seq = ++openSeq;
+        isAutoSubmitting.value = false;
+        return safeHandleShow(true, () => seq !== openSeq);
+      },
       updateOptions,
       getOptions: () => aiAssitantOptions.value,
       isShown: () => isShow.value,
@@ -357,45 +488,37 @@ export default defineComponent({
 
     return () => (
       <div class='bklog-ai-blueking-container'>
-        {isUpdated.value && (
-          <AIBlueking
-            ref={aiBlueking}
-            requestOptions={{
-              beforeRequest: data => {
-                return {
-                  ...data,
-                  headers: {
-                    // The shipped fetch runtime uses `headers`; its declaration
-                    // currently spells this field `header`.
-                    ...('headers' in data && data.headers && typeof data.headers === 'object' ? data.headers : {}),
-                    Traceparent: `00-${random(32, 'abcdef0123456789')}-${random(16, 'abcdef0123456789')}-01`,
-                  },
-                };
-              },
-            }}
-            enablePopup={false}
-            hideNimbus={true}
-            prompts={[]}
-            shortcutFilter={handleShortcutFilter}
-            shortcuts={shortcuts.value}
-            showHistoryIcon={false}
-            url={apiUrl}
-            onClose={handleClose}
-            onShow={handleShow}
-            extCls='bklog-ai-blueking-container'
-            defaultWidth={aiAssitantOptions.value.defaultWidth}
-            defaultHeight={aiAssitantOptions.value.defaultHeight}
-            defaultTop={aiAssitantOptions.value.defaultTop}
-            defaultLeft={aiAssitantOptions.value.defaultLeft}
-            draggable={aiAssitantOptions.value.draggable}
-            title={aiAssitantOptions.value.title}
-            maxWidth={aiAssitantOptions.value.maxWidth}
-            defaultChatInputPosition={aiAssitantOptions.value.defaultChatInputPosition}
-            showCompressionIcon={aiAssitantOptions.value.showCompressionIcon}
-            showMoreIcon={aiAssitantOptions.value.showMoreIcon}
-            showNewChatIcon={aiAssitantOptions.value.showNewChatIcon}
-          />
-        )}
+        <AIBlueking
+          ref={aiBlueking}
+          requestOptions={requestOptions}
+          enablePopup={false}
+          hideNimbus={true}
+          prompts={[]}
+          shortcutFilter={handleShortcutFilter}
+          shortcuts={shortcuts.value}
+          showHistoryIcon={false}
+          url={activeApiUrl.value}
+          onClose={handleClose}
+          onShow={handleShow}
+          onSendMessage={markSessionUsed}
+          onReceiveStart={clearAutoSubmitting}
+          onReceiveText={clearAutoSubmitting}
+          onReceiveEnd={clearAutoSubmitting}
+          onStop={clearAutoSubmitting}
+          onSdkError={clearAutoSubmitting}
+          extCls={`bklog-ai-blueking-container${isAutoSubmitting.value ? ' is-auto-submitting' : ''}`}
+          defaultWidth={aiAssitantOptions.value.defaultWidth}
+          defaultHeight={aiAssitantOptions.value.defaultHeight}
+          defaultTop={aiAssitantOptions.value.defaultTop}
+          defaultLeft={aiAssitantOptions.value.defaultLeft}
+          draggable={aiAssitantOptions.value.draggable}
+          title={aiAssitantOptions.value.title}
+          maxWidth={aiAssitantOptions.value.maxWidth}
+          defaultChatInputPosition={aiAssitantOptions.value.defaultChatInputPosition}
+          showCompressionIcon={aiAssitantOptions.value.showCompressionIcon}
+          showMoreIcon={aiAssitantOptions.value.showMoreIcon}
+          showNewChatIcon={aiAssitantOptions.value.showNewChatIcon}
+        />
       </div>
     );
   },

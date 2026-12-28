@@ -52,13 +52,14 @@ import OperatorTools from '../../components/result-cell-element/operator-tools.v
 import RetrieveLoader from '@/app/skeleton/retrieve-loader.vue';
 import { useSkeletonPresence } from '@/shared/ui/loading/presence';
 import '@/shared/ui/loading/presence.scss';
-import { retrieveFieldCacheService, retrieveRowCacheService } from '@/platform/persistence/index';
+import { retrieveFieldCacheService, retrieveRowCacheService, storageHealthService } from '@/platform/persistence/index';
 import FullRowViewer from './full-row-viewer.vue';
 import ScrollTop from '../../components/scroll-top/index';
 import useSelectionSearch from '../../hooks/use-selection-search';
 import useTextAction from '../../hooks/use-text-action';
 import LogCell from './log-cell';
 import LogResultException from './log-result-exception';
+import IndexeddbTroubleshooting from './indexeddb-troubleshooting.vue';
 import OriginalLogTimeCell from './original-log-time-cell';
 import {
   COLLECTOR_SOURCE_F,
@@ -575,6 +576,22 @@ export default defineComponent({
           renderList = startIndex ? renderList.concat(nextRows) : nextRows;
           localUpdateCounter.value += 1;
           nextTick(RetrieveHelper.updateMarkElement.bind(RetrieveHelper));
+        }, error => {
+          if (taskToken !== renderTaskToken || queryKey !== (indexSetQueryResult.value?.row_query_key ?? '')) return;
+          if (startIndex && error?.indexedDBFailure) {
+            store.updateIndexSetQueryResult({ indexedDBFailure: { ...error.indexedDBFailure, stage: 'read' } });
+            storageHealthService.notifyCompatibilityIssue();
+            return;
+          }
+          renderList = [];
+          localUpdateCounter.value += 1;
+          store.updateIndexSetQueryResult({
+            row_keys: [],
+            cached_count: 0,
+            is_error: true,
+            exception_msg: error.message,
+            indexedDBFailure: error.indexedDBFailure,
+          });
         }).finally(() => {
           if (taskToken === renderTaskToken) isReadingRows.value = false;
         });
@@ -1466,6 +1483,7 @@ type?: undefined; class?: undefined;
      * 2) 本地已展示完当前已拉取数据 → 发起后端 append 分页（单飞）
      */
     const loadMoreTableData = () => {
+      if (indexSetQueryResult.value.indexedDBFailure) return Promise.resolve(false);
       // IntersectionObserver 与 wheel 预加载可能在同一帧命中，共用本次分页请求。
       if (paginationRequestPromise) {
         return paginationRequestPromise;
@@ -2161,11 +2179,17 @@ type?: undefined; class?: undefined;
         return;
       }
 
-      const target = e.target as HTMLElement;
+      const rawTarget = e.target as Node | null;
+      const target = (rawTarget instanceof HTMLElement ? rawTarget : rawTarget?.parentElement) as HTMLElement | null;
+      if (!target) {
+        RetrieveHelper.setMousedownEvent(null);
+        return;
+      }
       const expandPanel = target.closest('.bklog-row-observe')?.querySelector('.expand-view-wrapper');
 
-      // 仅「展开图标」或「行空白」触发行展开/收起；
-      // 分词等内容点击只响应自身下拉，不联动外层 ROW。
+      // 仅「展开图标」或「行/单元格空白」触发行展开/收起；
+      // 仅拦截真正的内容与交互叶子节点，避免 .bklog-root-field / .field-value / .bklog-json-view-row 等
+      // 横向撑满整列宽度的容器把文字右侧空白点击吞掉。
       const isExpandIconClick = Boolean(target.closest('.bklog-expand-icon'));
       const isRowContentClick = Boolean(
         target.closest(
@@ -2173,17 +2197,15 @@ type?: undefined; class?: undefined;
             '.valid-text',
             '.others-text',
             '.blob-text',
-            '.segment-content',
-            '.field-value',
             '.field-name',
             '.black-mark',
-            '.bklog-root-field',
-            '.bklog-json-view-node',
-            '.bklog-json-view-row',
             '.bklog-json-view-field',
             '.bklog-json-view-text',
-            '.bklog-json-view-object',
-            '.bklog-word-segment',
+            '.bklog-json-view-symbol',
+            '.bklog-json-view-icon-expand',
+            '.bklog-json-view-icon-text',
+            '.bklog-json-view-copy',
+            '.bklog-json-view-more-rows',
             '.btn-more-action',
             '.btn-json-leaf-more',
             '.btn-original-value-action',
@@ -2403,6 +2425,20 @@ type?: undefined; class?: undefined;
         return null;
       }
 
+      const failure = indexSetQueryResult.value.indexedDBFailure;
+      if (rowKeys.value.length && failure && !isLoading.value) {
+        return (
+          <IndexeddbTroubleshooting
+            message=''
+            failure={failure}
+            onRetry={() => {
+              store.updateIndexSetQueryResult({ indexedDBFailure: undefined });
+              if (failure.stage === 'read') setRenderList(pageIndex.value * pageSize.value);
+              else void loadMoreTableData();
+            }}
+          />
+        );
+      }
       return (
         <LogResultException
           message={exceptionMsg.value}

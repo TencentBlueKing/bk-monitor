@@ -471,6 +471,7 @@ export default {
       return axiosInstance
         .post(request.url, request.config.data, {
           responseType: 'blob',
+          permissionMode: 'global',
         })
         .then((res) => {
           blobDownload(res.data, getExportDownloadFileName(params, this.indexSetList));
@@ -746,7 +747,10 @@ export default {
       }
 
       try {
-        const res = await queryUrl(requestConfig, { cancelToken });
+        const res = await queryUrl(requestConfig, {
+          cancelToken,
+          ...(isPolling && { permissionMode: 'silent' }),
+        });
         if (this.historyCancelExecutor !== cancelExecutor) {
           return;
         }

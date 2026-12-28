@@ -222,16 +222,8 @@ export default defineComponent({
                 break;
               }
             }
-          } else if (props.suppressSearchFieldFocus) {
-            /* 聚焦主输入框唤起面板：既不在内部预选字段，也不自动聚焦搜索框，焦点保持在主输入框 */
-          } else if (props.fieldSearchAutoFocus) {
-            /* 新增条件：autoFocus 模式不预选字段，改为聚焦字段搜索框 */
-            // 需要等待popover 动画执行完毕 300ms
-            setTimeout(() => {
-              searchInputRef.value?.focus();
-            }, 300);
           } else {
-            /* 否则沿用默认行为：自动选中第一个字段 */
+            /* 无回填值时统一预选第一个字段，保证左侧高亮与右侧操作区一致渲染 */
             if (props.fields?.[0]) {
               handleCheck(
                 props.fields[0],
@@ -241,8 +233,16 @@ export default defineComponent({
                   isWildcard: false,
                   groupRelation: '',
                 },
-                true
+                /* 聚焦主输入框唤起时焦点保持不动；其余入口沿用聚焦检索值输入框的默认行为 */
+                !props.suppressSearchFieldFocus && !props.fieldSearchAutoFocus
               );
+            }
+            if (props.fieldSearchAutoFocus && !props.suppressSearchFieldFocus) {
+              /* 点击「添加条件」唤起：额外聚焦字段搜索框 */
+              // 需要等待popover 动画执行完毕 300ms
+              setTimeout(() => {
+                searchInputRef.value?.focus();
+              }, 300);
             }
           }
         } else {
@@ -691,9 +691,9 @@ export default defineComponent({
               {this.isFullText && (
                 <span class='right'>
                   <Button
-                    text
                     class='clear-full-text-btn'
                     disabled={!this.queryString}
+                    text
                     onClick={this.handleClearFullText}
                   >
                     {this.t('清空')}

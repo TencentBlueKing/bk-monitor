@@ -32,6 +32,8 @@ class SessionContentSerializer(serializers.Serializer):
     def validate(self, attrs):
         attrs = deepcopy(attrs)
         prop = attrs.get("property", {})
+        if prop.get("fork_info") is not None:
+            raise serializers.ValidationError({"property": "分支来源仅允许平台写入"})
         if isinstance(prop, dict) and isinstance(prop.get("extra"), dict):
             # Only the server can attest to a final answer or bind evidence to it.
             prop["extra"].pop("generative_ui_publications", None)

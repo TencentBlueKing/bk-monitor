@@ -26,6 +26,8 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { parsePermissionFailure, type PermissionFailure } from '@/platform/http/permission';
+import PermissionNotice from '@/shared/ui/common/permission-notice.vue';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
@@ -67,6 +69,7 @@ export default defineComponent({
     const isLoading = ref(false);
     const isLoadingMore = ref(false);
     const listFailed = ref(false);
+    const permissionFailure = ref<PermissionFailure>();
     const page = ref(1);
     const pagesize = 20;
     const total = ref(0);
@@ -109,6 +112,7 @@ export default defineComponent({
       }
 
       listFailed.value = false;
+      permissionFailure.value = undefined;
 
       if (append) {
         isLoadingMore.value = true;
@@ -125,7 +129,7 @@ export default defineComponent({
             ...(searchKeyword.value && { keyword: searchKeyword.value }),
           },
         };
-        const response = await ServicesInstance.grok.searchGrok(params);
+        const response = await ServicesInstance.grok.searchGrok(params, { permissionMode: 'local' });
         if (requestId !== listRequestId) return;
         const newList = response.data?.list || [];
         total.value = response.data?.total || 0;
@@ -138,7 +142,8 @@ export default defineComponent({
         }
       } catch (error) {
         if (requestId !== listRequestId) return;
-        console.warn('获取 Grok 列表失败:', error);
+        permissionFailure.value = parsePermissionFailure(error);
+        if (!permissionFailure.value) console.warn('获取 Grok 列表失败:', error);
         listFailed.value = true;
         if (!append) {
           list.value = [];
@@ -279,6 +284,7 @@ export default defineComponent({
     const reset = () => {
       cancelListWork();
       listFailed.value = false;
+      permissionFailure.value = undefined;
       searchKeyword.value = '';
       list.value = [];
       page.value = 1;
@@ -364,12 +370,20 @@ export default defineComponent({
             {/* 空状态 */}
             {!isLoading.value && list.value.length === 0 && (
               <div class='bklog-table-empty-region'>
-                <EmptyStatus emptyType={listFailed.value ? '500' : 'empty'} onOperation={() => fetchGrokList()} />
+                <EmptyStatus
+                  emptyType={listFailed.value ? '500' : 'empty'}
+                  permissionFailure={permissionFailure.value}
+                  onOperation={() => fetchGrokList()}
+                />
               </div>
             )}
             {listFailed.value && list.value.length > 0 && (
               <div class='grok-popover-list-more-skeleton'>
-                <TButton theme='primary' variant='text' onClick={() => fetchGrokList(true)}>{t('刷新')}</TButton>
+                {permissionFailure.value ? (
+                  <PermissionNotice failure={permissionFailure.value} onRetry={() => fetchGrokList(true)} />
+                ) : (
+                  <TButton theme='primary' variant='text' onClick={() => fetchGrokList(true)}>{t('刷新')}</TButton>
+                )}
               </div>
             )}
           </div>

@@ -202,7 +202,7 @@ class NormalProcessorMixin:
                 )
             )
         if new_views:
-            SceneViewModel.objects.bulk_create(new_views)
+            SceneViewModel.objects.bulk_create(new_views, ignore_conflicts=True)
 
         # 删除多余的视图
         delete_view_ids = existed_view_ids - builtin_view_ids

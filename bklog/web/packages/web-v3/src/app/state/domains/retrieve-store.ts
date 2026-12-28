@@ -126,8 +126,11 @@ export const createRetrieveState = () => ({
     data: [] as SceneConfigItem[],
   },
 });
-const createRetrieveStore = (pinia: Pinia) =>
-  defineStore('bklog.retrieve', {
+const createRetrieveStore = (pinia: Pinia) => {
+  // 同一空间仍允许后台刷新；跨空间（包括 A → B → A）后旧请求不得回写。
+  let indexScope: { spaceUid: string } | undefined;
+  let sceneLoad = 0;
+  return defineStore('bklog.retrieve', {
     state: createRetrieveState,
     getters: { sceneConfigList: (state) => transformSceneConfigs(state.sceneConfigs.data ?? []) },
     actions: {
@@ -202,6 +205,8 @@ const createRetrieveStore = (pinia: Pinia) =>
         }
       },
       resetRuntimeState() {
+        indexScope = undefined;
+        sceneLoad++;
         this.indexSetList = [];
         this.flatIndexSetList = [];
         this.isIndexSetLoading = false;
@@ -223,21 +228,26 @@ const createRetrieveStore = (pinia: Pinia) =>
         };
       },
       requestSceneConfigs() {
+        const load = ++sceneLoad;
         this.updateSceneConfigs({ is_loading: true });
-        const bkBizId = useApplicationStore(pinia).bkBizId;
+        const app = useApplicationStore(pinia);
+        const bkBizId = app.bkBizId;
+        const isCurrent = () => load === sceneLoad && app.bkBizId === bkBizId;
         return ServicesInstance.retrieve
           .getSceneConfigs({ query: { bk_biz_id: bkBizId } })
           .then((resp) => {
             const data = (resp.data ?? resp ?? []) as SceneConfigItem[];
-            this.updateSceneConfigs({ data });
+            if (isCurrent()) this.updateSceneConfigs({ data });
             return data;
           })
           .catch((err) => {
             console.error('requestSceneConfigs error:', err);
-            this.updateSceneConfigs({ data: [] });
+            if (isCurrent()) this.updateSceneConfigs({ data: [] });
             return [];
           })
-          .finally(() => this.updateSceneConfigs({ is_loading: false }));
+          .finally(() => {
+            if (load === sceneLoad) this.updateSceneConfigs({ is_loading: false });
+          });
       },
       getIndexSetList(payload: {
         spaceUid: string;
@@ -246,6 +256,8 @@ const createRetrieveStore = (pinia: Pinia) =>
         is_group?: boolean;
       }) {
         const { spaceUid, isLoading = true, is_group } = payload;
+        if (indexScope?.spaceUid !== spaceUid) indexScope = { spaceUid };
+        const scope = indexScope;
         if (isLoading) this.updateIndexSetLoading(true);
         this.updateIndexSetList([]);
         return ServicesInstance.retrieve
@@ -254,14 +266,17 @@ const createRetrieveStore = (pinia: Pinia) =>
             let processedIndexSetList: IndexSetOption[] = [];
             if (res.data.length) {
               processedIndexSetList = resolveIndexItemAttr(res.data);
-              this.updateIndexSetList(processedIndexSetList);
+              if (scope === indexScope) this.updateIndexSetList(processedIndexSetList);
             }
             return [res, processedIndexSetList] as const;
           })
-          .finally(() => this.updateIndexSetLoading(false));
+          .finally(() => {
+            if (scope === indexScope) this.updateIndexSetLoading(false);
+          });
       },
     },
   });
+};
 const retrieveStores = new WeakMap<Pinia, ReturnType<typeof createRetrieveStore>>();
 export const useRetrieveStore = (pinia?: Pinia) => {
   pinia = resolveApplicationPinia(pinia);

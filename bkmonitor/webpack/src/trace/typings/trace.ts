@@ -158,11 +158,26 @@ export interface IServiceSpanListItem {
 
 export interface ISpanClassifyItem {
   app_name?: string;
+  /** 错误卡片子项：无模型错误的 LLM Trace 返回空数组，普通 Trace 无该字段 */
+  children?: ISpanClassifyChild[];
   color: string;
   count: number;
   filter_key: string;
   filter_value: number | string;
   icon: string;
+  name: string;
+  type: string;
+}
+
+/** 错误卡片子项：llm_error 模型执行错误、other_error 其他调用错误，后台可扩展新类别，前端按数组顺序展示 */
+export interface ISpanClassifyChild {
+  count: number;
+  /** llm_error 子项的 Agent / 模型 / 工具错误数，零值也保留 */
+  distribution?: Record<string, number>;
+  filter_key: string;
+  /** in / not_in 等条件操作符，缺省为等于 */
+  filter_operator?: string;
+  filter_value: number | string | string[];
   name: string;
   type: string;
 }

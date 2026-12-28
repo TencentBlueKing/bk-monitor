@@ -513,7 +513,11 @@ def search_module(
 
     # 如果未指定 bk_set_id，需要遍历所有集群查询模块
     # 使用 ThreadPoolExecutor 进行并发查询以提升性能
-    _, set_list = search_set(bk_tenant_id=bk_tenant_id, bk_biz_id=bk_biz_id)
+    _, set_list = search_set(
+        bk_tenant_id=bk_tenant_id,
+        bk_biz_id=bk_biz_id,
+        bk_supplier_account=bk_supplier_account,
+    )
     bk_set_ids = [s.bk_set_id for s in set_list]
 
     if not bk_set_ids:
@@ -1810,7 +1814,7 @@ def get_host_by_ip(
     Args:
         bk_tenant_id: 租户ID
         bk_biz_id: 业务ID
-        ips: IP列表，每个元素包含 {"ip": str, "bk_cloud_id": int | None}
+        ips: IP 列表。省略 bk_cloud_id 时不限定管控区，显式 -1 仅查询未分配管控区。
         bk_host_ids: 主机ID列表
 
     Returns:
@@ -1828,9 +1832,9 @@ def get_host_by_ip(
         query_fields = list(dict.fromkeys([*fields, *required_fields]))
 
     # 处理请求参数
-    cloud_dict: dict[int, list[str]] = defaultdict(list)
+    cloud_dict: dict[int | None, list[str]] = defaultdict(list)
     for h in ips or []:
-        cloud_dict[h.get("bk_cloud_id", -1)].append(h["ip"])
+        cloud_dict[h.get("bk_cloud_id")].append(h["ip"])
 
     conditions: list[dict[str, Any]] = []
 
@@ -1852,7 +1856,7 @@ def get_host_by_ip(
             "condition": "AND",
             "rules": [{"field": "bk_host_innerip_v6", "operator": "in", "value": ipv6_ips}],
         }
-        if bk_cloud_id != -1:
+        if bk_cloud_id is not None:
             ipv4_condition["rules"].append({"field": "bk_cloud_id", "operator": "equal", "value": bk_cloud_id})
             ipv6_condition["rules"].append({"field": "bk_cloud_id", "operator": "equal", "value": bk_cloud_id})
 

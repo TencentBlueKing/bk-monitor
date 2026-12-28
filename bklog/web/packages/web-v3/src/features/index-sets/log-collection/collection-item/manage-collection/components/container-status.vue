@@ -215,10 +215,13 @@ import EmptyStatus from '@/shared/ui/empty-status/index.vue';
           this.$emit('update:is-loading', true);
         }
         const params = { collector_config_id: this.curCollect.collector_config_id };
-        return ServicesInstance.collect.getIssuedClusterList({
+        return ServicesInstance.collect.getIssuedClusterList(
+          {
             params,
             query: { task_id_list: this.curTaskIdStr },
-          })
+          },
+          ...(isRefresh ? [] : [{ permissionMode: 'silent' }]),
+        )
           .then(res => {
             const data = structuredClone(res.data.contents) || [];
             this.listFailed = false;

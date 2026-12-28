@@ -181,7 +181,7 @@ test('running tasks poll every 30 seconds only without status filters and releas
   assert.deepEqual(calls, []);
   t.mock.timers.tick(1);
   await setImmediate();
-  assert.deepEqual(calls.splice(0), [listRequest()]);
+  assert.deepEqual(calls.splice(0), [[...listRequest(), { permissionMode: 'silent' }]]);
   assert.deepEqual(table().data, [{ ...task, status: 2, status_name: 'stopped' }]);
   assert.deepEqual(events, [['update-total', 1], ['update-total', 1], ['update-total', 1]]);
   const beforeUnmount = cancel.mock.callCount();

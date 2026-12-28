@@ -30,6 +30,9 @@ _SCOPE_FIELDS = (
     "uid",
     "dashboard_uid",
     "table_id",
+    "table",
+    "data_source_label",
+    "data_type_label",
 )
 _DISCOVERY_TOOLS = {"lookup_tool", "lookup_tool_schema", "lookup_component"}
 _EXPLICIT_ALERT_ID_RE = re.compile(

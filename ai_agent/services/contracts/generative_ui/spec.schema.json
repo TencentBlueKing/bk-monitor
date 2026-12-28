@@ -919,6 +919,9 @@
                                 ],
                                 "additionalProperties": false
                               }
+                            },
+                            "interaction": {
+                              "$ref": "#/$defs/__schema8"
                             }
                           },
                           "required": [
@@ -1014,6 +1017,9 @@
                           "properties": {
                             "total": {
                               "type": "number"
+                            },
+                            "interaction": {
+                              "$ref": "#/$defs/__schema8"
                             },
                             "items": {
                               "type": "array",

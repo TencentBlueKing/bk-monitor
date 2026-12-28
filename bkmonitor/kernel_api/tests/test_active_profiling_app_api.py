@@ -11,9 +11,11 @@ from django.urls import include, path, resolve
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory
 
+from bkmonitor.iam.permission import Permission
 from core.drf_resource.exceptions import CustomException
 from core.drf_resource.routers import ResourceRouter
 from core.drf_resource.viewsets import ResourceViewSet
+from core.errors.iam import PermissionDeniedError
 from kernel_api.exceptions import api_exception_handler
 from kernel_api.middlewares import authentication
 from kernel_api.resource import apm as facade
@@ -260,27 +262,25 @@ def test_gateway_app_without_business_scope_keeps_gateway_approval_only(web, cmd
     assert app_api.StartActiveProfilingAppResource().request(**{**START_ARGS, "bk_biz_id": 2})["task_id"] == TASK_ID
 
 
-@pytest.mark.parametrize(
-    ("endpoint", "payload"),
-    [
-        ("start", {**START_ARGS, "bk_biz_id": 3}),
-        ("query_result", {"bk_biz_id": 3, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_id": 31}),
-        (
-            "export_result",
-            {
-                "bk_biz_id": 3,
-                "schedule_type": "immediate",
-                "scheduled_at": SCHEDULED_AT,
-                "task_id": 31,
-                "ip": "127.0.0.1",
-            },
-        ),
-    ],
-)
-def test_routes_report_unauthorized_business_as_permission_error(
-    web, cmdb, gateway_app, monkeypatch, endpoint, payload
-):
-    """经真实路由与 API 角色的异常处理，越权返回权限错误（403），流水线不会当作服务端故障重试"""
+UNAUTHORIZED_REQUESTS = [
+    ("start", {**START_ARGS, "bk_biz_id": 3}),
+    ("query_result", {"bk_biz_id": 3, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_id": 31}),
+    (
+        "export_result",
+        {
+            "bk_biz_id": 3,
+            "schedule_type": "immediate",
+            "scheduled_at": SCHEDULED_AT,
+            "task_id": 31,
+            "ip": "127.0.0.1",
+        },
+    ),
+]
+
+
+@pytest.fixture
+def post(monkeypatch):
+    """经真实路由与 API 角色的异常处理请求外部接口"""
     from kernel_api.views.v4 import apm as apm_views
 
     monkeypatch.setattr(
@@ -288,13 +288,115 @@ def test_routes_report_unauthorized_business_as_permission_error(
     )
     router = ResourceRouter()
     router.register_module(apm_views)
-    backend_path = f"/api/v4/apm_active_profiling/{endpoint}/"
-    match = resolve(backend_path, urlconf=(path("api/v4/", include(router.urls)),))
-    response = match.func(APIRequestFactory().post(backend_path, payload, format="json"), **match.kwargs)
 
-    assert response.data["result"] is False
-    assert response.data["code"] == 403
+    def _post(endpoint, payload):
+        backend_path = f"/api/v4/apm_active_profiling/{endpoint}/"
+        match = resolve(backend_path, urlconf=(path("api/v4/", include(router.urls)),))
+        return match.func(APIRequestFactory().post(backend_path, payload, format="json"), **match.kwargs).data
+
+    return _post
+
+
+@pytest.mark.parametrize(("endpoint", "payload"), UNAUTHORIZED_REQUESTS)
+def test_routes_report_unauthorized_business_as_permission_error(web, cmdb, gateway_app, post, endpoint, payload):
+    """越权返回权限错误（403），流水线不会当作服务端故障重试"""
+    response = post(endpoint, payload)
+
+    assert response["result"] is False
+    assert response["code"] == 403
     assert web.calls == {}
+
+
+# -------------------- 带操作人时按页面权限校验 -------------------- #
+
+
+@pytest.fixture
+def operator_checks(gateway_app, monkeypatch):
+    """网关请求带未验证的操作人 alice，应用没有登记业务范围；权限中心只放行 alice 访问业务 2。
+    桩打在权限中心请求这一层，API 角色默认跳过 IAM 校验的开关仍然生效；返回每次鉴权的 (用户, 动作, 业务)"""
+    authentication.APP_CODE_TOKENS["system"] = {}
+    gateway_app.method = "POST"
+    gateway_app.jwt.user = {"verified": False, "username": "alice"}
+    gateway_app.user.username = "alice"
+    checks = []
+
+    def is_allowed(_self, request, **_kwargs):
+        checks.append((request.subject.id, request.action_id, request.resource.id))
+        return checks[-1] == ("alice", "view_business", "2")
+
+    monkeypatch.setattr(Permission, "_is_allowed_request", is_allowed)
+    monkeypatch.setattr(Permission, "_application_data", lambda *args, **kwargs: ({}, "https://iam.example.com/apply"))
+    return checks
+
+
+@pytest.mark.parametrize(("endpoint", "payload"), UNAUTHORIZED_REQUESTS)
+def test_operator_without_business_permission_is_rejected(web, cmdb, operator_checks, post, endpoint, payload):
+    response = post(endpoint, payload)
+
+    assert response["result"] is False
+    assert response["code"] == PermissionDeniedError.code
+    assert "业务访问" in response["message"]
+    assert operator_checks == [("alice", "view_business", "3")]
+    assert web.calls == {}
+
+
+def test_operator_is_checked_against_the_business_it_operates(web, cmdb, gateway_app, operator_checks):
+    # 中间件取到的业务与请求体不同时，按实际操作的业务校验；校验不改动原请求，后续调用不受影响
+    gateway_app.biz_id = "3"
+    assert app_api.StartActiveProfilingAppResource().request(**START_ARGS)["task_id"] == TASK_ID
+    assert operator_checks == [("alice", "view_business", "2")]
+    assert gateway_app.biz_id == "3"
+    assert not hasattr(gateway_app, "skip_check")
+
+
+def test_gateway_request_without_operator_only_checks_the_app(web, cmdb, gateway_app, operator_checks):
+    # 没带操作人时网关仍会下发空的 username，中间件换成后台用户，不能拿后台用户去校验
+    gateway_app.jwt.user = {"verified": False, "username": ""}
+    gateway_app.user.username = "backend"
+    assert app_api.StartActiveProfilingAppResource().request(**START_ARGS)["task_id"] == TASK_ID
+    assert operator_checks == []
+
+
+@pytest.mark.parametrize(("operator", "allowed"), [("alice", True), ("bob", False)])
+def test_operator_declared_to_the_gateway_reaches_the_permission_check(
+    web, cmdb, operator_checks, monkeypatch, operator, allowed
+):
+    """经真实中间件：网关 JWT 里未验证的操作人成为 request.user，接口按这个人校验"""
+
+    def validate(client):
+        client.is_valid = True
+        client.app = client.AttrDict(app_code="pipeline-app", verified=True)
+        client.user = client.AttrDict(verified=False, username=operator)
+        return True, ""
+
+    monkeypatch.setattr(authentication.BkJWTClient, "validate", validate)
+    monkeypatch.setattr(authentication.AuthenticationMiddleware, "get_apigw_public_keys", staticmethod(dict))
+    monkeypatch.setattr(
+        authentication.auth,
+        "authenticate",
+        lambda username, bk_tenant_id: SimpleNamespace(
+            username=username, tenant_id=bk_tenant_id, is_authenticated=True
+        ),
+    )
+    request = APIRequestFactory().post(
+        "/api/v4/apm_active_profiling/start/",
+        START_ARGS,
+        format="json",
+        HTTP_X_BKAPI_FROM="apigw",
+        HTTP_X_BKAPI_JWT="signed-by-gateway",
+    )
+    request.biz_id = "2"
+    middleware = authentication.AuthenticationMiddleware(lambda _request: None)
+    assert middleware.process_view(request, lambda _request: None) is None
+    monkeypatch.setattr(app_api, "get_request", lambda *args, **kwargs: request)
+
+    if allowed:
+        assert app_api.StartActiveProfilingAppResource().request(**START_ARGS)["task_id"] == TASK_ID
+    else:
+        with pytest.raises(PermissionDeniedError):
+            app_api.StartActiveProfilingAppResource().request(**START_ARGS)
+        assert web.calls == {}
+    assert operator_checks == [(operator, "view_business", "2")]
 
 
 # -------------------- 查询 -------------------- #

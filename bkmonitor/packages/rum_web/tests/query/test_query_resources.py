@@ -317,9 +317,14 @@ class TestViewConfigProtocol:
         assert isinstance(resident_fields, list)
         for field_name in resident_fields:
             assert isinstance(field_name, str)
+        assert resident_fields[1] == "links.trace_id"
+        assert "trace_id" not in resident_fields
         assert "status.code" in resident_fields
         assert "attributes.outcome.type" not in resident_fields
         fields = {field["field_name"]: field for field in view_config_result["fields"]}
+        assert fields["trace_id"]["is_searchable"]
+        assert fields["links.trace_id"]["is_searchable"]
+        assert not fields["links.trace_id"]["is_agg"]
         assert fields["status.code"]["field_type"] == "long"
         assert [option["value"] for option in fields["status.code"]["option_values"]] == [0, 1, 2]
         assert "attributes.outcome.type" not in fields

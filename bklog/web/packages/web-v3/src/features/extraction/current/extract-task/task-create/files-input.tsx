@@ -46,12 +46,14 @@ export default defineComponent({
       required: true,
     },
   },
-  setup(props, { emit }) {
+  setup(props, { emit, expose }) {
     const { t } = useLocale();
 
     const isError = ref(false); // 输入错误状态
     const showValue = ref(''); // 显示的输入值
     const searchValue = ref(''); // 搜索框的值
+
+    expose({ showValue });
 
     const isDropdownVisible = ref(false);
 

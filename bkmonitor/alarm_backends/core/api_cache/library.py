@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -8,6 +7,7 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+
 import sys
 
 """
@@ -24,7 +24,6 @@ from django.conf import settings
 from django.core.cache import caches
 from django.db import close_old_connections
 from gevent.monkey import saved
-from six.moves import range
 
 from alarm_backends.constants import CONST_MINUTES, CONST_ONE_HOUR
 from alarm_backends.core.lock.service_lock import share_lock
@@ -100,7 +99,7 @@ def cmdb_api_list(bk_biz_id):
         {
             "api": client.get_biz_internal_module,
             "args": (),
-            "kwargs": {"bk_biz_id": bk_biz_id, "bk_supplier_account": settings.BK_SUPPLIER_ACCOUNT},
+            "kwargs": {"bk_biz_id": bk_biz_id},
         },
         {"api": api.cmdb.get_service_instance_by_biz, "args": (bk_biz_id,), "kwargs": {}},
         {"api": client.list_service_category, "args": (), "kwargs": {"bk_biz_id": bk_biz_id}},

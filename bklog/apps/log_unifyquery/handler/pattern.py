@@ -110,7 +110,12 @@ class UnifyQueryPatternHandler(UnifyQueryHandler):
 
             if group_values and values and len(values[0]) > 1:
                 result_after_format.append(
-                    {"key": group_values[0], "doc_count": values[0][1], "group": "|".join(group_values[1:])}
+                    {
+                        "key": group_values[0],
+                        "doc_count": values[0][1],
+                        "group": "|".join(group_values[1:]),
+                        "group_values": group_values[1:],
+                    }
                 )
 
         return result_after_format

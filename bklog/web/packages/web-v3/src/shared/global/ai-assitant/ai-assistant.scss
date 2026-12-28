@@ -1,4 +1,10 @@
 .bklog-ai-blueking-container {
+  &.is-auto-submitting {
+    .greeting-section {
+      display: none;
+    }
+  }
+
   .ai-blueking-container-wrapper {
     background-image: linear-gradient(0deg, #FFFFFF 0%, #ebf0ff4d 86%);
 
