@@ -115,7 +115,9 @@ def test_column_layouts_reference_available_fields_and_preserve_query_capabiliti
         assert members <= fields.keys(), name
         if name == "span_name":
             assert "attributes.action.target.selector" in members
-            assert "attributes.action.target.name" not in members
+            assert "attributes.action.target.name" in members
+            assert "attributes.action.type" not in members
+            assert "attributes.action.type" in config["span_type_resident_fields"]["action"]
         assert fields[layout["primary"]]["is_searchable"]
     id_fields = ["attributes.session.id"] if mode == "session" else ["attributes.session.id", "attributes.view.id"]
     for name in id_fields:
@@ -315,7 +317,14 @@ def test_view_config_web_vitals_use_short_alias_and_hover(precomputed):
 def test_view_config_includes_frontend_selection_rules():
     fields = {field["field_name"]: field for field in view_config("span")["fields"]}
     layout = fields["span_name"]["extra_config"]["composite"]
-    badges = {item["field_name"]: item for item in layout["sections"][0]["badges"]}
+    title = layout["sections"][0]
+    assert title["items"] == [
+        {"field_name": "span_name"},
+        {"field_name": "attributes.action.target.name", "show_if": {"attributes.span_type": ["action"]}},
+    ]
+    assert title["separator"] == " "
+    badges = {item["field_name"]: item for item in title["badges"]}
+    assert badges["attributes.action.frustration.type"]["show_if"] == {"attributes.span_type": ["action"]}
     assert badges["attributes.http.response.status_code"]["show_if"] == {
         "attributes.span_type": ["resource"],
         "attributes.resource.type": ["xhr", "fetch", "iframe"],
