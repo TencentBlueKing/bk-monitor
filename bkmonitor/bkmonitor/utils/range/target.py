@@ -19,11 +19,67 @@ class TargetCondition:
     监控目标条件匹配
     """
 
-    def __init__(self, target: List[List[Dict]]):
-        self.conditions_list = self.load_target_condition(target)
+    def __init__(self, target: List[List[Dict]], resolve_hosts=None):
+        self.conditions_list = self.load_target_condition(target, resolve_hosts)
 
     @staticmethod
-    def load_target_condition(target: List[List[Dict]]):
+    def _addresses(value):
+        from api.cmdb.default import _canonical_host_ip
+
+        cloud = value.get("bk_target_cloud_id")
+        if cloud in (None, ""):
+            cloud = value.get("bk_cloud_id", 0)
+        cloud = str(cloud if cloud not in (None, "") else 0).strip()
+        raw_ip = value.get("bk_target_ip", value.get("ip"))
+        for part in str(raw_ip or "").split(","):
+            ip = _canonical_host_ip(part)
+            if ip:
+                yield ip, cloud
+
+    @staticmethod
+    def _host_keys(values, resolve_hosts):
+        from api.cmdb.default import UNASSIGNED_CLOUD_IDS, _canonical_host_ip
+
+        target_keys, identity_keys = set(), set()
+        unassigned = {}
+        unassigned_clouds = {str(c) for c in UNASSIGNED_CLOUD_IDS}
+        for value in values:
+            host_id = str(value.get("bk_host_id") or 0)
+            if host_id != "0":
+                identity_keys.add(host_id)
+            for ip, cloud in TargetCondition._addresses(value):
+                if cloud in unassigned_clouds:
+                    unassigned.setdefault((ip, cloud), set()).add(host_id)
+                    continue
+                key = f"{ip}|{cloud}"
+                target_keys.add(key)
+                if host_id == "0":
+                    identity_keys.add(key)
+
+        # 原区优先。未绑定目标仅在业务内解析唯一时才能匹配带 ID 的上报。
+        resolved = resolve_hosts(set(unassigned)) if unassigned and resolve_hosts else {}
+        for (ip, cloud), ids in unassigned.items():
+            host = resolved.get((ip, cloud))
+            if not host:
+                if not resolve_hosts:
+                    target_keys.add(f"{ip}|{cloud}")
+                continue
+            host_id = str(host.bk_host_id)
+            keys = {f"{ip}|{cloud}", f"{ip}|{host.bk_cloud_id}"}
+            if "0" in ids:
+                # 仅配置地址的目标仍要核对地址。补全阶段可能将副地址转换成同一台主机的主地址。
+                primary = _canonical_host_ip(host.bk_host_innerip)
+                if primary:
+                    keys.add(f"{primary}|{host.bk_cloud_id}")
+                identity_keys.update((host_id, key) for key in keys)
+                identity_keys.add((host_id, None))
+            elif host_id not in ids:
+                continue
+            target_keys.update((f"{ip}|{cloud}", f"{ip}|{host.bk_cloud_id}"))
+        return target_keys, identity_keys
+
+    @staticmethod
+    def load_target_condition(target: List[List[Dict]], resolve_hosts=None):
         """
         加载监控目标条件
         """
@@ -41,41 +97,7 @@ class TargetCondition:
                 target_keys = set()
                 identity_keys = set()
                 if field in ["ip", "bk_target_ip"]:
-                    from api.cmdb.default import _canonical_host_ip
-
-                    for value in values:
-                        bk_host_id = value.get("bk_host_id")
-                        if bk_host_id and str(bk_host_id) != "0":
-                            identity_keys.add(str(bk_host_id))
-
-                        raw_ip = value.get("bk_target_ip", value.get("ip"))
-                        if not raw_ip:
-                            continue
-                        bk_cloud_id = value.get("bk_target_cloud_id")
-                        if bk_cloud_id in (None, ""):
-                            bk_cloud_id = value.get("bk_cloud_id", 0)
-                        if bk_cloud_id in (None, ""):
-                            bk_cloud_id = 0
-                        cloud_variants = [bk_cloud_id]
-                        if not isinstance(bk_cloud_id, bool):
-                            cloud_str = str(bk_cloud_id).strip()
-                            if cloud_str == "90000001":
-                                cloud_variants.append(-1)
-                            elif cloud_str == "-1":
-                                cloud_variants.append(90000001)
-                        for part in str(raw_ip).split(","):
-                            single_ip = part.strip()
-                            if not single_ip:
-                                continue
-                            canon_ip = _canonical_host_ip(single_ip)
-                            for addr in {single_ip, canon_ip}:
-                                if addr:
-                                    for c_val in cloud_variants:
-                                        key = f"{addr}|{c_val}"
-                                        target_keys.add(key)
-                                        if not bk_host_id or str(bk_host_id) == "0":
-                                            identity_keys.add(key)
-                    target_keys.update(identity_keys)
+                    target_keys, identity_keys = TargetCondition._host_keys(values, resolve_hosts)
                 elif field in ["service_instance_id", "bk_target_service_instance_id"]:
                     for value in values:
                         service_instance_id = value.get(
@@ -94,7 +116,8 @@ class TargetCondition:
 
                         target_keys.add(f"{bk_obj_id}|{bk_inst_id}")
 
-                if not target_keys:
+                # 无唯一候选时保留空条件，eq 不命中而 neq 不排除任何主机。
+                if not target_keys and field not in ("ip", "bk_target_ip"):
                     continue
 
                 loaded = {"field": field, "method": method, "target_keys": target_keys}
@@ -118,31 +141,14 @@ class TargetCondition:
 
                 target_keys = set()
                 if field in ["ip", "bk_target_ip"]:
-                    from api.cmdb.default import _canonical_host_ip
-
-                    bk_host_id = data.get("bk_host_id")
-                    if bk_host_id and str(bk_host_id) != "0":
-                        # 双方都有 ID 时只按 ID 匹配，保留同一策略中未绑定 ID 的地址目标。
+                    addresses = {f"{ip}|{cloud}" for ip, cloud in self._addresses(data)}
+                    target_keys = addresses.copy()
+                    host_id = str(data.get("bk_host_id") or 0)
+                    if host_id != "0":
+                        # 绑定目标只核对 ID。地址目标有上报 ID 时同时核对解析结果和地址。
                         values = condition["identity_keys"]
-                        target_keys.add(str(bk_host_id))
-
-                    raw_ip = data.get("bk_target_ip", data.get("ip"))
-                    if raw_ip:
-                        bk_cloud_id = data.get("bk_target_cloud_id")
-                        if bk_cloud_id in (None, ""):
-                            bk_cloud_id = data.get("bk_cloud_id", 0)
-                        if bk_cloud_id in (None, ""):
-                            bk_cloud_id = 0
-                        for part in str(raw_ip).split(","):
-                            single_ip = part.strip()
-                            if not single_ip:
-                                continue
-                            canon_ip = _canonical_host_ip(single_ip)
-                            for addr in {single_ip, canon_ip}:
-                                if addr:
-                                    target_keys.add(f"{addr}|{bk_cloud_id}")
-                    if not target_keys:
-                        continue
+                        target_keys.add(host_id)
+                        target_keys.update((host_id, key) for key in addresses or {None})
                 elif field in ["service_instance_id", "bk_target_service_instance_id"]:
                     service_instance_id = data.get("bk_target_service_instance_id", data.get("service_instance_id"))
                     if not service_instance_id:

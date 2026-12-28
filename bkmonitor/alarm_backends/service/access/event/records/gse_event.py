@@ -12,7 +12,6 @@ specific language governing permissions and limitations under the License.
 
 import logging
 
-from alarm_backends.core.cache.cmdb.host import HostManager
 from alarm_backends.service.access.event.records.custom_event import (
     GseCustomStrEventRecord,
 )
@@ -63,11 +62,11 @@ class GSEBaseAlarmEventRecord(GseCustomStrEventRecord):
 
         # 如果agent_id中包含冒号，则说明是兼容的agent_id格式，直接解析
         if ":" in agent_id:
-            bk_cloud_id, ip = agent_id.split(":")
+            bk_cloud_id, ip = agent_id.split(":", 1)
             return bk_cloud_id, company_id, ip
 
         # 从缓存中获取agent_id对应的主机信息
-        host = HostManager.get_by_agent_id(agent_id)
+        host = self.agent_host
         if host:
             bk_cloud_id = host.bk_cloud_id
             ip = host.bk_host_innerip

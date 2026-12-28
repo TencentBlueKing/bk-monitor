@@ -21,6 +21,7 @@ from alarm_backends.core.control.mixins import CheckMixin, DetectMixin, DoubleCh
 from bkmonitor.data_source import load_data_source
 from bkmonitor.data_source.unify_query.query import UnifyQuery
 from bkmonitor.strategy.new_strategy import get_metric_id
+from bkmonitor.utils.local import local
 from bkmonitor.utils.range import load_condition_instance
 from bkmonitor.utils.range.target import TargetCondition
 from constants.strategy import AGG_METHOD_REAL_TIME
@@ -108,11 +109,23 @@ class Item(DetectMixin, CheckMixin, DoubleCheckMixin):
             record["_time_"] //= 1000
         return records
 
-    @cached_property
+    @property
     def target_condition_obj(self):
         if not self.target or not self.target[0]:
             return
-        return TargetCondition(self.target)
+        from alarm_backends.core.cache.cmdb import HostManager
+
+        # 实时策略跨批次复用，目标解析结果只能在当前批次内缓存。
+        conditions = getattr(local, "target_conditions", None)
+        if conditions is not None and self in conditions:
+            return conditions[self]
+        condition = TargetCondition(
+            self.target,
+            resolve_hosts=lambda addresses: HostManager.resolve_unassigned_targets(self.strategy.bk_biz_id, addresses),
+        )
+        if conditions is not None:
+            conditions[self] = condition
+        return condition
 
     @cached_property
     def agg_condition_obj(self):

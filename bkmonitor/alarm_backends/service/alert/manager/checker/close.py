@@ -284,13 +284,8 @@ class CloseStatusChecker(BaseChecker):
         return False
 
     def check_target_not_included(self, alert: Alert, latest_items):
-        need_check_items = []
-        for item in latest_items:
-            if item.target_condition_obj:
-                # 存在target, 才进行判断
-                need_check_items.append(item)
-
-        if not need_check_items:
+        conditions = [item.target_condition_obj for item in latest_items]
+        if not any(conditions):
             # 如果都没有设置target,直接忽略
             return False
 
@@ -354,8 +349,8 @@ class CloseStatusChecker(BaseChecker):
             return False
 
         target_dimensions["bk_topo_node"] = {node.id for nodes in topo_link for node in nodes}
-        for item in need_check_items:
-            if not item.target_condition_obj.is_match(target_dimensions):
+        for condition in conditions:
+            if condition and not condition.is_match(target_dimensions):
                 logger.info(
                     "[close 处理结果] (closed) alert({}), strategy({}), 告警目标实例已不在监控目标范围内，告警关闭."
                     "当前TOPO: {}".format(

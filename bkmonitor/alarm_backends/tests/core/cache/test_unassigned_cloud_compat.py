@@ -9,6 +9,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 import base64
+import json
+import time
 from types import SimpleNamespace
 from unittest import TestCase, mock
 
@@ -24,6 +26,9 @@ from alarm_backends.core.control.item import Item
 from alarm_backends.core.detect_result import ANOMALY_LABEL, CheckResult
 from alarm_backends.service.access.data.filters import HostStatusFilter, RangeFilter
 from alarm_backends.service.access.data.fullers import TopoNodeFuller
+from alarm_backends.service.access.data.processor import AccessRealTimeDataProcess
+from alarm_backends.service.access.event.processor import BaseAccessEventProcess
+from alarm_backends.service.access.event.records import AgentEvent
 from alarm_backends.service.access.event.records.custom_event import (
     GseCustomStrEventRecord,
 )
@@ -90,7 +95,7 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
         HostManager.clear()
         local.host_cache = {}
 
-    def test_agent_identity_survives_status_and_range_filters_without_changing_event_hash(self):
+    def test_agent_identity_survives_filters_and_same_ip_host_changes(self):
         host_a = _make_host(11, bk_cloud_id=-1)
         host_b = _make_host(12, bk_cloud_id=-1)
         strategies = {}
@@ -112,7 +117,7 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
             ]
             strategies[strategy.id] = strategy
 
-        for hosts in ([host_b], [host_a, host_b]):
+        for hosts in ([host_b], [host_a, host_b], [host_b]):
             HostManager.clear()
             HostManager.cache_by_biz(2, HostManager.to_kv(hosts, True), force=True)
             raw = {
@@ -129,13 +134,18 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
             for event in events:
                 from alarm_backends.core.alert.adapter import MonitorEventAdapter
 
-                old_hash = count_md5(
-                    dict(bk_target_ip="127.0.0.1", bk_target_cloud_id=-1, bk_topo_node=["module|10", "set|20"])
+                expected_hash = count_md5(
+                    dict(
+                        bk_target_ip="127.0.0.1",
+                        bk_target_cloud_id=-1,
+                        bk_host_id=12,
+                        bk_topo_node=["module|10", "set|20"],
+                    )
                 )
                 self.assertFalse(HostStatusFilter().filter(event))
                 RangeFilter().filter(event)
                 self.assertEqual(event.is_retains[1], event.raw_data["strategy"].id == 12)
-                self.assertEqual(event.md5_dimension, old_hash)
+                self.assertEqual(event.md5_dimension, expected_hash)
                 self.assertEqual(event.clean_dimensions()["bk_host_id"], 12)
                 kind, target_id, _ = MonitorEventAdapter.extract_target(
                     {"items": [{}]}, event.clean_dimensions(), event.clean_dimension_fields()
@@ -433,6 +443,203 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
             HostManager.refresh()
             self.assertIsNone(HostManager.get_global_unique("127.0.0.1", -1))
 
+    def test_unbound_static_and_dynamic_targets_resolve_same_biz_candidates(self):
+        old = LEGACY_UNASSIGNED_CLOUD_ID
+        ip = "127.0.0.1"
+        strategy = SimpleNamespace(bk_biz_id=2, config={})
+        for configured, candidates, expected in (
+            (old, [(11, old), (12, -1)], {11}),
+            (old, [(12, -1)], {12}),
+            (old, [(12, -1), (13, -1)], set()),
+            (old, [(11, old), (12, old), (13, -1)], set()),
+            (-1, [(11, old)], set()),
+            (-1, [(11, old), (12, -1)], {12}),
+        ):
+            with self.subTest(configured=configured, candidates=candidates):
+                HostManager.clear()
+                hosts = [_make_host(hid, bk_cloud_id=cloud) for hid, cloud in candidates]
+                HostManager.cache_by_biz(2, HostManager.to_kv(hosts, True), force=True)
+                HostManager.cache_by_biz(
+                    3, HostManager.to_kv([_make_host(14, bk_cloud_id=old, bk_biz_id=3)], True), force=True
+                )
+                addr = dict(bk_target_ip=ip, bk_target_cloud_id=str(configured))
+                node = dict(bk_obj_id="set", bk_inst_id=20)
+                static_target = [[dict(field="bk_target_ip", method="eq", value=[addr])]]
+                topo = [[dict(field="host_topo_node", method="eq", value=[node])]]
+                static, dynamic = [{"items": [{"target": target}]} for target in (static_target, topo)]
+                TargetShieldProcessor([static, dynamic], ["biz", "set", "module"]).insert_target(dynamic)
+                with HostManager.target_resolution_batch(), mock.patch.object(
+                    HostManager.cache, "hmget", wraps=HostManager.cache.hmget
+                ) as reads:
+                    static_cond, dynamic_cond = [
+                        Item(s["items"][0], strategy).target_condition_obj for s in [static, dynamic]
+                    ]
+                    self.assertEqual(
+                        sum(call[0][0] == HostManager.BIZ_IP_CACHE_KEY for call in reads.call_args_list), 1
+                    )
+                for with_id in [True, False]:
+                    static_hits, dynamic_hits = set(), set()
+                    for hid, cloud in candidates:
+                        data = dict(bk_target_ip=ip, bk_target_cloud_id=cloud, bk_topo_node=["set|20"])
+                        if with_id:
+                            data["bk_host_id"] = str(hid)
+                        if static_cond.is_match(data):
+                            static_hits.add(hid)
+                        if dynamic_cond.is_match(data):
+                            dynamic_hits.add(hid)
+                    self.assertEqual(static_hits, expected)
+                    self.assertEqual(dynamic_hits, {hid for hid, _ in candidates} - expected)
+
+    def test_target_resolution_expires_after_batch_and_rejects_stale_exact(self):
+        ip, legacy = "127.0.0.1", LEGACY_UNASSIGNED_CLOUD_ID
+        address = (ip, str(legacy))
+        old, current = _make_host(11, bk_cloud_id=legacy), _make_host(12, bk_cloud_id=-1)
+        HostManager.cache_by_biz(2, HostManager.to_kv([old, current], True), force=True)
+        with HostManager.target_resolution_batch():
+            self.assertEqual(HostManager.resolve_unassigned_targets(2, {address})[address].bk_host_id, 11)
+            HostManager.cache.hset(HostManager.CACHE_KEY, "11", HostManager.serialize(_make_host(11, bk_cloud_id=0)))
+            self.assertEqual(HostManager.resolve_unassigned_targets(2, {address})[address].bk_host_id, 11)
+        self.assertEqual(HostManager.resolve_unassigned_targets(2, {address}), {})
+        HostManager.cache_by_biz(2, HostManager.to_kv([current], True), force=True)
+        self.assertEqual(HostManager.resolve_unassigned_targets(2, {address})[address].bk_host_id, 12)
+
+        HostManager.cache.hdel(HostManager.BIZ_IP_INDEX_KEY, "2")
+        self.assertEqual(HostManager.resolve_unassigned_targets(2, {address}), {})
+
+    def test_realtime_strategy_resolves_again_after_host_change(self):
+        legacy = LEGACY_UNASSIGNED_CLOUD_ID
+        address = dict(bk_target_ip="127.0.0.1", bk_target_cloud_id=legacy)
+        target = [[dict(field="bk_target_ip", method="eq", value=[address])]]
+        strategy = SimpleNamespace(id=7, strategy_id=7, bk_biz_id=2, scenario="os", config={})
+        item = Item(dict(id=1, target=target, no_data_config={"is_enabled": False}), strategy)
+        fields = ["bk_host_id", "bk_target_ip", "bk_target_cloud_id"]
+        item.query_configs = [dict(agg_interval=60)]
+        item.data_sources = [SimpleNamespace(time_field="time")]
+        item.query = SimpleNamespace(dimensions=fields, metrics=[dict(method="REAL_TIME", field="cpu")])
+        strategy.items = [item]
+        with mock.patch("alarm_backends.service.access.data.processor.Cache"):
+            process = AccessRealTimeDataProcess(service=None)
+        process.topics = {"server|topic": dict(strategy_ids=[7], dimensions=fields)}
+        process.strategy_cache[7] = dict(time=time.time(), strategy=strategy)
+
+        with mock.patch.object(process, "push") as push:
+            for hid, cloud in [(11, legacy), (12, -1)]:
+                host = _make_host(hid, bk_cloud_id=cloud)
+                HostManager.cache_by_biz(2, HostManager.to_kv([host], True), force=True)
+                dimensions = dict(address, bk_biz_id=2, bk_host_id=hid, bk_target_cloud_id=cloud)
+                raw = dict(time=int(time.time()), metrics={"cpu": 1}, dimensions=dimensions)
+                process.queue.put(("server", [SimpleNamespace(topic="topic", value=json.dumps(raw))]))
+                process.run_handler(once=True)
+                push.assert_called_once()
+                (record,) = push.call_args[0][0]
+                self.assertTrue(record.is_retains[item.id])
+                self.assertEqual(record.dimensions["bk_host_id"], hid)
+                push.reset_mock()
+
+    def test_non_biz_target_requires_global_unique_snapshot(self):
+        address = dict(bk_target_ip="127.0.0.1", bk_target_cloud_id=-1)
+        target = [[dict(field="bk_target_ip", method="eq", value=[address])]]
+        item = Item(dict(target=target), SimpleNamespace(bk_biz_id=-100, config={}))
+        data = dict(address, bk_host_id=11)
+        snapshot = {}
+        host = _make_host(11, bk_cloud_id=-1)
+        HostManager.cache_by_biz(2, HostManager.to_kv([host], True), force=True, snapshot=snapshot)
+        self.assertFalse(item.target_condition_obj.is_match(data))
+        HostManager._publish_global_snapshot(snapshot)
+        self.assertTrue(item.target_condition_obj.is_match(data))
+        self.assertFalse(item.target_condition_obj.is_match(dict(data, bk_host_id=12)))
+        other = _make_host(12, bk_biz_id=3, bk_cloud_id=-1)
+        HostManager.cache_by_biz(3, HostManager.to_kv([other], True), force=True, snapshot=snapshot)
+        HostManager._publish_global_snapshot(snapshot)
+        self.assertFalse(item.target_condition_obj.is_match(data))
+
+    def test_heartbeat_without_ip_keeps_agent_after_cloud_move(self):
+        host = _make_host(11, bk_cloud_id=0)
+        host.bk_agent_id = "agent-a"
+        other = _make_host(12, bk_biz_id=3, bk_cloud_id=0)
+        HostManager.cache_by_biz(2, HostManager.to_kv([host], True), force=True)
+        HostManager.cache_by_biz(3, HostManager.to_kv([other], True), force=True)
+        strategy = SimpleNamespace(items=[SimpleNamespace(metric_ids=[AgentEvent.METRIC_ID])])
+        alarm = dict(_cloudid_=-1, _host_="", _agent_id_=host.bk_agent_id)
+        with mock.patch.object(HostManager, "get_by_agent_id", return_value=host) as lookup:
+            (event,) = AgentEvent(alarm, {2: {7: strategy}, 3: {8: strategy}}).full()
+            lookup.assert_called_once_with(host.bk_agent_id)
+        self.assertEqual(event.raw_data["_biz_id_"], 2)
+        self.assertEqual(event.clean_dimensions()["bk_host_id"], 11)
+        self.assertEqual(event.resolved_host.bk_host_id, 11)
+
+    def test_agent_lookup_miss_does_not_rebind_late_event(self):
+        host = _make_host(12, bk_cloud_id=-1)
+        host.bk_agent_id = "agent-b"
+        with mock.patch.object(HostManager, "get_by_agent_id", return_value=None), mock.patch.object(
+            HostManager, "get_global_unique", return_value=host
+        ):
+            self.assertEqual(self._custom_events("agent-a"), [])
+            self.assertEqual(len(self._custom_events("agent-b")), 1)
+            self.assertEqual(len(self._custom_events("90000001:127.0.0.1")), 1)
+            self.assertEqual(len(self._custom_events()), 1)
+            part = AgentEvent({"_host_": "", "_agent_id_": "-1:2001:db8::1"}, {})
+            self.assertEqual(part.get_plat_info(part.raw_data), ("-1", 0, "2001:db8::1"))
+            host.bk_agent_id = ""
+            self.assertEqual(self._custom_events("agent-a"), [])
+
+    @mock.patch(
+        "alarm_backends.core.storage.redis_cluster.get_node_by_strategy_id",
+        return_value=SimpleNamespace(id=1, cache_type="RedisCache", host="localhost", port=6379, password=None),
+    )
+    def test_heartbeat_identity_reaches_anomaly_and_checkpoint_keys(self, _router):
+        for strategy_id, ip in enumerate(("", "127.0.0.1"), start=71):
+            with self.subTest(ip=ip):
+                HostManager.clear()
+                hosts = [_make_host(hid, ip=ip, ipv6=f"2001:db8::{hid}", bk_cloud_id=-1) for hid in (11, 12)]
+                for h in hosts:
+                    h.bk_agent_id = f"agent-{h.bk_host_id}"
+                strategy = SimpleNamespace(id=strategy_id, bk_biz_id=2, config={}, gen_strategy_snapshot=lambda: "test")
+                item = Item(
+                    dict(
+                        id=1,
+                        algorithms=[{"level": 1}],
+                        target=[
+                            [dict(field="host_topo_node", method="eq", value=[dict(bk_obj_id="set", bk_inst_id=20)])]
+                        ],
+                    ),
+                    strategy,
+                )
+                item.query_configs = [{}]
+                item.metric_ids = {AgentEvent.METRIC_ID}
+                strategy.items = [item]
+                events = []
+                # 同一心跳在同址主机加入、退出后重放，异常和检查点必须稳定。
+                for active in (hosts[:1], hosts, hosts[:1]):
+                    HostManager.cache_by_biz(2, HostManager.to_kv(active, True), force=True)
+                    payload = [dict(bizid=0, cloudid=-1, ip=ip, agent_id=h.bk_agent_id) for h in active]
+                    raw = dict(
+                        server="127.0.0.1",
+                        utctime2=1700000000,
+                        value=[dict(event_title="lost", extra=dict(type=2, host=payload))],
+                    )
+                    with mock.patch.object(
+                        HostManager, "get_by_agent_id", side_effect={h.bk_agent_id: h for h in active}.get
+                    ):
+                        process = BaseAccessEventProcess()
+                        process.record_list = AgentEvent(raw, {2: {strategy.id: strategy}}).flat()
+                        process.filters = [HostStatusFilter(), RangeFilter()]
+                        process.handle()
+                        process.push_to_check_result()
+                        events.extend(process.record_list)
+                self.assertTrue(all(event.is_retains[1] for event in events))
+                self.assertEqual([e.clean_dimensions()["bk_host_id"] for e in events], [11, 11, 12, 11])
+                self.assertEqual(len({e.data["data"]["record_id"] for e in events}), 2)
+                self.assertEqual(len({e.data["anomaly"][1]["anomaly_id"] for e in events}), 2)
+                self.assertEqual(events[0].md5_dimension, events[-1].md5_dimension)
+                checkpoints = cache_key.LAST_CHECKPOINTS_CACHE_KEY
+                key = checkpoints.get_key(strategy_id=strategy.id, item_id=item.id)
+                fields = {checkpoints.get_field(dimensions_md5=e.md5_dimension, level=e.level) for e in events}
+                self.assertEqual(len(fields), 2)
+                self.assertEqual(
+                    {k: int(v) for k, v in checkpoints.client.hgetall(key).items()}, {f: 1700000000 for f in fields}
+                )
+
     def test_static_target_only_suppresses_bound_host_after_ip_reuse(self):
         for configured, actual in [(0, 0), (5, 5), (LEGACY_UNASSIGNED_CLOUD_ID, -1)]:
             with self.subTest(cloud=configured):
@@ -445,8 +652,10 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
                 dynamic = {"items": [{"target": topo}]}
                 strategies = [{"items": [{"target": static_target}]}, dynamic]
                 TargetShieldProcessor(strategies, ["biz", "set", "module"]).insert_target(dynamic)
-                static_cond = TargetCondition(static_target)
-                dynamic_cond = TargetCondition(dynamic["items"][0]["target"])
+                hosts = [_make_host(801, bk_cloud_id=actual), _make_host(802, ip="127.0.0.2", bk_cloud_id=actual)]
+                HostManager.cache_by_biz(2, HostManager.to_kv(hosts, True), force=True)
+                strategy = SimpleNamespace(bk_biz_id=2, config={})
+                static_cond, dynamic_cond = [Item(s["items"][0], strategy).target_condition_obj for s in strategies]
                 for host_id, ip, is_static in [
                     ("801", "127.0.0.1", True),
                     (801, "127.0.0.3", True),
@@ -560,7 +769,8 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
         dyn_target = [[{"field": "host_topo_node", "method": "eq", "value": [{"bk_obj_id": "set", "bk_inst_id": 20}]}]]
         dyn_strategy = {"items": [{"target": dyn_target}]}
         TargetShieldProcessor(strategies + [dyn_strategy], ["biz", "set", "module"]).insert_target(dyn_strategy)
-        suppressed_cond = TargetCondition(dyn_strategy["items"][0]["target"])
+        HostManager.cache_by_biz(2, HostManager.to_kv([_make_host(11, bk_cloud_id=-1)], True), force=True)
+        suppressed_cond = Item(dyn_strategy["items"][0], SimpleNamespace(bk_biz_id=2, config={})).target_condition_obj
         self.assertFalse(
             suppressed_cond.is_match(
                 {"bk_topo_node": ["set|20"], "bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "-1"}
@@ -579,7 +789,7 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
         target_cfg = [
             [{"field": "ip", "method": "eq", "value": [{"ip": "127.0.0.3", "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}]}]
         ]
-        fake_item = SimpleNamespace(target=target_cfg, target_condition_obj=TargetCondition(target_cfg))
+        fake_item = Item({"target": target_cfg}, SimpleNamespace(bk_biz_id=2, config={}))
         fake_alert = SimpleNamespace(
             id="alert-1",
             strategy_id=10,

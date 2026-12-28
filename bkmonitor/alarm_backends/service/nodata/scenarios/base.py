@@ -189,11 +189,11 @@ class HostScenario(BaseScenario):
             return points
         if not any(str(inst.get("bk_host_id") or 0) != "0" for inst in target[0][0]["value"]):
             return points
+        condition = self.item.target_condition_obj
         return (
             point
             for point in points
-            if str(point.dimensions.get("bk_host_id") or 0) == "0"
-            or self.item.target_condition_obj.is_match(point.dimensions)
+            if str(point.dimensions.get("bk_host_id") or 0) == "0" or condition.is_match(point.dimensions)
         )
 
     def can_merge_clouds(self, dimensions):

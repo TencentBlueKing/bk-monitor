@@ -664,7 +664,14 @@ class TestMonitorWebResourcesCompat(TestCase):
         bound = {"bk_host_id": 101, "bk_target_ip": "127.0.0.1", "bk_target_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}
         unbound = {"bk_target_ip": "127.0.0.2", "bk_target_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}
         for method in ("eq", "neq"):
-            cond = TargetCondition([[{"field": "bk_target_ip", "method": method, "value": [bound, unbound]}]])
+            resolved = {
+                ("127.0.0.1", str(LEGACY_UNASSIGNED_CLOUD_ID)): _make_host(101, bk_cloud_id=-1),
+                ("127.0.0.2", str(LEGACY_UNASSIGNED_CLOUD_ID)): _make_host(102, ip="127.0.0.2", bk_cloud_id=-1),
+            }
+            cond = TargetCondition(
+                [[{"field": "bk_target_ip", "method": method, "value": [bound, unbound]}]],
+                resolve_hosts=lambda addresses: resolved,
+            )
             for cloud in (LEGACY_UNASSIGNED_CLOUD_ID, -1):
                 event = {"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": cloud}
                 self.assertEqual(cond.is_match(dict(event, bk_host_id=102)), method == "neq")
@@ -682,7 +689,15 @@ class TestMonitorWebResourcesCompat(TestCase):
                 }
             ]
         ]
-        cond = TargetCondition(legacy_target)
+        self.assertFalse(
+            TargetCondition(legacy_target).is_match({"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "-1"})
+        )
+        cond = TargetCondition(
+            legacy_target,
+            resolve_hosts=lambda addresses: {
+                ("127.0.0.1", str(LEGACY_UNASSIGNED_CLOUD_ID)): _make_host(101, bk_cloud_id=-1)
+            },
+        )
         self.assertTrue(cond.is_match({"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "-1"}))
         self.assertTrue(cond.is_match({"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "90000001"}))
         self.assertFalse(cond.is_match({"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": "0"}))

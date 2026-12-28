@@ -35,7 +35,7 @@ class Filterer(object):
         self.filters = []
 
     def add_filter(self, f):
-        if not (f in self.filters):
+        if f not in self.filters:
             self.filters.append(f)
 
     def remove_filter(self, f):
@@ -66,7 +66,7 @@ class Fullerer(object):
         self.fullers = []
 
     def add_fuller(self, f):
-        if not (f in self.fullers):
+        if f not in self.fullers:
             self.fullers.append(f)
 
     def remove_fuller(self, f):
@@ -158,6 +158,15 @@ class BaseAccessProcess(Filterer, Fullerer):
         raise NotImplementedError("push must be implemented " "by BaseAccessProcess subclasses")
 
     def handle(self):
+        from alarm_backends.core.cache.cmdb import HostManager
+
+        try:
+            with HostManager.target_resolution_batch():
+                self._handle_records()
+        finally:
+            self.post_handle()
+
+    def _handle_records(self):
         record_list = []
         for r in self.record_list:
             # 补充维度：比如：业务、集群、模块等信息
@@ -181,7 +190,6 @@ class BaseAccessProcess(Filterer, Fullerer):
             output.append(r)
 
         self.record_list = output
-        self.post_handle()
 
     def post_handle(self):
         pass

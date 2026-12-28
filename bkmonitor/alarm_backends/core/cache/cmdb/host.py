@@ -12,6 +12,7 @@ specific language governing permissions and limitations under the License.
 import json
 import uuid
 from collections import defaultdict
+from contextlib import contextmanager
 from typing import Dict, List, Optional, Set
 
 from django.conf import settings
@@ -248,6 +249,77 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
             return False
         canon_ip = _canonical_host_ip(ip)
         return bool(canon_ip) and any(_canonical_host_ip(addr) == canon_ip for addr in host_inner_addresses(host))
+
+    @staticmethod
+    @contextmanager
+    def target_resolution_batch():
+        """同批上报的静态策略与动态排除共享主机解析结果，包含未命中。"""
+        previous = getattr(local, "target_hosts", None)
+        previous_conditions = getattr(local, "target_conditions", None)
+        local.target_hosts = {}
+        local.target_conditions = {}
+        try:
+            yield
+        finally:
+            local.target_hosts = previous
+            local.target_conditions = previous_conditions
+
+    @classmethod
+    def resolve_unassigned_targets(cls, bk_biz_id, addresses):
+        """批量解析规范化的 (IP, 管控区) 到业务内唯一主机。空值或歧义不能作为回退依据。"""
+        from api.cmdb.default import LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID
+
+        if not addresses:
+            return {}
+        try:
+            biz_id = int(bk_biz_id)
+        except (TypeError, ValueError):
+            return {}
+        if not biz_id or isinstance(bk_biz_id, bool):
+            return {}
+        batch = getattr(local, "target_hosts", None)
+        if biz_id < 0:
+            # 非业务空间没有独立的 CMDB 索引，只用完整全局快照中的唯一候选。
+            cache = batch.setdefault(biz_id, {}) if batch is not None else {}
+            missing = set(addresses) - cache.keys()
+            if missing:
+                resolved = cls.get_unassigned_snapshot(missing)
+                cache.update((key, resolved.get(key)) for key in missing)
+            return {key: cache[key] for key in addresses if cache[key]}
+
+        # 首次构建完成前，新区字段可能先于原区写入，不能据此断定原区不存在。
+        if batch is None or biz_id not in batch:
+            ready = cls.cache.hexists(cls.BIZ_IP_INDEX_KEY, str(biz_id))
+            cache = {} if ready else None
+            if batch is not None:
+                batch[biz_id] = cache
+        else:
+            cache = batch[biz_id]
+        if cache is None:
+            return {}
+        missing_ips = {ip for ip, cloud in addresses if (ip, cloud) not in cache}
+        legacy, current = str(LEGACY_UNASSIGNED_CLOUD_ID), str(UNASSIGNED_CLOUD_ID)
+        # 同一次 HMGET 读取新旧索引，避免原区和回退区来自不同刷新时刻。
+        fields = [(ip, cloud) for ip in missing_ips for cloud in (legacy, current)]
+        if fields:
+            keys = [cls.biz_ip_key(biz_id, ip, cloud) for ip, cloud in fields]
+            candidates = {}
+            for address, raw in zip(fields, cls.cache.hmget(cls.BIZ_IP_CACHE_KEY, keys)):
+                if raw is None:
+                    continue
+                try:
+                    ids = json.loads(raw)
+                except (ValueError, TypeError):
+                    ids = []
+                candidates[address] = str(ids[0]) if isinstance(ids, list) and len(ids) == 1 else None
+            hosts = cls.multi_get_with_dict({hid for hid in candidates.values() if hid})
+            for ip, cloud in fields:
+                host = hosts.get(candidates.get((ip, cloud)))
+                cache[(ip, cloud)] = host if cls.matches_biz_address(host, biz_id, ip, cloud) else None
+            for ip in missing_ips:
+                if (ip, legacy) not in candidates:
+                    cache[(ip, legacy)] = cache[(ip, current)]
+        return {key: cache[key] for key in addresses if cache.get(key)}
 
     @classmethod
     def get_by_biz_ip(cls, bk_biz_id, ip, bk_cloud_id=0, using_mem=False, using_api=False):
