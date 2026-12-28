@@ -168,6 +168,23 @@ def test_sdk_index_uses_any_item_and_preserves_other_business(state):
     assert int(state.cache.get(Manager.LAST_UPDATED_CACHE_KEY)) == 1000
 
 
+def test_sdk_full_index_scans_all_queries_and_deduplicates_strategy_ids(state):
+    state.current["items"][0]["query_configs"].append({"intelligent_detect": {"use_sdk": True}})
+    state.current["items"].append(strategy(sdk=True)["items"][0])
+    Manager.refresh_aiops_sdk_strategy_ids([state.current])
+    assert Manager.get_aiops_sdk_strategy_ids() == [1]
+
+
+def test_sdk_incremental_index_and_signal_find_later_item_query(state):
+    state.current["items"][0]["query_configs"][0]["intelligent_detect"] = {"use_sdk": False}
+    sdk_item = strategy(sdk=True)["items"][0]
+    state.current["items"].append(sdk_item)
+    Manager.smart_refresh()
+
+    assert Manager.get_aiops_sdk_strategy_ids() == [1]
+    module.sync_aiops_strategy_signal.assert_called_once_with("modify", 1, 990.0)
+
+
 @pytest.mark.parametrize("failure", ["read", "publish", "signal"])
 def test_failed_refresh_keeps_success_cursor(state, monkeypatch, failure):
     if failure == "read":
