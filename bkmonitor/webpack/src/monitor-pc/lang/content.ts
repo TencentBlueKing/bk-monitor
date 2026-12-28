@@ -719,4 +719,5 @@ export default {
   操作数: 'Number of operations',
   请求失败数: 'Number of failed requests',
   'View 排序方式': 'View sort by',
+  错误分布: 'Error distribution',
 };

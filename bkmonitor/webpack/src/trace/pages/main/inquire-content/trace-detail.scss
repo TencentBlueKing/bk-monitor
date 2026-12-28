@@ -44,6 +44,7 @@ $rateColor: #30b897 #55c2a9 #7bccbb #9fd7cc #c5e1de #dddfe3 #e9d3d7 #e8bbbe #e8a
     padding-right: 40px;
     padding-left: 40px;
     margin-top: 12px;
+    font-family: 'Noto Sans SC', sans-serif;
 
     .message-item {
       display: flex;
@@ -86,12 +87,13 @@ $rateColor: #30b897 #55c2a9 #7bccbb #9fd7cc #c5e1de #dddfe3 #e9d3d7 #e8bbbe #e8a
     display: inline-block;
     padding-left: 40px;
     margin-top: 8px;
+    font-family: 'Noto Sans SC', sans-serif;
 
     .item-card {
       position: relative;
+      float: left;
       box-sizing: border-box;
       display: flex;
-      float: left;
       gap: 4px;
       align-items: center;
       height: 28px;
@@ -165,6 +167,103 @@ $rateColor: #30b897 #55c2a9 #7bccbb #9fd7cc #c5e1de #dddfe3 #e9d3d7 #e8bbbe #e8a
 
         .icon-mind-fill {
           color: #ea3636;
+        }
+      }
+    }
+
+    /* 错误统计卡片：当前 Trace 错误总数 + 模型执行错误 / 其他调用错误分项，同卡片内用分隔线隔开 */
+    .error-classify-group {
+      float: left;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      height: 28px;
+      padding: 0 9px;
+      margin: 0 8px 6px 0;
+      font-size: 12px;
+      line-height: 20px;
+      color: #313238;
+      background: #fff;
+      border: 1px solid #dfe6f0;
+      border-radius: 4px;
+
+      .error-divider {
+        width: 1px;
+        height: 12px;
+        background-color: #dcdee5;
+      }
+
+      .error-item {
+        display: flex;
+        gap: 3px;
+        align-items: center;
+        font-family: 'Noto Sans SC', sans-serif;
+        color: #3a84ff;
+        cursor: pointer;
+
+        .error-item-icon {
+          font-size: 16px;
+          color: #ea3636;
+        }
+
+        .error-item-name {
+          font-weight: 500;
+        }
+
+        .error-item-count {
+          box-sizing: border-box;
+          min-width: 20px;
+          height: 20px;
+          padding: 0 6px;
+          font-weight: 700;
+          line-height: 20px;
+          color: #3a84ff;
+          text-align: center;
+          background-color: #e1ecff;
+          border-radius: 10px;
+        }
+
+        /* 总错误：展示态，深色加粗 */
+        &.is-total {
+          gap: 5px;
+          color: #313238;
+          cursor: pointer;
+
+          .error-item-name {
+            font-weight: 400;
+          }
+
+          .error-item-count {
+            min-width: auto;
+            padding: 0;
+            color: #313238;
+            background-color: transparent;
+          }
+
+          /* 零值总错误置灰且不可点击 */
+          &.is-disabled {
+            color: #979ba5;
+            cursor: default;
+
+            .error-item-count {
+              color: #979ba5;
+              background-color: transparent;
+            }
+          }
+        }
+
+        &.is-disabled {
+          color: #979ba5;
+          cursor: default;
+
+          .error-item-name {
+            font-weight: 400;
+          }
+
+          .error-item-count {
+            color: #979ba5;
+            background-color: #f0f4fa;
+          }
         }
       }
     }
@@ -541,5 +640,64 @@ $rateColor: #30b897 #55c2a9 #7bccbb #9fd7cc #c5e1de #dddfe3 #e9d3d7 #e8bbbe #e8a
   .icon-monitor {
     margin-right: 6px;
     font-size: 16px;
+  }
+}
+
+.error-item-distribution {
+  min-width: 176px;
+  font-size: 12px;
+
+  .distribution-title {
+    padding-bottom: 8px;
+    margin-bottom: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 20px;
+    color: #313238;
+    border-bottom: 1px solid #eaebf0;
+  }
+
+  .distribution-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .distribution-label {
+    flex: 1;
+    color: #4e5e7a;
+  }
+
+  .distribution-count {
+    box-sizing: border-box;
+    min-width: 24px;
+    height: 20px;
+    padding: 0 6px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 20px;
+    color: #3a84ff;
+    text-align: center;
+    background-color: #f0f5ff;
+    border-radius: 10px;
+  }
+
+  .distribution-item {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    height: 24px;
+    line-height: 24px;
+
+    &.is-zero {
+      .distribution-label,
+      .distribution-count {
+        color: #979ba5;
+      }
+
+      .distribution-count {
+        background-color: #f0f4fa;
+      }
+    }
   }
 }

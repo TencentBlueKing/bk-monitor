@@ -79,6 +79,11 @@ export default defineComponent({
       type: Number,
       default: 0,
     },
+    /** 顶部错误分项注入的分类定位条件名称；非空时搜索框展示该条件 */
+    errorClassifyLabel: {
+      type: String,
+      default: '',
+    },
     showSession: {
       type: Boolean,
       default: false,
@@ -205,6 +210,7 @@ export default defineComponent({
             <div class='llm-execution-search'>
               <ObservationSearch
                 activeIndex={props.searchActiveIndex}
+                classifyLabel={props.errorClassifyLabel}
                 keyword={props.keyword}
                 matchCount={props.searchMatchCount}
                 placeholder={t('搜索 名称、模型、Span ID')}
