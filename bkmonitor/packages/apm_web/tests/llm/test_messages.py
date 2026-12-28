@@ -1,4 +1,4 @@
-"""验证会话、过程和工具详情之间的消息关联。"""
+"""验证会话问答与单轮过程的小鲸消息。"""
 
 import json
 from fnmatch import fnmatchcase
@@ -35,10 +35,6 @@ def build_process(rows, entity_set):
 
 def build_session(first, last, entity_set):
     return messages.build_session(adapt_messages(first, entity_set), adapt_messages(last, entity_set))
-
-
-def build_tool(rows, entity_set):
-    return messages.build_tool(adapt_messages(rows, entity_set))
 
 
 def span(sid: str, operation: str, parent: str = "", /, **attrs) -> dict:
@@ -90,8 +86,7 @@ def test_process_removes_only_the_repeated_final_text():
     data = build_process(spans, DEFAULT)
     assert [(m["role"], m["content"]) for m in data["messages"]] == [("assistant", "answer"), ("reasoning", ["step"])]
     assert "duration" not in data["messages"][-1]
-    assert (data["links"][-1]["output_index"], data["links"][-1]["part_index"]) == (0, 0)
-    assert [link["span_id"] for link in data["links"]] == ["first", "last"]
+    assert set(data) == {"messages"}
 
 
 def test_call_ids_are_scoped_to_the_nearest_agent_across_wrappers():
@@ -105,53 +100,45 @@ def test_call_ids_are_scoped_to_the_nearest_agent_across_wrappers():
         span("nested", "wrapper", "child"),
         tool("child-tool", "nested"),
     ]
+    for row in spans:
+        if row["attributes"]["gen_ai.operation.name"] == "execute_tool":
+            row["attributes"]["gen_ai.tool.call.result"] = row["span_id"]
     data = build_process(spans, DEFAULT)
-    outer, inner = data["links"]
-    assert (outer["span_id"], outer["agent_span_id"], outer["tool_span_id"]) == ("a", "root", "delegate")
-    assert (inner["span_id"], inner["agent_span_id"], inner["tool_span_id"]) == ("b", "child", "child-tool")
-    assert inner["parent_agent_span_id"] == "root"
-    assert inner["parent_tool_span_id"] == outer["tool_span_id"]
+    outer, parent, inner, child = data["messages"]
+    assert [parent["content"], child["content"]] == ["delegate", "child-tool"]
+    assert outer["tool_calls"][0]["id"] == parent["tool_call_id"]
+    assert inner["tool_calls"][0]["id"] == child["tool_call_id"]
     assert len({m["message_id"] for m in data["messages"]}) == 4
     assert len({m["tool_call_id"] for m in data["messages"] if m["role"] == "tool"}) == 2
 
 
 @pytest.mark.parametrize(("requests", "results"), [(1, 0), (1, 2), (2, 1)])
-def test_only_unique_matches_link_to_tool_execution(requests, results):
+def test_process_omits_unmatched_or_ambiguous_calls(requests, results):
     spans = [span("root", "invoke_agent")]
     spans.extend(model(f"m{i}", "root") for i in range(requests))
     spans.extend(tool(f"t{i}", "root") for i in range(results))
 
     data = build_process(spans, DEFAULT)
-    assert [m["role"] for m in data["messages"]] == ["assistant"] * requests
-    assert all("tool_span_id" not in link for link in data["links"])
+    assert data == {"messages": []}
 
 
-def test_tool_detail_updates_failed_call_in_place():
+def test_process_includes_tool_arguments_output_and_error():
     execution = tool("exec", "root")
-    execution["status"] = {"code": 2}
-    data = build_process([span("root", "invoke_agent"), model("m", "root"), execution], DEFAULT)
-    call, result = data["messages"]
-    assert data["links"][0]["content_state"] == "deferred"
-    assert data["links"][0]["tool_message_id"] == result["message_id"]
-    assert call["tool_calls"][0]["id"] == result["tool_call_id"]
-    assert call["tool_calls"][0]["function"]["arguments"] == ""
-    assert (result["status"], result["duration"], result["content"]) == ("error", 2.5, "")
-
     execution["status"] = {"code": 2, "message": "failed"}
     execution["attributes"].update(
         {
-            "gen_ai.tool.description": "lookup value",
+            "gen_ai.tool.type": "skill",
             "gen_ai.tool.call.arguments": {"n": 1},
             "gen_ai.tool.call.result": {"ok": False},
         }
     )
-    detail = build_tool([execution], DEFAULT)
-    updated, error = detail["messages"]
-    assert detail["links"][0]["content_state"] == "loaded"
-    assert [m["id"] for m in detail["messages"]] == [call["message_id"], result["message_id"]]
-    assert updated["tool_calls"][0]["function"]["description"] == "lookup value"
-    assert error["tool_call_id"] == result["tool_call_id"]
-    assert (error["status"], error["error"], json.loads(error["content"])) == ("error", "failed", {"ok": False})
+    data = build_process([span("root", "invoke_agent"), model("m", "root"), execution], DEFAULT)
+    call, error = data["messages"]
+    invocation = call["tool_calls"][0]
+    assert invocation["function"] == {"name": "lookup", "arguments": '{"n":1}', "function_type": "skill"}
+    assert error["tool_call_id"] == invocation["id"]
+    assert (error["status"], error["error"], error["duration"]) == ("error", "failed", 2.5)
+    assert json.loads(error["content"]) == {"ok": False}
 
 
 def test_aidev_legacy_agent_uses_the_model_output():
@@ -173,15 +160,17 @@ def test_unknown_execution_status_keeps_reported_tool_output():
     execution = tool("exec", "root")
     execution["status"] = {"code": 0}
     execution["attributes"]["gen_ai.tool.call.result"] = "value"
-    data = build_tool([execution], DEFAULT)
+    rows = [span("root", "invoke_agent"), model("m", "root"), execution]
+    data = build_process(rows, DEFAULT)
     assert data["messages"][-1]["content"] == "value"
-    assert data["links"][0]["tool_status"] == "unknown"
+    assert data["messages"][-1]["status"] == "complete"
+    del execution["attributes"]["gen_ai.tool.call.result"]
+    assert build_process(rows, DEFAULT) == {"messages": []}
 
 
 def test_detached_tools_do_not_match_by_id_alone():
     data = build_process([model("m", "missing"), tool("t", "other")], DEFAULT)
-    assert data["links"][0]["content_state"] == "unmatched"
-    assert len(data["messages"]) == 1
+    assert data == {"messages": []}
 
 
 REQUEST = {"bk_biz_id": 2, "app_name": "demo"}
@@ -192,12 +181,19 @@ REQUEST = {"bk_biz_id": 2, "app_name": "demo"}
     [
         {"mode": "session"},
         {"mode": "process"},
-        {"mode": "tool", "span_id": "s"},
-        {"mode": "tool", "trace_id": "t"},
+        {"mode": "tool", "trace_id": "t", "span_id": "s"},
     ],
 )
 def test_mode_parameters(params):
     assert not ListSessionMessagesResource.RequestSerializer(data={**REQUEST, **params}).is_valid()
+
+
+def test_process_only_requires_trace_id_in_addition_to_application():
+    params = {**REQUEST, "mode": "process", "trace_id": "trace"}
+    serializer = ListSessionMessagesResource.RequestSerializer(data=params)
+    assert serializer.is_valid()
+    assert serializer.validated_data == params
+    assert "span_id" not in serializer.fields
 
 
 @pytest.fixture
@@ -237,7 +233,7 @@ def test_session_returns_all_turns_in_start_order_without_loading_process(query)
     query.query_group_trace_list.return_value = [{"trace_id": tid} for tid in [*ids, ids[0]]]
     query.query_trace_preview.return_value = agents[1::2] + agents[::2]
     data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
-    assert set(data) == {"mode", "messages", "links"}
+    assert set(data) == {"messages", "links"}
     assert [m["content"] for m in data["messages"]] == [value for i in range(60) for value in (f"q{i}", f"a{i}")]
     assert [link["trace_id"] for link in data["links"][::2]] == [a["trace_id"] for a in agents]
     query.query_group_trace_list.assert_called_once()
@@ -249,7 +245,6 @@ def test_session_returns_all_turns_in_start_order_without_loading_process(query)
 def test_empty_session_skips_previews(query):
     query.query_group_trace_list.return_value = []
     assert ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"}) == {
-        "mode": "session",
         "messages": [],
         "links": [],
     }
@@ -271,7 +266,7 @@ def test_session_fetches_only_one_agent_per_turn_and_checks_session(query):
     query.query_trace_preview.return_value = [agent]
     params = {**REQUEST, "mode": "session", "session_id": "s"}
     data = ListSessionMessagesResource().request(params)
-    assert data["links"][0]["status"] == "stop"
+    assert data["links"] == [{"message_id": data["messages"][0]["message_id"], "trace_id": "trace"}]
     assert query.query_group_trace_list.call_args.kwargs["group_ids"] == ["s"]
     query.query_trace_preview.assert_called_once()
     assert query.query_trace_preview.call_args.args == (["trace"],)
@@ -294,11 +289,13 @@ def test_process_queries_once_and_fails_instead_of_returning_partial_trace(query
     query.query_by_group_ids.assert_called_once()
     args, kwargs = query.query_by_group_ids.call_args
     assert args == ("trace_id", ["trace"]) and set(kwargs) == {"fields"}
+    assert {"status.message", "attributes.gen_ai.tool.call.arguments", "attributes.gen_ai.tool.call.result"}.issubset(
+        kwargs["fields"]
+    )
     assert not {
         "events",
         "attributes.gen_ai.input.messages",
-        "attributes.gen_ai.tool.call.result",
-        "attributes.gen_ai.tool.call.arguments",
+        "attributes.gen_ai.tool.description",
         "attributes.gen_ai.tool.definitions",
     }.intersection(kwargs["fields"])
     query.QUERY_MAX_LIMIT = 4
@@ -306,21 +303,40 @@ def test_process_queries_once_and_fails_instead_of_returning_partial_trace(query
         ListSessionMessagesResource().request(params)
 
 
-def test_tool_cannot_read_a_different_trace_or_non_tool_span(query):
+def test_process_batches_tool_payloads_without_model_inputs(query):
+    root = span("root", "invoke_agent", **{OUTPUT: [text_message("assistant", "done")]})
+    first, second = tool("t1", "root"), tool("t2", "root")
+    for execution in (first, second):
+        sid = execution["span_id"]
+        execution["attributes"] = {"tool.name": "lookup", "gen_ai.tool.call.id": sid, "tool.output": sid}
+    rows = [root, model("m", "root", {**CALL, "id": "t1"}, {**CALL, "id": "t2"}), first, second]
+
+    def fetch(key, ids, *, fields, extra_filter=None):
+        assert key == "trace_id" and ids == ["trace"]
+        if extra_filter is None:
+            assert "attributes.traceloop.entity.input" not in fields
+            return _project(rows, fields)
+        assert extra_filter == Q(span_id__eq=["t1", "t2"])
+        return _project([first, second], fields)
+
+    query.query_by_group_ids.side_effect = fetch
+    data = ListSessionMessagesResource().request({**REQUEST, "mode": "process", "trace_id": "trace"})
+    assert query.query_by_group_ids.call_count == 2
+    assert [m["content"] for m in data["messages"] if m["role"] == "tool"] == ["t1", "t2"]
+
+
+def test_process_excludes_tool_from_another_trace(query):
     other = tool("t", "root")
     other["trace_id"] = "other"
-    query.query_by_group_ids.return_value = [other, model("t", "root")]
-    data = ListSessionMessagesResource().request({**REQUEST, "mode": "tool", "trace_id": "trace", "span_id": "t"})
-    assert data["messages"] == []
-    args, kwargs = query.query_by_group_ids.call_args
-    assert args == ("span_id", ["t"]) and kwargs["extra_filter"] == Q(trace_id__eq=["trace"])
-    assert kwargs["limit"] == 1 and "attributes.gen_ai.tool.call.result" in kwargs["fields"]
+    query.query_by_group_ids.return_value = [span("root", "invoke_agent"), model("m", "root"), other]
+    data = ListSessionMessagesResource().request({**REQUEST, "mode": "process", "trace_id": "trace"})
+    assert data == {"messages": []}
 
 
 def test_disabled_application_never_queries_spans(settings, query):
     settings.LLM_BIZ_LIST = []
     data = ListSessionMessagesResource().request({**REQUEST, "mode": "process", "trace_id": "trace"})
-    assert data["messages"] == data["links"] == []
+    assert data == {"messages": []}
     query.query_by_group_ids.assert_not_called()
 
 
@@ -352,7 +368,7 @@ def test_model_only_session_needs_a_confirmed_last_output(query, last_id):
     query.query_trace_preview.side_effect = [[], [first], [last] if last_id else []]
     data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
     assert [m["content"] for m in data["messages"]] == (["q", "answer"] if last_id == "s" else ["q"])
-    assert data["links"][0]["status"] == ("complete" if last_id == "s" else "stop")
+    assert len(data["links"]) == len(data["messages"])
     query.query_by_group_ids.assert_not_called()
 
 
@@ -432,11 +448,11 @@ def test_process_skips_child_agent_output_but_keeps_its_model(query):
     data = ListSessionMessagesResource().request({**REQUEST, "mode": "process", "trace_id": "trace"})
     query.query_by_group_ids.assert_called_once()
     assert data["messages"][0]["content"] == "step"
-    assert data["links"][0]["agent_span_id"] == "child"
+    assert set(data) == {"messages"}
 
 
 def test_message_projection_and_filters_only_include_active_products():
-    for mode in ("session", "input", "output", "tool", "process", "structure"):
+    for mode in ("session", "input", "output", "process", "structure"):
         fields = message_fields.query_fields({"default"}, mode)
         assert not any("traceloop" in f or "langfuse" in f or f.endswith(".value") or f == "events" for f in fields)
     mixed = set(LLMProduct.values)
@@ -459,28 +475,22 @@ def test_reused_call_id_needs_a_unique_name_on_both_sides():
     other = {**CALL, "name": "other"}
     rows = [span("root", "invoke_agent"), model("m", "root", other, CALL), tool("t", "root")]
     result = build_process(rows, DEFAULT)
-    assert [link["content_state"] for link in result["links"]] == ["unmatched", "deferred"]
-    assert result["links"][1]["tool_span_id"] == "t"
-    assert json.loads(result["messages"][0]["tool_calls"][0]["function"]["arguments"]) == {"n": 1}
+    call, response = result["messages"]
+    assert call["tool_calls"][0]["function"] == {"name": "lookup", "arguments": ""}
+    assert response["tool_call_id"] == call["tool_calls"][0]["id"]
 
 
 @pytest.mark.parametrize(("attrs", "expected"), [({}, ""), ({"gen_ai.tool.call.arguments": {"n": 2}}, '{"n":2}')])
-def test_tool_detail_only_reads_the_requested_execution(query, attrs, expected):
+def test_process_reads_arguments_from_tool_span(query, attrs, expected):
     execution = tool("t", "root")
     execution["attributes"].update(attrs)
     execution["attributes"]["gen_ai.tool.call.result"] = "ok"
-    query.query_by_group_ids.return_value = [execution]
-    detail = ListSessionMessagesResource().request({**REQUEST, "mode": "tool", "trace_id": "trace", "span_id": "t"})
-
-    call, result = detail["messages"]
+    query.query_by_group_ids.return_value = [span("root", "invoke_agent"), model("m", "root"), execution]
+    data = ListSessionMessagesResource().request({**REQUEST, "mode": "process", "trace_id": "trace"})
+    call, result = data["messages"]
     assert call["tool_calls"][0]["function"]["arguments"] == expected
     assert result["content"] == "ok"
     query.query_by_group_ids.assert_called_once()
-    args, kwargs = query.query_by_group_ids.call_args
-    assert args == ("span_id", ["t"]) and kwargs["limit"] == 1
-    assert kwargs["extra_filter"] == Q(trace_id__eq=["trace"])
-    assert "attributes.gen_ai.tool.call.arguments" in kwargs["fields"]
-    assert "attributes.gen_ai.output.messages" not in kwargs["fields"]
 
 
 def _project(rows, fields):
@@ -579,7 +589,7 @@ def _product_spans(product):
 def test_product_message_round_trip_after_query_projection(query, request):
     product = request.node.callspec.params["query"]
     rows = _product_spans(product)
-    root, _, execution, _ = rows
+    root = rows[0]
 
     def preview(ids, *, extra_filter, sort, fields):
         assert any(
@@ -595,12 +605,13 @@ def test_product_message_round_trip_after_query_projection(query, request):
         return _project([root], fields)
 
     def fetch(key, ids, *, fields, extra_filter=None, **kwargs):
-        if key == "span_id":
-            assert ids == ["exec"]
-            return _project([execution], fields)
+        assert key == "trace_id" and ids == ["trace"]
         if extra_filter:
             targets = q_to_conditions(extra_filter)[0]["value"]
-            assert "exec" not in targets
+            if "exec" in targets:
+                assert targets == ["exec"]
+            else:
+                assert not any("input" in f for f in fields)
             return _project([row for row in rows if row["span_id"] in targets], fields)
         assert not {
             "events",
@@ -620,18 +631,13 @@ def test_product_message_round_trip_after_query_projection(query, request):
     assert [m["content"] for m in session["messages"]] == ["q", "a"]
     query.query_trace_preview.assert_called_once()
     process = read({**REQUEST, "mode": "process", "trace_id": "trace"})
-    assert query.query_by_group_ids.call_count == (1 if product == "default" else 2)
+    assert query.query_by_group_ids.call_count == (1 if product == "default" else 3)
     assert [(m["role"], m["content"]) for m in process["messages"]] == [
         ("assistant", "step"),
         ("assistant", ""),
-        ("tool", ""),
+        ("tool", "ok"),
     ]
-    link = process["links"][-1]
-    query.query_by_group_ids.reset_mock()
-    detail = read({**REQUEST, "mode": "tool", "trace_id": link["trace_id"], "span_id": link["tool_span_id"]})
-    query.query_by_group_ids.assert_called_once()
-    call, result = detail["messages"]
-    assert [call["id"], result["id"]] == [m["message_id"] for m in process["messages"][-2:]]
+    call, result = process["messages"][-2:]
     assert call["tool_calls"][0]["id"] == result["tool_call_id"]
     assert json.loads(call["tool_calls"][0]["function"]["arguments"]) == {"n": 1}
     assert result["content"] == "ok"
@@ -639,9 +645,11 @@ def test_product_message_round_trip_after_query_projection(query, request):
 
 def test_standalone_model_only_matches_tools_in_its_own_subtree():
     rows = [model("m", ""), span("task", "wrapper", "m"), tool("t", "task"), tool("other", "")]
+    rows[2]["attributes"]["gen_ai.tool.call.result"] = "matched"
     result = build_process(rows, DEFAULT)
-    assert result["links"][0]["tool_span_id"] == "t"
-    assert "agent_span_id" not in result["links"][0]
+    assert result["messages"][-1]["content"] == "matched"
+    assert [m["role"] for m in result["messages"]] == ["assistant", "tool"]
+    assert result["messages"][1]["tool_call_id"] == result["messages"][0]["tool_calls"][0]["id"]
 
 
 def test_mixed_trace_only_supplements_the_service_missing_output(query):

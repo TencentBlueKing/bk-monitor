@@ -1,6 +1,6 @@
 ### 0x01 功能描述
 
-查询智能体会话记录。**首屏只加载问答**，用户展开某一轮或点击工具时，再加载该轮的执行过程或工具详情。
+首屏按会话查询问答。查看某一轮时，按 Trace ID 一次获取执行过程和工具详情。
 
 ### 0x02 请求地址
 
@@ -15,10 +15,9 @@
 | --- | --- | --- | --- | --- |
 | bk_biz_id | int | 全部 | 是 | 业务 ID |
 | app_name | string | 全部 | 是 | APM 应用名称 |
-| mode | string | 全部 | 是 | `session` 查询问答，`process` 展开执行过程，`tool` 查看工具详情 |
+| mode | string | 全部 | 是 | `session` 查询问答，`process` 查询单轮执行过程及工具详情 |
 | session_id | string | `session` | 是 | 会话 ID |
-| trace_id | string | `process`、`tool` | 是 | 本轮的 Trace ID，取自上一步响应的 `links[].trace_id` |
-| span_id | string | `tool` | 是 | 取 `process` 响应中所选工具的 `links[].tool_span_id` |
+| trace_id | string | `process` | 是 | 本轮的 Trace ID，取自 `session` 响应的 `data.links[].trace_id` |
 
 ### 0x04 请求参数示例
 
@@ -44,25 +43,13 @@
 }
 ```
 
-#### c. 查看工具详情（tool）
-
-```json
-{
-  "bk_biz_id": 2,
-  "app_name": "demo",
-  "mode": "tool",
-  "trace_id": "t1",
-  "span_id": "tool-1"
-}
-```
-
 ### 0x05 响应参数
 
 #### a. 响应结构
 
-`data.messages` 遵循小鲸 `@blueking/chat-helper` 的 `IMessageApi[]` 定义。`data.mode` 和 `data.links` 由监控提供，用于分步加载和关联 Trace、Span。
+两种模式的 `data.messages` 均采用小鲸 `@blueking/chat-helper` 的 `IMessageApi[]` 格式。`session` 另返回监控侧的 `data.links`，用于按消息 ID 定位 Trace。
 
-前端按 `message_id` 合并消息后，调用小鲸的 `transferMessageApi2Message` 转换为组件输入。
+单轮详情入口由监控页面提供。将过程消息插在本轮最终回复之前，再调用小鲸的转换函数。工具参数和结果已随过程返回，展开工具时直接展示。
 
 ```ts
 import { transferMessageApi2Message, type IMessageApi } from '@blueking/chat-helper'
@@ -76,9 +63,8 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | code | int | 返回码，`0` 表示成功 |
 | message | string | 提示或错误信息 |
 | data | object | 本次查询的结果 |
-| data.mode | string | 本次请求的模式 |
 | data.messages | list | 按展示顺序排列的小鲸消息 |
-| data.links | list | 消息与 Trace、Span 的关联记录 |
+| data.links | list | 仅 `session` 返回，每项包含 `message_id` 和 `trace_id` |
 
 #### b. 消息字段（messages）
 
@@ -88,7 +74,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | message_id | string | 稳定的消息 ID，用于关联和更新消息 |
 | role | string | `user` 用户、`assistant` 助手、`reasoning` 思考、`tool` 工具 |
 | status | string | 消息状态，`complete` 已完成、`error` 失败 |
-| content | string/list | 思考内容为字符串列表，其他消息为字符串。工具摘要的结果正文为空字符串 |
+| content | string/list | 思考内容为字符串列表，其他消息为字符串 |
 | created_at | string | 仅问答消息返回。提问取调用开始时间，回复取结束时间，均为 ISO 8601 格式的 UTC 时间 |
 | tool_calls | list | 助手发起的工具调用 |
 | tool_call_id | string | 工具结果对应的 `tool_calls[].id` |
@@ -101,45 +87,16 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | --- | --- | --- |
 | id | string | 关联工具结果的调用 ID |
 | type | string | 固定为 `function` |
-| function | object | 工具名称、参数和可选的描述信息 |
+| function | object | 工具名称、参数和类型 |
 | function.name | string | 工具名称 |
-| function.arguments | string | 调用参数。待加载或未上报时为空字符串，对象参数按 JSON 序列化 |
-| function.description | string | 工具描述，采集到时返回 |
-| function.function_type | string | 工具类型，可取 `function`、`skill`、`mcp` 或 `subagent` |
-
-#### d. 关联字段（links）
-
-工具调用和结果共用一条关联记录，分别通过 `message_id` 和 `tool_message_id` 定位。
-
-| 字段名 | 类型 | 描述 |
-| --- | --- | --- |
-| message_id | string | 对应的消息 ID。工具调用取助手发起调用的消息 ID |
-| trace_id | string | 本轮的 Trace ID |
-| span_id | string | 消息来源。问答取主调用或模型，过程取发起模型，详情取执行工具 |
-| status | string | 轮次状态，仅 `session` 返回。取值为 `complete` 已完成、`error` 失败或 `stop` 无最终回复 |
-| agent_span_id | string | 过程消息所属的 Agent 调用实例 |
-| parent_agent_span_id | string | 子 Agent 的上级 Agent 调用实例 |
-| parent_tool_span_id | string | 委派子 Agent 的工具 Span ID，委派关系明确时返回 |
-| output_index | int | 模型输出消息的下标，从 `0` 开始 |
-| part_index | int | 该输出消息内的片段下标，从 `0` 开始 |
-| tool_span_id | string | 已匹配的工具执行 Span ID |
-| tool_message_id | string | 工具结果消息 ID |
-| tool_status | string | `unknown` 表示执行状态未知，有结果正文也不能判定成功 |
-| content_state | string | 工具详情的加载状态，取值见下表 |
-
-#### e. 工具详情的加载状态
-
-| content_state | 含义 | 前端操作 |
-| --- | --- | --- |
-| `deferred` | 已定位工具执行记录 | 显示工具摘要，用户展开时请求 `tool` |
-| `loaded` | 已加载工具详情 | 按消息 ID 更新原消息，再次展开时复用结果 |
-| `unmatched` | 缺少唯一匹配的工具执行记录 | 保留模型发起的调用，标为“未匹配”，隐藏详情入口 |
+| function.arguments | string | 工具 Span 记录的参数。对象按 JSON 序列化，未上报时为空字符串 |
+| function.function_type | string | 可选。工具类型可取 `function`、`skill`、`mcp` 或 `subagent` |
 
 ### 0x06 响应示例
 
 #### a. 会话问答（session）
 
-按 `links[].trace_id` 将消息分轮。问答按轮次开始时间升序排列。
+问答按轮次开始时间升序排列。按 `links[].trace_id` 将同一轮的提问和回复归组。
 
 ```json
 {
@@ -147,7 +104,6 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
   "code": 0,
   "message": "",
   "data": {
-    "mode": "session",
     "messages": [
       {
         "id": "t1/user",
@@ -169,24 +125,20 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
     "links": [
       {
         "message_id": "t1/user",
-        "trace_id": "t1",
-        "span_id": "agent-1",
-        "status": "complete"
+        "trace_id": "t1"
       },
       {
         "message_id": "t1/assistant",
-        "trace_id": "t1",
-        "span_id": "agent-1",
-        "status": "complete"
+        "trace_id": "t1"
       }
     ]
   }
 }
 ```
 
-#### b. 执行过程（process）
+#### b. 单轮执行过程（process）
 
-将过程消息插在本轮最终回复之前。没有最终回复时，接在用户问题之后。
+返回思考片段、中间回复和可配对的工具调用，省略首屏已展示的终答。工具结果的 `tool_call_id` 对应 `tool_calls[].id`。
 
 ```json
 {
@@ -194,63 +146,6 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
   "code": 0,
   "message": "",
   "data": {
-    "mode": "process",
-    "messages": [
-      {
-        "id": "t1/tool-1/call",
-        "message_id": "t1/tool-1/call",
-        "role": "assistant",
-        "content": "",
-        "status": "complete",
-        "tool_calls": [
-          {
-            "id": "t1/tool-1/call",
-            "type": "function",
-            "function": {
-              "name": "get_time",
-              "arguments": ""
-            }
-          }
-        ]
-      },
-      {
-        "id": "t1/tool-1/result",
-        "message_id": "t1/tool-1/result",
-        "role": "tool",
-        "content": "",
-        "status": "complete",
-        "tool_call_id": "t1/tool-1/call",
-        "duration": 12.0
-      }
-    ],
-    "links": [
-      {
-        "message_id": "t1/tool-1/call",
-        "trace_id": "t1",
-        "span_id": "model-1",
-        "output_index": 0,
-        "part_index": 0,
-        "agent_span_id": "agent-1",
-        "tool_span_id": "tool-1",
-        "content_state": "deferred",
-        "tool_message_id": "t1/tool-1/result"
-      }
-    ]
-  }
-}
-```
-
-#### c. 工具详情（tool）
-
-按 `message_id` 更新调用和结果，保留 `process` 返回的模型定位信息。若摘要中没有结果消息，将结果插在对应调用之后。
-
-```json
-{
-  "result": true,
-  "code": 0,
-  "message": "",
-  "data": {
-    "mode": "tool",
     "messages": [
       {
         "id": "t1/tool-1/call",
@@ -277,16 +172,6 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
         "status": "complete",
         "tool_call_id": "t1/tool-1/call",
         "duration": 12.0
-      }
-    ],
-    "links": [
-      {
-        "trace_id": "t1",
-        "span_id": "tool-1",
-        "message_id": "t1/tool-1/call",
-        "tool_span_id": "tool-1",
-        "content_state": "loaded",
-        "tool_message_id": "t1/tool-1/result"
       }
     ]
   }

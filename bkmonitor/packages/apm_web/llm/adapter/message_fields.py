@@ -10,7 +10,7 @@ specific language governing permissions and limitations under the License.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from typing import TYPE_CHECKING, Any
 
 from django.db.models import Q
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 Span = dict[str, Any]
 
-# 保留普通 Span 的父链。模型输入、工具正文只在对应模式读取。
+# 保留普通 Span 的父链。过程查询不读取模型输入和工具定义。
 _BASE_FIELDS = (
     "trace_id",
     "span_id",
@@ -39,8 +39,13 @@ _BASE_FIELDS = (
     "status.code",
     "attributes.gen_ai.operation.name",
 )
-_TOOL_SUMMARY_FIELDS = ("gen_ai.tool.call.id", "gen_ai.tool.name", "gen_ai.tool.type")
-_TOOL_FIELDS = ("gen_ai.tool.description", "gen_ai.tool.call.arguments", "gen_ai.tool.call.result")
+_TOOL_FIELDS = (
+    "gen_ai.tool.call.id",
+    "gen_ai.tool.name",
+    "gen_ai.tool.type",
+    "gen_ai.tool.call.arguments",
+    "gen_ai.tool.call.result",
+)
 _SESSION_ID = "attributes.gen_ai.conversation.id"
 
 _PRODUCT_FIELDS = {
@@ -71,14 +76,11 @@ def query_fields(products: Collection[str], mode: str) -> tuple[str, ...]:
     if mode in ("session", "output", "process"):
         attrs.add("gen_ai.output.messages")
         attrs.update(key for extra in extras for key in extra.outputs)
-    if mode in ("process", "tool"):
-        attrs.update(_TOOL_SUMMARY_FIELDS)
-        attrs.update(key for extra in extras for key in extra.summary)
-    if mode == "tool":
+    if mode == "process":
         fields.add("status.message")
         attrs.update(_TOOL_FIELDS)
-        attrs.update(key for extra in extras for key in extra.tool)
-    if mode in ("session", "output", "tool"):
+        attrs.update(key for extra in extras for key in extra.summary)
+    if mode in ("session", "output"):
         fields.update(extra.shared_output for extra in extras)
     elif mode == "input" and LLMProduct.GALILEO.value in products:
         fields.add("events")
@@ -132,22 +134,39 @@ def adapt_messages(raw: list[Span], entity_set: EntitySet) -> list[Span]:
     return spans
 
 
-def missing_outputs(spans: list[Span], sources: dict[str, Span], entity_set: EntitySet) -> dict[str, str]:
-    """返回需补查的 Span ID 和所在字段。工具、普通 Span 和已含输出的调用都不补查。"""
-    result: dict[str, str] = {}
-    for span in spans:
-        if "gen_ai.output.messages" in span["attributes"]:
-            continue
-        product = resolve_product(entity_set, span["resource"].get("service.name", ""))
-        fields = _PRODUCT_FIELDS.get(product)
-        if fields and fields.uses_shared_output(sources[span["span_id"]]["attributes"]):
-            result[span["span_id"]] = fields.shared_output
-    return result
+def supplements(
+    outputs: list[Span], spans: list[Span], sources: dict[str, Span], entity_set: EntitySet
+) -> Iterator[tuple[dict[str, Span], list[str]]]:
+    """分批补齐产品共用字段，工具的输入列只能投影到工具，避免取回模型历史上下文。"""
+    missing_outputs = (s for s in outputs if "gen_ai.output.messages" not in s["attributes"])
+    missing_tools = (
+        s
+        for s in spans
+        if s.get("span_type") == SpanType.TOOL
+        and s["attributes"].get("gen_ai.tool.call.id")
+        and not {"gen_ai.tool.call.arguments", "gen_ai.tool.call.result"} <= s["attributes"].keys()
+    )
+    for candidates in (missing_outputs, missing_tools):
+        targets: dict[str, Span] = {}
+        columns: set[str] = set()
+        for span in candidates:
+            sid = span["span_id"]
+            product = resolve_product(entity_set, span["resource"].get("service.name", ""))
+            fields = _PRODUCT_FIELDS.get(product)
+            if not fields or not fields.uses_shared_output(sources[sid]["attributes"]):
+                continue
+            targets[sid] = span
+            columns.add(fields.shared_output)
+            if span["span_type"] == SpanType.TOOL:
+                columns.update(f"attributes.{key}" for key in fields.tool)
+        if targets:
+            yield targets, sorted(columns)
 
 
-def apply_outputs(outputs: list[Span], sources: dict[str, Span], extra: list[Span], entity_set: EntitySet) -> None:
-    """只更新本次补查的消息正文，保留已有的执行关系和工具摘要。"""
-    targets = {s["span_id"]: s for s in outputs}
+def apply_supplement(
+    targets: dict[str, Span], sources: dict[str, Span], extra: list[Span], entity_set: EntitySet
+) -> None:
+    """将补查结果交回同一产品适配器，保留已建立的模型与工具引用。"""
     raw: list[Span] = []
     for row in extra:
         sid = row["span_id"]
@@ -159,5 +178,4 @@ def apply_outputs(outputs: list[Span], sources: dict[str, Span], extra: list[Spa
             source["events"] = row["events"]
         raw.append(source)
     for span in adapt_spans(raw, entity_set):
-        if messages := span["attributes"].get("gen_ai.output.messages"):
-            targets[span["span_id"]]["attributes"]["gen_ai.output.messages"] = messages
+        targets[span["span_id"]]["attributes"].update(span["attributes"])

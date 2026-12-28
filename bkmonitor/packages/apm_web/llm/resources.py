@@ -428,21 +428,19 @@ class ListSpansResource(Resource):
 
 
 class ListSessionMessagesResource(Resource):
-    """按会话、执行过程和工具详情分步加载小鲸消息。"""
+    """查询会话问答或单条 Trace 的执行过程及工具结果。"""
 
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField()
         app_name = serializers.CharField()
-        mode = serializers.ChoiceField(choices=("session", "process", "tool"))
+        mode = serializers.ChoiceField(choices=("session", "process"))
         session_id = serializers.CharField(required=False)
         trace_id = serializers.CharField(required=False)
-        span_id = serializers.CharField(required=False)
 
         def validate(self, attrs):
-            required = {"session": ("session_id",), "process": ("trace_id",), "tool": ("trace_id", "span_id")}
-            for field in required[attrs["mode"]]:
-                if field not in attrs:
-                    raise serializers.ValidationError({field: "该字段必填"})
+            field = "session_id" if attrs["mode"] == "session" else "trace_id"
+            if not attrs.get(field):
+                raise serializers.ValidationError({field: "该字段必填"})
             return attrs
 
     @staticmethod
@@ -495,25 +493,11 @@ class ListSessionMessagesResource(Resource):
             for row in rows:
                 grouped[row["trace_id"]].append(row)
             for tid, raw in grouped.items():
-                _, owners = messages.agent_scopes(raw, message_fields.adapt_messages(raw, entity_set))
+                owners, _ = messages.agent_owners(raw, message_fields.adapt_messages(raw, entity_set))
                 if tid in indirect and owners.get(indirect[tid]) == fallback[tid]:
                     del indirect[tid]
             last = [s for s in last if s["trace_id"] not in indirect]
         return messages.build_session(first, last)
-
-    @staticmethod
-    def _tool(
-        query: LLMQuery, entity_set: EntitySet, products: set[str], trace_id: str, span_id: str
-    ) -> dict[str, Any]:
-        rows = query.query_by_group_ids(
-            OtlpKey.SPAN_ID,
-            [span_id],
-            extra_filter=Q(trace_id__eq=[trace_id]),
-            fields=message_fields.query_fields(products, "tool"),
-            limit=1,
-        )
-        tools = [s for s in rows if s["trace_id"] == trace_id and s["span_id"] == span_id]
-        return messages.build_tool(message_fields.adapt_messages(tools, entity_set))
 
     @staticmethod
     def _process(query: LLMQuery, entity_set: EntitySet, products: set[str], trace_id: str) -> dict[str, Any]:
@@ -525,23 +509,22 @@ class ListSessionMessagesResource(Resource):
         # 保留普通 Span 的父链，按执行实例去除历史路由的重复记录。
         unique = {s["span_id"]: s for s in rows if s.get("span_id") and s["trace_id"] == trace_id}
         raw = list(unique.values())
-        process = messages.ProcessBuilder(raw, message_fields.adapt_messages(raw, entity_set))
-        outputs = process.output_sources()
-        if missing := message_fields.missing_outputs(outputs, unique, entity_set):
-            # 按 Trace 限定一次批量查询，不能把共用字段投影到工具或普通 Span 上。
+        spans = message_fields.adapt_messages(raw, entity_set)
+        process = messages.ProcessBuilder(raw, spans)
+        for targets, fields in message_fields.supplements(process.output_sources(), spans, unique, entity_set):
             extra = query.query_by_group_ids(
                 OtlpKey.TRACE_ID,
                 [trace_id],
-                extra_filter=Q(span_id__eq=list(missing)),
-                fields=("trace_id", "span_id", *sorted(set(missing.values()))),
+                extra_filter=Q(span_id__eq=list(targets)),
+                fields=("trace_id", "span_id", *fields),
             )
-            message_fields.apply_outputs(outputs, unique, extra, entity_set)
+            message_fields.apply_supplement(targets, unique, extra, entity_set)
         return process.build()
 
     def perform_request(self, validated_request_data):
         params = validated_request_data
         mode, biz_id, app_name = params["mode"], params["bk_biz_id"], params["app_name"]
-        empty = {"mode": mode, "messages": [], "links": []}
+        empty = {"messages": [], "links": []} if mode == "session" else {"messages": []}
         if not (0 in settings.LLM_BIZ_LIST or biz_id in settings.LLM_BIZ_LIST):
             return empty
         entity_set = EntitySet(bk_biz_id=biz_id, app_name=app_name)
@@ -552,8 +535,6 @@ class ListSessionMessagesResource(Resource):
         query = get_query(application.build_data_sources())
         if mode == "session":
             return self._session(query, entity_set, products, params["session_id"])
-        if mode == "tool":
-            return self._tool(query, entity_set, products, params["trace_id"], params["span_id"])
         return self._process(query, entity_set, products, params["trace_id"])
 
 

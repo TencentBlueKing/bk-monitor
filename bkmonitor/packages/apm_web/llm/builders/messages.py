@@ -78,7 +78,6 @@ def build_session(first: list[Span], last: list[Span]) -> dict[str, Any]:
         end = ends.get(trace_id) if start.get("span_type") == SpanType.LLM or needs_model_answer(start) else start
         question, answer = _question(start), _answer(end) if end else ""
         failed = any(span["status"].get("code") == StatusCode.ERROR.value for span in (start, end) if span)
-        status = "error" if failed else "complete" if answer else "stop"
         for role, span, text, time_key in (
             ("user", start, question, "start_time"),
             ("assistant", end, answer, "end_time"),
@@ -87,97 +86,64 @@ def build_session(first: list[Span], last: list[Span]) -> dict[str, Any]:
                 continue
             mid = f"{trace_id}/{role}"
             created_at = datetime.fromtimestamp(span[time_key] / 1_000_000, UTC).isoformat()
-            messages.append(
-                _message(mid, role, text, status if role == "assistant" else "complete", created_at=created_at)
-            )
-            links.append({"message_id": mid, "trace_id": trace_id, "span_id": span["span_id"], "status": status})
-    return {"mode": "session", "messages": messages, "links": links}
+            status = "error" if role == "assistant" and failed else "complete"
+            messages.append(_message(mid, role, text, status, created_at=created_at))
+            links.append({"message_id": mid, "trace_id": trace_id})
+    return {"messages": messages, "links": links}
 
 
 def _string(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def _tool_messages(
-    link: dict[str, Any], part: dict[str, Any], tool: Span | None, *, detail: bool = False
-) -> list[dict[str, Any]]:
-    """调用和结果按工具执行实例生成稳定 ID，详情可整条替换摘要。"""
-    attrs = tool["attributes"] if tool else {}
-    if tool:
-        mid = link["message_id"] = f"{tool['trace_id']}/{tool['span_id']}/call"
-        link.update(tool_span_id=tool["span_id"], content_state="loaded" if detail else "deferred")
-        arguments = attrs.get("gen_ai.tool.call.arguments", "") if detail else ""
-    else:
-        mid = link["message_id"]
-        link["content_state"] = "unmatched"
-        # 未匹配的调用没有详情入口，保留模型上报的参数。
-        arguments = part.get("arguments", "")
-    function = {
-        "name": attrs.get("gen_ai.tool.name") or part.get("name", ""),
-        "arguments": _string(arguments),
-    }
-    if not isinstance(function["name"], str):
-        function["name"] = ""
-    if isinstance(description := attrs.get("gen_ai.tool.description"), str) and description:
-        function["description"] = description
+def _tool_messages(tool: Span, part: dict[str, Any]) -> list[dict[str, Any]]:
+    """按小鲸的 tool_calls 和 tool_call_id 配对，一次返回调用及结果。"""
+    attrs = tool["attributes"]
+    name = attrs.get("gen_ai.tool.name") or part.get("name")
+    if not isinstance(name, str) or not name:
+        return []
+    code = tool["status"].get("code")
+    if code not in (StatusCode.OK.value, StatusCode.ERROR.value) and "gen_ai.tool.call.result" not in attrs:
+        return []
+
+    # 同一轮的不同 Agent 可以复用调用 ID，消息列表需要按执行实例唯一标识。
+    prefix = f"{tool['trace_id']}/{tool['span_id']}"
+    call_id = f"{prefix}/call"
+    function = {"name": name, "arguments": _string(attrs.get("gen_ai.tool.call.arguments", ""))}
     if attrs.get("gen_ai.tool.type") in ("skill", "mcp", "subagent", "function"):
         function["function_type"] = attrs["gen_ai.tool.type"]
-    call = {"id": mid, "type": "function", "function": function}
-    messages = [_message(mid, "assistant", "", tool_calls=[call])] if function["name"] else []
-    if not tool or (not messages and not detail):
-        return messages
-    code = tool["status"].get("code")
-    if code not in (StatusCode.OK.value, StatusCode.ERROR.value):
-        link["tool_status"] = "unknown"
-        if "gen_ai.tool.call.result" not in attrs:
-            return messages
-    result_id = link["tool_message_id"] = f"{tool['trace_id']}/{tool['span_id']}/result"
-    result = _message(result_id, "tool", _string(attrs.get("gen_ai.tool.call.result", "")), tool_call_id=mid)
-    result["duration"] = max(0, tool["end_time"] - tool["start_time"]) / 1000
-    if code == StatusCode.ERROR.value:
-        result["status"] = "error"
-        if error := tool["status"].get("message"):
-            result["error"] = error
-    messages.append(result)
-    return messages
+    call = {"id": call_id, "type": "function", "function": function}
+    result = _message(
+        f"{prefix}/result",
+        "tool",
+        _string(attrs.get("gen_ai.tool.call.result", "")),
+        "error" if code == StatusCode.ERROR.value else "complete",
+        tool_call_id=call_id,
+        duration=max(0, tool["end_time"] - tool["start_time"]) / 1000,
+    )
+    if code == StatusCode.ERROR.value and (error := tool["status"].get("message")):
+        result["error"] = error
+    return [_message(call_id, "assistant", "", tool_calls=[call]), result]
 
 
-def build_tool(spans: list[Span]) -> dict[str, Any]:
-    tool = next((span for span in spans if span.get("span_type") == SpanType.TOOL), None)
-    if tool is None:
-        return {"mode": "tool", "messages": [], "links": []}
-    link = {"trace_id": tool["trace_id"], "span_id": tool["span_id"]}
-    messages = _tool_messages(link, {}, tool, detail=True)
-    return {"mode": "tool", "messages": messages, "links": [link] if messages else []}
-
-
-def agent_scopes(raw: list[Span], spans: list[Span]) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
-    """沿父链确定 Agent 和工具匹配范围。纯模型只关联本模型子树中的工具。"""
-    scopes: dict[str, dict[str, str]] = {}
+def agent_owners(raw: list[Span], spans: list[Span]) -> tuple[dict[str, str], set[str]]:
+    """跨普通 Span 找最近的 Agent。纯模型 Trace 按模型子树隔离工具调用。"""
     owners: dict[str, str] = {}
-    stack: list[tuple[Span, dict[str, str], str, str]] = [
-        (node, {}, "", "") for node in FlowBuilder(raw, spans).build_tree()
-    ]
+    roots: set[str] = set()
+    stack = [(node, "", "") for node in FlowBuilder(raw, spans).build_tree()]
     while stack:
-        node, scope, tool_id, owner = stack.pop()
+        node, agent, model = stack.pop()
+        sid = node["span_id"]
         operation = node["attributes"]["gen_ai.operation.name"].lower()
-        if operation == "invoke_agent" or (operation == "invoke_workflow" and not scope):
-            parent = scope.get("agent_span_id")
-            scope = {"agent_span_id": node["span_id"]}
-            if parent:
-                scope["parent_agent_span_id"] = parent
-                if tool_id:
-                    scope["parent_tool_span_id"] = tool_id
-            owner = node["span_id"]
-            tool_id = ""
-        elif node["span_type"] == SpanType.LLM and not scope:
-            owner = node["span_id"]
-        elif node["span_type"] == SpanType.TOOL:
-            tool_id = node["span_id"]
-        scopes[node["span_id"]] = scope
-        owners[node["span_id"]] = owner
-        stack.extend((child, scope, tool_id, owner) for child in node["childs"])
-    return scopes, owners
+        if operation == "invoke_agent" or (operation == "invoke_workflow" and not agent):
+            if not agent:
+                roots.add(sid)
+            agent = sid
+        elif node["span_type"] == SpanType.LLM:
+            model = sid
+        owners[sid] = agent or model
+        stack.extend((child, agent, model) for child in node["childs"])
+    return owners, roots
 
 
 def _model_parts(span: Span) -> Iterator[tuple[int, int, dict[str, Any]]]:
@@ -193,15 +159,15 @@ class ProcessBuilder:
     """先确定各调用的归属和需要正文的 Span，再按模型输出顺序组装过程消息。"""
 
     def __init__(self, raw: list[Span], spans: list[Span]):
-        self.scopes, self.owners = agent_scopes(raw, spans)
+        self.owners, roots = agent_owners(raw, spans)
         self.models: list[Span] = []
         self.tools: dict[tuple[str, str, str], Span | None] = {}
         agents: list[Span] = []
         for span in spans:
             sid = span["span_id"]
-            if sid not in self.scopes:
+            if sid not in self.owners:
                 continue
-            scope, owner = self.scopes[sid], self.owners[sid]
+            owner = self.owners[sid]
             attrs = span["attributes"]
             if span.get("span_type") == SpanType.LLM:
                 if attrs["gen_ai.operation.name"].lower() != "embeddings":
@@ -210,7 +176,7 @@ class ProcessBuilder:
                 for name in {"", str(attrs.get("gen_ai.tool.name") or "")}:
                     key = (owner, str(call_id), name)
                     self.tools[key] = None if key in self.tools else span
-            elif scope.get("agent_span_id") == sid and "parent_agent_span_id" not in scope:
+            elif sid in roots:
                 agents.append(span)
 
         self.main = min(
@@ -250,29 +216,22 @@ class ProcessBuilder:
         )
         final = self._final_output()
         messages: list[dict[str, Any]] = []
-        links: list[dict[str, Any]] = []
         for model, i, j, part in parts:
             trace_id, span_id = model["trace_id"], model["span_id"]
-            scope = self.scopes[span_id]
             mid = f"{trace_id}/{span_id}/{i}/{j}"
-            link = {"message_id": mid, "trace_id": trace_id, "span_id": span_id, "output_index": i, "part_index": j}
-            link.update(scope)
             kind = part.get("type")
             if kind == "tool_call":
                 key = (self.owners[span_id], str(part.get("id", "")), "")
                 if (calls[key] > 1 or self.tools.get(key) is None) and part.get("name"):
                     key = (*key[:2], str(part["name"]))
                 tool = self.tools.get(key) if calls[key] == 1 else None
-                if not (pair := _tool_messages(link, part, tool)):
-                    continue
-                messages.extend(pair)
+                # 历史消息中孤立的 tool_calls 会被小鲸显示为仍在调用。
+                if tool:
+                    messages.extend(_tool_messages(tool, part))
             elif kind in ("reasoning", "thinking") and (text := _text(part)):
                 messages.append(_message(mid, "reasoning", [text]))
             elif kind in (None, "", "text", "output_text") and (text := _text(part)):
                 if (span_id, i) == final:
                     continue
                 messages.append(_message(mid, "assistant", text))
-            else:
-                continue
-            links.append(link)
-        return {"mode": "process", "messages": messages, "links": links}
+        return {"messages": messages}

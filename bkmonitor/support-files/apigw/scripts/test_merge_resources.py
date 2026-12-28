@@ -685,22 +685,21 @@ def test_llm_observability_apigw_contract() -> None:
 def test_session_message_examples_follow_the_same_turn():
     doc = (_DOCS_DIR / "list_llm_session_messages.md").read_text()
 
-    def examples(title):
-        section = doc.split(f"### {title}\n", 1)[1].split("\n### ", 1)[0]
-        parts = section.split("\n#### ")[1:]
-        assert len(parts) == 3
-        return [json.loads(part.split("```json\n", 1)[1].split("\n```", 1)[0]) for part in parts]
-
-    params = examples("0x04 请求参数示例")
-    results = [item["data"] for item in examples("0x06 响应示例")]
-    modes = ["session", "process", "tool"]
-    assert [row["mode"] for row in params] == [row["mode"] for row in results] == modes
-    session, process, tool = results
-    assert params[1]["trace_id"] == params[2]["trace_id"] == session["links"][0]["trace_id"]
-    call = next(link for link in process["links"] if link.get("content_state") == "deferred")
-    assert params[2]["span_id"] == call["tool_span_id"]
-    assert set(params[2]) == {"bk_biz_id", "app_name", "mode", "trace_id", "span_id"}
-    assert [m["message_id"] for m in tool["messages"]] == [call["message_id"], call["tool_message_id"]]
+    blocks = [json.loads(block.split("\n```", 1)[0]) for block in doc.split("```json\n")[1:]]
+    session_request, process_request, session_response, process_response = blocks
+    assert session_request["mode"] == "session"
+    assert process_request["mode"] == "process"
+    session, process = session_response["data"], process_response["data"]
+    assert set(session) == {"messages", "links"}
+    assert session["links"] == [
+        {"message_id": message["message_id"], "trace_id": process_request["trace_id"]}
+        for message in session["messages"]
+    ]
+    assert set(process) == {"messages"}
+    call, result = process["messages"]
+    assert call["tool_calls"][0]["id"] == result["tool_call_id"]
+    assert json.loads(call["tool_calls"][0]["function"]["arguments"])
+    assert result["content"]
 
 
 def test_repository_resources_have_unique_operation_ids():

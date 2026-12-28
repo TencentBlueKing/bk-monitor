@@ -46,7 +46,7 @@ ALIASES = {
 
 MESSAGE_FIELDS = MessageFields(
     shared_output="attributes.output.value",
-    uses_shared_output=lambda attrs: str(attrs.get("gen_ai.span.kind")).upper() == "AGENT",
+    uses_shared_output=lambda attrs: str(attrs.get("gen_ai.span.kind")).upper() in ("AGENT", "TOOL"),
     structure=("gen_ai.span.kind",),
     inputs=("gen_ai.prompts.*", "input.value"),
     outputs=("gen_ai.completion.*",),
