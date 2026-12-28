@@ -101,12 +101,12 @@ test('nested field labels use V2 dot splitting while preserving aliases and raw 
   assert.equal(vm.computedFieldName, 'app');
   store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] = true;
   vm.fieldItem.field_alias = '默认名称';
-  assert.equal(vm.computedFieldName, 'appAlias');
+  assert.equal(vm.computedFieldName, 'appAlias(__ext.labels.app)');
   vm.fieldItem.query_alias = '';
-  assert.equal(vm.computedFieldName, '默认名称');
+  assert.equal(vm.computedFieldName, '默认名称(__ext.labels.app)');
   assert.equal(vm.fieldItem.query_alias, '');
   vm.fieldItem.field_alias = '默认.名称';
-  assert.equal(vm.computedFieldName, '默认.名称');
+  assert.equal(vm.computedFieldName, '默认.名称(__ext.labels.app)');
   assert.equal(vm.agg_field, '__ext.labels.app');
   store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] = false;
 });

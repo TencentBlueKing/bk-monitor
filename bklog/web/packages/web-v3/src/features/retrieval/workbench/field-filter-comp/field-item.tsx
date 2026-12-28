@@ -25,7 +25,7 @@
  */
 
 
-import { getFieldDisplayName } from '@/shared/lib/field-display';
+import { getFieldLabel } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
@@ -177,7 +177,7 @@ class FieldItem extends tsc<FieldItemProps> {
 
   get computedFieldName() {
     const rawName = useApplicationStore().storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS]
-      ? getFieldDisplayName(this.fieldItem, useApplicationStore().displayFieldAliasMap)
+      ? getFieldLabel(this.fieldItem)
       : this.fieldItem?.field_name;
     let name = rawName == null ? '' : String(rawName);
 
