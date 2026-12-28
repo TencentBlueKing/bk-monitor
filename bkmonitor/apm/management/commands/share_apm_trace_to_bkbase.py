@@ -16,11 +16,12 @@ from apm.models import ApmApplication
 from bkm_space.api import SpaceApi
 from bkm_space.define import SpaceTypeEnum
 from constants.common import DEFAULT_TENANT_ID
+from constants.data_source import DATA_LINK_V4_VERSION_NAME
 from core.drf_resource import api
 from core.errors.api import BKAPIError
 from metadata.models import DataSource
-from metadata.models.data_link import DataIdConfig
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR
+from metadata.models.data_link.utils import find_registered_bkdata_data_id_name
 
 MANAGED_NAMESPACES = (BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR)
 
@@ -52,20 +53,17 @@ class Command(BaseCommand):
             raise CommandError("应用尚未创建 Trace Data ID")
         if trace.is_shared:
             raise CommandError("共享 Trace Data ID 包含其他应用的数据，不支持按单应用下发")
-        if not trace.is_bkbase_v4_link():
-            raise CommandError("应用 Trace 尚未接入 BKBase V4")
 
         tenant = application.bk_tenant_id if settings.ENABLE_MULTI_TENANT_MODE else DEFAULT_TENANT_ID
         if not tenant:
             raise CommandError("APM 应用缺少租户归属")
         source = DataSource.objects.filter(bk_tenant_id=tenant, bk_data_id=trace.bk_data_id).first()
-        if source is None or not (
-            DataIdConfig.objects.filter(
-                bk_tenant_id=tenant, bk_data_id=trace.bk_data_id, namespace__in=MANAGED_NAMESPACES
-            )
-            .exclude(name="")
-            .exists()
-        ):
+        if source is None:
+            raise CommandError(f"本租户不存在 Trace Data ID {trace.bk_data_id}")
+        # 批量迁移时 APM 的版本标记可能未同步，DataId 也可能在切换前已登记，以 Metadata 的链路版本为准。
+        if source.datalink_version != DATA_LINK_V4_VERSION_NAME:
+            raise CommandError("应用 Trace 尚未接入 BKBase V4")
+        if not any(find_registered_bkdata_data_id_name(source, ns) for ns in MANAGED_NAMESPACES):
             raise CommandError(f"Trace Data ID {trace.bk_data_id} 尚未在本租户的 bklog 或 bkmonitor 登记")
 
         namespace = options["namespace"]
