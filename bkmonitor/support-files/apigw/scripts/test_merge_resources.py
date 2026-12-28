@@ -10,6 +10,7 @@ apigateway 要求 operationId 全局唯一，重复会在部署阶段被网关�
 
 import ast
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -684,6 +685,10 @@ def test_llm_observability_apigw_contract() -> None:
     expected_resources: dict[str, tuple[str, str]] = {
         "/app/apm/list_llm_spans/": ("list_llm_spans", "/api/v4/apm_llm_web/list_spans/"),
         "/app/apm/list_llm_flows/": ("list_llm_flows", "/api/v4/apm_llm_web/list_flows/"),
+        "/app/apm/list_llm_session_messages/": (
+            "list_llm_session_messages",
+            "/api/v4/apm_llm_web/list_session_messages/",
+        ),
         "/app/apm/llm_token_statistics/": (
             "llm_token_statistics",
             "/api/v4/apm_llm_web/token_statistics/",
@@ -707,6 +712,26 @@ def test_llm_observability_apigw_contract() -> None:
             "matchSubpath": False,
         }
         assert (_DOCS_DIR / f"{operation_id}.md").is_file()
+
+
+def test_session_message_examples_follow_the_same_turn():
+    doc = (_DOCS_DIR / "list_llm_session_messages.md").read_text()
+
+    blocks = [json.loads(block.split("\n```", 1)[0]) for block in doc.split("```json\n")[1:]]
+    session_request, process_request, session_response, process_response = blocks
+    assert session_request["mode"] == "session"
+    assert process_request["mode"] == "process"
+    session, process = session_response["data"], process_response["data"]
+    assert set(session) == {"messages", "links"}
+    assert session["links"] == [
+        {"message_id": message["message_id"], "trace_id": process_request["trace_id"]}
+        for message in session["messages"]
+    ]
+    assert set(process) == {"messages"}
+    call, result = process["messages"]
+    assert call["tool_calls"][0]["id"] == result["tool_call_id"]
+    assert json.loads(call["tool_calls"][0]["function"]["arguments"])
+    assert result["content"]
 
 
 def test_repository_resources_have_unique_operation_ids():

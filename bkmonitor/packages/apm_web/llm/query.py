@@ -220,11 +220,15 @@ class LLMQuery(SpanQuery):
         for batch in self.iter_by_group_ids(
             group_field, group_ids, start_time, end_time, limit, fields=fields, extra_filter=extra_filter
         ):
-            if fields:
-                for span in batch:
-                    for field in (OtlpKey.ATTRIBUTES, OtlpKey.RESOURCE, OtlpKey.STATUS):
-                        span.setdefault(field, {})
             spans.extend(batch)
+        return self._projected_spans(spans) if fields else spans
+
+    @staticmethod
+    def _projected_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """按列查询会省略没有命中子字段的对象，适配前统一补齐。"""
+        for span in spans:
+            for field in (OtlpKey.ATTRIBUTES, OtlpKey.RESOURCE, OtlpKey.STATUS):
+                span.setdefault(field, {})
         return spans
 
     def query_trace_preview(
@@ -244,7 +248,8 @@ class LLMQuery(SpanQuery):
         ]
         if fields:
             queries = [query.values(*fields) for query in queries]
-        return self._query_list(queries, None, None, 0, len(trace_ids))
+        rows = self._query_list(queries, None, None, 0, len(trace_ids))
+        return self._projected_spans(rows) if fields else rows
 
     def query_trace_errors(self, trace_ids: list[str]) -> list[dict[str, Any]]:
         """按错误过滤再折叠，避免遗漏没有输入输出的失败 Span。"""

@@ -10,7 +10,8 @@ specific language governing permissions and limitations under the License.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from django.db.models import Q
@@ -20,6 +21,20 @@ from constants.apm import LLMProduct
 
 if TYPE_CHECKING:
     from apm_web.strategy.dispatch.entity import EntitySet
+
+
+@dataclass(frozen=True)
+class MessageFields:
+    """各产品在标准字段之外读取的属性。模型与工具共用的输出列单独按实例加载。"""
+
+    shared_output: str
+    uses_shared_output: Callable[[dict[str, Any]], bool]
+    structure: tuple[str, ...] = ()
+    inputs: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
+    summary: tuple[str, ...] = ()
+    tool: tuple[str, ...] = ()
+
 
 # 能判定为 Agent 观测数据的 Span：各产品的埋点标记字段取并集，用于不区分产品的筛选。
 AGENT_CANDIDATE_FIELDS: tuple[str, ...] = (
@@ -233,8 +248,13 @@ def resolve_operation_name(product: str, value: Any) -> str:
 
 def operation_query(product: str, operations: list[str]) -> Q:
     """将标准操作名条件映射到产品原始字段，同时保留标准语义的 Span。"""
-    standard_field: str = "attributes.gen_ai.operation.name"
-    query: Q = Q(**{standard_field: operations})
+    return Q(**{"attributes.gen_ai.operation.name": operations}) | operation_alias_query(product, operations)
+
+
+def operation_alias_query(product: str, operations: list[str]) -> Q:
+    """仅构造产品别名条件，多产品查询共用一份标准条件。"""
+    standard_field = "attributes.gen_ai.operation.name"
+    query = Q()
     if product == LLMProduct.AIDEV.value:
         # 旧埋点的 request.type 无法覆盖 Agent，且会命中同一次模型调用的包装 Span。
         if "chat" in operations:

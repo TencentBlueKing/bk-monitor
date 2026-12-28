@@ -15,6 +15,7 @@ from typing import Any
 
 from apm_web.llm.constants import STANDARD_FIELDS
 
+from .fields import MessageFields
 from .utils import (
     first,
     normalize_schema,
@@ -51,6 +52,12 @@ ALIASES = {
     ),
     "gen_ai.request.model": ("gen_ai.model_name",),
 }
+
+MESSAGE_FIELDS = MessageFields(
+    shared_output="events",
+    uses_shared_output=lambda attrs: True,
+    summary=ALIASES["gen_ai.tool.name"],
+)
 
 
 def parse_event_detail(detail: Any) -> Any:
@@ -175,7 +182,7 @@ def convert_content(span: dict[str, Any]) -> dict[str, Any]:
     outputs: list[dict[str, Any]] = []
     definitions: list[dict[str, Any]] = []
 
-    for event in span["events"]:
+    for event in span.get("events") or ():
         detail = event["attributes"].get("message.detail")
         if detail is None:
             continue
