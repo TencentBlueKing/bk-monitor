@@ -1334,6 +1334,8 @@ POST /rum/search/record_detail/
 | overview    | Object         | 标题、徽标和公共信息，见 Overview |
 | sections    | Array[Section] | 按展示顺序排列的详情区块          |
 
+`mode=view` 时，`origin_data.attributes` 只返回有值的 `timing.*` 字段。未上报或值为 `null` 的键会省略，`0` 和 `false` 会保留。
+
 **Overview：**
 
 | 参数名称   | 类型          | 描述                                 |
