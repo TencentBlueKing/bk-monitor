@@ -98,15 +98,24 @@ test('field statistics preserve ordinary, union, scene and embedded payloads and
 test('nested field labels use V2 dot splitting while preserving aliases and raw aggregation keys', () => {
   const vm = field();
   vm.isFieldObject = true;
-  assert.equal(vm.computedFieldName, 'app');
+  assert.equal(vm.renderFieldName().children, 'app');
+  const assertLabel = alias => {
+    const label = vm.renderFieldName();
+    assert.equal(label.props.class, 'field-name');
+    assert.equal(label.children[0], alias);
+    assert.equal(label.children[1].props.class, 'field-original-name');
+    assert.equal(label.children[1].children, '(__ext.labels.app)');
+  };
   store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] = true;
   vm.fieldItem.field_alias = '默认名称';
-  assert.equal(vm.computedFieldName, 'appAlias(__ext.labels.app)');
+  assertLabel('appAlias');
   vm.fieldItem.query_alias = '';
-  assert.equal(vm.computedFieldName, '默认名称(__ext.labels.app)');
+  assertLabel('默认名称');
   assert.equal(vm.fieldItem.query_alias, '');
   vm.fieldItem.field_alias = '默认.名称';
-  assert.equal(vm.computedFieldName, '默认.名称(__ext.labels.app)');
+  assertLabel('默认.名称');
+  vm.fieldItem.field_alias = vm.fieldItem.field_name;
+  assert.equal(vm.renderFieldName().children, 'app');
   assert.equal(vm.agg_field, '__ext.labels.app');
   store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] = false;
 });

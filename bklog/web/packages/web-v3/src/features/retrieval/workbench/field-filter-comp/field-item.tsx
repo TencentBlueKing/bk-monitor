@@ -25,7 +25,7 @@
  */
 
 
-import { getFieldLabel } from '@/shared/lib/field-display';
+import { getFieldDisplayName } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
@@ -175,17 +175,20 @@ class FieldItem extends tsc<FieldItemProps> {
     return this.fieldItem.field_name;
   }
 
-  get computedFieldName() {
-    const rawName = useApplicationStore().storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS]
-      ? getFieldLabel(this.fieldItem)
-      : this.fieldItem?.field_name;
-    let name = rawName == null ? '' : String(rawName);
-
-    if (this.isFieldObject && name && name === this.fieldItem.field_name) {
-      const parts = name.split('.');
-      name = parts.at(-1) || parts[0];
+  renderFieldName() {
+    const fieldName = this.fieldItem.field_name ?? '';
+    const alias = useApplicationStore().storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] ? getFieldDisplayName(this.fieldItem) : '';
+    if (alias && alias !== fieldName) {
+      return (
+        <span class='field-name'>
+          {alias}
+          <span class='field-original-name'>{`(${fieldName})`}</span>
+        </span>
+      );
     }
-    return name;
+
+    const name = this.isFieldObject ? fieldName.split('.').at(-1) || fieldName : fieldName;
+    return <span class='field-name'>{name}</span>;
   }
 
   get isFieldDisplayToggleSupported() {
@@ -368,7 +371,7 @@ class FieldItem extends tsc<FieldItemProps> {
 
               {/* 字段名 */}
               <span>
-                <span class='field-name'>{this.computedFieldName}</span>
+                {this.renderFieldName()}
                 {showObjectTreeMeta && (
                   <span>
                     <span class='field-badge'>{childrenCount}</span>
