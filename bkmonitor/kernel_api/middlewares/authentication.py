@@ -396,13 +396,23 @@ class AuthenticationMiddleware(MiddlewareMixin):
         from kernel_api.adapters import ApiRenderer
         from kernel_api.unified_mcp.errors import build_mcp_error
         from kernel_api.unified_mcp.permissions import _principal, execute_native_tool
+        from kernel_api.unified_mcp.registry import LOG_CLUSTERING_REMARK_TOOLS
 
         status, status_code, error_type = "error", 503, ""
         try:
+            if tool.name in LOG_CLUSTERING_REMARK_TOOLS:
+                from rest_framework.exceptions import ValidationError
+
+                if request.method != "POST" or request.GET or request.content_type != "application/json":
+                    raise ValidationError("Clustering remark writes require a JSON POST without query parameters.")
+                if not isinstance(tool_args, dict) or "HTTP_X_ASYNC_TASK" in request.META:
+                    raise ValidationError("Clustering remark writes require synchronous object arguments.")
             if not unified and not tool.config_only:
                 tool_args = tool.normalize_standalone_args(tool_args)
             if tool.native_permission:
                 data = execute_native_tool(tool, tool_args, request)
+                if unified:
+                    data = {"status": "success", "tool_name": tool.name, "data": data, "meta": {"truncated": False}}
             else:
                 # Reuse Unified's schema and complete MCP action checks when SaaS fallback is disabled.
                 from kernel_api.resource.unified_mcp import ExecuteToolResource
@@ -410,12 +420,12 @@ class AuthenticationMiddleware(MiddlewareMixin):
                 _principal(request, tool_args.get(tool.resource_arg))
                 request.unified_mcp_permission_checked = False
                 request.skip_check = False
-                result = ExecuteToolResource().perform_request({"tool_name": tool.name, "tool_args": tool_args})
-                data = result["data"]
+                executor = ExecuteToolResource()
+                payload = {"tool_name": tool.name, "tool_args": tool_args}
+                # Unified 需校验带外层字段的完整响应，独立入口只返回内层结果。
+                data = executor.request(payload) if unified else executor.perform_request(payload)["data"]
                 request.mcp_permission_source = "exempt" if tool.permission_exempt else "legacy"
                 request.mcp_permission_action = "" if tool.permission_exempt else tool.iam_action
-            if unified:
-                data = {"status": "success", "tool_name": tool.name, "data": data, "meta": {"truncated": False}}
             renderer = (
                 MonitorJSONRenderer()
                 if not unified and tool.backend_path.startswith("/api/v3/meta/")
@@ -476,7 +486,11 @@ class AuthenticationMiddleware(MiddlewareMixin):
         from bkmonitor.iam.drf import MCPPermission
         from constants.mcp import get_mcp_permission_action_by_server_name
         from kernel_api.middlewares.mcp_rate_limit import check_mcp_rate_limit
-        from kernel_api.unified_mcp.registry import is_unified_diagnostic_route, native_tool_names
+        from kernel_api.unified_mcp.registry import (
+            LOG_CLUSTERING_REMARK_TOOLS,
+            is_unified_diagnostic_route,
+            native_tool_names,
+        )
 
         report_metric = getattr(self, "_report_mcp_metric", None)
 
@@ -650,6 +664,9 @@ class AuthenticationMiddleware(MiddlewareMixin):
             )
             if rate_limit_response is not None:
                 return rate_limit_response
+            if unified_tool.name in LOG_CLUSTERING_REMARK_TOOLS:
+                # 即使关闭原生权限，也用 JSON 正文中的业务做授权，禁止 query 参数覆盖。
+                return self._handle_native_mcp(request, unified_tool, mcp_request_data.get("tool_args"), unified=True)
             if unified_tool.permission_exempt:
                 log_mcp_event("tool_exempt", request, tool=nested_tool_name, permission_action="")
                 request.skip_check = True
@@ -1166,11 +1183,27 @@ class AuthenticationMiddleware(MiddlewareMixin):
 
         # Resolve standalone read-only tools independently of transport markers/app identity.
         # Registry/configuration errors fail closed instead of silently using the ordinary API path.
-        from kernel_api.unified_mcp.registry import is_unified_diagnostic_route, resolve_readonly_tool
+        import re
+
+        from kernel_api.unified_mcp.registry import (
+            LOG_CLUSTERING_REMARK_TOOLS,
+            get_tool_registry,
+            is_unified_diagnostic_route,
+            resolve_readonly_tool,
+        )
 
         is_diagnostic = is_unified_diagnostic_route(request.method, request.path)
         try:
             resolved_tool = config or (None if is_application else resolve_readonly_tool(request.method, backend_path))
+            # 备注写接口也必须绑定网关用户；没有 MCP Server 请求头时不能退回普通应用鉴权。
+            endpoint = re.sub(r"\.[a-z0-9]+$", "", backend_path.rstrip("/"))
+            if (
+                endpoint.startswith("/api/v4/log_search/")
+                and endpoint.removeprefix("/api/v4/log_search/") in LOG_CLUSTERING_REMARK_TOOLS
+            ):
+                resolved_tool = get_tool_registry().get_by_backend(request.method, backend_path)
+                if resolved_tool is None:
+                    return HttpResponseForbidden("Invalid clustering remark route")
         except Exception as exc:
             log_mcp_event("routing_failed", request, level=logging.WARNING, error_type=type(exc).__name__)
             return JsonResponse({"result": False, "message": "MCP routing is unavailable"}, status=503)

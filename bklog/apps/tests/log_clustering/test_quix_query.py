@@ -8,6 +8,8 @@ from django.core.cache.backends.locmem import LocMemCache
 from django.test import TestCase
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHandler
+from apps.log_clustering.handlers.pattern import PatternHandler
 from apps.log_clustering.handlers.quix.config import pattern_full_lookup_enabled
 from apps.log_clustering.handlers.quix.query import (
     ClusteringPreviewQuery,
@@ -283,6 +285,125 @@ class TestQuixPatternQuery(TestCase):
 
         self.assertEqual(rows[0]["owners"], ["new-owner"])
 
+    def _create_runtime(self):
+        LogClusteringRuntime.objects.create(
+            index_set_id=42,
+            bk_biz_id=2,
+            collector_config_id=1,
+            bk_data_id=1,
+            table_id="synthetic",
+            phase="running",
+            active_config=self.runtime.active_config,
+        )
+
+    def test_reenabled_strategy_and_owner_use_the_visible_remark(self):
+        self._create_runtime()
+        first = datetime(2024, 7, 1, tzinfo=timezone.utc)
+        self._success_enable(first)
+        params = {"groups": {"host": "x"}, "signature": "s", "origin_pattern": ""}
+        old = ClusteringRemark.objects.create(
+            **params,
+            bk_biz_id=2,
+            group_hash=ClusteringRemark.convert_groups_to_groups_hash(params["groups"]),
+            owners=["old"],
+            strategy_id=3,
+            strategy_enabled=True,
+        )
+        ClusteringRemark.objects.filter(pk=old.pk).update(created_at=first)
+        self._success_enable(first + timedelta(days=1))
+        self.start_patch("apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle", return_value=None)
+        handler = PatternHandler(42, {})
+        created = handler.set_clustering_remark({**params, "remark": "current"})
+        handler.set_clustering_owner({**params, "owners": ["new"]})
+        monitor = ClusteringMonitorHandler.__new__(ClusteringMonitorHandler)
+        monitor.index_set_id, monitor.bk_biz_id = 42, 2
+        monitor.clustering_config, monitor.conf, monitor.index_set = handler._clustering_config, {}, self.index
+        with (
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as api,
+            patch(
+                "apps.log_clustering.handlers.clustering_monitor.MonitorUtils.save_notice_group", return_value={"id": 4}
+            ) as create_group,
+        ):
+            api.search_user_groups.return_value = []
+            api.save_alarm_strategy_v3.return_value = {"id": 5}
+            monitor.save_pattern_strategy("synthetic", {**params, "strategy_enabled": True})
+            api.search_alarm_strategy_v3.assert_not_called()
+            self.assertEqual(create_group.call_args.kwargs["notice_receiver"], [{"type": "user", "id": "new"}])
+            current = ClusteringRemark.objects.get(pk=created["id"])
+            self.assertEqual((current.strategy_id, current.notice_group_id, current.strategy_enabled), (5, 4, True))
+            api.search_alarm_strategy_v3.return_value = {"strategy_config_list": [{"id": 5}]}
+            api.search_user_groups.return_value = [{"id": 4}]
+            monitor.save_pattern_strategy("synthetic", {**params, "strategy_enabled": False})
+        old.refresh_from_db()
+        current.refresh_from_db()
+        self.assertEqual((old.owners, old.strategy_id, old.strategy_enabled), (["old"], 3, True))
+        self.assertFalse(current.strategy_enabled)
+        self.assertEqual(current.remark, created["remark"])
+
+    def test_remark_writes_follow_latest_successful_enable(self):
+        self._create_runtime()
+        self.start_patch("apps.log_clustering.handlers.pattern.FeatureToggleObject.toggle", return_value=None)
+        self.start_patch("apps.log_clustering.handlers.pattern.get_request_username", return_value="author")
+        self.start_patch(MODULE + ".QuixPatternHandler._signature_patterns", return_value=[])
+        groups = {"host": "x|y"}
+        self.start_patch(
+            MODULE + ".QuixPatternHandler._multi_query",
+            return_value={"pattern_aggs": [{"key": "s", "doc_count": 1, "group_values": ["x|y"]}]},
+        )
+
+        def write(method, **kwargs):
+            params = {"groups": groups, "signature": "s", "bk_biz_id": 2, **kwargs}
+            return PatternHandler(42, {}).set_clustering_remark(params, method)
+
+        def read():
+            row = QuixPatternHandler(self.runtime, self.params).pattern_search()[0]
+            self.assertEqual(row["groups"], groups)
+            return row["remark"]
+
+        first = datetime(2024, 7, 1, tzinfo=timezone.utc)
+        cutoff = datetime(2024, 7, 8, tzinfo=timezone.utc)
+        self._success_enable(first)
+        old = write("create", remark="old")
+        ancestor = write("create", remark="parent", groups={})
+        ClusteringRemark.objects.filter(pk__in=[old["id"], ancestor["id"]]).update(created_at=first)
+        self.assertEqual(read(), old["remark"])
+        self._success_enable(cutoff)
+        self.assertEqual(read(), [])
+        timestamp = old["affected_remark"]["create_time"]
+        for method in ("update", "delete"):
+            result = write(method, create_time=timestamp, remark="old", old_remark="old", new_remark="edited")
+            self.assertEqual(result, {"changed": False, "signature": "s", "groups": groups, "remark": []})
+
+        created = write("create", remark="new")
+        self.assertNotEqual(created["id"], old["id"])
+        self.assertGreaterEqual(created["created_at"], cutoff)
+        self.assertEqual(created["remark"], [created["affected_remark"]])
+        self.assertEqual(read(), created["remark"])
+        edited = write(
+            "update", create_time=created["affected_remark"]["create_time"], old_remark="new", new_remark="edited"
+        )
+        self.assertEqual(read(), [edited["affected_remark"]])
+        deleted = write("delete", create_time=edited["affected_remark"]["create_time"], remark="edited")
+        self.assertTrue(deleted["changed"])
+        self.assertEqual(read(), [])
+        self.assertEqual(ClusteringRemark.objects.get(pk=old["id"]).remark, old["remark"])
+        self.assertEqual(ClusteringRemark.objects.get(pk=ancestor["id"]).remark, ancestor["remark"])
+
+        # 同一业务下另一个分组仅有隐藏的精确记录时，物化必须复制本次开启后的父级。
+        other = {"host": ""}
+        hidden = ClusteringRemark.objects.create(
+            bk_biz_id=2,
+            signature="s",
+            groups=other,
+            group_hash=ClusteringRemark.convert_groups_to_groups_hash(other),
+            remark=old["remark"],
+        )
+        ClusteringRemark.objects.filter(pk=hidden.pk).update(created_at=first)
+        visible_parent = write("create", groups={}, remark="visible")["affected_remark"]
+        materialized = write("create", groups=other, remark="child")
+        self.assertNotEqual(materialized["id"], hidden.pk)
+        self.assertEqual(materialized["remark"], [visible_parent, materialized["affected_remark"]])
+
     def test_historical_page_template_window_includes_later_refresh(self):
         self.start_patch(MODULE + ".get_local_param", return_value="Asia/Shanghai")
         now = datetime(2026, 11, 2, 4, tzinfo=timezone.utc)
@@ -439,7 +560,7 @@ class TestQuixPatternQuery(TestCase):
         now = datetime(2026, 1, 12, tzinfo=timezone.utc)
         self.start_patch(MODULE + ".timezone.now", return_value=now)
         cutoff = now - timedelta(days=7)
-        self.handler._cached_reaccess_cutoff = cutoff
+        self.handler.remark_created_after = cutoff
         raw = self.start_patch(MODULE + ".UnifyQueryApi.query_ts_raw", return_value={"list": []})
         self.params.update(start_time="2026-01-11 08:00:00", end_time="2026-01-11 09:00:00")
         self.handler._signature_patterns(["a"])

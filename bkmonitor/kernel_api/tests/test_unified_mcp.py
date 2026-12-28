@@ -23,7 +23,7 @@ from kernel_api.unified_mcp.registry import SOURCE_FILES, load_tool_registry
 
 def _assert_complete_bilingual_schema(schema, path):
     if schema.get("type") == "object" and "properties" not in schema:
-        assert schema.get("additionalProperties") is True, f"{path} must define properties or allow arbitrary fields"
+        assert schema.get("additionalProperties") in (True, {"type": "string"}), f"{path} must define its fields"
 
     for name, property_schema in (schema.get("properties") or {}).items():
         description = property_schema.get("description", "")
@@ -60,10 +60,10 @@ def test_registry_loads_all_repository_mcp_tools():
     root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     registry = load_tool_registry(root)
 
-    assert len(registry) == 156
+    assert len(registry) == 159
     expected_category_counts = {
         "metrics": 5,
-        "log": 10,
+        "log": 13,
         "alert": 12,
         "event": 3,
         "apm": 32,
@@ -209,6 +209,33 @@ def test_catalog_version_includes_product_metadata(monkeypatch):
     monkeypatch.setitem(unified_registry.TITLES, "list_events", "更新后的事件标题")
 
     assert load_tool_registry(root).catalog_version != original_version
+
+
+@pytest.mark.parametrize("action", ["set", "update", "delete"])
+def test_clustering_remark_registry_requires_confirmation(action):
+    tool = load_tool_registry().get(f"{action}_log_clustering_remark")
+    assert tool.category == "log"
+    assert tool.iam_action == "using_log_mcp"
+    assert tool.capabilities == ("mutation",)
+    assert tool.prerequisites == ("search_log_clustering_pattern",)
+    assert tool.requires_confirmation and tool.forwards_confirmation
+    assert "confirm" in tool.input_schema["required"]
+    assert tool.input_schema["properties"]["confirm"]["enum"] == [True]
+    assert tool.input_schema["properties"]["bk_biz_id"]["type"] == "string"
+    assert tool.input_schema["properties"]["groups"]["additionalProperties"] == {"type": "string"}
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_remark_scope_is_consistent_in_lookup_and_schema(native):
+    names = tuple(f"{action}_log_clustering_remark" for action in ("set", "update", "delete"))
+    registry = load_tool_registry(native_tools=names if native else ())
+    for name in names:
+        tool = registry.get(name)
+        for payload in (tool.summary(), tool.schema_payload(registry.catalog_version)):
+            assert "仅支持本业务普通索引集" in payload["description"]
+            assert "不支持跨空间、平台级或分组索引集" in payload["description"]
+            assert "需使用原 MCP 权限" not in payload["description"]
+            assert "require the original MCP permission" not in payload["description"]
 
 
 def test_registry_requires_confirmation_for_dashboard_writes():
