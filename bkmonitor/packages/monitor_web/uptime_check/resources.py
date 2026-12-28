@@ -1285,6 +1285,7 @@ def get_node_host_dict(nodes):
         LEGACY_UNASSIGNED_CLOUD_ID,
         UNASSIGNED_CLOUD_ID,
         _canonical_host_ip,
+        host_inner_addresses,
     )
 
     bk_host_ids = []
@@ -1309,11 +1310,8 @@ def get_node_host_dict(nodes):
     by_host_id = {host.bk_host_id: host for host in hosts}
     by_biz_ip_cloud = defaultdict(list)
     for host in hosts:
-        for raw_addr in (host.bk_host_innerip, getattr(host, "bk_host_innerip_v6", "")):
-            for part in str(raw_addr or "").split(","):
-                canon = _canonical_host_ip(part)
-                if canon:
-                    by_biz_ip_cloud[(int(host.bk_biz_id), canon, int(host.bk_cloud_id))].append(host)
+        for addr in host_inner_addresses(host):
+            by_biz_ip_cloud[(int(host.bk_biz_id), _canonical_host_ip(addr), int(host.bk_cloud_id))].append(host)
 
     # 仅收纳实际被当前拨测节点匹配命中的主机，防止全平台无关同 IP 主机混入下游批量查询或串业务
     node_to_host = {}
@@ -1338,9 +1336,13 @@ def get_node_host_dict(nodes):
             node_to_host[matched.bk_host_id] = matched
             matched_hosts[matched.bk_host_id] = matched
 
+    addresses = defaultdict(set)
     for host in matched_hosts.values():
-        if host.bk_host_innerip:
-            node_to_host[host_key(ip=host.bk_host_innerip, bk_cloud_id=str(host.bk_cloud_id))] = host
+        for addr in host_inner_addresses(host):
+            addresses[host_key(ip=addr, bk_cloud_id=str(host.bk_cloud_id))].add(host.bk_host_id)
+    for key, ids in addresses.items():
+        if len(ids) == 1:
+            node_to_host[key] = matched_hosts[next(iter(ids))]
     return node_to_host
 
 
@@ -1385,14 +1387,19 @@ class UptimeCheckBeatResource(Resource):
             bk_host_ids = [str(host.bk_host_id) for host in biz_hosts]
             beat_data = resource.uptime_check.get_beat_data({"bk_host_ids": bk_host_ids, "bk_biz_id": bk_biz_id})
         else:
-            ips = [{"ip": host.bk_host_innerip, "bk_cloud_id": str(host.bk_cloud_id)} for host in biz_hosts]
+            from api.cmdb.default import host_inner_addresses
+
+            ips = [
+                {"ip": addr, "bk_cloud_id": str(host.bk_cloud_id)}
+                for host in biz_hosts
+                for addr in host_inner_addresses(host)
+            ]
+            if not ips:
+                return
             beat_data = resource.uptime_check.get_beat_data({"ips": ips, "bk_biz_id": bk_biz_id})
 
-        lock.acquire()
-        try:
-            heartbeats.extend(beat_data)
-        finally:
-            lock.release()
+        with lock:
+            heartbeats.extend(dict(record, bk_biz_id=bk_biz_id) for record in beat_data if record)
 
     def perform_request(self, validated_request_data):
         result = self.return_with_dict(**validated_request_data)
@@ -1409,9 +1416,9 @@ class UptimeCheckBeatResource(Resource):
         hosts = validated_request_data.get("hosts", None)
 
         from api.cmdb.default import (
-            LEGACY_UNASSIGNED_CLOUD_ID,
-            UNASSIGNED_CLOUD_ID,
-            is_unassigned_cloud_id,
+            UNASSIGNED_CLOUD_IDS,
+            _canonical_host_ip,
+            host_inner_addresses,
         )
 
         # nodes -> hosts
@@ -1427,27 +1434,17 @@ class UptimeCheckBeatResource(Resource):
             node_to_host_dict = resource.uptime_check.get_node_host_dict(nodes)
             bk_host_ids = {host.bk_host_id for host in node_to_host_dict.values()}
             hosts = [node_to_host_dict[host_id] for host_id in bk_host_ids]
-        else:
-            node_to_host_dict = {host.bk_host_id: host for host in hosts}
-            for host in hosts:
-                if host.bk_host_innerip:
-                    node_to_host_dict[host_key(ip=host.bk_host_innerip, bk_cloud_id=str(host.bk_cloud_id))] = host
-
-        unassigned_by_ip = defaultdict(list)
+        by_id = {host.bk_host_id: host for host in hosts}
+        # 地址匹配先按业务和原区定位。仅在原区无候选时才认另一种未分配区口径。
+        scoped = defaultdict(set)
+        aliases = defaultdict(set)
         for host in hosts:
-            if host.bk_host_innerip and is_unassigned_cloud_id(host.bk_cloud_id):
-                unassigned_by_ip[host.bk_host_innerip].append(host)
-        unique_unassigned_ips = set()
-        for inner_ip, matched_list in unassigned_by_ip.items():
-            if len({h.bk_host_id for h in matched_list}) == 1:
-                unique_unassigned_ips.add(inner_ip)
-                only_host = matched_list[0]
-                node_to_host_dict.setdefault(
-                    host_key(ip=inner_ip, bk_cloud_id=str(LEGACY_UNASSIGNED_CLOUD_ID)), only_host
-                )
-                node_to_host_dict.setdefault(host_key(ip=inner_ip, bk_cloud_id=str(UNASSIGNED_CLOUD_ID)), only_host)
+            cloud = int(host.bk_cloud_id)
+            for addr in host_inner_addresses(host):
+                scoped[(int(host.bk_biz_id), _canonical_host_ip(addr), cloud)].add(host.bk_host_id)
+                for variant in UNASSIGNED_CLOUD_IDS if cloud in UNASSIGNED_CLOUD_IDS else (cloud,):
+                    aliases[host_key(ip=addr, bk_cloud_id=str(variant))].add(host.bk_host_id)
 
-        result = {}
         # 按业务分组 cmdb主机列表
         biz_hosts_dict = defaultdict(list)
         heartbeats = []
@@ -1472,66 +1469,49 @@ class UptimeCheckBeatResource(Resource):
         pool.join()
         bad_agent = bad_agent_task.get()
 
-        for i in heartbeats:
-            if not i:
+        latest = {}
+        for beat in heartbeats:
+            if not beat:
                 continue
-
-            hb_ip = i.get("ip") or ""
-            host_ip_key = host_key(ip=hb_ip, bk_cloud_id=i["bk_cloud_id"]) if hb_ip else None
-            bk_host_id = i.get("bk_host_id")
-            if not bk_host_id:
-                if not host_ip_key or host_ip_key not in node_to_host_dict:
+            biz = safe_int(beat.get("bk_biz_id", request_data.get("bk_biz_id")))
+            cloud = safe_int(beat.get("bk_cloud_id"))
+            host_id = safe_int(beat.get("bk_host_id"))
+            if not host_id:
+                addr = _canonical_host_ip(beat.get("ip"))
+                ids = scoped.get((biz, addr, cloud))
+                if not ids and cloud in UNASSIGNED_CLOUD_IDS:
+                    other = next(value for value in UNASSIGNED_CLOUD_IDS if value != cloud)
+                    ids = scoped.get((biz, addr, other))
+                if not ids or len(ids) != 1:
                     continue
-                # 上报数据未带上bk_host_id， 则从cmdb数据中补充
-                bk_host_id = node_to_host_dict[host_ip_key].bk_host_id
-            elif int(bk_host_id) not in node_to_host_dict and (not host_ip_key or host_ip_key not in node_to_host_dict):
+                host_id = next(iter(ids))
+            host = by_id.get(host_id)
+            if not host or (biz and int(host.bk_biz_id) != biz):
                 continue
-            bk_host_id = int(bk_host_id)
-            node_status = {
-                "bk_host_id": bk_host_id,
-                "ip": hb_ip,
-                "bk_cloud_id": safe_int(i["bk_cloud_id"]),
-                "status": i.get("status"),
-                "version": i.get("version"),
-                "gse_status": BEAT_STATUS["RUNNING"],
+            # 同一主机可能同时上报两种管控区。时间相同时优先当前管控区。
+            timestamp = safe_int(beat.get("_time_", beat.get("time", beat.get("timestamp"))))
+            rank = (timestamp, cloud == int(host.bk_cloud_id))
+            if host_id not in latest or rank > latest[host_id][0]:
+                latest[host_id] = (rank, beat)
+
+        result = {}
+        for host_id, host in by_id.items():
+            beat = latest[host_id][1] if host_id in latest else {}
+            status = {
+                "bk_host_id": host_id,
+                "ip": beat.get("ip") or host.bk_host_innerip or "",
+                "bk_cloud_id": safe_int(beat.get("bk_cloud_id"), host.bk_cloud_id),
+                "status": beat.get("status", BEAT_STATUS["DOWN"]),
+                "gse_status": BEAT_STATUS["DOWN"] if host_id in bad_agent else BEAT_STATUS["RUNNING"],
             }
+            if beat:
+                status["version"] = beat.get("version")
+            result[host_id] = status
 
-            result[bk_host_id] = node_status
-            if host_ip_key:
-                result[host_ip_key] = node_status
-
-        for host in hosts:
-            # 补充缺省数据
-            bk_host_id = host.bk_host_id
-            inner_ip = host.bk_host_innerip or ""
-            host_ip_key = host_key(ip=inner_ip, bk_cloud_id=str(host.bk_cloud_id)) if inner_ip else None
-
-            if bk_host_id not in result:
-                # 未上报数据， 走缺省补充
-                host_dict = {"ip": inner_ip, "bk_cloud_id": host.bk_cloud_id, "bk_host_id": bk_host_id}
-                # 机器没上报心跳
-                default_status = {"gse_status": BEAT_STATUS["RUNNING"], "status": BEAT_STATUS["DOWN"]}
-                host_dict.update(default_status)
-                result[bk_host_id] = host_dict
-            else:
-                host_dict = result[bk_host_id]
-
-            if host_ip_key:
-                result.setdefault(host_ip_key, host_dict)
-                if inner_ip in unique_unassigned_ips and is_unassigned_cloud_id(host.bk_cloud_id):
-                    result.setdefault(host_key(ip=inner_ip, bk_cloud_id=str(LEGACY_UNASSIGNED_CLOUD_ID)), host_dict)
-                    result.setdefault(host_key(ip=inner_ip, bk_cloud_id=str(UNASSIGNED_CLOUD_ID)), host_dict)
-
-            # 处理 bad_agent（host_dict 与各别名共享引用或单独写入，同步更新）
-            if bk_host_id in bad_agent:
-                result[bk_host_id]["gse_status"] = BEAT_STATUS["DOWN"]
-                if host_ip_key and host_ip_key in result:
-                    result[host_ip_key]["gse_status"] = BEAT_STATUS["DOWN"]
-                if inner_ip in unique_unassigned_ips and is_unassigned_cloud_id(host.bk_cloud_id):
-                    for alias_cloud in (LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID):
-                        alias_key = host_key(ip=inner_ip, bk_cloud_id=str(alias_cloud))
-                        if alias_key in result:
-                            result[alias_key]["gse_status"] = BEAT_STATUS["DOWN"]
+        # 无业务的地址键只暴露唯一主机，所有别名指向已选出的同一份状态。
+        for key, ids in aliases.items():
+            if len(ids) == 1:
+                result[key] = result[next(iter(ids))]
         return result
 
 
@@ -1607,28 +1587,8 @@ class GetBeatDataResource(Resource):
         }
         data_source = data_source_class(int(data["bk_biz_id"]), **query_config)
         query = UnifyQuery(bk_biz_id=int(data["bk_biz_id"]), data_sources=[data_source], expression="")
-        records = query.query_data(start_time=start * 1000, end_time=end * 1000, limit=5)
-
-        results = []
-        cloud_id_and_ip = []
-        bk_cloud_id_list = []
-        if not data.get("bk_host_ids"):
-            for record in records:
-                # 如果非 ipv6 业务，要把 bk_host_id 字段去掉，以免影响后面的判断
-                record.pop("bk_host_id", None)
-                ip = record["ip"]
-                bk_cloud_id = record["bk_cloud_id"]
-                if (bk_cloud_id, ip) not in cloud_id_and_ip:
-                    results.append(record)
-                    cloud_id_and_ip.append((bk_cloud_id, ip))
-        else:
-            for record in records:
-                bk_host_id = record["bk_host_id"]
-                if bk_host_id not in bk_cloud_id_list:
-                    results.append(record)
-                    bk_cloud_id_list.append(bk_host_id)
-
-        return results
+        # 不按原始地址或返回顺序截断。上层在业务内还原主机身份后按时间去重。
+        return query.query_data(start_time=start * 1000, end_time=end * 1000, limit=5)
 
 
 class GetStrategyStatusResource(Resource):
@@ -2734,29 +2694,22 @@ class ImportUptimeCheckNodeResource(Resource):
             if not create_data["bk_biz_id"]:
                 raise CustomException(_("未填写业务ID,请检查配置"))
             from api.cmdb.default import (
-                UNASSIGNED_CLOUD_IDS,
+                LEGACY_UNASSIGNED_CLOUD_ID,
+                UNASSIGNED_CLOUD_ID,
                 get_host_by_ip_compat,
-                is_unassigned_cloud_id,
             )
 
+            filters = {"is_deleted": False, "bk_biz_id": create_data["bk_biz_id"]}
             if create_data.get("bk_host_id"):
-                node = UptimeCheckNode.objects.filter(
-                    is_deleted=False,
-                    bk_biz_id=create_data["bk_biz_id"],
-                    bk_host_id=create_data["bk_host_id"],
-                )
+                node = UptimeCheckNode.objects.filter(bk_host_id=create_data["bk_host_id"], **filters)
             else:
-                plat_candidates = (
-                    list(UNASSIGNED_CLOUD_IDS)
-                    if is_unassigned_cloud_id(create_data.get("plat_id"))
-                    else [create_data["plat_id"]]
-                )
-                node = UptimeCheckNode.objects.filter(
-                    ip=create_data["ip"],
-                    plat_id__in=plat_candidates,
-                    is_deleted=False,
-                    bk_biz_id=create_data["bk_biz_id"],
-                )
+                cloud = int(create_data["plat_id"])
+                filters["ip"] = create_data["ip"]
+                node = UptimeCheckNode.objects.filter(plat_id=cloud, **filters)
+                if not node and cloud == LEGACY_UNASSIGNED_CLOUD_ID:
+                    node = UptimeCheckNode.objects.filter(plat_id=UNASSIGNED_CLOUD_ID, **filters)
+                if len(node) > 1 and (not node[0].bk_host_id or len({n.bk_host_id for n in node}) > 1):
+                    raise CustomException(_("业务下匹配到多台同IP主机，请提供bk_host_id"))
             if node:
                 node_obj = node[0]
             else:

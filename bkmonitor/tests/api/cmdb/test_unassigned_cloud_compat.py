@@ -21,6 +21,7 @@ from api.cmdb.default import (
     GetHostByIP,
     GetHostByTopoNode,
     GetHostWithoutBiz,
+    _host_from_raw,
     get_host_by_ip_compat,
     is_unassigned_cloud_id,
 )
@@ -48,6 +49,7 @@ from monitor_web.scene_view.resources.host import (
 from monitor_web.shield.utils import ShieldDetectManager
 from monitor_web.uptime_check.resources import (
     GetBeatDataResource,
+    ImportUptimeCheckNodeResource,
     NodeTargetConfSerializer,
     UptimeCheckBeatResource,
     get_node_host_dict,
@@ -356,6 +358,55 @@ class TestUptimeCheckAndJobCompat(TestCase):
         self.assertEqual(len(err_hosts), 1)
         mocked_plugin_search.assert_not_called()
 
+    def test_import_node_exact_before_legacy_fallback_and_ambiguity(self):
+        resource = ImportUptimeCheckNodeResource()
+        legacy = SimpleNamespace(id=1, plat_id=LEGACY_UNASSIGNED_CLOUD_ID, bk_host_id=701, install_agent=mock.Mock())
+        current = SimpleNamespace(id=2, plat_id=-1, bk_host_id=702, install_agent=mock.Mock())
+        duplicate = SimpleNamespace(id=3, plat_id=-1, bk_host_id=703, install_agent=mock.Mock())
+
+        def run(nodes, cloud):
+            def select(**filters):
+                self.assertEqual(filters["bk_biz_id"], 2)
+                return [n for n in nodes if n.plat_id == filters["plat_id"]]
+
+            with mock.patch.object(WebUptimeCheckNode.objects, "filter", side_effect=select):
+                target = {"bk_biz_id": 2, "ip": "127.0.0.1", "bk_cloud_id": cloud}
+                return resource.import_node({"target_conf": target, "node_conf": {}}, 2)
+
+        for nodes in ([legacy, current], [current, legacy]):
+            self.assertEqual(run(nodes, -1)["detail"]["node_id"], 2)
+            self.assertEqual(run(nodes, LEGACY_UNASSIGNED_CLOUD_ID)["detail"]["node_id"], 1)
+        self.assertEqual(run([current], LEGACY_UNASSIGNED_CLOUD_ID)["detail"]["node_id"], 2)
+        for cloud in (-1, LEGACY_UNASSIGNED_CLOUD_ID):
+            rejected = run([current, duplicate], cloud)
+            self.assertFalse(rejected["result"])
+            self.assertIn("bk_host_id", rejected["detail"]["error_mes"])
+        duplicate.install_agent.assert_not_called()
+
+    def test_heartbeat_uses_latest_per_business_and_secondary_address(self):
+        raw = {"host": {"bk_host_id": 711, "bk_cloud_id": -1, "bk_host_innerip": "127.0.0.1,127.0.0.2"}, "topo": []}
+        host = Host(_host_from_raw(raw, 2))
+        other = _make_host(712, ip="127.0.0.1", bk_cloud_id=-1, bk_biz_id=3)
+        old = {"ip": "127.0.0.2", "bk_cloud_id": "90000001", "_time_": 10, "version": "old", "status": 1}
+        new = dict(old, bk_cloud_id="-1", _time_=20, version="new", status=0)
+        service = UptimeCheckBeatResource()
+        for rows in ([old, new], [new, old], [dict(old, bk_cloud_id="-1"), new]):
+
+            def query(data):
+                if int(data["bk_biz_id"]) == 3:
+                    return [dict(old, ip="127.0.0.1", _time_=100)]
+                return rows
+
+            with mock.patch("monitor_web.uptime_check.resources.is_ipv6_biz", return_value=False), mock.patch.object(
+                GetBeatDataResource, "perform_request", side_effect=query
+            ), mock.patch.object(service, "get_bad_agent", return_value=[]):
+                status = service.return_with_dict(hosts=[host, other])
+            self.assertEqual((status[711]["version"], status[711]["status"]), ("new", 0))
+            self.assertEqual(status[712]["version"], "old")
+            self.assertNotIn("127.0.0.1|-1", status)
+            for cloud in ("-1", "90000001"):
+                self.assertIs(status["127.0.0.2|" + cloud], status[711])
+
     def test_get_node_host_dict_isolates_same_ip_and_excludes_unrelated_hosts(self):
         node_biz2 = SimpleNamespace(
             id=1, bk_biz_id=2, ip="127.0.0.1", plat_id=LEGACY_UNASSIGNED_CLOUD_ID, bk_host_id=None
@@ -435,6 +486,68 @@ class TestUptimeCheckAndJobCompat(TestCase):
 
 
 class TestMonitorWebResourcesCompat(TestCase):
+    def test_strategy_list_uses_host_id_for_bound_targets_and_all_addresses_for_others(self):
+        from monitor_web.strategies.resources import v2
+
+        raw = {"host": {"bk_host_id": 102, "bk_cloud_id": -1, "bk_host_innerip": "127.0.0.1,127.0.0.2"}, "topo": []}
+        host = Host(_host_from_raw(raw, 2))
+        address = {"bk_target_ip": "127.0.0.2", "bk_target_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}
+        items = [
+            SimpleNamespace(strategy_id=i, target=[[{"field": "bk_target_ip", "value": [target]}]])
+            for i, target in enumerate([dict(address, bk_host_id=101), dict(address, bk_host_id=102), address], 1)
+        ]
+        strategies = mock.MagicMock()
+        with mock.patch.object(v2.ItemModel.objects, "filter", return_value=items), mock.patch.object(
+            v2.QueryConfigModel.objects, "filter"
+        ), mock.patch("api.cmdb.default.get_host_by_ip_compat", return_value=[host]), mock.patch.object(
+            v2, "api", mock.MagicMock()
+        ):
+            v2.GetStrategyListV2Resource.filter_by_ip([{"ip": "127.0.0.2", "bk_cloud_id": -1}], strategies, 2)
+        self.assertEqual(strategies.filter.call_args[1]["id__in"], {2, 3})
+
+    def test_uptime_chart_exact_node_wins_over_alias(self):
+        from monitor_web.scene_view.resources import uptime_check as scene
+
+        task = mock.MagicMock(bk_biz_id=2)
+        old = SimpleNamespace(id=1, ip="127.0.0.1", plat_id=LEGACY_UNASSIGNED_CLOUD_ID, bk_host_id=None)
+        new = SimpleNamespace(id=2, ip=old.ip, plat_id=-1, bk_host_id=None)
+        resource = object.__new__(scene.GetUptimeCheckTaskDataResource)
+        params = {
+            "bk_biz_id": 2,
+            "task_id": 1,
+            "metric_field": "available",
+            "start_time": 0,
+            "end_time": 60,
+            "data_format": "time_series_chart",
+        }
+        with mock.patch.object(scene.UptimeCheckTask.objects, "get", return_value=task), mock.patch.object(
+            scene.UptimeCheckNode.objects, "filter", return_value=[]
+        ), mock.patch.object(scene, "is_ipv6_biz", return_value=False), mock.patch.object(
+            scene, "load_data_source"
+        ), mock.patch.object(
+            scene, "UnifyQuery"
+        ), mock.patch.object(
+            resource, "get_time_series_chart"
+        ) as chart:
+            for nodes in ([old, new], [new, old]):
+                task.nodes.all.return_value = nodes
+                resource.perform_request(params)
+                mapping = chart.call_args[0][2]
+                self.assertIs(mapping[(old.ip, old.plat_id)], old)
+                self.assertIs(mapping[(new.ip, new.plat_id)], new)
+
+    def test_static_targets_keep_bound_and_unbound_addresses_separate(self):
+        bound = {"bk_host_id": 101, "bk_target_ip": "127.0.0.1", "bk_target_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}
+        unbound = {"bk_target_ip": "127.0.0.2", "bk_target_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}
+        for method in ("eq", "neq"):
+            cond = TargetCondition([[{"field": "bk_target_ip", "method": method, "value": [bound, unbound]}]])
+            for cloud in (LEGACY_UNASSIGNED_CLOUD_ID, -1):
+                event = {"bk_target_ip": "127.0.0.1", "bk_target_cloud_id": cloud}
+                self.assertEqual(cond.is_match(dict(event, bk_host_id=102)), method == "neq")
+                self.assertEqual(cond.is_match(dict(event, bk_host_id="101")), method == "eq")
+                self.assertEqual(cond.is_match(event), method == "eq")
+                self.assertEqual(cond.is_match(dict(event, bk_target_ip="127.0.0.2", bk_host_id=102)), method == "eq")
+
     def test_target_condition_range_fields_and_shield_detect_match_legacy_and_new_unassigned(self):
         legacy_target = [
             [

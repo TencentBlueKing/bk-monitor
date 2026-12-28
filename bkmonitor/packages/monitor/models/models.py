@@ -207,6 +207,7 @@ class UptimeCheckNode(OperateRecordModel):
         from api.cmdb.default import (
             UNASSIGNED_CLOUD_IDS,
             get_host_by_ip_compat,
+            host_inner_addresses,
             is_unassigned_cloud_id,
         )
         from bkmonitor.utils.ip import compressed_ip, exploded_ip, is_v6
@@ -227,22 +228,18 @@ class UptimeCheckNode(OperateRecordModel):
                 self.bk_host_id = host[0].bk_host_id
             dup_q = Q(bk_host_id=host[0].bk_host_id)
             actual_cloud_id = host[0].bk_cloud_id
-            for raw_addr in (host[0].bk_host_innerip, getattr(host[0], "bk_host_innerip_v6", "")):
-                for part in str(raw_addr or "").split(","):
-                    candidate_ip = part.strip()
-                    if not candidate_ip:
-                        continue
-                    ip_variants = (
-                        list({candidate_ip, exploded_ip(candidate_ip), compressed_ip(candidate_ip)})
-                        if is_v6(candidate_ip)
-                        else [candidate_ip]
-                    )
-                    legacy_same_ip_q = Q(bk_host_id__isnull=True, ip__in=ip_variants)
-                    if is_unassigned_cloud_id(actual_cloud_id):
-                        legacy_same_ip_q &= Q(plat_id__in=list(UNASSIGNED_CLOUD_IDS))
-                    elif actual_cloud_id is not None:
-                        legacy_same_ip_q &= Q(plat_id=actual_cloud_id)
-                    dup_q |= legacy_same_ip_q
+            for candidate_ip in host_inner_addresses(host[0]):
+                ip_variants = (
+                    list({candidate_ip, exploded_ip(candidate_ip), compressed_ip(candidate_ip)})
+                    if is_v6(candidate_ip)
+                    else [candidate_ip]
+                )
+                legacy_same_ip_q = Q(bk_host_id__isnull=True, ip__in=ip_variants)
+                if is_unassigned_cloud_id(actual_cloud_id):
+                    legacy_same_ip_q &= Q(plat_id__in=list(UNASSIGNED_CLOUD_IDS))
+                elif actual_cloud_id is not None:
+                    legacy_same_ip_q &= Q(plat_id=actual_cloud_id)
+                dup_q |= legacy_same_ip_q
         else:
             raise CustomException(
                 _(

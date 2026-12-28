@@ -65,9 +65,10 @@ def get_host_dict_by_biz(bk_biz_id, fields):
 
 
 def _host_from_raw(record, bk_biz_id):
-    host = record["host"]
-
-    host["bk_host_innerip"] = split_inner_host(host["bk_host_innerip"])
+    host = dict(record["host"])
+    # 主地址继续用于展示，索引和拨测需要保留其他网卡。
+    host["inner_addresses"] = _split_host_addresses(host.get("bk_host_innerip"), host.get("bk_host_innerip_v6"))
+    host["bk_host_innerip"] = split_inner_host(host.get("bk_host_innerip"))
     host["bk_host_innerip_v6"] = split_inner_host(host.get("bk_host_innerip_v6", ""))
     if not host["bk_host_innerip"] and not host["bk_host_innerip_v6"]:
         return None
@@ -301,6 +302,20 @@ def _canonical_host_ip(ip):
     return ip_str
 
 
+def _split_host_addresses(*fields):
+    return [addr.strip() for field in fields for addr in _split_member_list(field) if addr.strip()]
+
+
+def host_inner_addresses(host):
+    """兼容已有缓存以及没有经过 _host_from_raw 的主机对象。"""
+    addresses = getattr(host, "inner_addresses", None)
+    if addresses:
+        return list(addresses)
+    return _split_host_addresses(
+        getattr(host, "bk_host_innerip", None) or getattr(host, "ip", ""), getattr(host, "bk_host_innerip_v6", "")
+    )
+
+
 def get_host_by_ip_compat(bk_biz_id, ips, search_outer_ip=False, fields=None):
     """
     存量配置按 IP 查询主机的受控兼容辅助函数：
@@ -318,7 +333,7 @@ def get_host_by_ip_compat(bk_biz_id, ips, search_outer_ip=False, fields=None):
     for host in hosts:
         if host.bk_cloud_id != LEGACY_UNASSIGNED_CLOUD_ID:
             continue
-        addr_fields = [host.bk_host_innerip, getattr(host, "bk_host_innerip_v6", "")]
+        addr_fields = host_inner_addresses(host)
         if search_outer_ip:
             addr_fields.extend([host.bk_host_outerip, getattr(host, "bk_host_outerip_v6", "")])
         for raw in addr_fields:
@@ -354,7 +369,7 @@ def get_host_by_ip_compat(bk_biz_id, ips, search_outer_ip=False, fields=None):
     # 同业务 -1 回退必须按单查询 IP 唯一命中（多候选歧义时不自动绑定）
     fallback_by_ip = defaultdict(dict)
     for host in fallback_hosts:
-        addr_fields = [host.bk_host_innerip, getattr(host, "bk_host_innerip_v6", "")]
+        addr_fields = host_inner_addresses(host)
         if search_outer_ip:
             addr_fields.extend([host.bk_host_outerip, getattr(host, "bk_host_outerip_v6", "")])
         for raw in addr_fields:

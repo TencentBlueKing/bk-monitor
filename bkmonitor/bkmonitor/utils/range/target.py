@@ -39,13 +39,14 @@ class TargetCondition:
                 values = condition["value"]
 
                 target_keys = set()
+                identity_keys = set()
                 if field in ["ip", "bk_target_ip"]:
                     from api.cmdb.default import _canonical_host_ip
 
                     for value in values:
                         bk_host_id = value.get("bk_host_id")
-                        if bk_host_id:
-                            target_keys.add(str(bk_host_id))
+                        if bk_host_id and str(bk_host_id) != "0":
+                            identity_keys.add(str(bk_host_id))
 
                         raw_ip = value.get("bk_target_ip", value.get("ip"))
                         if not raw_ip:
@@ -70,7 +71,11 @@ class TargetCondition:
                             for addr in {single_ip, canon_ip}:
                                 if addr:
                                     for c_val in cloud_variants:
-                                        target_keys.add(f"{addr}|{c_val}")
+                                        key = f"{addr}|{c_val}"
+                                        target_keys.add(key)
+                                        if not bk_host_id or str(bk_host_id) == "0":
+                                            identity_keys.add(key)
+                    target_keys.update(identity_keys)
                 elif field in ["service_instance_id", "bk_target_service_instance_id"]:
                     for value in values:
                         service_instance_id = value.get(
@@ -92,7 +97,10 @@ class TargetCondition:
                 if not target_keys:
                     continue
 
-                conditions.append({"field": field, "method": method, "target_keys": target_keys})
+                loaded = {"field": field, "method": method, "target_keys": target_keys}
+                if field in ["ip", "bk_target_ip"]:
+                    loaded["identity_keys"] = identity_keys
+                conditions.append(loaded)
 
             if conditions:
                 conditions_list.append(conditions)
@@ -113,7 +121,9 @@ class TargetCondition:
                     from api.cmdb.default import _canonical_host_ip
 
                     bk_host_id = data.get("bk_host_id")
-                    if bk_host_id:
+                    if bk_host_id and str(bk_host_id) != "0":
+                        # 双方都有 ID 时只按 ID 匹配，保留同一策略中未绑定 ID 的地址目标。
+                        values = condition["identity_keys"]
                         target_keys.add(str(bk_host_id))
 
                     raw_ip = data.get("bk_target_ip", data.get("ip"))

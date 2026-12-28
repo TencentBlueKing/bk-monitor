@@ -22,7 +22,6 @@ from alarm_backends.core.cache.strategy import TargetShieldProcessor
 from alarm_backends.core.context.content import DefaultContent
 from alarm_backends.core.control.item import Item
 from alarm_backends.core.detect_result import ANOMALY_LABEL, CheckResult
-from alarm_backends.core.storage.redis_cluster import get_node_by_strategy_id
 from alarm_backends.service.access.data.filters import HostStatusFilter
 from alarm_backends.service.access.data.fullers import TopoNodeFuller
 from alarm_backends.service.access.event.records.custom_event import (
@@ -33,7 +32,11 @@ from alarm_backends.service.alert.enricher.cmdb import CMDBEnricher
 from alarm_backends.service.alert.manager.checker.close import CloseStatusChecker
 from alarm_backends.service.converge.shield.shielder.saas_config import HostShielder
 from alarm_backends.service.nodata.scenarios.base import HostScenario
-from api.cmdb.default import LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID
+from api.cmdb.default import (
+    LEGACY_UNASSIGNED_CLOUD_ID,
+    UNASSIGNED_CLOUD_ID,
+    _host_from_raw,
+)
 from api.cmdb.define import Business, Host, TopoNode
 from bkmonitor.utils.common_utils import count_md5
 from bkmonitor.utils.local import local
@@ -86,6 +89,55 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
     def tearDown(self):
         HostManager.clear()
         local.host_cache = {}
+
+    def test_global_unique_requires_all_businesses_and_successful_refresh(self):
+        raw = {
+            "host": {
+                "bk_host_id": 801,
+                "bk_cloud_id": -1,
+                "bk_host_innerip": "127.0.0.1,127.0.0.3",
+                "bk_host_innerip_v6": "2001:db8::1,2001:db8::2",
+            },
+            "topo": [],
+        }
+        first = Host(_host_from_raw(raw, 2))
+        second = _make_host(802, bk_cloud_id=-1, bk_biz_id=3)
+        self.assertEqual(first.bk_host_innerip, "127.0.0.1")
+        self.assertEqual(first.bk_host_innerip_v6, "2001:db8::1")
+        self.assertIn(",", raw["host"]["bk_host_innerip"])
+
+        def lookup(ip="127.0.0.1"):
+            return HostManager.get_global_unique(ip, LEGACY_UNASSIGNED_CLOUD_ID, using_mem=True)
+
+        intermediate = []
+
+        def hosts(bk_biz_id):
+            if bk_biz_id == 3:
+                intermediate.append(lookup())
+                return [second]
+            return [first]
+
+        HostManager.cache.hset(HostManager.CACHE_KEY, "127.0.0.1|-1", HostManager.serialize(first))
+        self.assertIsNone(lookup())
+        with mock.patch(
+            "alarm_backends.core.cache.cmdb.base.api.cmdb.get_business",
+            return_value=[Business(bk_biz_id=2), Business(bk_biz_id=3)],
+        ), mock.patch(
+            "alarm_backends.core.cache.cmdb.host.api.cmdb.get_host_by_topo_node", side_effect=hosts
+        ) as fetch, mock.patch.object(
+            HostManager, "fill_attr_to_hosts"
+        ):
+            HostManager.refresh()
+            self.assertEqual(intermediate, [None])
+            self.assertIsNone(lookup())
+            self.assertEqual(lookup("127.0.0.3").bk_host_id, 801)
+            with mock.patch.object(HostManager.cache, "hget", wraps=HostManager.cache.hget) as reads:
+                for ip in ("127.0.0.3", "2001:db8::2"):
+                    self.assertEqual(HostManager.get(ip, LEGACY_UNASSIGNED_CLOUD_ID, bk_biz_id=2).bk_host_id, 801)
+                self.assertNotIn(HostManager.BIZ_IP_INDEX_KEY, [call[0][0] for call in reads.call_args_list])
+            fetch.side_effect = [[first], RuntimeError("CMDB unavailable")]
+            HostManager.refresh()
+            self.assertIsNone(lookup("127.0.0.3"))
 
     def test_host_manager_biz_isolation_ipv6_multi_ip_and_global_unique(self):
         host_biz2 = _make_host(
@@ -251,7 +303,9 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
             set=lambda k, v: event_biz4.data.__setitem__(k, v),
         )
         HostManager.cache_by_biz(4, {}, force=True)
-        enricher = CMDBEnricher([event_biz2, event_biz4])
+        with mock.patch.object(HostManager.cache, "hmget", wraps=HostManager.cache.hmget) as reads:
+            enricher = CMDBEnricher([event_biz2, event_biz4])
+            self.assertNotIn(HostManager.BIZ_IP_INDEX_KEY, [call[0][0] for call in reads.call_args_list])
         with mock.patch.object(HostManager.cache, "hget", side_effect=AssertionError("unexpected per-event HGET")):
             enricher.enrich_event(event_biz2)
             enricher.enrich_event(event_biz4)
@@ -305,8 +359,11 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
         )
         self.assertEqual(gse_ambig.full(), [])
 
-    def test_nodata_transition_window_ambiguity_ping_filter_and_content_link(self):
-        get_node_by_strategy_id(0)
+    @mock.patch(
+        "alarm_backends.core.storage.redis_cluster.get_node_by_strategy_id",
+        return_value=SimpleNamespace(id=1, cache_type="RedisCache", host="localhost", port=6379, password=None),
+    )
+    def test_nodata_transition_window_ambiguity_ping_filter_and_content_link(self, _router):
         upgraded_host = _make_host(921, ip="127.0.0.1,127.0.0.3", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
         dup_a = _make_host(922, ip="127.0.0.2", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
         dup_b = _make_host(923, ip="127.0.0.2", bk_cloud_id=UNASSIGNED_CLOUD_ID, bk_biz_id=2)
@@ -340,6 +397,8 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
         kv_map = HostManager.to_kv([upgraded_host, dup_a, dup_b], contains_host_id_key=True)
         with mock.patch.object(HostManager, "refresh_by_biz", return_value=kv_map):
             scenario = HostScenario(item_obj)
+            with mock.patch.dict(item_cfg["target"][0][0]["value"][0], bk_host_id=999):
+                self.assertEqual(scenario.get_target_instances(), [])
             instances = scenario.get_target_instances()
             # 多 IP 主机保持策略原始单 IP 127.0.0.3，同业务歧义主机 127.0.0.2 被过滤
             self.assertEqual(instances, [{"bk_target_ip": "127.0.0.3", "bk_target_cloud_id": "-1"}])
@@ -406,7 +465,7 @@ class TestAlarmBackendsUnassignedCloudCompat(TestCase):
             ctx = DefaultContent(parent)
             with mock.patch("alarm_backends.core.context.content.settings.BK_MONITOR_HOST", "https://example.invalid"):
                 target_str = ctx.target_markdown
-            expected_b64 = base64.b64encode("#/performance/detail/951".encode("utf8")).decode("utf8")
+            expected_b64 = base64.b64encode(b"#/performance/detail/951").decode("utf8")
             self.assertIn(expected_b64, target_str)
 
     def test_ping_server_stops_stale_unassigned_subscriptions_per_row_and_skips_unassigned_areas(self):

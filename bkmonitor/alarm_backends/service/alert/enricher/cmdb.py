@@ -76,8 +76,10 @@ class CMDBEnricher(BaseEventEnricher):
         self.biz_ip_cache = {}
         if candidate_biz_ids:
             biz_list = list(candidate_biz_ids)
-            biz_index_vals = HostManager.cache.hmget(HostManager.BIZ_IP_INDEX_KEY, biz_list)
-            self.indexed_biz_ids = {biz_list[idx] for idx, val in enumerate(biz_index_vals) if val is not None}
+            pipeline = HostManager.cache.pipeline()
+            for biz_id in biz_list:
+                pipeline.hexists(HostManager.BIZ_IP_INDEX_KEY, biz_id)
+            self.indexed_biz_ids = {biz_id for biz_id, exists in zip(biz_list, pipeline.execute()) if exists}
             if self.indexed_biz_ids and biz_ip_fields:
                 field_list = list(biz_ip_fields)
                 raw_id_lists = HostManager.cache.hmget(HostManager.BIZ_IP_CACHE_KEY, field_list)

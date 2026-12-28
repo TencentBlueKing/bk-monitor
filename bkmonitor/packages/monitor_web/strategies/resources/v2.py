@@ -129,6 +129,7 @@ class GetStrategyListV2Resource(Resource):
             UNASSIGNED_CLOUD_ID,
             _canonical_host_ip,
             get_host_by_ip_compat,
+            host_inner_addresses,
         )
 
         def _norm_cloud_id(raw_cloud_id):
@@ -156,11 +157,7 @@ class GetStrategyListV2Resource(Resource):
             bk_set_ids.update(host.bk_set_ids)
             norm_cloud = _norm_cloud_id(host.bk_cloud_id)
             if norm_cloud is not None:
-                for raw_addr in (host.ip, getattr(host, "bk_host_innerip_v6", "")):
-                    for part in str(raw_addr or "").split(","):
-                        canon = _canonical_host_ip(part)
-                        if canon:
-                            matched_ips.add((canon, norm_cloud))
+                matched_ips.update((_canonical_host_ip(addr), norm_cloud) for addr in host_inner_addresses(host))
             if getattr(host, "bk_host_id", None):
                 matched_host_ids.add(int(host.bk_host_id))
 
@@ -193,8 +190,9 @@ class GetStrategyListV2Resource(Resource):
                 target_ips = set()
                 target_host_ids = set()
                 for host in target["value"]:
-                    if host.get("bk_host_id"):
+                    if host.get("bk_host_id") and str(host["bk_host_id"]) != "0":
                         target_host_ids.add(int(host["bk_host_id"]))
+                        continue
                     host_ip = host.get("bk_target_ip") or host.get("ip")
                     if not host_ip:
                         continue

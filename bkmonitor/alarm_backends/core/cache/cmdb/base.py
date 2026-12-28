@@ -194,6 +194,7 @@ class RefreshByBizMixin(object):
 
         biz_cache_key = cls.get_biz_cache_key()
 
+        complete = True
         for bk_biz_id in biz_ids:
             biz_start_time = time.time()
             exc = None
@@ -204,6 +205,7 @@ class RefreshByBizMixin(object):
                 # 如果接口调用异常，则不更新
                 cls.logger.exception("get data by biz fail, bk_biz_id: {}, {}".format(bk_biz_id, e))
                 exc = e
+                complete = False
             else:
                 # 更新对象缓存
                 cls.cache_by_biz(bk_biz_id, objs, force=True)
@@ -245,6 +247,7 @@ class RefreshByBizMixin(object):
             "cache_key({}) refresh CMDB data finished, amount: updated: {}, removed: {}, "
             "removed_biz: {}".format(cls.CACHE_KEY, len(new_keys), len(deleted_keys), len(deleted_biz_ids))
         )
+        return complete
 
     @classmethod
     def cache_by_biz(cls, bk_biz_id: str, objs_dict: dict, force: bool = False) -> None:

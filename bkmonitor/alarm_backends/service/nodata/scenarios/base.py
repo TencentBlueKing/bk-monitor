@@ -188,7 +188,7 @@ class HostScenario(BaseScenario):
             return None
 
         if target_data["field"] == "bk_target_ip":
-            from api.cmdb.default import _canonical_host_ip
+            from api.cmdb.default import _canonical_host_ip, host_inner_addresses
 
             hosts_map = HostManager.refresh_by_biz(self.strategy.bk_biz_id)
             by_ip_cloud = {}
@@ -201,21 +201,15 @@ class HostScenario(BaseScenario):
                 if uid_token in seen_obj_keys:
                     continue
                 seen_obj_keys.add(uid_token)
-                for raw_addr in (
-                    getattr(host_obj, "bk_host_innerip", ""),
-                    getattr(host_obj, "bk_host_innerip_v6", ""),
-                ):
-                    for part in str(raw_addr or "").split(","):
-                        canon = _canonical_host_ip(part)
-                        if canon:
-                            by_ip_cloud.setdefault((canon, str(host_obj.bk_cloud_id)), []).append(host_obj)
+                for canon in {_canonical_host_ip(addr) for addr in host_inner_addresses(host_obj)}:
+                    by_ip_cloud.setdefault((canon, str(host_obj.bk_cloud_id)), []).append(host_obj)
 
             target_instances = []
             for inst in target_data["value"]:
                 host_obj = None
                 inst_host_id = inst.get("bk_host_id")
-                if inst_host_id is not None and str(inst_host_id) in hosts_map:
-                    host_obj = hosts_map[str(inst_host_id)]
+                if inst_host_id and str(inst_host_id) != "0":
+                    host_obj = hosts_map.get(str(inst_host_id))
                 else:
                     canon_ip = _canonical_host_ip(inst["bk_target_ip"])
                     inst_cloud_str = str(inst["bk_target_cloud_id"]).strip()
@@ -233,17 +227,8 @@ class HostScenario(BaseScenario):
                 if host_obj is not None:
                     inst_raw_ip = str(inst.get("bk_target_ip") or "").strip()
                     inst_canon_ip = _canonical_host_ip(inst_raw_ip)
-                    host_single_ips = []
-                    host_canon_ips = set()
-                    for raw_addr in (
-                        getattr(host_obj, "bk_host_innerip", ""),
-                        getattr(host_obj, "bk_host_innerip_v6", ""),
-                    ):
-                        for part in str(raw_addr or "").split(","):
-                            part_clean = part.strip()
-                            if part_clean:
-                                host_single_ips.append(part_clean)
-                                host_canon_ips.add(_canonical_host_ip(part_clean))
+                    host_single_ips = host_inner_addresses(host_obj)
+                    host_canon_ips = {_canonical_host_ip(addr) for addr in host_single_ips}
                     if inst_raw_ip and inst_canon_ip in host_canon_ips:
                         resolved_ip = inst_raw_ip
                     elif host_single_ips:

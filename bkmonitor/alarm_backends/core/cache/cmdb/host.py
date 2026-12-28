@@ -10,6 +10,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import json
+import uuid
 from collections import defaultdict
 from typing import Dict, List, Optional, Set
 
@@ -150,7 +151,7 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
     BIZ_IP_CACHE_KEY = "{}.biz_ip".format(CACHE_KEY)
     BIZ_IP_INDEX_KEY = "{}.biz_ip.biz".format(CACHE_KEY)
     ObjectClass = Host
-    _MISS_SENTINEL = object()
+    INDEX_GENERATION_KEY = "{}.generation".format(BIZ_IP_INDEX_KEY)
 
     @staticmethod
     def positive_cmdb_biz_id(bk_biz_id):
@@ -269,7 +270,7 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
             if cached is not None:
                 return cached
 
-        biz_indexed = cls.cache.hget(cls.BIZ_IP_INDEX_KEY, str(biz_id)) is not None
+        biz_indexed = cls.cache.hexists(cls.BIZ_IP_INDEX_KEY, str(biz_id))
 
         def _decode_json(raw_val):
             if isinstance(raw_val, bytes):
@@ -283,10 +284,10 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
                     return None, False
                 try:
                     host_ids = _decode_json(raw_ids)
-                except Exception:
-                    host_ids = []
-                if len(host_ids) != 1:
-                    return None, len(host_ids) > 1
+                except (TypeError, ValueError):
+                    return None, True
+                if not isinstance(host_ids, list) or len(host_ids) != 1:
+                    return None, True
                 host_obj = cls.get_by_id(host_ids[0], using_mem=using_mem)
                 if host_obj is not None and (
                     getattr(host_obj, "bk_biz_id", None) is None or int(host_obj.bk_biz_id) == biz_id
@@ -344,72 +345,62 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
         if not canon_ip:
             return None
         cloud_norm = str(bk_cloud_id).strip() if bk_cloud_id is not None else "0"
-        host_cache = cls._get_local_host_cache() if using_mem else None
-        mem_key = "global_unique|{}|{}".format(canon_ip, cloud_norm)
-        if using_mem and mem_key in host_cache:
-            cached = host_cache[mem_key]
-            return None if cached is cls._MISS_SENTINEL else cached
-
-        if using_mem and "__biz_ip_index_keys__" in host_cache:
-            indexed_biz_ids = host_cache["__biz_ip_index_keys__"]
-        else:
-            indexed_biz_ids = cls.cache.hkeys(cls.BIZ_IP_INDEX_KEY) or []
-            if using_mem:
-                host_cache["__biz_ip_index_keys__"] = indexed_biz_ids
-
-        if not indexed_biz_ids:
-            res = cls.get(ip, bk_cloud_id, using_mem=using_mem)
-            if using_mem:
-                host_cache[mem_key] = cls._MISS_SENTINEL if res is None else res
-            return res
-
-        biz_strs = [b.decode("utf-8") if isinstance(b, bytes) else str(b) for b in indexed_biz_ids]
-
-        def _collect_cloud_host_ids(cloud_val):
-            fields = [cls.biz_ip_key(b, canon_ip, cloud_val) for b in biz_strs]
-            raw_list = cls.cache.hmget(cls.BIZ_IP_CACHE_KEY, fields)
-            matched_ids = set()
-            for raw_val in raw_list:
-                if not raw_val:
-                    continue
-                if isinstance(raw_val, bytes):
-                    raw_val = raw_val.decode("utf-8")
-                try:
-                    matched_ids.update(int(hid) for hid in json.loads(raw_val))
-                except Exception:
-                    continue
-            return matched_ids
-
-        host_ids = _collect_cloud_host_ids(bk_cloud_id)
-        if not host_ids and not isinstance(bk_cloud_id, bool) and cloud_norm == "90000001":
-            host_ids = _collect_cloud_host_ids(-1)
-        if len(host_ids) != 1:
-            if using_mem:
-                host_cache[mem_key] = cls._MISS_SENTINEL
+        # 没有完整刷新标记时，单个业务的命中和旧全局键都无法证明全局唯一。
+        generation = cls.cache.get(cls.INDEX_GENERATION_KEY)
+        if not generation:
             return None
-        resolved_host = cls.get_by_id(next(iter(host_ids)), using_mem=using_mem)
-        if using_mem:
-            host_cache[mem_key] = cls._MISS_SENTINEL if resolved_host is None else resolved_host
-        return resolved_host
+        host_cache = cls._get_local_host_cache() if using_mem else {}
+        if host_cache.get("__index_generation__") != generation:
+            host_cache["__global_hosts__"] = {}
+            host_cache["__biz_ip_index_keys__"] = cls.cache.hkeys(cls.BIZ_IP_INDEX_KEY)
+            host_cache["__index_generation__"] = generation
+        biz_ids = host_cache["__biz_ip_index_keys__"]
+        if not biz_ids:
+            return None
+        results = host_cache["__global_hosts__"]
+        key = (canon_ip, cloud_norm)
+        if key in results:
+            return results[key]
+
+        def collect_ids(cloud):
+            fields = [cls.biz_ip_key(biz, canon_ip, cloud) for biz in biz_ids]
+            host_ids = set()
+            for raw in cls.cache.hmget(cls.BIZ_IP_CACHE_KEY, fields):
+                if raw is None:
+                    continue
+                ids = json.loads(raw)
+                if not isinstance(ids, list) or not ids:
+                    raise ValueError("invalid host index")
+                host_ids.update(int(host_id) for host_id in ids)
+            return host_ids
+
+        try:
+            host_ids = collect_ids(cloud_norm)
+            if not host_ids and cloud_norm == "90000001":
+                host_ids = collect_ids(-1)
+        except (ValueError, TypeError):
+            return None
+        host = cls.get_by_id(next(iter(host_ids))) if len(host_ids) == 1 else None
+        if cls.cache.get(cls.INDEX_GENERATION_KEY) != generation:
+            return None
+        results[key] = host
+        return host
 
     @classmethod
     def _sync_biz_ip_cache(cls, bk_biz_id, objs_dict):
-        from api.cmdb.default import _canonical_host_ip
+        from api.cmdb.default import _canonical_host_ip, host_inner_addresses
 
         biz_str = str(int(bk_biz_id))
         grouped_ids: Dict[str, Set[int]] = defaultdict(set)
         seen_host_ids = set()
         for host in (objs_dict or {}).values():
-            if not host or getattr(host, "bk_host_id", None) is None:
-                continue
-            if host.bk_host_id in seen_host_ids:
+            if not host or not host.bk_host_id or host.bk_host_id in seen_host_ids:
                 continue
             seen_host_ids.add(host.bk_host_id)
-            for raw_addr in (getattr(host, "bk_host_innerip", ""), getattr(host, "bk_host_innerip_v6", "")):
-                for part in str(raw_addr or "").split(","):
-                    canon = _canonical_host_ip(part)
-                    if canon:
-                        grouped_ids[cls.biz_ip_key(bk_biz_id, canon, host.bk_cloud_id)].add(int(host.bk_host_id))
+            for addr in host_inner_addresses(host):
+                canon = _canonical_host_ip(addr)
+                if canon:
+                    grouped_ids[cls.biz_ip_key(bk_biz_id, canon, host.bk_cloud_id)].add(int(host.bk_host_id))
 
         old_raw = cls.cache.hget(cls.BIZ_IP_INDEX_KEY, biz_str)
         if isinstance(old_raw, bytes):
@@ -437,12 +428,14 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
     def cache_by_biz(cls, bk_biz_id: str, objs_dict: dict, force: bool = False) -> None:
         if not force and not cls.can_cache(bk_biz_id):
             return
+        cls.cache.delete(cls.INDEX_GENERATION_KEY)
         super(HostManager, cls).cache_by_biz(bk_biz_id, objs_dict, force=True)
         cls._sync_biz_ip_cache(bk_biz_id, objs_dict)
 
     @classmethod
     def refresh(cls):
-        super(HostManager, cls).refresh()
+        cls.cache.delete(cls.INDEX_GENERATION_KEY)
+        complete = super(HostManager, cls).refresh()
         active_biz_ids = {
             b.decode("utf-8") if isinstance(b, bytes) else str(b)
             for b in (cls.cache.hkeys(cls.get_biz_cache_key()) or [])
@@ -456,7 +449,8 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
                 raw_fields = raw_fields.decode("utf-8")
             try:
                 parsed_fields = json.loads(raw_fields) if raw_fields else []
-            except Exception:
+            except (TypeError, ValueError):
+                complete = False
                 parsed_fields = []
             if biz_str not in active_biz_ids:
                 removed_biz_ids.append(biz_str)
@@ -470,9 +464,17 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
         orphan_fields = existing_fields - valid_fields
         if orphan_fields:
             cls._chunked_hdel(cls.BIZ_IP_CACHE_KEY, orphan_fields)
+        if (
+            complete
+            and valid_fields
+            and valid_fields <= existing_fields
+            and len(active_biz_ids) == len(indexed_map) - len(removed_biz_ids)
+        ):
+            cls.cache.set(cls.INDEX_GENERATION_KEY, uuid.uuid4().hex, ex=cls.CACHE_TIMEOUT)
 
     @classmethod
     def clear(cls):
+        cls.cache.delete(cls.INDEX_GENERATION_KEY)
         super(HostManager, cls).clear()
         cls.cache.delete(cls.BIZ_IP_CACHE_KEY, cls.BIZ_IP_INDEX_KEY)
         cls._get_local_host_cache().clear()

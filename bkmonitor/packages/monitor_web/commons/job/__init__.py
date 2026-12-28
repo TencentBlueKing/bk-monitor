@@ -139,6 +139,7 @@ class JobTaskClient(object):
             LEGACY_UNASSIGNED_CLOUD_ID,
             UNASSIGNED_CLOUD_ID,
             _canonical_host_ip,
+            host_inner_addresses,
         )
 
         system_info_dict = self._get_system_info_dict()
@@ -155,12 +156,10 @@ class JobTaskClient(object):
         for host in all_hosts:
             host_id = int(host.bk_host_id)
             os_by_id[host_id] = host.bk_os_type_name
-            for raw_addr in (host.bk_host_innerip, getattr(host, "bk_host_innerip_v6", "")):
-                for part in str(raw_addr or "").split(","):
-                    addr = _canonical_host_ip(part)
-                    if addr:
-                        candidates[(addr, host.bk_cloud_id)].add(host_id)
-                        candidates[(addr, None)].add(host_id)
+            for part in host_inner_addresses(host):
+                addr = _canonical_host_ip(part)
+                candidates[(addr, host.bk_cloud_id)].add(host_id)
+                candidates[(addr, None)].add(host_id)
 
         resolved = []
         for target in hosts:
