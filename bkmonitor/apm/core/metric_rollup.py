@@ -29,7 +29,8 @@ RPC_DIMENSIONS = """
     callee_server callee_service callee_method callee_ip callee_container callee_con_setid
     le target
 """.split()
-WITHOUT = ["callee_ip", "caller_ip", "instance"]
+# 汇总去掉采集器的顶层 target，业务上报的 target 保留在 dimension_target。
+WITHOUT = ["callee_ip", "caller_ip", "instance", "target"]
 AUTO_ROUTE = {"query_table_id": "auto"}
 INCREASE = {"time_function": "increase"}
 
@@ -105,6 +106,7 @@ def _set_tables(application: ApmApplication, data_id: int, enabled: bool, calcul
                     is_custom_table=True,
                     is_time_field_only=True,
                     default_storage="doris",
+                    default_storage_config={"expire_days": 1} if key == "metric_ingest" else {},
                     option={key: option},
                 )
             continue

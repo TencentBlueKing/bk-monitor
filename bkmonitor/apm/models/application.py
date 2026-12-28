@@ -8,6 +8,7 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import logging
 import uuid
 
 from django.conf import settings
@@ -32,6 +33,8 @@ from bkmonitor.utils.cipher import (
 from bkmonitor.utils.model_manager import AbstractRecordModel
 from constants.apm import TelemetryDataType, normalize_app_name
 from constants.common import DEFAULT_TENANT_ID
+
+logger = logging.getLogger("apm")
 
 
 class ApmApplication(AbstractRecordModel):
@@ -143,8 +146,11 @@ class ApmApplication(AbstractRecordModel):
     def delete(self, *args, **kwargs):
         from apm.core.metric_rollup import sync_metric_rollup
 
-        # 删除流程中其他数据源可能提前报错，不能依赖 stop_metric 已执行。
-        sync_metric_rollup(self.pk, enabled=False)
+        # 删除流程可能跳过 stop_metric，单独尝试停用预计算，失败时仍完成应用删除。
+        try:
+            sync_metric_rollup(self.pk, enabled=False)
+        except Exception:
+            logger.exception("删除应用时停用指标预计算失败，application_id=%s", self.pk)
         return super().delete(*args, **kwargs)
 
     def stop_log(self):

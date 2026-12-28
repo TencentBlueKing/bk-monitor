@@ -15,9 +15,10 @@ import pytest
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.management import call_command, CommandError
 
+from apm.constants import DATABASE_CONNECTION_NAME
 from apm.models import ApmApplication, MetricDataSource
 
-pytestmark = pytest.mark.django_db(databases=["monitor_api", "default"])
+pytestmark = pytest.mark.django_db(databases=[DATABASE_CONNECTION_NAME])
 
 
 @pytest.fixture
@@ -63,12 +64,13 @@ def test_request_with_only_data_id(application, metadata):
     assert aggregate["option"]["metric_aggregate"] == {
         "source_table_id": raw["table_id"],
         "query_table_id": "auto",
-        "without": ["callee_ip", "caller_ip", "instance"],
+        "without": ["callee_ip", "caller_ip", "instance", "target"],
         "window_minutes": 1,
         "output_prefix": "sum_without_ip_",
         "time_function": "increase",
     }
-    assert all("default_storage_config" not in table for table in (raw, aggregate))
+    assert raw["default_storage_config"] == {"expire_days": 1}
+    assert not aggregate.get("default_storage_config")
     metadata.modify_result_table.assert_not_called()
 
 
@@ -226,10 +228,10 @@ def test_conflicting_table_is_not_taken_over(application, metadata, tables):
 def test_metric_lifecycle(application, metadata, tables, mocker, django_capture_on_commit_callbacks):
     mocker.patch.object(MetricDataSource, "start")
     mocker.patch.object(MetricDataSource, "stop")
-    with django_capture_on_commit_callbacks(using="monitor_api", execute=True):
+    with django_capture_on_commit_callbacks(using=DATABASE_CONNECTION_NAME, execute=True):
         application.stop_metric()
     assert command("status", application) == {"enabled": True, "success": False}
-    with django_capture_on_commit_callbacks(using="monitor_api", execute=True):
+    with django_capture_on_commit_callbacks(using=DATABASE_CONNECTION_NAME, execute=True):
         application.start_metric()
     application.delete(hard=True)
     assert [c.kwargs["is_enable"] for c in metadata.modify_result_table.call_args_list] == [
@@ -258,11 +260,28 @@ def test_retry_request_after_aggregate_creation_failed(application, metadata):
 
 
 # AbstractRecordModel.delete 使用本地时间写入软删除时间。
+@pytest.mark.parametrize("failure", ["timeout", "conflict"])
+@pytest.mark.filterwarnings("ignore:DateTimeField ApmApplication.update_time received a naive datetime:RuntimeWarning")
+def test_delete_continues_when_rollup_stop_fails(application, metadata, tables, failure):
+    _, aggregate = tables
+    metadata.query_result_table_source.reset_mock()
+    if failure == "timeout":
+        metadata.query_result_table_source.side_effect = TimeoutError
+    else:
+        tables[aggregate]["option"] = {}
+
+    application.delete()
+
+    metadata.query_result_table_source.assert_called_once_with(bk_tenant_id="tenant-a", table_id=aggregate)
+    assert ApmApplication.origin_objects.get(pk=application.pk).is_deleted
+    metadata.modify_result_table.assert_not_called()
+
+
 @pytest.mark.filterwarnings("ignore:DateTimeField ApmApplication.update_time received a naive datetime:RuntimeWarning")
 def test_disabled_rollup_skips_metadata(application, metadata, mocker, django_capture_on_commit_callbacks):
     mocker.patch.object(MetricDataSource, "start")
     mocker.patch.object(MetricDataSource, "stop")
-    with django_capture_on_commit_callbacks(using="monitor_api", execute=True):
+    with django_capture_on_commit_callbacks(using=DATABASE_CONNECTION_NAME, execute=True):
         application.stop_metric()
         application.start_metric()
     application.delete()
