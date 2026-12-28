@@ -62,10 +62,8 @@ def maintain_all_aiops_sdk_depend_data():
     for strategy_id in strategy_ids:
         strategy = Strategy(strategy_id)
         should_refresh = any(
-            (query_config.get("intelligent_detect") or {}).get("use_sdk")
-            and (query_config.get("intelligent_detect") or {}).get("status") == SDKDetectStatus.PREPARING
-            for item in strategy.config.get("items", [])
-            for query_config in item.get("query_configs", [])
+            (query_config.get("intelligent_detect") or {}).get("status") == SDKDetectStatus.PREPARING
+            for query_config in StrategyCacheManager.iter_aiops_sdk_query_configs(strategy.config)
         )
         if should_refresh:
             refresh_aiops_sdk_depend_data(strategy_id)

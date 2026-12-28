@@ -11,6 +11,7 @@ from rest_framework.exceptions import ValidationError
 from alarm_backends.core.cache.strategy import StrategyCacheManager
 from alarm_backends.service.access.data.processor import AccessDataProcess
 from bkmonitor.models.strategy import AlgorithmModel, ItemModel, QueryConfigModel, StrategyHistoryModel, StrategyModel
+from bkmonitor.strategy.strict_kpi import BKFARA_RESOURCE, KPI_BKM
 from bkmonitor.strategy.new_strategy import KPI_STRICT_LEGACY_ROUTE_KEY, Item, Strategy
 from constants.aiops import SDKDetectStatus
 from constants.data_source import DataSourceLabel, DataTypeLabel
@@ -110,6 +111,51 @@ def test_strict_kpi_canary_restore_reuses_original_flow(monkeypatch):
     query.intelligent_detect = {"use_sdk": True, "status": SDKDetectStatus.READY}
     with pytest.raises(ValidationError):
         strategy.check_aiops_access()
+
+
+@pytest.mark.parametrize("strategy_id", [0, 101], ids=["clone", "existing"])
+@pytest.mark.parametrize(
+    "algorithm_type",
+    [AlgorithmModel.AlgorithmChoices.IntelligentDetect, AlgorithmModel.AlgorithmChoices.Threshold],
+    ids=["non-strict-kpi", "threshold"],
+)
+def test_full_save_clears_stale_kpi_bkm_route(settings, monkeypatch, strategy_id, algorithm_type):
+    settings.IS_ACCESS_BK_DATA = True
+    settings.AIOPS_KPI_STRICT_SDK_ROLLBACK_IDS = set()
+    previous_route = {
+        "use_sdk": True,
+        "status": SDKDetectStatus.READY,
+        "strict_mode": True,
+        BKFARA_RESOURCE: KPI_BKM,
+    }
+    previous = None
+    if strategy_id:
+        previous_algorithm = SimpleNamespace(
+            type=AlgorithmModel.AlgorithmChoices.IntelligentDetect, config={"plan_id": 5}
+        )
+        previous_query = SimpleNamespace(
+            data_type_label=DataTypeLabel.TIME_SERIES,
+            data_source_label=DataSourceLabel.BK_MONITOR_COLLECTOR,
+            result_table_id="synthetic_metric",
+            intelligent_detect=previous_route.copy(),
+        )
+        previous = Strategy(bk_biz_id=1, name="synthetic previous", scenario="os", id=strategy_id)
+        previous.items = [SimpleNamespace(algorithms=[previous_algorithm], query_configs=[previous_query], time_delay=60)]
+
+    algorithm = SimpleNamespace(type=algorithm_type, config={"plan_id": 87})
+    query = SimpleNamespace(
+        data_type_label=DataTypeLabel.TIME_SERIES,
+        data_source_label=DataSourceLabel.BK_MONITOR_COLLECTOR,
+        result_table_id="synthetic_metric",
+        intelligent_detect={**previous_route, "status": SDKDetectStatus.PREPARING},
+    )
+    strategy = Strategy(bk_biz_id=1, name="synthetic non-strict", scenario="os", id=strategy_id)
+    strategy.items = [SimpleNamespace(algorithms=[algorithm], query_configs=[query], time_delay=60)]
+    monkeypatch.setattr(strategy, "check_aiops_query_config", lambda *_args, **_kwargs: False)
+
+    strategy.check_aiops_access(previous, save_algorithm=True)
+
+    assert BKFARA_RESOURCE not in query.intelligent_detect
 
 
 @pytest.fixture

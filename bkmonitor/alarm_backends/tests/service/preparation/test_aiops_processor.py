@@ -14,6 +14,7 @@ from unittest import mock
 
 import pytest
 
+from alarm_backends.service.preparation import tasks as preparation_tasks
 from alarm_backends.service.preparation.aiops import processor as processor_module
 from alarm_backends.service.preparation.aiops.processor import TsDependPreparationProcess
 from api.unify_query.query_user import backend_query_batch, get_backend_query_username
@@ -27,6 +28,34 @@ def make_strategy(query_record):
 
 def make_record():
     return {"_time_": 1, "_result_": 10, "bk_target_ip": "127.0.0.1"}
+
+
+def test_maintenance_schedules_later_item_sdk_preparation_once(monkeypatch):
+    strategy_config = {
+        "items": [
+            {"query_configs": [{"intelligent_detect": {"use_sdk": False}}]},
+            {
+                "query_configs": [
+                    {"intelligent_detect": {"use_sdk": True, "status": SDKDetectStatus.PREPARING}},
+                    {"intelligent_detect": {"use_sdk": True, "status": SDKDetectStatus.PREPARING}},
+                ]
+            },
+        ]
+    }
+    monkeypatch.setattr(preparation_tasks.key.SERVICE_LOCK_PREPARATION, "get_key", lambda **_kwargs: "lock")
+    monkeypatch.setattr(
+        preparation_tasks.key.SERVICE_LOCK_PREPARATION,
+        "client",
+        SimpleNamespace(set=lambda *_args, **_kwargs: True),
+    )
+    monkeypatch.setattr(preparation_tasks.StrategyCacheManager, "get_aiops_sdk_strategy_ids", lambda: [1001])
+    monkeypatch.setattr(preparation_tasks, "Strategy", lambda _sid: SimpleNamespace(config=strategy_config))
+    schedule = mock.Mock()
+    monkeypatch.setattr(preparation_tasks, "refresh_aiops_sdk_depend_data", schedule)
+
+    preparation_tasks.maintain_all_aiops_sdk_depend_data()
+
+    schedule.assert_called_once_with(1001)
 
 
 def test_init_api_failure_is_propagated_from_batch_worker():

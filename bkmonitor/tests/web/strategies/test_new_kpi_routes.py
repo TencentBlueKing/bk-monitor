@@ -22,6 +22,103 @@ def make_query(**kwargs):
     )
 
 
+@pytest.mark.parametrize("query_routes", [
+    [{"use_sdk": False}, {"use_sdk": True}],
+    [{"use_sdk": True}, {"use_sdk": False}],
+])
+def test_serializer_rejects_mixed_sdk_routes_within_item(query_routes):
+    with pytest.raises(ValidationError, match="不能混用"):
+        Strategy.Serializer.validate_item_sdk_routes({
+            "items": [{"query_configs": [{"intelligent_detect": route} for route in query_routes]}]
+        })
+
+
+def test_serializer_allows_independent_routes_across_items():
+    Strategy.Serializer.validate_item_sdk_routes({
+        "items": [
+            {"query_configs": [{"intelligent_detect": {"use_sdk": False}}]},
+            {"query_configs": [{"intelligent_detect": {"use_sdk": True}}]},
+        ]
+    })
+
+
+@pytest.mark.parametrize("different_query_field", ["metric_field", "agg_condition"])
+def test_serializer_rejects_legacy_flow_queries_sharing_result_table(different_query_field):
+    first_query = {
+        "data_type_label": DataTypeLabel.TIME_SERIES,
+        "data_source_label": DataSourceLabel.BK_MONITOR_COLLECTOR,
+        "result_table_id": "synthetic_input",
+        "metric_field": "cpu",
+        "agg_condition": [],
+        "intelligent_detect": {"use_sdk": False},
+    }
+    second_query = {**first_query, "metric_field": "memory", "agg_condition": [{"key": "host", "value": ["x"]}]}
+    if different_query_field == "metric_field":
+        second_query["agg_condition"] = first_query["agg_condition"]
+    else:
+        second_query["metric_field"] = first_query["metric_field"]
+    attrs = {
+        "items": [
+            {
+                "algorithms": [{"type": AlgorithmModel.AlgorithmChoices.IntelligentDetect}],
+                "query_configs": [first_query, second_query],
+            }
+        ]
+    }
+
+    with pytest.raises(ValidationError, match="多个旧 Flow 查询不能使用同一结果表"):
+        Strategy.Serializer.validate_legacy_flow_query_conflicts(attrs)
+
+    assert first_query["intelligent_detect"] == {"use_sdk": False}
+    assert second_query["intelligent_detect"] == {"use_sdk": False}
+
+
+def test_serializer_rejects_same_table_legacy_flows_across_items():
+    query = {
+        "data_type_label": DataTypeLabel.TIME_SERIES,
+        "data_source_label": DataSourceLabel.BK_DATA,
+        "result_table_id": "synthetic_input",
+        "intelligent_detect": {"use_sdk": False},
+    }
+    algorithm = {"type": AlgorithmModel.AlgorithmChoices.IntelligentDetect}
+    attrs = {
+        "items": [
+            {"algorithms": [algorithm], "query_configs": [query]},
+            {"algorithms": [algorithm], "query_configs": [{**query, "metric_field": "other"}]},
+        ]
+    }
+
+    with pytest.raises(ValidationError, match="多个旧 Flow 查询不能使用同一结果表"):
+        Strategy.Serializer.validate_legacy_flow_query_conflicts(attrs)
+
+
+def test_serializer_allows_sdk_query_to_share_legacy_input_table():
+    attrs = {
+        "items": [
+            {
+                "algorithms": [{"type": AlgorithmModel.AlgorithmChoices.IntelligentDetect}],
+                "query_configs": [{
+                    "data_type_label": DataTypeLabel.TIME_SERIES,
+                    "data_source_label": DataSourceLabel.BK_DATA,
+                    "result_table_id": "synthetic_input",
+                    "intelligent_detect": {"use_sdk": False},
+                }],
+            },
+            {
+                "algorithms": [{"type": AlgorithmModel.AlgorithmChoices.IntelligentDetect}],
+                "query_configs": [{
+                    "data_type_label": DataTypeLabel.TIME_SERIES,
+                    "data_source_label": DataSourceLabel.BK_DATA,
+                    "result_table_id": "synthetic_input",
+                    "intelligent_detect": {"use_sdk": True},
+                }],
+            },
+        ]
+    }
+
+    Strategy.Serializer.validate_legacy_flow_query_conflicts(attrs)
+
+
 @pytest.mark.parametrize(
     "route",
     [

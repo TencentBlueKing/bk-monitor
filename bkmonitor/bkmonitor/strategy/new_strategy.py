@@ -2259,7 +2259,45 @@ class Strategy(AbstractConfig):
                 raise ValidationError(detail="Name starts with 'Datalink BuiltIn' and '集成内置' is forbidden")
             self.validate_new_series(attrs)
             self.validate_dynamic_alert_level(attrs)
+            self.validate_item_sdk_routes(attrs)
+            self.validate_legacy_flow_query_conflicts(attrs)
             return attrs
+
+        @staticmethod
+        def validate_item_sdk_routes(attrs):
+            """一个监控项只能使用一种检测路由，避免按首查询路由时漏掉 SDK 查询。"""
+            for item in attrs.get("items") or []:
+                sdk_routes = {
+                    bool((query.get("intelligent_detect") or {}).get("use_sdk"))
+                    for query in item.get("query_configs") or []
+                }
+                if len(sdk_routes) > 1:
+                    raise ValidationError(detail=_("同一监控项的查询不能混用 SDK 与旧 Flow 检测模式"))
+
+        @staticmethod
+        def validate_legacy_flow_query_conflicts(attrs):
+            """旧 Flow 名称由策略和输入表组成，同策略同表只能接入一个查询。"""
+            table_queries = {}
+            for item in attrs.get("items") or []:
+                if not any(
+                    algorithm.get("type") == AlgorithmModel.AlgorithmChoices.IntelligentDetect
+                    for algorithm in item.get("algorithms") or []
+                ):
+                    continue
+                for query in item.get("query_configs") or []:
+                    if (
+                        query.get("data_type_label") != DataTypeLabel.TIME_SERIES
+                        or query.get("data_source_label") not in (DataSourceLabel.BK_MONITOR_COLLECTOR, DataSourceLabel.BK_DATA)
+                        or (query.get("intelligent_detect") or {}).get("use_sdk") is True
+                        or not query.get("result_table_id")
+                    ):
+                        continue
+                    table_key = (query["data_source_label"], query["result_table_id"])
+                    if table_key in table_queries:
+                        raise ValidationError(
+                            detail=_("同一策略的多个旧 Flow 查询不能使用同一结果表，请调整查询或改用 SDK 检测")
+                        )
+                    table_queries[table_key] = query
 
         @staticmethod
         def validate_dynamic_alert_level(attrs):
@@ -3194,6 +3232,7 @@ class Strategy(AbstractConfig):
         for item in self.items:
             item.normalize_query_dimensions(self.bk_biz_id)
             item.align_no_data_dimensions(self.bk_biz_id)
+        self.Serializer.validate_legacy_flow_query_conflicts(self.to_dict())
         if self.id > 0:
             persisted_item_ids = list(
                 ItemModel.objects.filter(strategy_id=self.id).order_by("id").values_list("id", flat=True)
@@ -3499,7 +3538,12 @@ class Strategy(AbstractConfig):
                 for algorithm in item.algorithms
                 if algorithm.type in AlgorithmModel.AIOPS_ALGORITHMS
             )
-            if has_strict_kpi and self.configure_saved_kpi_route(previous_strategy):
+            has_kpi_bkm_route = any(
+                (getattr(query, "intelligent_detect", {}) or {}).get(BKFARA_RESOURCE) == KPI_BKM
+                for item in self.items
+                for query in item.query_configs
+            )
+            if (has_strict_kpi or has_kpi_bkm_route) and self.configure_saved_kpi_route(previous_strategy):
                 return False, intelligent_algorithm
 
 
