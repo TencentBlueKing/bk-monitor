@@ -25,6 +25,8 @@ import os
 import time
 from collections import defaultdict
 
+from django.utils.translation import ugettext as _
+
 from apps.api import JobApi
 from apps.constants import ScriptType
 from apps.log_commons.job import JobHelper
@@ -42,7 +44,6 @@ from apps.log_databus.constants import (
 )
 from apps.log_databus.handlers.check_collector.checker.base_checker import Checker
 from config import BASE_DIR
-from django.utils.translation import ugettext as _
 
 
 class AgentChecker(Checker):
@@ -161,18 +162,18 @@ class AgentChecker(Checker):
             return
         params = {
             "bk_biz_id": self.bk_biz_id,
-            "ip_list": [{"bk_cloud_id": i["bk_cloud_id"], "ip": i["ip"]} for i in self.ip_status],
             "job_instance_id": self.job_instance_id,
             "step_instance_id": self.step_instance_id,
         }
         try:
+            params.update(JobHelper.format_servers(self.ip_status, job_result=True))
             result = JobApi.batch_get_job_instance_ip_log(params=params, request_cookies=False)
             self.ip_logs = result.get("script_task_logs", [])
         except Exception as e:  # pylint: disable=broad-except
             error_msg = _("[获取作业执行结果] 作业: {job_instance_id}, 报错为: {e}").format(
                 job_instance_id=self.job_instance_id, e=e
             )
-        if not self.ip_logs:
+        if not self.ip_logs and not error_msg:
             error_msg = _("[获取作业执行结果] 作业: {job_instance_id}, 数据为空").format(job_instance_id=self.job_instance_id)
         if len(self.ip_status) != len(self.ip_logs):
             self.append_warning_info(
@@ -185,11 +186,19 @@ class AgentChecker(Checker):
         format_ip_status = defaultdict(int)
         format_ip_log = defaultdict(str)
 
-        for i in self.ip_status:
-            format_ip_status["{}:{}".format(i["bk_cloud_id"], i["ip"])] = i["status"]
+        # JOB 状态和日志可能使用不同的管控区口径，双方均返回 ID 时按 ID 关联。
+        use_ids = all(item.get("bk_host_id") or item.get("host_id") for item in self.ip_status + self.ip_logs)
 
-        for i in self.ip_logs:
-            format_ip_log["{}:{}".format(i["bk_cloud_id"], i["ip"])] = i["log_content"]
+        def host_key(item):
+            if use_ids:
+                return "bk_host_id={}".format(item.get("bk_host_id") or item["host_id"])
+            return "{}:{}".format(item["bk_cloud_id"], item["ip"])
+
+        for item in self.ip_status:
+            format_ip_status[host_key(item)] = item["status"]
+
+        for item in self.ip_logs:
+            format_ip_log[host_key(item)] = item["log_content"]
 
         for host, status in format_ip_status.items():
             if status == JOB_SUCCESS_STATUS:

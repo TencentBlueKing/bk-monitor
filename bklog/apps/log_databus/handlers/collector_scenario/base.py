@@ -30,7 +30,8 @@ from django.utils.translation import ugettext as _
 from apps.api import NodeApi, TransferApi
 from apps.exceptions import ApiResultError
 from apps.log_clustering.constants import PatternEnum
-from apps.log_databus.constants import META_DATA_ENCODING, EtlConfig
+from apps.log_commons.adapt_ipv6 import adapt_legacy_unassigned_hosts
+from apps.log_databus.constants import META_DATA_ENCODING, EtlConfig, TargetNodeTypeEnum
 from apps.log_databus.exceptions import (
     BaseCollectorConfigException,
     DataLinkConfigPartitionException,
@@ -225,12 +226,19 @@ class CollectorScenario(object):
             collector_config.bk_data_id, params, collector_config.collector_config_id, collector_config.data_link_id
         )
 
+        nodes = collector_config.target_nodes
+        if collector_config.target_node_type == TargetNodeTypeEnum.INSTANCE.value:
+            nodes = adapt_legacy_unassigned_hosts(
+                ip_list=nodes,
+                bk_biz_id=collector_config.bk_biz_id,
+            )
+
         subscription_params = {
             "scope": {
                 "bk_biz_id": collector_config.bk_biz_id,
                 "node_type": collector_config.target_node_type,
                 "object_type": collector_config.target_object_type,
-                "nodes": collector_config.target_nodes,
+                "nodes": nodes,
             },
             "steps": steps,
         }

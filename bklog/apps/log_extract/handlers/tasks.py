@@ -19,7 +19,9 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 We undertake not to change the open source license (MIT license) applicable to the current version of
 the project delivered to anyone in the future.
 """
+import ast
 import ipaddress
+import json
 from datetime import timedelta
 from typing import List
 
@@ -34,12 +36,7 @@ from apps.constants import UserOperationActionEnum, UserOperationTypeEnum
 from apps.decorators import user_operation_record
 from apps.iam import ActionEnum, Permission
 from apps.log_extract import constants, exceptions
-from apps.log_extract.constants import (
-    TASK_BK_CLOUD_ID_INDEX,
-    TASK_HOST_ID_INDEX,
-    TASK_IP_INDEX,
-    ExtractLinkType,
-)
+from apps.log_extract.constants import ExtractLinkType
 from apps.log_extract.handlers.explorer import ExplorerHandler
 from apps.log_extract.handlers.extract import ExtractLinkBase
 from apps.log_extract.models import ExtractLink, Tasks
@@ -93,18 +90,31 @@ class TasksHandler(object):
 
     def recreate(self, task_id):
         try:
-            task = Tasks.objects.get(task_id=task_id)
+            task = Tasks.objects.get(task_id=task_id, source_app_code=get_request_app_code())
         except Tasks.DoesNotExist:
             raise exceptions.TaskIDDoesNotExist
         if task.created_by != self.request_user:
             raise exceptions.TasksRecreateFailed
 
+        details = self.format_task_ip_details(
+            {"ip_list": task.ip_list, "preview_ip": task.preview_ip, "preview_ip_list": task.preview_ip_list}
+        )
+        if not details["enable_clone"]:
+            raise exceptions.TaskCreateFailed(details["message"])
         return self.create(
             bk_biz_id=task.bk_biz_id,
-            ip_list=task.ip_list,
+            ip_list=details["ip_list"],
             request_file_list=task.file_path,
             filter_type=task.filter_type,
             filter_content=task.filter_content,
+            remark=task.remark,
+            preview_directory=task.preview_directory,
+            preview_ip_list=details["preview_ip_list"],
+            preview_time_range=task.preview_time_range,
+            preview_is_search_child=task.preview_is_search_child,
+            preview_start_time=task.preview_start_time,
+            preview_end_time=task.preview_end_time,
+            link_id=task.link_id,
         )
 
     def create(
@@ -126,7 +136,9 @@ class TasksHandler(object):
         request_user = get_request_external_username() or get_request_username()
         # K8S部署情况下禁止使用内网链路, 所以已有的内网链路不能创建任务
         extract_link: ExtractLink = ExtractLink.objects.filter(link_id=link_id).first()
-        if extract_link and extract_link.link_type == ExtractLinkType.COMMON.value and settings.IS_K8S_DEPLOY_MODE:
+        if not extract_link:
+            raise exceptions.TaskExtractLinkNotExist
+        if extract_link.link_type == ExtractLinkType.COMMON.value and settings.IS_K8S_DEPLOY_MODE:
             raise exceptions.TaskCannotCreateByCommonLink
 
         # step 2：用户任务鉴权
@@ -145,19 +157,8 @@ class TasksHandler(object):
             )
 
         # step 3：创建任务并启动pipeline
-        formatted_ip_list = []
-        for ip in ip_list:
-            ip_key = f"{ip['bk_cloud_id']}:{ip['ip']}"
-            if ip.get("bk_host_id"):
-                ip_key = f"{ip_key}:{ip['bk_host_id']}"
-            formatted_ip_list.append(ip_key)
-
-        formatted_preview_ip_list = []
-        for ip in preview_ip_list:
-            ip_key = f"{ip['bk_cloud_id']}:{ip['ip']}"
-            if ip.get("bk_host_id"):
-                ip_key = f"{ip_key}:{ip['bk_host_id']}"
-            formatted_preview_ip_list.append(ip_key)
+        formatted_ip_list = [self._host_key(host) for host in ip_list]
+        formatted_preview_ip_list = [self._host_key(host) for host in preview_ip_list]
 
         params = {
             "bk_biz_id": bk_biz_id,
@@ -179,7 +180,8 @@ class TasksHandler(object):
             "created_by": request_user,
         }
         task = Tasks.objects.create(**params)
-        params["ip_list"] = ip_list
+        # 保留原始配置用于展示和克隆，执行链路沿用本次鉴权的主机 ID。
+        params["ip_list"] = list_strategies_dict.get("authorized_hosts", ip_list)
         for pop_field in [
             "download_status",
             "expiration_date",
@@ -205,7 +207,6 @@ class TasksHandler(object):
             }
         )
         # 其他参数在运行pipeline的过程中更新
-        extract_link: ExtractLink = ExtractLink.objects.filter(link_id=task.link_id).first()
         # bkrepo时为worker调用
         if extract_link.link_type == ExtractLinkType.BK_REPO.value:
             log_extract_task.delay(task_id=task.task_id, **params)
@@ -356,57 +357,76 @@ class TasksHandler(object):
         return new_task_list
 
     @staticmethod
-    def format_ip(ip):
-        if ":" not in ip:
+    def _host_key(host):
+        if host.get("bk_host_id") and (not host.get("ip") or host.get("bk_cloud_id") is None):
+            return str(host["bk_host_id"])
+        address = host["ip"]
+        if ":" in address:
+            address = f"[{address}]"
+        key = f"{host['bk_cloud_id']}:{address}"
+        return f"{key}:{host['bk_host_id']}" if host.get("bk_host_id") else key
+
+    @staticmethod
+    def format_ip(ip, preview_hosts=()):
+        if isinstance(ip, dict):
+            return dict(ip)
+        text = str(ip)
+        if text.isdecimal():
+            return {"bk_host_id": int(text)}
+        cloud, _, address = text.partition(":")
+        try:
+            cloud_id = int(cloud)
+        except ValueError:
+            return None
+
+        # 旧格式没有方括号。末段数字可能既是 IPv6 的一部分，也可能是主机 ID。
+        prefix, sep, suffix = address.rpartition(":")
+        candidates = []
+        for addr, host_id in [(address, None), (prefix, suffix)]:
+            if host_id is not None and (not sep or not host_id.isdecimal()):
+                continue
+            if addr.startswith("[") and addr.endswith("]"):
+                addr = addr[1:-1]
             try:
-                version = ipaddress.ip_address(ip).version
-                if version == 4:
-                    return None
-            except Exception:
-                if isinstance(ip, str) and ip.isnumeric():
-                    return {"bk_host_id": int(ip)}
-                if isinstance(ip, int):
-                    return {"bk_host_id": ip}
-                return None
-        else:
-            items = ip.split(":")
-            if len(items) == 2:
-                return {"ip": items[TASK_IP_INDEX], "bk_cloud_id": int(items[TASK_BK_CLOUD_ID_INDEX])}
-            elif len(items) == 3:
-                return {
-                    "ip": items[TASK_IP_INDEX],
-                    "bk_cloud_id": int(items[TASK_BK_CLOUD_ID_INDEX]),
-                    "bk_host_id": int(items[TASK_HOST_ID_INDEX]),
-                }
+                ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            host = {"ip": addr, "bk_cloud_id": cloud_id}
+            if host_id is not None:
+                host["bk_host_id"] = int(host_id)
+            candidates.append(host)
+        if len(candidates) > 1:
+            # 预览范围可与提取范围不同，只接受完整身份唯一吻合的候选。
+            candidates = [
+                host
+                for host in candidates
+                if any(
+                    all(host.get(key) == preview.get(key) for key in ("ip", "bk_cloud_id", "bk_host_id"))
+                    for preview in preview_hosts
+                )
+            ]
+        return candidates[0] if len(candidates) == 1 else None
 
     @staticmethod
     def format_task_ip_details(task):
-        """
-        格式化任务里的ip_list和preview_ip
-        """
-        task["enable_clone"] = True
-        ip_list = []
-        for ip in task["ip_list"]:
-            new_ip = TasksHandler.format_ip(ip)
-            if not new_ip:
-                task["enable_clone"] = False
-                task["message"] = _("缺少bk_cloud_id")
-                break
-            ip_list.append(new_ip)
-            task["ip_list"] = ip_list
-
-        preview_ip_list = []
-        # 兼容历史数据
-        # JsonField空值为'{}'
-        if task["preview_ip"] and task["preview_ip_list"] == "{}":
-            for preview_ip in task["preview_ip"].split(","):
-                new_preview_ip = TasksHandler.format_ip(preview_ip)
-                if not new_preview_ip:
-                    continue
-                preview_ip_list.append(new_preview_ip)
-            task["preview_ip_list"] = preview_ip_list
-        else:
-            task["preview_ip_list"] = eval(task["preview_ip_list"])
+        preview = task.get("preview_ip_list")
+        if isinstance(preview, str):
+            try:
+                preview = json.loads(preview)
+            except ValueError:
+                try:
+                    preview = ast.literal_eval(preview)
+                except (ValueError, SyntaxError):
+                    preview = []
+        structured = [host for host in preview if isinstance(host, dict)] if isinstance(preview, list) else []
+        ips = [TasksHandler.format_ip(ip, structured) for ip in task["ip_list"]]
+        previews = structured or [TasksHandler.format_ip(ip) for ip in (task.get("preview_ip") or "").split(",") if ip]
+        task["enable_clone"] = bool(ips) and all(ips) and all(previews)
+        if not task["enable_clone"]:
+            task["message"] = _("主机地址缺少管控区或无法唯一解析，请重新选择主机")
+        if all(ips):
+            task["ip_list"] = ips
+        task["preview_ip_list"] = [host for host in previews if host]
         return task
 
     @classmethod

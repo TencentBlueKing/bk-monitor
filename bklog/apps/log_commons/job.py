@@ -2,10 +2,10 @@ from typing import Any, Dict, List
 
 from apps.api import JobApi
 from apps.constants import DEFAULT_EXECUTE_SCRIPT_TIMEOUT, ScriptType
-from apps.log_commons.adapt_ipv6 import fill_bk_host_id, fill_ip_and_cloud_id
+from apps.log_commons.adapt_ipv6 import job_requires_host_ids, resolve_job_hosts
+from apps.log_commons.exceptions import CCMissingBkHostIDException
 from apps.utils.local import activate_request
 from apps.utils.thread import generate_request
-from django.conf import settings
 
 
 class JobHelper:
@@ -17,14 +17,17 @@ class JobHelper:
         :param hosts: 主机列表, [{"bk_host_id": 1, "ip": "127.0.0.1", "bk_cloud_id": 0}]
         :return: 转换后的目标机器
         """
-        # 定义这两个是因为JOB不支持集群模板和服务模板, 所以需要将其转换成主机的形式
-        if settings.ENABLE_DHCP:
-            return {
-                "host_id_list": [item["bk_host_id"] for item in fill_bk_host_id(ip_list=hosts, bk_biz_id=bk_biz_id)]
-            }
-        else:
-            hosts = fill_ip_and_cloud_id(bk_biz_id=bk_biz_id, ip_list=hosts)
-            return {"ip_list": [{"ip": item["ip"], "bk_cloud_id": item["bk_cloud_id"]} for item in hosts]}
+        return cls.format_servers(resolve_job_hosts(hosts, bk_biz_id))
+
+    @staticmethod
+    def format_servers(hosts, *, job_result=False):
+        # 回查使用 JOB 返回的身份，不能按当前 CMDB 地址重新绑定历史任务。
+        ids = [host.get("bk_host_id") or host.get("host_id") for host in hosts]
+        if job_requires_host_ids(hosts) or (job_result and all(ids)):
+            if not all(ids):
+                raise CCMissingBkHostIDException()
+            return {"host_id_list": ids}
+        return {"ip_list": [{"ip": item["ip"], "bk_cloud_id": item["bk_cloud_id"]} for item in hosts]}
 
     @classmethod
     def execute_script(
