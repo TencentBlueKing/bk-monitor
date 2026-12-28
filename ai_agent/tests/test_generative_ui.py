@@ -2414,7 +2414,19 @@ def test_rebuild_signature_binds_exact_question_and_user_scope(monkeypatch):
     assert manual_alert.manual_message(rebuilt, **scope)[1] == "new"
 
 
-def test_workspace_projection_preserves_shared_evidence_and_member_advice():
+def test_workspace_projection_preserves_shared_evidence_and_member_advice(settings, monkeypatch):
+    from ai_agent.services.card_interactions import decorate_trusted_card_data
+    from ai_agent.services.direct_diagnosis import _scope_reply
+    from bkm_space import scope
+
+    settings.BK_INCIDENT_SAAS_HOST = "https://incident.example.test"
+    monkeypatch.setattr(scope, "bk_biz_id_to_scope_id", lambda biz: f"bkcc_{biz}")
+
+    def reply(summary):
+        return _scope_reply({"source_type": "incident_analysis", "bk_biz_id": 7, "evidence_summary": summary})
+
+    url = "https://incident.example.test/bkcc_7/record/fault/8?workspace_version_id=3"
+    label = f"[关联故障 #8]({url})"
     source = {
         "type": "incident_analysis",
         "incident_id": "8",
@@ -2443,7 +2455,7 @@ def test_workspace_projection_preserves_shared_evidence_and_member_advice():
         "alert_impact_severity": groups,
         "handling_suggestions": "建议 A",
         "incident_handling_suggestions": "故障建议",
-        "incident_summary": "故障全文",
+        "incident_summary": "最终结论：故障全文\n- 影响面分析：涉及两个副本\n- 因果关系链：请求超时",
         "trace_summary": "链路摘要",
         "logs_summary": "日志摘要",
         "tool_call_results": tools,
@@ -2466,11 +2478,22 @@ def test_workspace_projection_preserves_shared_evidence_and_member_advice():
     assert result["summary"]["reuse_method"] == "workspace"
     cards = {c["card_type"]: c["data"] for c in result["cards"]}
     assert set(cards) == {"alert_conclusion", "alert_trace", "alert_log"}
-    assert [f["value"]["content"] for f in cards["alert_conclusion"]["fields"]] == ["原因 A", "影响 A", "建议 A"]
+    assert reply(result["summary"]) == f"已复用{label}的分析结果，下面针对当前告警。"
+    assert "derivation_notes" not in result["cards"][0].get("query_context", {})
+    fields = decorate_trusted_card_data(
+        "alert_conclusion",
+        cards["alert_conclusion"],
+        bk_biz_id=7,
+        diagnosis_summary=result["summary"],
+        source_alert_id="42",
+    )["fields"]
+    assert fields[-1]["label"] == "数据范围："
+    assert fields[-1]["value"]["interaction"]["target"] == url
+    assert [f["value"]["content"] for f in fields[:-1]] == ["原因 A", "影响 A", "建议 A"]
     assert "链路摘要" in str(cards["alert_trace"]) and "日志摘要" in str(cards["alert_log"])
     assert "共享" in str(cards["alert_trace"]) and "共享" in str(cards["alert_log"])
     del analysis["handling_suggestions"]
-    assert project()["cards"][0]["data"]["fields"][-1]["label"] == "故障处理建议："
+    assert project()["cards"][0]["data"]["fields"][-2]["label"] == "故障处理建议："
     for broken in ("ambiguous", "mismatch", "missing"):
         if broken == "ambiguous":
             groups["b"]["alert_ids"].append("42")
@@ -2480,6 +2503,8 @@ def test_workspace_projection_preserves_shared_evidence_and_member_advice():
         else:
             del analysis["alert_summary"]
         fallback = project()
+        assert reply(fallback["summary"]) == f"已复用{label}的分析结果，下面适用于整个故障。"
+        assert "请求超时" in fallback["cards"][0]["query_context"]["derivation_notes"]
         assert fallback["status"] == "ready"
         assert "reuse_method" not in fallback["summary"]
         assert [c["card_type"] for c in fallback["cards"]] == ["alert_conclusion", "alert_trace", "alert_log"]
@@ -2498,13 +2523,14 @@ def test_workspace_projection_preserves_shared_evidence_and_member_advice():
 
 
 @pytest.mark.parametrize("size", [21, 101])
-def test_verified_members_keep_order_and_site_prefix(settings, size):
+@pytest.mark.parametrize("host", ["https://monitor.example.test", "https://monitor.example.test/monitor/", ""])
+def test_verified_members_keep_order_and_site_prefix(settings, size, host):
     from ai_agent.services.card_interactions import decorate_trusted_card_data
     from ai_agent.services.alert_diagnosis_cards import _verified_members
     from ai_agent.services.direct_diagnosis import _scope_reply
 
     settings.SITE_URL = "/monitor/"
-    settings.BK_MONITOR_HOST = "https://monitor.example.test"
+    settings.BK_MONITOR_HOST = host
     ids = [str(12000000000 + i) for i in range(size)]
     batches = []
 
@@ -2536,4 +2562,6 @@ def test_verified_members_keep_order_and_site_prefix(settings, size):
             "evidence_summary": {"alert_group_count": size + 1, "related_alert_ids": ids},
         }
     )
-    assert f"](/monitor/?bizId=7#/trace/alarm-center/detail/{ids[0]})" in reply
+    assert "下面覆盖整组告警。" in reply
+    origin = "https://monitor.example.test" if host else ""
+    assert f"]({origin}/monitor/?bizId=7#/trace/alarm-center/detail/{ids[0]})" in reply

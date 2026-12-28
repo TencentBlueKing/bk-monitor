@@ -522,6 +522,9 @@ def test_runtime_system_prompt_includes_inline_mcp_discipline_when_execute_tool_
     assert "lookup_tool_schema" in prompt
     assert "time_range" in prompt
     assert "permission_denied" in prompt
+    assert "按语义空行分段" in prompt
+    assert "并列多项必用短列表结构化" in prompt
+    assert "密排文字墙" in prompt
 
 
 @pytest.mark.parametrize("bad_field", ["id", "tenant", "missing_tenant", "missing_biz", "empty", "ambiguous", "error"])
@@ -1672,3 +1675,171 @@ def test_timing_directory_does_not_cache_failures_or_application_config(query_se
             },
         )
     assert dispatch.call_count == 2
+
+
+def test_mcp_domain_partition_covers_observability_queries_and_defers_config_operation_domains(monkeypatch):
+    from kernel_api.unified_mcp.registry import CATEGORIES
+
+    monkeypatch.setattr(settings, "BASE_DIR", str(Path(__file__).resolve().parents[2] / "bkmonitor"), raising=False)
+    registry = load_tool_registry(native_tools=tuple(NATIVE_PERMISSIONS))
+
+    assert set(obs.READ_CATEGORIES).isdisjoint(obs.DEFERRED_CONFIG_OPERATION_CATEGORIES)
+    assert set(obs.READ_CATEGORIES) | set(obs.DEFERRED_CONFIG_OPERATION_CATEGORIES) == set(CATEGORIES)
+
+    rum_tools = {t.name for t in registry.list(category="rum") if obs.is_readonly_observability_tool(t)}
+    assert rum_tools == {
+        "list_rum_applications",
+        "list_rum_fields",
+        "search_rum_records",
+        "get_rum_record_detail",
+        "get_rum_timeline",
+        "get_rum_time_series",
+        "get_rum_statistics",
+        "get_rum_fields_topk",
+    }
+
+    uptime_tools = {t.name for t in registry.list(category="uptime_check") if obs.is_readonly_observability_tool(t)}
+    assert uptime_tools == {
+        "list_uptime_check_nodes",
+        "list_uptime_check_groups",
+        "list_uptime_check_tasks",
+        "get_uptime_check_task",
+        "get_uptime_check_task_status",
+        "get_uptime_check_task_metrics",
+    }
+    assert not obs.is_readonly_observability_tool(registry.get("run_uptime_check_test"))
+
+    for deferred_cat in obs.DEFERRED_CONFIG_OPERATION_CATEGORIES:
+        for tool in registry.list(category=deferred_cat):
+            assert not obs.is_readonly_observability_tool(tool), f"{tool.name} in {deferred_cat} must stay deferred"
+
+    assert tool_presentation.tool_display_name("lookup_tool", {"category": "rum"}) == "检索前端体验工具"
+    assert tool_presentation.tool_display_name("lookup_tool", {"category": "uptime_check"}) == "检索服务拨测工具"
+
+
+def test_lookup_tool_default_page_size_returns_complete_domain_catalog(query_session):
+    build, _, _ = query_session
+    session = build()
+
+    apm_catalog = session.call("lookup_tool", {"category": "apm"})
+    assert apm_catalog["pagination"]["total"] == 22
+    assert len(apm_catalog["tools"]) == 22
+
+    rum_catalog = session.call("lookup_tool", {"category": "rum"})
+    assert rum_catalog["pagination"]["total"] == 8
+    assert len(rum_catalog["tools"]) == 8
+
+    uptime_catalog = session.call("lookup_tool", {"category": "uptime_check"})
+    assert uptime_catalog["pagination"]["total"] == 6
+    assert len(uptime_catalog["tools"]) == 6
+
+    for blocked in ("run_uptime_check_test", "list_log_collectors", "list_metric_collectors", "list_recording_rules"):
+        with pytest.raises(obs.InlineObservabilityError) as exc:
+            session.call("execute_tool", {"tool_name": blocked, "tool_args": {}})
+        assert exc.value.code == "tool_not_available_as_readonly"
+
+
+def test_optional_time_range_tools_allow_omission_while_required_time_tools_enforce_window(query_session):
+    build, _, dispatch = query_session
+    session = build()
+    dispatch.return_value = {"fields": []}
+
+    fields_schema = session.call("lookup_tool_schema", {"tool_name": "list_rum_fields"})
+    assert fields_schema["host_time_input"]["required"] is False
+    records_schema = session.call("lookup_tool_schema", {"tool_name": "search_rum_records"})
+    assert records_schema["host_time_input"]["required"] is True
+
+    res_no_window = session.call(
+        "execute_tool",
+        {"tool_name": "list_rum_fields", "tool_args": {"app_name": "synthetic-web"}},
+    )
+    assert res_no_window["status"] == "success"
+    assert "start_time" not in dispatch.call_args.args[1]
+    assert "end_time" not in dispatch.call_args.args[1]
+
+    res_with_window = session.call(
+        "execute_tool",
+        {
+            "tool_name": "get_rum_statistics",
+            "tool_args": {"app_name": "synthetic-web", "cal_type": "count", "field": "session_id"},
+            "time_range": {"lookback": 15, "unit": "minutes"},
+        },
+    )
+    assert res_with_window["status"] == "success"
+    assert dispatch.call_args.args[1]["end_time"] - dispatch.call_args.args[1]["start_time"] == 900
+
+    with pytest.raises(obs.InlineObservabilityError) as exc_req:
+        session.call("execute_tool", {"tool_name": "search_rum_records", "tool_args": {"app_name": "synthetic-web"}})
+    assert exc_req.value.code == "time_range_required"
+
+
+def test_list_rum_fields_compaction_strips_operator_bloat_and_prioritizes_url_and_error_fields():
+    bloated_ops = [
+        {"operator": f"op_{idx}", "label": f"操作符 {idx}", "placeholder": "请选择或直接输入过滤值" * 4}
+        for idx in range(12)
+    ]
+    raw_fields = [
+        {
+            "field_name": f"attributes.custom.metric_{idx}",
+            "field_alias": f"自定义字段 {idx}",
+            "field_type": "keyword",
+            "is_agg": True,
+            "supported_operations": bloated_ops,
+        }
+        for idx in range(40)
+    ]
+    raw_fields.extend(
+        [
+            {
+                "field_name": "attributes.view.url_template",
+                "field_alias": "页面路径模板",
+                "field_type": "keyword",
+                "is_agg": True,
+                "supported_operations": bloated_ops,
+            },
+            {
+                "field_name": "attributes.error.message",
+                "field_alias": "前端错误信息",
+                "field_type": "text",
+                "is_agg": False,
+                "supported_operations": bloated_ops,
+            },
+        ]
+    )
+    payload = {
+        "status": "success",
+        "tool_name": "list_rum_fields",
+        "data": {"default_sort": ["-end_time"], "fields": raw_fields},
+    }
+    compacted = tool_presentation.bound_tool_result_for_model(payload, limit=8000)
+    assert compacted["truncated"] is True
+    out_fields = compacted["data"]["fields"]
+    assert len(out_fields) == 42
+    assert out_fields[0]["field_name"] == "attributes.view.url_template"
+    assert out_fields[1]["field_name"] == "attributes.error.message"
+    assert all("supported_operations" not in row for row in out_fields)
+
+
+def test_inline_session_attestation_allows_readonly_resources_and_blocks_unattested_requests(monkeypatch, patched_env):
+    from django.http import HttpRequest
+
+    perm = _FakePermissionClient(allowed_actions={"view_business_v2"})
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+
+    plain_req = HttpRequest()
+    plain_req.user = _fake_user()
+    with pytest.raises(obs.PermissionDenied):
+        auth.verified_mcp_or_inline_user(plain_req, 7)
+
+    user_ctx = obs.capture_user_context(request=_fake_request())
+    with obs.inprocess_request_scope(user_ctx, 7) as scoped_req:
+        # Before session_permission_state attests mcp_permission_source, fallback remains fail-closed.
+        with pytest.raises(obs.PermissionDenied):
+            auth.verified_mcp_or_inline_user(scoped_req, 7)
+
+        scoped_req.mcp_permission_source = "native"
+        assert auth.ensure_monitor_business_permission(scoped_req, 7, ("view_business_v2",)) == "view_business_v2"
+
+        scoped_req.skip_check = True
+        with pytest.raises(obs.PermissionDenied):
+            auth.verified_mcp_or_inline_user(scoped_req, 7)

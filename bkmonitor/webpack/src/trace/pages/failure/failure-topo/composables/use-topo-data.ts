@@ -31,8 +31,8 @@
  * ## 职责
  * - 管理 topoRawDataCache / topoRawData / 聚合配置等数据状态
  * - API 数据获取（getGraphData）与格式化（formatResponseData 等）
- * - ELK 布局计算（resolveLayout）
- * - 视口辅助函数（isItemInView / moveToCenterIfNeeded）
+ * - 拓扑布局计算（resolveLayout）
+ * - 视口辅助函数（moveToCenterIfNeeded）
  * - 自动刷新定时器（refreshTimeout）
  *
  * ## 依赖注入
@@ -47,8 +47,7 @@ import { incidentTopology } from 'monitor-api/modules/incident';
 import { deepClone } from 'monitor-common/utils/utils.js';
 import { useI18n } from 'vue-i18n';
 
-import ElkjsUtils from '../graph/elkjs-utils';
-import formatTopoData, { type NodeArgs } from '../graph/format-topo-data';
+import TopoLayout from '../graph/elkjs-utils';
 import { historyCombos, prepareHistoryFrames, validateTopology } from '../graph/topology-history';
 import { topologyEdgeId } from '../snapshot-analysis';
 
@@ -93,10 +92,11 @@ type LayoutInput = ITopoData & { sub_combos?: ITopoCombo[] };
 // Composable
 // ============================================================================
 
-/** resolveLayout 的返回结构：ELK 布局结果 + 回写坐标后的拓扑数据 */
+/** resolveLayout 的返回结构：拓扑布局结果 + 回写坐标后的拓扑数据 */
 type ResolveLayoutResult = {
   data: LayoutInput;
-  /** ELK 原始布局结果，具体结构由 ElkjsUtils 决定，此处不强制展开 */
+  latestLayout?: ITopoData;
+  /** 容器布局树，具体结构由 TopoLayout 决定，此处不强制展开 */
   layouted: unknown;
 };
 
@@ -175,8 +175,8 @@ export function useTopoData(state: TopoDataState, graphAccess: GraphAccess) {
         width: 90,
         height: 92,
         // getComboId 入参为 string，可选字段统一转字符串或空串
-        comboId: ElkjsUtils.getComboId(node.comboId != null ? String(node.comboId) : ''),
-        subComboId: ElkjsUtils.getComboId(node.subComboId != null ? String(node.subComboId) : ''),
+        comboId: TopoLayout.getComboId(node.comboId != null ? String(node.comboId) : ''),
+        subComboId: TopoLayout.getComboId(node.subComboId != null ? String(node.subComboId) : ''),
       });
     });
     combos.forEach(formatComboOption);
@@ -187,9 +187,9 @@ export function useTopoData(state: TopoDataState, graphAccess: GraphAccess) {
   const formatSubcomboOption = (combo: ITopoCombo) => {
     // getComboId 入参为 string，ITopoCombo.id 可能为 number，统一转字符串
     Object.assign(combo, {
-      id: ElkjsUtils.getComboId(String(combo.id)),
+      id: TopoLayout.getComboId(String(combo.id)),
       isCombo: true,
-      comboId: ElkjsUtils.getComboId(combo.comboId != null ? String(combo.comboId) : ''),
+      comboId: TopoLayout.getComboId(combo.comboId != null ? String(combo.comboId) : ''),
     });
   };
 
@@ -197,9 +197,9 @@ export function useTopoData(state: TopoDataState, graphAccess: GraphAccess) {
   const formatComboOption = (combo: ITopoCombo) => {
     // getComboId 入参为 string，ITopoCombo.id 可能为 number，统一转字符串
     Object.assign(combo, {
-      id: ElkjsUtils.getComboId(String(combo.id)),
+      id: TopoLayout.getComboId(String(combo.id)),
       isCombo: true,
-      comboId: ElkjsUtils.getComboId(combo.comboId != null ? String(combo.comboId) : ''),
+      comboId: TopoLayout.getComboId(combo.comboId != null ? String(combo.comboId) : ''),
       type: 'rect',
       style: {
         cursor: 'grab',
@@ -220,66 +220,23 @@ export function useTopoData(state: TopoDataState, graphAccess: GraphAccess) {
   // 视口辅助函数（参数全显式传入，无闭包依赖）
   // ---------------------------------------------------------------------------
 
-  /** 判断某个节点/边是否完全在视口可视区域内 */
-  function isItemInView(graph: Graph, itemId: string, containerWidth: number, containerHeight: number) {
-    // 获取图表实例中的项目
-    const item = graph.findById(itemId);
-    if (!item) {
-      console.error(`Item with id: ${itemId} not found`);
-      return false;
-    }
-
-    const itemBBox = item.getBBox();
-    // 当前组的矩阵，用于考虑缩放
-    const matrix = graph.get('group').getMatrix();
-    const currentScale = matrix ? matrix[0] : 1;
-
-    // 获取项目位置基于缩放后的实际位置，进行缩放校正
-    const scaledBBox = {
-      minX: itemBBox.minX * currentScale,
-      minY: itemBBox.minY * currentScale,
-      maxX: itemBBox.maxX * currentScale,
-      maxY: itemBBox.maxY * currentScale,
-    };
-
-    // 检查项目是否完全在视口内
-    return (
-      scaledBBox.minX >= 0 &&
-      scaledBBox.maxX <= containerWidth &&
-      scaledBBox.minY >= 0 &&
-      scaledBBox.maxY <= containerHeight
-    );
-  }
-
-  /** 如果指定节点不在视口内，将视口移动到该节点中心 */
+  /** 按可见泳道居中，避免隐藏的历史图元参与 G6 的整图包围盒计算。 */
   function moveToCenterIfNeeded(graph: Graph, itemId: string, containerWidth: number, containerHeight: number) {
-    if (isItemInView(graph, itemId, containerWidth, containerHeight)) {
-      console.info(`Item with id: ${itemId} is already in view`);
-      graph.moveTo(0, 0);
-      return;
+    const root = graph.getCombos().find(combo => combo.isVisible() && !combo.getModel().parentId);
+    if (!root) return;
+    const zoom = graph.getZoom();
+    const origin = graph.getCanvasByPoint(0, 0);
+    let x = containerWidth / 2 - root.getModel().x * zoom;
+    let y = 0;
+    const item = itemId && graph.findById(itemId);
+    if (item?.isVisible()) {
+      const b = item.getBBox();
+      if (b.minX * zoom + x < 0 || b.maxX * zoom + x > containerWidth) {
+        x = (containerWidth - (b.minX + b.maxX) * zoom) / 2;
+      }
+      if (b.maxY * zoom > containerHeight) y = (containerHeight - (b.minY + b.maxY) * zoom) / 2;
     }
-
-    const item = graph.findById(itemId);
-    const itemBBox = item.getBBox();
-
-    // 获取缩放比例
-    const matrix = graph.get('group').getMatrix();
-    const currentScale = matrix ? matrix[0] : 1;
-
-    // 画布中心位置
-    const canvasCenterX = containerWidth / 2;
-    const canvasCenterY = containerHeight / 2;
-
-    // 项目的中心位置
-    const itemCenterX = (itemBBox.minX + itemBBox.maxX) / 2;
-    const itemCenterY = (itemBBox.minY + itemBBox.maxY) / 2;
-
-    // 计算将项目移动到画布中心所需的偏移量
-    const moveX = canvasCenterX - itemCenterX * currentScale;
-    const moveY = canvasCenterY - itemCenterY * currentScale;
-
-    // 移动视口到目标位置
-    graph.translate(moveX, moveY);
+    graph.translate(x - origin.x, y - origin.y);
   }
 
   // ---------------------------------------------------------------------------
@@ -287,21 +244,13 @@ export function useTopoData(state: TopoDataState, graphAccess: GraphAccess) {
   // ---------------------------------------------------------------------------
 
   /**
-   * ELK 布局计算，返回布局后的数据和布局坐标
+   * 拓扑布局计算，返回布局后的数据和布局坐标
    * @param data 完整拓扑 + 可选 sub_combos；内部深拷贝后回写坐标
    */
   const resolveLayout = (data: LayoutInput): Promise<ResolveLayoutResult> => {
     const graph = graphAccess.getGraph();
     const copyData = JSON.parse(JSON.stringify(data)) as LayoutInput;
-    // LayoutInput 与 formatTopoData 的 NodeArgs 结构兼容，运行时一致，此处做类型适配
-    const { layoutNodes, edges, nodes } = formatTopoData(copyData as unknown as NodeArgs);
-    const resolvedData = ElkjsUtils.getKlayGraphData({ nodes: layoutNodes, edges, source: nodes });
-    return ElkjsUtils.getLayoutData(resolvedData).then(layouted => {
-      ElkjsUtils.updatePositionFromLayouted(layouted, copyData);
-      data.sub_combos?.length > 0 && ElkjsUtils.OptimizeLayout(layouted, copyData, edges);
-      ElkjsUtils.setRootComboStyle(copyData.combos, graph?.getWidth() ?? 0);
-      return { layouted, data: copyData };
-    });
+    return TopoLayout.layoutTimeline(copyData, graph?.getWidth() ?? 0, topoRawDataCache.value.diff);
   };
 
   // ---------------------------------------------------------------------------
@@ -338,15 +287,15 @@ export function useTopoData(state: TopoDataState, graphAccess: GraphAccess) {
         state.errorData.value.isNoData = combos.length === 0;
         state.errorData.value.isError = false;
         state.errorData.value.msg = res.message || '';
-        ElkjsUtils.setSubCombosMap(ElkjsUtils.getSubComboCountMap(nodes));
-        const resolvedCombos = [...combos, ...ElkjsUtils.resolveSumbCombos(sub_combos)];
+        TopoLayout.setSubCombosMap(TopoLayout.getSubComboCountMap(nodes));
+        const resolvedCombos = [...combos, ...TopoLayout.resolveSumbCombos(sub_combos)];
         prepareHistoryFrames(diff);
         topoRawDataCache.value.diff = diff;
         topoRawDataCache.value.latest = latest;
         topoRawDataCache.value.complete = { ...complete, combos: resolvedCombos };
         const diffLen = topoRawDataCache.value.diff.length;
         state.timelinePosition.value = Math.max(0, diffLen - 1);
-        return ElkjsUtils.getTopoRawData(resolvedCombos, edges, nodes);
+        return TopoLayout.getTopoRawData(resolvedCombos, edges, nodes);
       })
       .catch(err => {
         // 被 needCancel 取消的请求，标记后跳过，保持 loading 状态等待后续请求完成

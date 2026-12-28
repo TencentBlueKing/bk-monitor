@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from types import SimpleNamespace
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 from uuid import uuid4
 
 from asgiref.sync import async_to_sync
@@ -42,8 +42,8 @@ _SUPPLEMENT_KIND = {
     "metric_log_trace": "metric_log_trace",
 }
 _TIMELINE_NOTES = {
-    "analysis_task_missing": "暂未查到这条告警的独立分析任务。",
-    "no_precomputed_analysis": "暂时没有可展示的独立分析结论。",
+    "analysis_task_missing": "暂未查到这条告警的预置分析报告。",
+    "no_precomputed_analysis": "暂时没有可展示的自动分析结论。",
     "running": "这条告警仍在分析中。",
     "alert_analysis_failed": "这条告警的独立分析执行失败，暂时无法确认原因。",
     "alert_analysis_timeout": "读取独立分析超时，暂时无法确认原因。",
@@ -247,11 +247,12 @@ def _scope_reply(receipt):
                     f"[{label}]({host}/{quote(scope, safe='')}/record/fault/{incident}?workspace_version_id={version})"
                 )
         if summary.get("reuse_method") == "workspace":
-            return f"已复用{label}的分析结果。"
-        return f"已复用{label}的分析结果。以下结论适用于整个故障。"
+            return f"已复用{label}的分析结果，下面针对当前告警。"
+        return f"已复用{label}的分析结果，下面适用于整个故障。"
     if count := summary.get("alert_group_count"):
-        from ai_agent.services.card_interactions import build_alert_detail_hash_link
+        from ai_agent.services.card_interactions import _safe_external_host, build_alert_detail_hash_link
 
+        host = _safe_external_host("BK_MONITOR_HOST")
         members = summary.get("related_alert_ids") or []
         links = []
         for item in members[:5]:
@@ -260,13 +261,13 @@ def _scope_reply(receipt):
                 if type(biz) is int and biz not in (0, -1, -2)
                 else ""
             )
-            links.append(f"[{item}]({target})" if target else item)
+            links.append(f"[{item}]({urljoin(host, target)})" if target else item)
         scope = (
             f"本次为聚合分析，已核验 {count} 条告警"
             if summary.get("group_incomplete")
             else f"本次共分析 {count} 条告警"
         )
-        text = f"{scope}，当前告警 {receipt['alert_id']}。以下内容适用于整组告警。"
+        text = f"{scope}，当前告警 {receipt['alert_id']}。下面覆盖整组告警。"
         if links:
             text += "\n\n关联告警 " + "、".join(links) + "。"
         if recovering := summary.get("recovering_alert_ids"):
@@ -282,7 +283,7 @@ def _reply(receipt, component):
         if scope := _scope_reply(receipt):
             base = scope + (receipt.get("report_note") or "")
         elif receipt.get("source_type") == "incident_context":
-            base = "暂无这条告警的独立分析。下方卡片展示关联故障的排查线索，单条告警的根因仍需核实。"
+            base = "这条告警暂无单独分析，先参考关联故障的排查线索；具体原因还要结合实时监控数据核实。"
         else:
             result = REPORT_REPLY if component == "report" else PANEL_REPLY
             base = result + (receipt.get("report_note") or "")
@@ -309,8 +310,8 @@ def _reply(receipt, component):
         "manual_unavailable": "无法确认手动分析任务，请回到发起分析的会话查看进度。",
         "manual_submission_unavailable": "暂时无法保存分析请求，本次未提交，请稍后重试。",
         "not_found": "未找到这条告警，请核对告警 ID。",
-        "analysis_task_missing": "暂未查到这条告警的独立分析任务，可先查询告警详情。",
-        "no_precomputed_analysis": "暂无对应的分析结果，可继续查询这条告警的原始观测数据。",
+        "analysis_task_missing": "暂未查到这条告警的预置分析报告，可继续查看告警详情与实时监控数据。",
+        "no_precomputed_analysis": "暂无现成的自动分析结论，可继续查看这条告警的实时指标、日志或调用链。",
         "alert_analysis_subject_mismatch": "无法确认分析结果属于这条告警，已停止展示。请核对告警 ID 后重试。",
         "unexpected_mock_result": "分析服务返回了测试数据或无效来源，已停止展示，请检查数据源配置。",
         "alert_analysis_timeout": "读取独立分析超时，请稍后重试，或先查看告警详情。",
