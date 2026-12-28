@@ -1,5 +1,6 @@
 <script setup lang="ts">
 
+import { getFieldDisplayName, getFieldLabel, getFieldMatch, matchesField } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
@@ -271,18 +272,16 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
   const filterFieldList = computed(() => {
     const searchText = searchValue.value.trim().toLowerCase();
     const regExp = getRegExp(searchText, 'i');
-    const filterFn = (field: { field_type: string; field_name: string; query_alias: any; }) =>
+    const filterFn = (field: QueryField) =>
       field.field_type !== '__virtual__' &&
       !excludesFields.includes(field.field_name) &&
-      regExp.test(`${field.query_alias || ''}${field.field_name}`);
+      matchesField(field, regExp);
 
     const mapFn = (item: QueryField) => {
-      const fullText = `${item.query_alias || ''}${item.field_name}`.toLowerCase();
       return Object.assign({}, item, {
-        first_name: item.query_alias || item.field_name,
+        first_name: getFieldDisplayName(item),
         last_name: item.field_name,
-        matchIndex: item.field_name === '*' ? 0 : fullText.indexOf(searchText),
-        matchType: item.field_name === '*' ? 2 : fullText === searchText ? 2 : 1,
+        ...(item.field_name === '*' ? { matchIndex: 0, matchType: 2 } : getFieldMatch(item, searchText)),
       });
     };
 
@@ -1325,7 +1324,7 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
   const handleOptionListMouseEnter = (e: MouseEvent, item: QueryField) => {
     const { offsetWidth, scrollWidth } = (e.target as HTMLElement).lastElementChild as HTMLElement;
     if (offsetWidth < scrollWidth) {
-      fieldOptionListInstance.setContent(`${item.query_alias || item.field_name}(${item.field_name})`);
+      fieldOptionListInstance.setContent(getFieldLabel(item));
       fieldOptionListInstance.show(e.target);
     }
   };

@@ -66,13 +66,14 @@ async function fixture(value = '', PopoverType = Popover) {
   const fields = [
     {
       field_name: 'level',
-      field_alias: 'Level',
+      field_alias: '等级',
       field_type: 'keyword',
       field_operator: [{ operator: '=', label: '=' }],
     },
   ];
   const component = loadScriptSetup(inputOption, {
     ...constants,
+    ...loadTypeScript(new URL('../src/shared/lib/field-display.ts', import.meta.url)),
     includesValue: (list, candidate) => list.includes(candidate),
     asDictionary: value => value,
     useApplicationStore: () => ({
@@ -121,6 +122,19 @@ async function fixture(value = '', PopoverType = Popover) {
   await Vue.nextTick();
   return { state, emits, stop: () => renderer.render(null, container) };
 }
+
+test('field suggestions find both the default label and raw key without changing query metadata', async t => {
+  const { state, stop } = await fixture();
+  t.after(stop);
+  for (const keyword of ['等级', 'level']) {
+    state.searchValue.value = keyword;
+    const option = state.filterFieldList.value.find(item => item.field_name === 'level');
+    assert.equal(option?.first_name, '等级');
+    assert.equal(option.last_name, 'level');
+    assert.equal(option.query_alias, undefined);
+    assert.equal(option.matchType, 2);
+  }
+});
 
 test('UI condition save preserves typed values and clears stale values for valueless operators', async t => {
   const { state, emits, stop } = await fixture();

@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import { getFieldMatch } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { asDictionary } from '@/shared/utils/typed-record';
 
@@ -351,7 +352,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
     }
 
     // 开始输入字段【nam】
-    const inputField = /^\s*(?<field>[\w.]+)$/.exec(lastFragment)?.groups?.field;
+    const inputField = /^\s*(?<field>[\w.\p{Script=Han}]+)$/u.exec(lastFragment)?.groups?.field;
     if (inputField) {
       const fieldScope = store.indexFieldInfo.field_scope || store.indexId || 'default';
       const cachedFieldIndex = storeRuntimeCacheService.getFieldNameIndex(fieldScope);
@@ -362,8 +363,7 @@ import { asDictionary } from '@/shared/utils/typed-record';
       fieldList.value = originFieldList()
         .reduce((acc: { index: number; fieldName: string }[], item) => {
           const field = fieldIndex[item];
-          const displayName = field?.query_alias ? `${field.query_alias}(${item})` : item;
-          const idx = displayName.toLowerCase().indexOf(inputLower);
+          const { matchIndex: idx } = getFieldMatch(field ?? { field_name: item }, inputLower);
           if (idx >= 0) {
             acc.push({ index: idx * 10 - (field?.is_virtual_alias_field ? 1 : 0), fieldName: item });
           }

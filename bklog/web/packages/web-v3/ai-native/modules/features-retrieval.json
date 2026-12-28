@@ -122,8 +122,12 @@
   "tests": [
     "tests/bookmark-source.test.mjs",
     "tests/dashboard-source.test.mjs",
+    "tests/field-analysis-native.test.mjs",
+    "tests/field-settings-native.test.mjs",
+    "tests/field-tree-native.test.mjs",
     "tests/result-settings-viewport.test.mjs",
-    "tests/table-sort-source.test.mjs"
+    "tests/table-sort-source.test.mjs",
+    "tests/ui-condition-parity.test.mjs"
   ],
   "sourceMap": "ai-native/source-map.json",
   "acceptance": "NEEDS_REVIEW",

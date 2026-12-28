@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { getFieldDisplayName } from '@/common/field-display';
 import { Component, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
@@ -137,10 +138,10 @@ export default class FieldItem extends tsc<object> {
 
   get computedFieldName() {
     let name = this.$store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS]
-      ? this.fieldItem.query_alias || this.fieldItem.field_name
+      ? getFieldDisplayName(this.fieldItem, this.$store.getters.displayFieldAliasMap)
       : this.fieldItem.field_name;
 
-    if (this.isFieldObject) {
+    if (this.isFieldObject && name === this.fieldItem.field_name) {
       const parts = name.split('.');
       name = parts.at(-1) || parts[0];
     }

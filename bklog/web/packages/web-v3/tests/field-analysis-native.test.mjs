@@ -39,6 +39,7 @@ const common = {
   'vue-property-decorator': decorators,
   'vue-tsx-support': { Component: ComponentBase },
   'tdesign-vue-next': {Popup: {name:'NativePopupFixture'}, Tooltip:{name:'Tooltip'}, Drawer:{name:'Drawer'}},
+  '@/shared/lib/field-display': loadTypeScript(new URL('../src/shared/lib/field-display.ts', import.meta.url)),
   './agg-chart': {},
   './field-analysis': {},
   '@/shared/lib/util': { blobDownload() {} },
@@ -99,7 +100,13 @@ test('nested field labels use V2 dot splitting while preserving aliases and raw 
   vm.isFieldObject = true;
   assert.equal(vm.computedFieldName, 'app');
   store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] = true;
+  vm.fieldItem.field_alias = '默认名称';
   assert.equal(vm.computedFieldName, 'appAlias');
+  vm.fieldItem.query_alias = '';
+  assert.equal(vm.computedFieldName, '默认名称');
+  assert.equal(vm.fieldItem.query_alias, '');
+  vm.fieldItem.field_alias = '默认.名称';
+  assert.equal(vm.computedFieldName, '默认.名称');
   assert.equal(vm.agg_field, '__ext.labels.app');
   store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] = false;
 });

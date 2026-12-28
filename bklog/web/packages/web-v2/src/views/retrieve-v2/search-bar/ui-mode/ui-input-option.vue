@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { getFieldDisplayName, getFieldLabel, getFieldMatch, matchesField } from '@/common/field-display';
   import { Ref, computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
   // @ts-ignore
   import {
@@ -256,15 +257,13 @@
     const filterFn = field =>
       field.field_type !== '__virtual__' &&
       !excludesFields.includes(field.field_name) &&
-      regExp.test(`${field.query_alias || ''}${field.field_name}`);
+      matchesField(field, regExp);
 
     const mapFn = item => {
-      const fullText = `${item.query_alias || ''}${item.field_name}`.toLowerCase();
       return Object.assign({}, item, {
-        first_name: item.query_alias || item.field_name,
+        first_name: getFieldDisplayName(item),
         last_name: item.field_name,
-        matchIndex: item.field_name === '*' ? 0 : fullText.indexOf(searchText),
-        matchType: item.field_name === '*' ? 2 : fullText === searchText ? 2 : 1,
+        ...(item.field_name === '*' ? { matchIndex: 0, matchType: 2 } : getFieldMatch(item, searchText)),
       });
     };
 
@@ -1297,7 +1296,7 @@
   const handleOptionListMouseEnter = (e, item) => {
     const { offsetWidth, scrollWidth } = e.target.lastElementChild;
     if (offsetWidth < scrollWidth) {
-      fieldOptionListInstance.setContent(`${item.query_alias || item.field_name}(${item.field_name})`);
+      fieldOptionListInstance.setContent(getFieldLabel(item));
       fieldOptionListInstance.show(e.target);
     }
   };
