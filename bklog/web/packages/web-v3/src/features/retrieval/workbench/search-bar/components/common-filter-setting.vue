@@ -63,7 +63,7 @@
                   >
                   </span>
                   <div
-                    v-log-overflow-tips="{ content: `${item.query_alias || item.field_name}(${item.field_name})` }"
+                    v-log-overflow-tips="{ content: getFieldLabel(item, currentNames) }"
                     class="display-container rtl-text"
                     :dir="textDir"
                   >
@@ -123,11 +123,13 @@
                   >
                   </span>
                   <div
-                    v-log-overflow-tips="{ content: `${item.query_alias || item.field_name}(${item.field_name})` }"
+                    v-log-overflow-tips="{ content: getFieldLabel(item, currentNames) }"
                     class="display-container rtl-text"
                   >
-                    <span class="field-alias">{{ item.query_alias || item.field_name }}</span>
-                    <span class="field-name">({{ item.field_name }})</span>
+                    <span class="field-alias">{{ getFieldDisplayName(item, currentNames) }}</span>
+                    <span v-if="getFieldDisplayName(item, currentNames) !== item.field_name" class="field-name">
+                      ({{ item.field_name }})
+                    </span>
                   </div>
                   <span
                     class="bk-icon icon-close-circle-shape delete"
@@ -163,6 +165,7 @@
 </template>
 <script setup>
 
+import { getFieldDisplayName, getFieldLabel, matchesField } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
@@ -194,6 +197,11 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
     return store.filteredFieldList;
   });
 
+  // 设置面板单独渲染字段名，使用最新的未拼接别名。
+  const currentNames = computed(() =>
+    Object.fromEntries(store.rawFieldList.map(field => [field.field_name, getFieldDisplayName(field)])),
+  );
+
   const filterFieldsList = computed(() => {
     if (Array.isArray(useRetrieveStore().$state.catchFieldCustomConfig?.filterSetting)) {
       return useRetrieveStore().$state.catchFieldCustomConfig?.filterSetting ?? [];
@@ -213,11 +221,11 @@ import { useGlobalsStore } from '@/app/state/domains/globals-store';
       !shadowVisible.value.some(shadowField => shadowField.field_name === field.field_name) &&
       field.field_type !== '__virtual__' &&
       !excludesFields.includes(field.field_name) &&
-      (reg.test(field.field_name) || reg.test(field.query_alias ?? ''));
+      matchesField(field, reg);
 
     const mapFn = item =>
       Object.assign({}, item, {
-        first_name: item.query_alias || item.field_name,
+        first_name: getFieldDisplayName(item),
         last_name: item.field_name,
       });
 

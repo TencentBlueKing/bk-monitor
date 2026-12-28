@@ -25,6 +25,7 @@
  */
 
 
+import { getFieldDisplayName } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
 
@@ -176,11 +177,11 @@ class FieldItem extends tsc<FieldItemProps> {
 
   get computedFieldName() {
     const rawName = useApplicationStore().storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS]
-      ? this.fieldItem?.query_alias || this.fieldItem?.field_name
+      ? getFieldDisplayName(this.fieldItem, useApplicationStore().displayFieldAliasMap)
       : this.fieldItem?.field_name;
     let name = rawName == null ? '' : String(rawName);
 
-    if (this.isFieldObject && name) {
+    if (this.isFieldObject && name && name === this.fieldItem.field_name) {
       const parts = name.split('.');
       name = parts.at(-1) || parts[0];
     }

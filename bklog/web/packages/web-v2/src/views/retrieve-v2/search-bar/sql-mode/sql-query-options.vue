@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+  import { getFieldMatch } from '@/common/field-display';
   import { ComputedRef, Ref, computed, nextTick, ref, watch } from 'vue';
 
   import useFieldNameHook from '@/hooks/use-field-name';
@@ -341,7 +342,7 @@
     }
 
     // 开始输入字段【nam】
-    const inputField = /^\s*(?<field>[\w.]+)$/.exec(lastFragment)?.groups?.field;
+    const inputField = /^\s*(?<field>[\w.\p{Script=Han}]+)$/u.exec(lastFragment)?.groups?.field;
     if (inputField) {
       const fieldScope = store.state.indexFieldInfo.field_scope || store.state.indexId || 'default';
       const cachedFieldIndex = storeRuntimeCacheService.getFieldNameIndex(fieldScope);
@@ -352,8 +353,7 @@
       fieldList.value = originFieldList()
         .reduce((acc: { index: number; fieldName: string }[], item) => {
           const field = fieldIndex[item];
-          const displayName = field?.query_alias ? `${field.query_alias}(${item})` : item;
-          const idx = displayName.toLowerCase().indexOf(inputLower);
+          const { matchIndex: idx } = getFieldMatch(field ?? { field_name: item }, inputLower);
           if (idx >= 0) {
             acc.push({ index: idx * 10 - (field?.is_virtual_alias_field ? 1 : 0), fieldName: item });
           }

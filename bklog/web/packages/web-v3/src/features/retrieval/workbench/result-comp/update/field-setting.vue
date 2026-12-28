@@ -28,7 +28,7 @@
                 :class="[item.is_full_text ? 'full-text' : getFieldIcon(item.field_type), 'field-type-icon']"
               >
               </span>
-              <TTooltip :content="`${item.query_alias || item.field_name}(${item.field_name})`"
+              <TTooltip :content="getFieldLabel(item)"
                 ><div class="display-container rtl-text" :dir="textDir">
                   <bdi>
                     <span class="field-alias">{{ item.first_name }}</span>
@@ -75,7 +75,7 @@
                   :class="[item.is_full_text ? 'full-text' : getFieldIcon(item.field_type), 'field-type-icon']"
                 >
                 </span>
-                <TTooltip :content="`${item.query_alias || item.field_name}(${item.field_name})`"
+                <TTooltip :content="getFieldLabel(item)"
                   ><div class="display-container rtl-text" :dir="textDir">
                     <bdi>
                       <span class="field-alias">{{ item.first_name }}</span>
@@ -94,6 +94,7 @@
 </template>
 <script setup lang="ts">
 
+import { getFieldDisplayName, getFieldLabel, matchesField } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 
@@ -136,10 +137,10 @@ const shadowTotal = computed(() => {
   const filterFn = (field: FieldDefinition) =>
     !shadowVisible.value.some((shadowField) => shadowField.field_name === field.field_name) &&
     field.field_type !== '__virtual__' &&
-    (reg.test(field.field_name) || reg.test(field.query_alias ?? ''));
+    matchesField(field, reg);
   const mapFn = (item: FieldDefinition) =>
     Object.assign({}, item, {
-      first_name: item.query_alias || item.field_name,
+      first_name: getFieldDisplayName(item),
       last_name: item.field_name,
     });
 
@@ -217,7 +218,7 @@ watch(
     if (val.length) {
       const mapFn = (item: FieldDefinition) =>
         Object.assign({}, item, {
-          first_name: item.query_alias || item.field_name,
+          first_name: getFieldDisplayName(item),
           last_name: item.field_name,
         });
       shadowVisible.value = val
