@@ -124,6 +124,56 @@ def test_public_mcp_contracts_have_complete_bilingual_descriptions():
             _assert_complete_bilingual_schema(tool.input_schema, tool.name)
 
 
+def test_log_mcp_partial_results_schema_and_descriptions():
+    root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
+    document = yaml.safe_load((root / "log_mcp.yaml").read_text())
+    operations = {
+        operation["operationId"]: operation
+        for methods in document["paths"].values()
+        for operation in methods.values()
+    }
+    for op_id in ("search_logs", "analyze_field"):
+        operation = operations[op_id]
+        schema = operation["requestBody"]["content"]["application/json"]["schema"]
+        partial = schema["properties"]["allow_partial_results"]
+        assert partial["type"] == "boolean"
+        assert partial["default"] is False
+        assert "allow_partial_results" not in schema.get("required", [])
+        property_description = partial["description"]
+        assert "86400" not in property_description
+        assert "1800" not in property_description
+        assert "status" in property_description
+        assert "is_partial" in property_description
+        assert "incomplete" in property_description.lower()
+        assert "不完整" in property_description
+
+        operation_description = operation["description"]
+        assert "allow_partial_results" in operation_description
+        assert "status" in operation_description
+        assert "is_partial" in operation_description
+        assert "incomplete" in operation_description.lower()
+        assert "不完整" in operation_description
+
+    registry = load_tool_registry(root)
+    for tool_name in ("search_logs", "analyze_field"):
+        tool = registry.get(tool_name)
+        assert tool.input_schema["properties"]["allow_partial_results"]["type"] == "boolean"
+        assert "allow_partial_results" in tool.description
+        assert "status" in tool.description
+        assert "is_partial" in tool.description
+        assert "incomplete" in tool.description.lower()
+        assert "不完整" in tool.description
+        baseline_schema = {
+            **tool.input_schema,
+            "properties": {
+                name: value
+                for name, value in tool.input_schema["properties"].items()
+                if name != "allow_partial_results"
+            },
+        }
+        assert unified_registry._extract_limits(tool.input_schema) == unified_registry._extract_limits(baseline_schema)
+
+
 def test_registry_rejects_unreviewed_mcp_source_file(tmp_path):
     source_root = Path(__file__).resolve().parents[2] / "support-files" / "apigw" / "resources" / "internal" / "user"
     for filenames in SOURCE_FILES.values():

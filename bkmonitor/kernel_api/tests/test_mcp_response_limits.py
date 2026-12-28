@@ -795,6 +795,19 @@ def test_uq_default_budget_observes_dynamic_settings_updates(all_uq, limits, dyn
     assert all_uq.call("query_raw", uq_params("query_raw")) == json.loads(body)
 
 
+@pytest.mark.parametrize("operation", ["query_raw", "query_reference"])
+def test_uq_operations_allow_partial_es_results_and_omit_by_default(all_uq, operation):
+    body = json.dumps({"list": [], "series": []}).encode()
+    all_uq.transport.return_value = http_response(body)
+    default_params = uq_params(operation)
+    all_uq.call(operation, default_params)
+    assert "allow_partial_es_results" not in all_uq.transport.call_args.kwargs["json"]
+
+    all_uq.transport.return_value = http_response(body)
+    all_uq.call(operation, {**default_params, "allow_partial_es_results": True})
+    assert all_uq.transport.call_args.kwargs["json"]["allow_partial_es_results"] is True
+
+
 def test_uq_rejects_unknown_operation_and_invalid_parameters_before_network(all_uq):
     with pytest.raises(ValueError, match="Unsupported MCP UQ operation"):
         all_uq.call("arbitrary_url", {})
