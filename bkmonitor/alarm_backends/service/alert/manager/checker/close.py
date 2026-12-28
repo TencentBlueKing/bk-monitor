@@ -300,27 +300,12 @@ class CloseStatusChecker(BaseChecker):
             bk_cloud_id = target_dimensions["bk_cloud_id"] = alert.top_event["bk_cloud_id"]
             bk_host_id = alert.top_event.get("bk_host_id")
 
-            from api.cmdb.define import Host as CMDBHost
-
-            cm_biz_id = HostManager.positive_cmdb_biz_id(alert.bk_biz_id)
-            host = None
-            host_migrated = False
-            if bk_host_id:
-                candidate = HostManager.get_by_id(bk_host_id)
-                if isinstance(candidate, CMDBHost):
-                    if (
-                        cm_biz_id
-                        and getattr(candidate, "bk_biz_id", None) is not None
-                        and int(candidate.bk_biz_id) != cm_biz_id
-                    ):
-                        host_migrated = True
-                    else:
-                        host = candidate
-            if not host and not host_migrated:
-                if alert.bk_biz_id is not None and alert.bk_biz_id != "":
-                    host = HostManager.get(ip, bk_cloud_id, bk_biz_id=alert.bk_biz_id)
-                else:
-                    host = HostManager.get(ip, bk_cloud_id)
+            if bk_host_id and str(bk_host_id) != "0":
+                host = HostManager.get_bound_host(bk_host_id, alert.bk_biz_id)
+            elif alert.bk_biz_id is not None and alert.bk_biz_id != "":
+                host = HostManager.get(ip, bk_cloud_id, bk_biz_id=alert.bk_biz_id)
+            else:
+                host = HostManager.get(ip, bk_cloud_id)
 
             if not host:
                 # 如果主机在缓存中不存在，则直接恢复告警

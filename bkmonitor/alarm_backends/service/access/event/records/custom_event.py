@@ -98,7 +98,7 @@ class GseCustomStrEventRecord(EventRecord):
         try:
             host_obj = None
             if is_unassigned_cloud_id(bk_cloud_id):
-                agent_id = alarm.get("_agent_id_")
+                agent_id = alarm.get("_agent_id_") or getattr(self, "source_agent_id", None)
                 if agent_id and ":" not in str(agent_id):
                     host_obj = HostManager.get_by_agent_id(agent_id)
                 if not host_obj:
@@ -122,7 +122,7 @@ class GseCustomStrEventRecord(EventRecord):
         # 判断agent版本，增加agent_version维度
         if "_agent_id_" in alarm:
             agent_id = alarm["_agent_id_"]
-            if agent_id and ":" not in agent_id:
+            if agent_id and ":" not in str(agent_id):
                 dimensions["agent_version"] = "v2"
             else:
                 dimensions["agent_version"] = "v1"
@@ -149,7 +149,11 @@ class GseCustomStrEventRecord(EventRecord):
             new_alarm.update(alarm)
             new_alarm["strategy"] = strategy_obj
 
-            new_record_list.append(self.__class__(new_alarm, self.strategies))
+            record = self.__class__(new_alarm, self.strategies)
+            # 过滤阶段复用已解析的主机。原始维度参与事件 MD5，保持不变。
+            if is_unassigned_cloud_id(bk_cloud_id):
+                record.resolved_host = host_obj
+            new_record_list.append(record)
         return new_record_list
 
     def flat(self):
@@ -167,7 +171,10 @@ class GseCustomStrEventRecord(EventRecord):
                 "_title_": v,
                 "_extra_": {"value": v},
             }
-            event_records.append(self.__class__(new_alarm, self.strategies))
+            record = self.__class__(new_alarm, self.strategies)
+            # 字符事件原来没有 agent_version 维度。仅传递解析主机所需的身份，避免改变聚合键。
+            record.source_agent_id = self.raw_data.get("_agent_id_")
+            event_records.append(record)
         return event_records
 
     ######################
@@ -184,7 +191,15 @@ class GseCustomStrEventRecord(EventRecord):
         dimensions = self.raw_data["dimensions"].copy()
         # 将过滤维度添加到dimensions中，方便后续问题排查
         dimensions.update(self.filter_dimensions)
+        if getattr(self, "resolved_host", None):
+            dimensions["bk_host_id"] = self.resolved_host.bk_host_id
         return dimensions
+
+    def clean_dimension_fields(self):
+        fields = super().clean_dimension_fields()
+        if getattr(self, "resolved_host", None):
+            fields.append("bk_host_id")
+        return fields
 
     def clean_value(self):
         return self.raw_data["_title_"]

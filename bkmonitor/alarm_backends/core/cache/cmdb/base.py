@@ -176,7 +176,7 @@ class RefreshByBizMixin(object):
         raise NotImplementedError
 
     @classmethod
-    def refresh(cls):
+    def refresh(cls, **cache_kwargs):
         """
         刷新缓存
         """
@@ -208,7 +208,7 @@ class RefreshByBizMixin(object):
                 complete = False
             else:
                 # 更新对象缓存
-                cls.cache_by_biz(bk_biz_id, objs, force=True)
+                cls.cache_by_biz(bk_biz_id, objs, force=True, **cache_kwargs)
 
             metrics.ALARM_CACHE_TASK_TIME.labels(str(bk_biz_id), cls.type, str(exc)).observe(
                 time.time() - biz_start_time

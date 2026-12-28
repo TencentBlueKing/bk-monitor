@@ -55,6 +55,9 @@ class RangeFilter(base.Filter):
         """
 
         dimensions = record.dimensions
+        resolved_host = getattr(record, "resolved_host", None)
+        if resolved_host:
+            dimensions = dict(dimensions, bk_host_id=resolved_host.bk_host_id)
         items: List[Item] = record.items
         for item in items:
             item_id = item.id
@@ -92,8 +95,9 @@ class HostStatusFilter(base.Filter):
         if "bk_host_id" not in record.dimensions and "bk_target_ip" not in record.dimensions:
             return False
 
-        # 过滤非法的主机数据
-        if not record.dimensions.get("bk_target_ip") and not record.dimensions.get("bk_host_id"):
+        # 已通过 Agent ID 确认身份的 IPv6 主机可能没有内网 IPv4。
+        host = getattr(record, "resolved_host", None)
+        if not host and not record.dimensions.get("bk_target_ip") and not record.dimensions.get("bk_host_id"):
             return True
 
         biz_ids = {
@@ -104,7 +108,10 @@ class HostStatusFilter(base.Filter):
         only_biz_id = next(iter(biz_ids)) if len(biz_ids) == 1 else None
         cm_biz_id = HostManager.positive_cmdb_biz_id(only_biz_id)
 
-        if record.dimensions.get("bk_host_id"):
+        if host:
+            if cm_biz_id and HostManager.positive_cmdb_biz_id(host.bk_biz_id) != cm_biz_id:
+                return True
+        elif record.dimensions.get("bk_host_id"):
             host = HostManager.get_by_id(bk_host_id=record.dimensions["bk_host_id"], using_mem=True)
             if host and cm_biz_id and getattr(host, "bk_biz_id", None) is not None and int(host.bk_biz_id) != cm_biz_id:
                 host = None

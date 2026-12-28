@@ -51,6 +51,12 @@ class BaseScenario(object):
         """
         return self.no_data_config.get("agg_dimension", [])
 
+    def filter_points(self, points):
+        return points
+
+    def can_merge_clouds(self, dimensions):
+        return False
+
     def get_target_instances_dimensions(self):
         """
         :summary: 根据监控目标和历史维度获取无数据检测维度集合（包含无数据维度tag）
@@ -77,18 +83,18 @@ class BaseScenario(object):
                             instance.pop(k)
                 target_keys = set(target_instances[0].keys())
 
-                def _norm_nodata_pair(key, value):
-                    if key == "bk_target_cloud_id" and str(value).strip() == "90000001":
-                        return key, "-1"
-                    return key, value
+                def target_key(dimensions):
+                    values = {k: v for k, v in dimensions.items() if k in target_keys}
+                    if self.can_merge_clouds(values):
+                        values["bk_target_cloud_id"] = "-1"
+                    return tuple(sorted(values.items()))
 
                 target_instances_map = {
-                    tuple(sorted(_norm_nodata_pair(k, v) for k, v in instance.items())): tuple(sorted(instance.items()))
-                    for instance in target_instances
+                    target_key(instance): tuple(sorted(instance.items())) for instance in target_instances
                 }
                 seen_full_dims = set()
                 for hist in history_dimensions:
-                    hist_norm = tuple(sorted(_norm_nodata_pair(k, v) for k, v in hist.items() if k in target_keys))
+                    hist_norm = target_key(hist)
                     # 按监控目标过滤，并将目标管控区维度对齐为当前最新目标值，避免切换后双份历史维度并存误报
                     if hist_norm in target_instances_map:
                         canonical_target_tuple = target_instances_map[hist_norm]
@@ -176,7 +182,30 @@ class BaseScenario(object):
 class HostScenario(BaseScenario):
     scenarios_type = HOST_SCENARIO
 
+    def filter_points(self, points):
+        # 无数据队列也包含范围过滤未通过的上报，降维前先核对静态目标身份。
+        target = self.item.target
+        if not target or not target[0] or target[0][0]["field"] != "bk_target_ip":
+            return points
+        if not any(str(inst.get("bk_host_id") or 0) != "0" for inst in target[0][0]["value"]):
+            return points
+        return (
+            point
+            for point in points
+            if str(point.dimensions.get("bk_host_id") or 0) == "0"
+            or self.item.target_condition_obj.is_match(point.dimensions)
+        )
+
+    def can_merge_clouds(self, dimensions):
+        from api.cmdb.default import _canonical_host_ip
+
+        if str(dimensions.get("bk_target_cloud_id")) not in ("90000001", "-1"):
+            return False
+        ip = _canonical_host_ip(dimensions.get("bk_target_ip"))
+        return bool(self._alias_host_ids.get(ip))
+
     def get_target_instances(self):
+        self._alias_host_ids = {}
         target = self.item.target
         if len(target[0]) == 0:
             return []
@@ -187,23 +216,32 @@ class HostScenario(BaseScenario):
         if "bk_target_ip" not in self.get_no_data_dimensions():
             return None
 
+        if target_data["field"] not in ("bk_target_ip", "host_topo_node"):
+            return None
+        from api.cmdb.default import (
+            UNASSIGNED_CLOUD_IDS,
+            _canonical_host_ip,
+            host_inner_addresses,
+        )
+
+        hosts_map = HostManager.refresh_by_biz(self.strategy.bk_biz_id)
+        # 同一主机在缓存中同时有地址键和 ID 键。按全业务判断地址是否唯一，不能只看策略选中的主机。
+        hosts = {getattr(h, "bk_host_id", None) or key: h for key, h in hosts_map.items() if h}
+        by_ip_cloud = {}
+        for host in hosts.values():
+            unassigned = host.bk_cloud_id in UNASSIGNED_CLOUD_IDS
+            if not unassigned and target_data["field"] != "bk_target_ip":
+                continue
+            for ip in {_canonical_host_ip(addr) for addr in host_inner_addresses(host)}:
+                if target_data["field"] == "bk_target_ip":
+                    by_ip_cloud.setdefault((ip, str(host.bk_cloud_id)), []).append(host)
+                if unassigned:
+                    host_id = getattr(host, "bk_host_id", None)
+                    previous = self._alias_host_ids.setdefault(ip, host_id)
+                    if previous != host_id:
+                        self._alias_host_ids[ip] = None
+
         if target_data["field"] == "bk_target_ip":
-            from api.cmdb.default import _canonical_host_ip, host_inner_addresses
-
-            hosts_map = HostManager.refresh_by_biz(self.strategy.bk_biz_id)
-            by_ip_cloud = {}
-            seen_obj_keys = set()
-            for map_key, host_obj in hosts_map.items():
-                if not host_obj:
-                    continue
-                obj_uid = getattr(host_obj, "bk_host_id", None)
-                uid_token = ("id", int(obj_uid)) if obj_uid is not None else ("key", map_key)
-                if uid_token in seen_obj_keys:
-                    continue
-                seen_obj_keys.add(uid_token)
-                for canon in {_canonical_host_ip(addr) for addr in host_inner_addresses(host_obj)}:
-                    by_ip_cloud.setdefault((canon, str(host_obj.bk_cloud_id)), []).append(host_obj)
-
             target_instances = []
             for inst in target_data["value"]:
                 host_obj = None
@@ -235,14 +273,13 @@ class HostScenario(BaseScenario):
                         resolved_ip = host_single_ips[0]
                     else:
                         resolved_ip = inst_raw_ip
-                    resolved_cloud = getattr(host_obj, "bk_cloud_id", inst["bk_target_cloud_id"])
+                    resolved_cloud = host_obj.bk_cloud_id
                     target_instances.append({"bk_target_ip": resolved_ip, "bk_target_cloud_id": resolved_cloud})
         # 动态拓扑
         elif target_data["field"] == "host_topo_node":
             target_instances = []
             target_topo = {"{}|{}".format(inst["bk_obj_id"], inst["bk_inst_id"]) for inst in target_data["value"]}
-            hosts = HostManager.refresh_by_biz(self.strategy.bk_biz_id)
-            for host_info in list(hosts.values()):
+            for host_info in hosts.values():
                 host_topo = set({node.id for node in chain(*list(host_info.topo_link.values()))})
                 if host_topo & target_topo:
                     target_instances.append(

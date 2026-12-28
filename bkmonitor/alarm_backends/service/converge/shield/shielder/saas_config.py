@@ -243,14 +243,11 @@ class HostShielder(BaseShielder):
             return False
 
         cm_biz_id = HostManager.positive_cmdb_biz_id(bk_biz_id)
-        host = None
-        host_migrated = False
-        if bk_host_id:
-            host = HostManager.get_by_id(bk_host_id, using_mem=False)
-            if host and cm_biz_id and getattr(host, "bk_biz_id", None) is not None and int(host.bk_biz_id) != cm_biz_id:
-                host = None
-                host_migrated = True
-        if not host and not host_migrated:
+        if bk_host_id and str(bk_host_id) != "0":
+            host = HostManager.get_bound_host(
+                bk_host_id, bk_biz_id, fallback_ip=ip if using_api else None, bk_cloud_id=bk_cloud_id
+            )
+        else:
             if cm_biz_id and (not using_api or is_unassigned_cloud_id(bk_cloud_id)):
                 host = HostManager.get(
                     ip=ip, bk_cloud_id=bk_cloud_id, using_mem=False, using_api=using_api, bk_biz_id=cm_biz_id

@@ -45,7 +45,7 @@ class CheckMixin(object):
         # 1. 获取无数据告警维度
         no_data_dimensions = scenario_checker.get_no_data_dimensions()
         # 2. 将 access 获取的上报数据按无数据维度和监控目标降维，并加入无数据维度标记
-        result = self._process_dimensions(no_data_dimensions, data_points)
+        result = self._process_dimensions(no_data_dimensions, scenario_checker.filter_points(data_points))
         data_dimensions = result["data_dimensions"]
         dimensions_md5_timestamp = result["dimensions_md5_timestamp"]
         data_dimensions_mds = result["data_dimensions_mds"]
@@ -93,23 +93,25 @@ class CheckMixin(object):
                 target_dms_md5 = count_md5(target_inst_dms)
                 target_dimensions_md5.append(target_dms_md5)
                 # 之前检测的数据最后上报点
-                last_checkpoint_cache_field = key.LAST_CHECKPOINTS_CACHE_KEY.get_field(
-                    dimensions_md5=target_dms_md5,
-                    level=self.no_data_level,
-                )
-                last_point = key.LAST_CHECKPOINTS_CACHE_KEY.client.hget(
-                    last_check_cache_key, last_checkpoint_cache_field
-                )
                 effective_ts = dimensions_md5_timestamp.get(target_dms_md5)
                 alt_md5 = None
                 raw_target_cloud = str(target_inst_dms.get("bk_target_cloud_id", "")).strip()
-                if raw_target_cloud in ("-1", "90000001"):
+                if scenario_checker.can_merge_clouds(target_inst_dms):
                     alt_cloud = "90000001" if raw_target_cloud == "-1" else "-1"
                     alt_md5 = count_md5(dict(target_inst_dms, bk_target_cloud_id=alt_cloud))
                     alt_ts = dimensions_md5_timestamp.get(alt_md5)
                     if alt_ts is not None and (effective_ts is None or alt_ts > effective_ts):
                         effective_ts = alt_ts
-                if effective_ts is None or (last_point and effective_ts < int(last_point)):
+                cache = key.LAST_CHECKPOINTS_CACHE_KEY
+                keys = [target_dms_md5, alt_md5] if alt_md5 else [target_dms_md5]
+                fields = [cache.get_field(dimensions_md5=md5, level=self.no_data_level) for md5 in keys]
+                points = cache.client.hmget(last_check_cache_key, fields)
+                last_point = max((int(ts) for ts in points if ts), default=0)
+                # 切换期间沿用两侧较新的检查点，迟到上报不能恢复告警或覆盖检查点。
+                for md5 in keys:
+                    if dimensions_md5_timestamp.get(md5, last_point) < last_point:
+                        dimensions_md5_timestamp.pop(md5)
+                if effective_ts is None or effective_ts < last_point:
                     anomaly_data.append(self._produce_anomaly_info(check_timestamp, target_inst_dms, target_dms_md5))
                     logger.warning(
                         (

@@ -2683,6 +2683,32 @@ class ImportUptimeCheckNodeResource(Resource):
         conf_list = ConfListSerializer(many=True, required=True, label="节点配置列表")
         bk_biz_id = serializers.IntegerField(required=False, default=0, label="业务ID")
 
+    @staticmethod
+    def _find_unbound_node(host, ip, bk_biz_id):
+        from api.cmdb.default import (
+            LEGACY_UNASSIGNED_CLOUD_ID,
+            UNASSIGNED_CLOUD_ID,
+            get_host_by_ip_compat,
+        )
+
+        # 节点仍可能保存旧区。按节点原区验证，不能让已迁移主机接管旧区的同址异机。
+        clouds = [host.bk_cloud_id]
+        if host.bk_cloud_id == UNASSIGNED_CLOUD_ID:
+            clouds.append(LEGACY_UNASSIGNED_CLOUD_ID)
+        for cloud in clouds:
+            nodes = UptimeCheckNode.objects.filter(
+                is_deleted=False, bk_biz_id=bk_biz_id, ip=ip, plat_id=cloud, bk_host_id__isnull=True
+            )[:2]
+            if not nodes:
+                continue
+            if len(nodes) > 1:
+                raise CustomException(_("业务下匹配到多个未绑定节点，请检查配置"))
+            candidates = get_host_by_ip_compat(bk_biz_id=bk_biz_id, ips=[{"ip": ip, "bk_cloud_id": cloud}])
+            if len(candidates) != 1 or candidates[0].bk_host_id != host.bk_host_id:
+                raise CustomException(_("未绑定节点的地址与指定主机不匹配"))
+            return nodes[0]
+        return None
+
     def import_node(self, item_data, bk_biz_id):
         if not item_data["target_conf"]["bk_biz_id"]:
             item_data["target_conf"]["bk_biz_id"] = bk_biz_id
@@ -2693,21 +2719,15 @@ class ImportUptimeCheckNodeResource(Resource):
             create_data["plat_id"] = item_data["target_conf"]["bk_cloud_id"]
             if not create_data["bk_biz_id"]:
                 raise CustomException(_("未填写业务ID,请检查配置"))
-            from api.cmdb.default import (
-                LEGACY_UNASSIGNED_CLOUD_ID,
-                UNASSIGNED_CLOUD_ID,
-                get_host_by_ip_compat,
-            )
+            from api.cmdb.default import get_host_by_ip_compat
 
             filters = {"is_deleted": False, "bk_biz_id": create_data["bk_biz_id"]}
             if create_data.get("bk_host_id"):
-                node = UptimeCheckNode.objects.filter(bk_host_id=create_data["bk_host_id"], **filters)
+                node = UptimeCheckNode.objects.filter(bk_host_id=create_data["bk_host_id"], **filters)[:1]
             else:
                 cloud = int(create_data["plat_id"])
                 filters["ip"] = create_data["ip"]
                 node = UptimeCheckNode.objects.filter(plat_id=cloud, **filters)
-                if not node and cloud == LEGACY_UNASSIGNED_CLOUD_ID:
-                    node = UptimeCheckNode.objects.filter(plat_id=UNASSIGNED_CLOUD_ID, **filters)
                 if len(node) > 1 and (not node[0].bk_host_id or len({n.bk_host_id for n in node}) > 1):
                     raise CustomException(_("业务下匹配到多台同IP主机，请提供bk_host_id"))
             if node:
@@ -2724,17 +2744,17 @@ class ImportUptimeCheckNodeResource(Resource):
                         bk_biz_id=create_data["bk_biz_id"],
                     )
                 if not result:
-                    raise CustomException(_("业务下没有该主机，请检查配置"))
+                    raise CustomException(_("业务下未找到唯一主机，请检查配置或提供bk_host_id"))
                 if len(result) > 1:
                     raise CustomException(_("业务下匹配到多台同IP主机，请提供bk_host_id"))
-                existing_by_host_id = UptimeCheckNode.objects.filter(
-                    is_deleted=False,
-                    bk_biz_id=create_data["bk_biz_id"],
-                    bk_host_id=result[0].bk_host_id,
-                ).first()
-                if existing_by_host_id:
-                    node_obj = existing_by_host_id
-                else:
+                node_obj = None
+                if not create_data.get("bk_host_id"):
+                    node_obj = UptimeCheckNode.objects.filter(
+                        is_deleted=False, bk_biz_id=create_data["bk_biz_id"], bk_host_id=result[0].bk_host_id
+                    ).first()
+                if not node_obj:
+                    node_obj = self._find_unbound_node(result[0], create_data["ip"], create_data["bk_biz_id"])
+                if not node_obj:
                     create_data["bk_host_id"] = result[0].bk_host_id
                     if result[0].bk_cloud_id is not None:
                         create_data["plat_id"] = result[0].bk_cloud_id

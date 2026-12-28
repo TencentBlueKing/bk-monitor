@@ -1120,13 +1120,13 @@ class TargetShieldProcessor:
 
     def get_static_nodes(self) -> Set[Tuple]:
         """
-        静态节点所属模块列表
+        静态目标按主机 ID 和地址去重，避免复用 IP 的其他主机被动态策略排除。
         """
         nodes = set()
         for strategy in self.strategies:
             target = strategy["items"][0]["target"][0][0]
 
-            if not target["field"] in [TargetFieldType.host_target_ip, TargetFieldType.host_ip]:
+            if target["field"] not in [TargetFieldType.host_target_ip, TargetFieldType.host_ip]:
                 continue
 
             for host in target["value"]:
@@ -1136,7 +1136,10 @@ class TargetShieldProcessor:
                     bk_cloud_id = host.get("bk_cloud_id", 0)
                 if bk_cloud_id in (None, ""):
                     bk_cloud_id = 0
-                nodes.add((ip, bk_cloud_id))
+                host_id = host.get("bk_host_id")
+                if not host_id or str(host_id) == "0":
+                    host_id = None
+                nodes.add((ip, bk_cloud_id, host_id))
         return nodes
 
     def get_dynamic_nodes(self) -> Set[Tuple]:
@@ -1235,7 +1238,12 @@ class TargetShieldProcessor:
                         "field": "bk_target_ip",
                         "method": "neq",
                         "value": [
-                            {"bk_target_ip": node[0], "bk_target_cloud_id": node[1]} for node in self.static_nodes
+                            {
+                                "bk_target_ip": ip,
+                                "bk_target_cloud_id": cloud,
+                                **({"bk_host_id": host_id} if host_id else {}),
+                            }
+                            for ip, cloud, host_id in self.static_nodes
                         ],
                     }
                 )

@@ -102,13 +102,25 @@ class UptimeCheckNodeSerializer(serializers.ModelSerializer):
                 host = api.cmdb.get_host_by_id(
                     bk_biz_id=validated_data["bk_biz_id"], bk_host_ids=[validated_data["bk_host_id"]]
                 )
-                if host:
-                    ip = host[0].bk_host_innerip
-                    bk_cloud_id = host[0].bk_cloud_id
+                if len(host) != 1 or host[0].bk_host_id != validated_data["bk_host_id"]:
+                    raise UptimeCheckProcessError()
+                ip = host[0].bk_host_innerip
+                bk_cloud_id = host[0].bk_cloud_id
+            cloud_matcher = f"bk_cloud_id='{bk_cloud_id}'"
             if is_unassigned_cloud_id(bk_cloud_id):
-                cloud_matcher = "bk_cloud_id=~'-1|90000001'"
-            else:
-                cloud_matcher = f"bk_cloud_id='{bk_cloud_id}'"
+                # 只有同业务两个区合计唯一时，才可使用切换前后的任一心跳。
+                candidates = api.cmdb.get_host_by_ip(
+                    bk_biz_id=validated_data["bk_biz_id"],
+                    ips=[{"ip": ip, "bk_cloud_id": cloud} for cloud in (-1, 90000001)],
+                )
+                exact = {h.bk_host_id for h in candidates if str(h.bk_cloud_id) == str(bk_cloud_id)}
+                ids = {h.bk_host_id for h in candidates}
+                if not exact and str(bk_cloud_id) == "90000001":
+                    exact = ids
+                if len(exact) != 1 or (validated_data.get("bk_host_id") and validated_data["bk_host_id"] not in exact):
+                    raise UptimeCheckProcessError()
+                if len(ids) == 1:
+                    cloud_matcher = "bk_cloud_id=~'-1|90000001'"
             promql_statement = f"bkmonitor:beat_monitor:heartbeat_total:uptime{{ip='{ip}',{cloud_matcher}}}[3m]"
         else:
             target_host_id = validated_data.get("bk_host_id")

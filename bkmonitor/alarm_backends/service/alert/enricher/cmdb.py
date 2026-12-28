@@ -35,6 +35,7 @@ class CMDBEnricher(BaseEventEnricher):
         service_instance_ids = set()
         candidate_biz_ids = set()
         biz_ip_fields = set()
+        unassigned_targets = set()
 
         for event in self.events:
             if not event.target:
@@ -57,9 +58,15 @@ class CMDBEnricher(BaseEventEnricher):
                     ev_biz = HostManager.positive_cmdb_biz_id(event.bk_biz_id)
                     if ev_biz:
                         candidate_biz_ids.add(str(ev_biz))
-                        for cand_cloud in (0, -1, 90000001):
+                        for cand_cloud in (0, -1, 90000001, "other"):
                             biz_ip_fields.add(HostManager.biz_ip_key(ev_biz, ip_with_cloud_id[0], cand_cloud))
                 else:
+                    if not HostManager.positive_cmdb_biz_id(event.bk_biz_id) and ip_with_cloud_id[1].strip() in (
+                        "-1",
+                        "90000001",
+                    ):
+                        unassigned_targets.add(tuple(ip_with_cloud_id))
+                        continue
                     hosts.add(HostManager.key_to_internal_value(ip_with_cloud_id[0], ip_with_cloud_id[1]))
                     if str(ip_with_cloud_id[1]).strip() == "90000001":
                         hosts.add(HostManager.key_to_internal_value(ip_with_cloud_id[0], -1))
@@ -72,6 +79,7 @@ class CMDBEnricher(BaseEventEnricher):
             elif event.target_type == EventTargetType.SERVICE:
                 service_instance_ids.add(ServiceInstanceManager.key_to_internal_value(event.target))
 
+        self.unassigned_hosts = HostManager.get_unassigned_snapshot(unassigned_targets)
         self.indexed_biz_ids = set()
         self.biz_ip_cache = {}
         if candidate_biz_ids:
@@ -181,7 +189,7 @@ class CMDBEnricher(BaseEventEnricher):
                 if h_id is not None:
                     matched_host_ids.add(h_id)
             if cm_biz_id and str(cm_biz_id) in self.indexed_biz_ids:
-                for cand_cloud in (0, -1, 90000001):
+                for cand_cloud in (0, -1, 90000001, "other"):
                     c_ids = self.biz_ip_cache.get(HostManager.biz_ip_key(cm_biz_id, ip, cand_cloud), [])
                     if len(c_ids) > 1:
                         logger.warning(
@@ -191,9 +199,8 @@ class CMDBEnricher(BaseEventEnricher):
                         return event
                     if len(c_ids) == 1:
                         cand_obj = self.hosts_cache.get(str(c_ids[0]))
-                        if cand_obj and (
-                            getattr(cand_obj, "bk_biz_id", None) is None or int(cand_obj.bk_biz_id) == cm_biz_id
-                        ):
+                        cloud = cand_obj.bk_cloud_id if cand_cloud == "other" and cand_obj else cand_cloud
+                        if HostManager.matches_biz_address(cand_obj, cm_biz_id, ip, cloud):
                             if host and c_ids[0] not in matched_host_ids:
                                 logger.warning(
                                     "[enrich_host] host(%s) conflict, multiple cloud regions exist for this IP",
@@ -212,23 +219,19 @@ class CMDBEnricher(BaseEventEnricher):
             bk_cloud_id = ip_with_cloud_id[1]
             biz_id = cm_biz_id
 
-            if biz_id and str(biz_id) in self.indexed_biz_ids:
+            if not biz_id and bk_cloud_id.strip() in ("-1", "90000001"):
+                host = self.unassigned_hosts.get((ip, bk_cloud_id))
+            elif biz_id and str(biz_id) in self.indexed_biz_ids:
                 host = None
-                exact_ids = self.biz_ip_cache.get(HostManager.biz_ip_key(biz_id, ip, bk_cloud_id), [])
-                if len(exact_ids) == 1:
-                    candidate = self.hosts_cache.get(str(exact_ids[0]))
-                    if candidate and (
-                        getattr(candidate, "bk_biz_id", None) is None or int(candidate.bk_biz_id) == biz_id
-                    ):
+                cloud = bk_cloud_id
+                ids = self.biz_ip_cache.get(HostManager.biz_ip_key(biz_id, ip, cloud))
+                if ids is None and str(cloud).strip() == "90000001":
+                    cloud = -1
+                    ids = self.biz_ip_cache.get(HostManager.biz_ip_key(biz_id, ip, cloud))
+                if ids and len(ids) == 1:
+                    candidate = self.hosts_cache.get(str(ids[0]))
+                    if HostManager.matches_biz_address(candidate, biz_id, ip, cloud):
                         host = candidate
-                elif not exact_ids and str(bk_cloud_id).strip() == "90000001":
-                    fb_ids = self.biz_ip_cache.get(HostManager.biz_ip_key(biz_id, ip, -1), [])
-                    if len(fb_ids) == 1:
-                        candidate = self.hosts_cache.get(str(fb_ids[0]))
-                        if candidate and (
-                            getattr(candidate, "bk_biz_id", None) is None or int(candidate.bk_biz_id) == biz_id
-                        ):
-                            host = candidate
             else:
                 host = self.get_host(ip, bk_cloud_id)
                 if (

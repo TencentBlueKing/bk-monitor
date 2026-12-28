@@ -151,7 +151,7 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
     BIZ_IP_CACHE_KEY = "{}.biz_ip".format(CACHE_KEY)
     BIZ_IP_INDEX_KEY = "{}.biz_ip.biz".format(CACHE_KEY)
     ObjectClass = Host
-    INDEX_GENERATION_KEY = "{}.generation".format(BIZ_IP_INDEX_KEY)
+    GLOBAL_IP_KEY = "{{{}}}.global_ip".format(CACHE_KEY)
 
     @staticmethod
     def positive_cmdb_biz_id(bk_biz_id):
@@ -238,6 +238,18 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
         return cls._get_global(ip=ip, bk_cloud_id=bk_cloud_id, using_mem=using_mem, using_api=using_api)
 
     @classmethod
+    def matches_biz_address(cls, host, biz_id, ip, cloud_id):
+        """主机对象先于地址索引刷新，使用索引命中结果前校验当前归属。"""
+        from api.cmdb.default import _canonical_host_ip, host_inner_addresses
+
+        if not host or cls.positive_cmdb_biz_id(host.bk_biz_id) != biz_id:
+            return False
+        if str(host.bk_cloud_id) != str(cloud_id).strip():
+            return False
+        canon_ip = _canonical_host_ip(ip)
+        return bool(canon_ip) and any(_canonical_host_ip(addr) == canon_ip for addr in host_inner_addresses(host))
+
+    @classmethod
     def get_by_biz_ip(cls, bk_biz_id, ip, bk_cloud_id=0, using_mem=False, using_api=False):
         """
         按业务隔离的主机缓存查询：
@@ -289,20 +301,17 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
                 if not isinstance(host_ids, list) or len(host_ids) != 1:
                     return None, True
                 host_obj = cls.get_by_id(host_ids[0], using_mem=using_mem)
-                if host_obj is not None and (
-                    getattr(host_obj, "bk_biz_id", None) is None or int(host_obj.bk_biz_id) == biz_id
-                ):
+                if cls.matches_biz_address(host_obj, biz_id, canon_ip, cloud_val):
                     return host_obj, False
-                return None, False
+                # 旧索引指向刚改址或迁出的对象，不能视为原区不存在并继续回退。
+                return None, True
 
             host_obj = cls._get_global(ip=ip_str, bk_cloud_id=cloud_val, using_mem=using_mem, using_api=False)
-            if host_obj is not None and (
-                getattr(host_obj, "bk_biz_id", None) is None or int(host_obj.bk_biz_id) == biz_id
-            ):
+            if cls.matches_biz_address(host_obj, biz_id, canon_ip, cloud_val):
                 return host_obj, False
             return None, False
 
-        host, ambiguous = _lookup_cloud(bk_cloud_id)
+        host, ambiguous = _lookup_cloud(cloud_norm)
         is_legacy_unassigned = not isinstance(bk_cloud_id, bool) and str(bk_cloud_id).strip() == "90000001"
         if host is None and not ambiguous and is_legacy_unassigned:
             host, ambiguous = _lookup_cloud(-1)
@@ -334,61 +343,91 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
 
     @classmethod
     def get_global_unique(cls, ip, bk_cloud_id=0, using_mem=False):
-        """
-        无业务上下文（如 GSE 基础事件）的未分配管控区安全查询：
-        在所有已建立二级索引的业务间批量检查候选主机，仅当跨全业务唯一命中 1 台主机时才返回，
-        避免未分配区同 IP 跨业务后写覆盖导致告警串业务；90000001 未命中时受控回退 -1。
-        """
-        from api.cmdb.default import _canonical_host_ip
+        """未分配区通过单次 HMGET 读取同一轮完整快照，普通区按需查业务索引。"""
+        from api.cmdb.default import _canonical_host_ip, is_unassigned_cloud_id
 
         canon_ip = _canonical_host_ip(ip)
         if not canon_ip:
             return None
-        cloud_norm = str(bk_cloud_id).strip() if bk_cloud_id is not None else "0"
-        # 没有完整刷新标记时，单个业务的命中和旧全局键都无法证明全局唯一。
-        generation = cls.cache.get(cls.INDEX_GENERATION_KEY)
-        if not generation:
-            return None
-        host_cache = cls._get_local_host_cache() if using_mem else {}
-        if host_cache.get("__index_generation__") != generation:
-            host_cache["__global_hosts__"] = {}
-            host_cache["__biz_ip_index_keys__"] = cls.cache.hkeys(cls.BIZ_IP_INDEX_KEY)
-            host_cache["__index_generation__"] = generation
-        biz_ids = host_cache["__biz_ip_index_keys__"]
-        if not biz_ids:
-            return None
-        results = host_cache["__global_hosts__"]
-        key = (canon_ip, cloud_norm)
-        if key in results:
-            return results[key]
-
-        def collect_ids(cloud):
+        cloud = str(bk_cloud_id).strip() if bk_cloud_id is not None else "0"
+        if not is_unassigned_cloud_id(cloud):
+            # 普通区不复制全量快照，保留显式调用时的跨业务唯一性检查。
+            biz_ids = cls.cache.hkeys(cls.BIZ_IP_INDEX_KEY)
+            if not biz_ids or not cls.cache.exists(cls.GLOBAL_IP_KEY):
+                return None
             fields = [cls.biz_ip_key(biz, canon_ip, cloud) for biz in biz_ids]
-            host_ids = set()
-            for raw in cls.cache.hmget(cls.BIZ_IP_CACHE_KEY, fields):
-                if raw is None:
-                    continue
-                ids = json.loads(raw)
-                if not isinstance(ids, list) or not ids:
-                    raise ValueError("invalid host index")
-                host_ids.update(int(host_id) for host_id in ids)
-            return host_ids
+            matches = [
+                (int(biz), raw) for biz, raw in zip(biz_ids, cls.cache.hmget(cls.BIZ_IP_CACHE_KEY, fields)) if raw
+            ]
+            if len(matches) != 1:
+                return None
+            biz_id, raw = matches[0]
+            ids = json.loads(raw)
+            if not isinstance(ids, list) or len(ids) != 1:
+                return None
+            host = cls.get_by_id(ids[0], using_mem=using_mem)
+            return host if cls.matches_biz_address(host, biz_id, canon_ip, cloud) else None
 
-        try:
-            host_ids = collect_ids(cloud_norm)
-            if not host_ids and cloud_norm == "90000001":
-                host_ids = collect_ids(-1)
-        except (ValueError, TypeError):
-            return None
-        host = cls.get_by_id(next(iter(host_ids))) if len(host_ids) == 1 else None
-        if cls.cache.get(cls.INDEX_GENERATION_KEY) != generation:
-            return None
-        results[key] = host
-        return host
+        return cls.get_unassigned_snapshot([(ip, cloud)]).get((ip, cloud))
 
     @classmethod
-    def _sync_biz_ip_cache(cls, bk_biz_id, objs_dict):
-        from api.cmdb.default import _canonical_host_ip, host_inner_addresses
+    def get_unassigned_snapshot(cls, targets):
+        """同一批事件只读一次完整快照。原区有歧义（空串）时拒绝回退。"""
+        from api.cmdb.default import (
+            LEGACY_UNASSIGNED_CLOUD_ID,
+            UNASSIGNED_CLOUD_ID,
+            _canonical_host_ip,
+        )
+
+        lookups = {}
+        fields = set()
+        for ip, cloud in targets:
+            canon = _canonical_host_ip(ip)
+            if not canon:
+                continue
+            keys = [cls.key_to_internal_value(canon, str(cloud).strip())]
+            if str(cloud).strip() == str(LEGACY_UNASSIGNED_CLOUD_ID):
+                keys.append(cls.key_to_internal_value(canon, UNASSIGNED_CLOUD_ID))
+            lookups[(ip, cloud)] = keys
+            fields.update(keys)
+        if not fields:
+            return {}
+        fields = list(fields)
+        values = dict(zip(fields, cls.cache.hmget(cls.GLOBAL_IP_KEY, fields)))
+        result = {}
+        for target, keys in lookups.items():
+            raw = next((values[k] for k in keys if values[k] is not None), None)
+            if raw:
+                result[target] = cls.deserialize(raw)
+        return result
+
+    @classmethod
+    def _publish_global_snapshot(cls, snapshot):
+        # 临时键与正式键使用同一 Redis hash tag。空快照也要替换上一轮数据。
+        staging_key = "{}.{}".format(cls.GLOBAL_IP_KEY, uuid.uuid4().hex)
+        try:
+            cls.cache.hset(staging_key, "__complete__", "1")
+            cls.cache.expire(staging_key, cls.CACHE_TIMEOUT)
+            batch = {}
+            for field, value in snapshot.items():
+                batch[field] = value
+                if len(batch) == 1000:
+                    cls.cache.hmset(staging_key, batch)
+                    batch = {}
+            if batch:
+                cls.cache.hmset(staging_key, batch)
+            cls.cache.rename(staging_key, cls.GLOBAL_IP_KEY)
+        except Exception:
+            cls.cache.delete(staging_key)
+            raise
+
+    @classmethod
+    def _sync_biz_ip_cache(cls, bk_biz_id, objs_dict, snapshot=None):
+        from api.cmdb.default import (
+            _canonical_host_ip,
+            host_inner_addresses,
+            is_unassigned_cloud_id,
+        )
 
         biz_str = str(int(bk_biz_id))
         grouped_ids: Dict[str, Set[int]] = defaultdict(set)
@@ -397,19 +436,26 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
             if not host or not host.bk_host_id or host.bk_host_id in seen_host_ids:
                 continue
             seen_host_ids.add(host.bk_host_id)
-            for addr in host_inner_addresses(host):
-                canon = _canonical_host_ip(addr)
-                if canon:
-                    grouped_ids[cls.biz_ip_key(bk_biz_id, canon, host.bk_cloud_id)].add(int(host.bk_host_id))
+            addresses = {_canonical_host_ip(addr) for addr in host_inner_addresses(host)}
+            addresses.discard("")
+            for canon in addresses:
+                grouped_ids[cls.biz_ip_key(bk_biz_id, canon, host.bk_cloud_id)].add(int(host.bk_host_id))
+                # 裸 IP 查询需要覆盖任意普通管控区的副地址，多区共用一个候选集合。
+                if str(host.bk_cloud_id) not in ("0", "-1", "90000001"):
+                    grouped_ids[cls.biz_ip_key(bk_biz_id, canon, "other")].add(int(host.bk_host_id))
+            if snapshot is None or not addresses or not is_unassigned_cloud_id(host.bk_cloud_id):
+                continue
+            # 未分配区连同主机信息一起冻结，避免按 ID 读到刷新中的其他业务数据。
+            value = cls.serialize(host)
+            for canon in addresses:
+                field = cls.key_to_internal_value(canon, host.bk_cloud_id)
+                snapshot[field] = "" if field in snapshot else value
 
         old_raw = cls.cache.hget(cls.BIZ_IP_INDEX_KEY, biz_str)
         if isinstance(old_raw, bytes):
             old_raw = old_raw.decode("utf-8")
         old_fields = set(json.loads(old_raw)) if old_raw else set()
         stale_fields = old_fields - set(grouped_ids.keys())
-        if stale_fields:
-            cls._chunked_hdel(cls.BIZ_IP_CACHE_KEY, stale_fields)
-
         if grouped_ids:
             batch = {}
             for index, (field, host_ids) in enumerate(grouped_ids.items()):
@@ -421,21 +467,23 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
                 cls.cache.hmset(cls.BIZ_IP_CACHE_KEY, batch)
             cls.cache.expire(cls.BIZ_IP_CACHE_KEY, cls.CACHE_TIMEOUT)
 
+        # 先补齐所有新区候选再删旧区，否则中途失败会把旧区查询误导到新区同址主机。
+        if stale_fields:
+            cls._chunked_hdel(cls.BIZ_IP_CACHE_KEY, stale_fields)
         cls.cache.hset(cls.BIZ_IP_INDEX_KEY, biz_str, json.dumps(list(grouped_ids.keys())))
         cls.cache.expire(cls.BIZ_IP_INDEX_KEY, cls.CACHE_TIMEOUT)
 
     @classmethod
-    def cache_by_biz(cls, bk_biz_id: str, objs_dict: dict, force: bool = False) -> None:
+    def cache_by_biz(cls, bk_biz_id: str, objs_dict: dict, force: bool = False, snapshot=None) -> None:
         if not force and not cls.can_cache(bk_biz_id):
             return
-        cls.cache.delete(cls.INDEX_GENERATION_KEY)
         super(HostManager, cls).cache_by_biz(bk_biz_id, objs_dict, force=True)
-        cls._sync_biz_ip_cache(bk_biz_id, objs_dict)
+        cls._sync_biz_ip_cache(bk_biz_id, objs_dict, snapshot)
 
     @classmethod
     def refresh(cls):
-        cls.cache.delete(cls.INDEX_GENERATION_KEY)
-        complete = super(HostManager, cls).refresh()
+        snapshot = {}
+        complete = super(HostManager, cls).refresh(snapshot=snapshot)
         active_biz_ids = {
             b.decode("utf-8") if isinstance(b, bytes) else str(b)
             for b in (cls.cache.hkeys(cls.get_biz_cache_key()) or [])
@@ -466,17 +514,15 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
             cls._chunked_hdel(cls.BIZ_IP_CACHE_KEY, orphan_fields)
         if (
             complete
-            and valid_fields
             and valid_fields <= existing_fields
             and len(active_biz_ids) == len(indexed_map) - len(removed_biz_ids)
         ):
-            cls.cache.set(cls.INDEX_GENERATION_KEY, uuid.uuid4().hex, ex=cls.CACHE_TIMEOUT)
+            cls._publish_global_snapshot(snapshot)
 
     @classmethod
     def clear(cls):
-        cls.cache.delete(cls.INDEX_GENERATION_KEY)
         super(HostManager, cls).clear()
-        cls.cache.delete(cls.BIZ_IP_CACHE_KEY, cls.BIZ_IP_INDEX_KEY)
+        cls.cache.delete(cls.BIZ_IP_CACHE_KEY, cls.BIZ_IP_INDEX_KEY, cls.GLOBAL_IP_KEY)
         cls._get_local_host_cache().clear()
 
     @classmethod
@@ -485,6 +531,26 @@ class HostManager(RefreshByBizMixin, CMDBCacheManager):
         if not bk_host_id:
             return None
         return cls.get_by_id(bk_host_id)
+
+    @classmethod
+    def get_bound_host(cls, bk_host_id, bk_biz_id, fallback_ip=None, bk_cloud_id=0):
+        """只认告警原主机。容器告警允许补查刚纳管的主机，仍须核对主机 ID 和业务。"""
+        from api.cmdb.default import is_unassigned_cloud_id
+
+        biz_id = cls.positive_cmdb_biz_id(bk_biz_id)
+        host = cls.get_by_id(bk_host_id)
+        if host is None and fallback_ip:
+            host = cls.get(
+                fallback_ip,
+                bk_cloud_id,
+                using_api=True,
+                bk_biz_id=biz_id if is_unassigned_cloud_id(bk_cloud_id) else None,
+            )
+        if not isinstance(host, Host) or str(host.bk_host_id) != str(bk_host_id):
+            return None
+        if biz_id and cls.positive_cmdb_biz_id(host.bk_biz_id) != biz_id:
+            return None
+        return host
 
     @classmethod
     def get_by_id(cls, bk_host_id, using_mem=False):
