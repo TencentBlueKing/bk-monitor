@@ -56,11 +56,7 @@ _WEBSOCKET = {"attributes.span_type": ["websocket"]}
 SPAN_NAME: CompositeFieldConfig = {
     "sections": [
         {
-            "items": [
-                {"field_name": "span_name"},
-                {"field_name": "attributes.action.target.name", "show_if": _ACTION},
-            ],
-            "separator": " ",
+            "items": [{"field_name": "span_name"}],
             "badges": [
                 {"field_name": "attributes.view.loading_type", "show_if": _VIEW},
                 {"field_name": "virtual.viewport", "show_if": _VIEW},
@@ -71,6 +67,7 @@ SPAN_NAME: CompositeFieldConfig = {
                     "field_name": "attributes.long_task.entry_type",
                     "show_if": {"attributes.span_type": ["long_task"]},
                 },
+                {"field_name": "attributes.action.target.name", "type": "element", "show_if": _ACTION},
                 {"field_name": "attributes.action.frustration.type", "show_if": _ACTION},
                 {"field_name": "events.attributes.exception.type", "show_if": _ERROR},
             ],

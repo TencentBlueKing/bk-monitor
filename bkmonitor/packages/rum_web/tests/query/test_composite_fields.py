@@ -318,13 +318,13 @@ def test_view_config_includes_frontend_selection_rules():
     fields = {field["field_name"]: field for field in view_config("span")["fields"]}
     layout = fields["span_name"]["extra_config"]["composite"]
     title = layout["sections"][0]
-    assert title["items"] == [
-        {"field_name": "span_name"},
-        {"field_name": "attributes.action.target.name", "show_if": {"attributes.span_type": ["action"]}},
+    assert title["items"] == [{"field_name": "span_name"}]
+    action = {"attributes.span_type": ["action"]}
+    assert [item for item in title["badges"] if item.get("show_if") == action] == [
+        {"field_name": "attributes.action.target.name", "type": "element", "show_if": action},
+        {"field_name": "attributes.action.frustration.type", "show_if": action},
     ]
-    assert title["separator"] == " "
     badges = {item["field_name"]: item for item in title["badges"]}
-    assert badges["attributes.action.frustration.type"]["show_if"] == {"attributes.span_type": ["action"]}
     assert badges["attributes.http.response.status_code"]["show_if"] == {
         "attributes.span_type": ["resource"],
         "attributes.resource.type": ["xhr", "fetch", "iframe"],
