@@ -24,7 +24,7 @@
  * IN THE SOFTWARE.
  */
 
-import { getFieldLabel } from '@/common/field-display';
+import { getFieldDisplayName } from '@/common/field-display';
 import { Component, Emit, Prop, Ref, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
@@ -136,16 +136,20 @@ export default class FieldItem extends tsc<object> {
     return this.fieldItem.field_name;
   }
 
-  get computedFieldName() {
-    let name = this.$store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS]
-      ? getFieldLabel(this.fieldItem)
-      : this.fieldItem.field_name;
-
-    if (this.isFieldObject && name === this.fieldItem.field_name) {
-      const parts = name.split('.');
-      name = parts.at(-1) || parts[0];
+  renderFieldName() {
+    const fieldName = this.fieldItem.field_name ?? '';
+    const alias = this.$store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] ? getFieldDisplayName(this.fieldItem) : '';
+    if (alias && alias !== fieldName) {
+      return (
+        <span class='field-name'>
+          {alias}
+          <span class='field-original-name'>{`(${fieldName})`}</span>
+        </span>
+      );
     }
-    return name;
+
+    const name = this.isFieldObject ? fieldName.split('.').at(-1) || fieldName : fieldName;
+    return <span class='field-name'>{name}</span>;
   }
 
   get isFieldDisplayToggleSupported() {
@@ -332,7 +336,7 @@ export default class FieldItem extends tsc<object> {
 
             {/* 字段名 */}
             <span>
-              <span class='field-name'>{this.computedFieldName}</span>
+              {this.renderFieldName()}
               {showObjectTreeMeta && (
                 <span>
                   <span class='field-badge'>{childrenCount}</span>
