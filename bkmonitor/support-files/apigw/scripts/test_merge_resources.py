@@ -885,7 +885,13 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
         "delete_active_profiling_plan",
     }
     personal_token_exports = {"export_profile_pprof"}
-    external_user_personal_token_ops = {"user_as_code_import_config", "user_as_code_export_config"}
+    external_user_personal_token_ops = {
+        "user_as_code_import_config": "as_code",
+        "user_as_code_export_config": "as_code",
+        "user_apm_start_active_profiling": "apm",
+        "user_apm_query_active_profiling_result": "apm",
+        "user_apm_export_active_profiling_result": "apm",
+    }
     enabled = set()
     hidden_files = ("operation_mcp.yaml", "ops_mcp.yaml", "openclaw_recovering_mcp.yaml")
     hidden_paths = {
@@ -907,8 +913,9 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
             assert config["userVerifiedRequired"] is True
             assert config["appVerifiedRequired"] is False
             if name in external_user_personal_token_ops:
-                assert path.startswith("/user/as_code/")
-                assert operation["tags"] == ["as_code"]
+                module = external_user_personal_token_ops[name]
+                assert path.startswith(f"/user/{module}/")
+                assert operation["tags"] == [module]
                 assert config["resourcePermissionRequired"] is True
                 enabled.add(name)
                 continue
