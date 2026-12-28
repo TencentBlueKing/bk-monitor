@@ -14,6 +14,7 @@ specific language governing permissions and limitations under the License.
 与 MCP 门面（kernel_api.resource.apm）的差异：
 - 应用态请求没有已验证的网关用户，不走 MCP 的用户、租户与 MCP 权限校验；与其他外部应用态接口一致，
   调用方由网关的应用权限审批与 app_code 的业务授权控制，网关请求按实际操作的业务再校验一次应用授权；
+  请求带了操作人时再按页面权限校验这个人，供流水线插件这类由多人共用同一应用的调用方使用；
 - 写操作不需要 confirm；
 - 立即执行返回 task_id（执行行 id），查询与导出带上它精确定位，避免同一毫秒并发下发时定位到另一次执行；
   执行详情在本进程直接调用后台接口按业务、时间与 task_id 精确查找（含 ES 回退），不经过任务历史分页；
@@ -36,6 +37,7 @@ from apm.constants import ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED, ACTIVE_PR
 from apm.resources import QueryActiveProfilingExecutionDetailResource
 from apm_web.profile.active_collection import resources as active_collection
 from apm_web.profile.active_collection.serializers import TaskSubmitRequestSerializer
+from bkmonitor.iam.drf import ViewBusinessPermission
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from core.drf_resource import Resource
 from kernel_api.middlewares.authentication import AuthenticationMiddleware, is_match_api_token
@@ -74,8 +76,26 @@ def ensure_app_can_access_business(bk_biz_id):
                 raise PermissionDenied("You have no permission to access this business")
 
 
+def ensure_operator_can_access_business(bk_biz_id):
+    """网关请求带了操作人（X-Bkapi-Authorization 的 bk_username）时，用页面同一个权限类校验这个人能否访问该业务；
+    没带时维持只校验应用授权。操作人由调用方应用声明、网关不验证，应用要取使用者改写不了的身份"""
+    request = get_request(peaceful=True)
+    if not request or not AuthenticationMiddleware.use_apigw_auth(request):
+        return
+    # 没带操作人时中间件会把 request.user 换成后台用户，只能从 JWT 判断调用方有没有带
+    jwt_user = getattr(getattr(request, "jwt", None), "user", None) or {}
+    if not jwt_user.get("username"):
+        return
+    scoped_request = copy.copy(request)
+    scoped_request.biz_id = bk_biz_id
+    # API 角色默认跳过 IAM 校验，这里必须真实校验
+    scoped_request.skip_check = False
+    if not ViewBusinessPermission().has_permission(scoped_request, None):
+        raise PermissionDenied("You have no permission to access this business")
+
+
 class ActiveProfilingAppMixin:
-    """要求具体业务并按该业务校验应用授权；下发前确认业务已开通，查询与导出在取执行详情前检查开通状态"""
+    """要求具体业务，并按该业务校验应用授权与操作人权限；下发前确认业务已开通，查询与导出在取执行详情前检查开通状态"""
 
     requires_enabled = False
 
@@ -84,6 +104,7 @@ class ActiveProfilingAppMixin:
         if not bk_biz_id:
             raise ValidationError({"bk_biz_id": _("bk_biz_id 必须是具体业务")})
         ensure_app_can_access_business(bk_biz_id)
+        ensure_operator_can_access_business(bk_biz_id)
         if self.requires_enabled:
             ensure_active_profiling_enabled(bk_biz_id)
         return super().validate_request_data(request_data)
