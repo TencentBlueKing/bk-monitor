@@ -95,36 +95,29 @@ class CheckCollectorHandler:
         self.subscription_id = self.collector_config.subscription_id or 0
 
         # 如果有输入host, 则覆盖, 否则使用collector_config.target_nodes
-        if self.hosts:
+        target_node_type = self.collector_config.target_node_type
+        if self.hosts or target_node_type == TargetNodeTypeEnum.INSTANCE.value:
             try:
-                self.target_server = JobHelper.adapt_hosts_target_server(bk_biz_id=self.bk_biz_id, hosts=self.hosts)
-            except Exception as e:  # pylint: disable=broad-except
-                self.record.append_error_info(
-                    _("输入合法的hosts, err: {e}, 参考: [{'bk_host_id': 0, 'ip': 'ip', 'bk_cloud_id': 0}]").format(e=e),
-                    self.HANDLER_NAME,
-                )
-                return
-        else:
-            # 不同的target_node_type
-            target_node_type = self.collector_config.target_node_type
-            if target_node_type == TargetNodeTypeEnum.TOPO.value:
-                self.target_server = {
-                    "topo_node_list": [
-                        {"id": i["bk_inst_id"], "node_type": i["bk_obj_id"]} for i in self.collector_config.target_nodes
-                    ]
-                }
-            elif target_node_type == TargetNodeTypeEnum.INSTANCE.value:
                 self.target_server = JobHelper.adapt_hosts_target_server(
-                    bk_biz_id=self.bk_biz_id, hosts=self.collector_config.target_nodes
+                    bk_biz_id=self.bk_biz_id, hosts=self.hosts or self.collector_config.target_nodes
                 )
-            elif target_node_type == TargetNodeTypeEnum.DYNAMIC_GROUP.value:
-                self.target_server = {"dynamic_group_list": self.collector_config.target_nodes}
-            else:
-                # 不支持集群模板和服务模板, 因为转换成主机可能会碰到巨大数量的主机, 所以暂不支持
-                self.record.append_error_info(
-                    _("暂不支持该target_node_type: {target_node_type}").format(target_node_type=target_node_type),
-                    self.HANDLER_NAME,
-                )
+            except Exception as e:  # pylint: disable=broad-except
+                self.record.append_error_info(_("解析采集目标失败: {e}").format(e=e), self.HANDLER_NAME)
+                return
+        elif target_node_type == TargetNodeTypeEnum.TOPO.value:
+            self.target_server = {
+                "topo_node_list": [
+                    {"id": i["bk_inst_id"], "node_type": i["bk_obj_id"]} for i in self.collector_config.target_nodes
+                ]
+            }
+        elif target_node_type == TargetNodeTypeEnum.DYNAMIC_GROUP.value:
+            self.target_server = {"dynamic_group_list": self.collector_config.target_nodes}
+        else:
+            self.record.append_error_info(
+                _("暂不支持该target_node_type: {target_node_type}").format(target_node_type=target_node_type),
+                self.HANDLER_NAME,
+            )
+            return
         if not self.story_report:
             self.record.append_normal_info(_("初始化检查成功"), self.HANDLER_NAME)
 
@@ -185,6 +178,12 @@ def async_run_check(collector_config_id: int, hosts: List[Dict[str, Any]] = None
     handler = CheckCollectorHandler(collector_config_id=collector_config_id, hosts=hosts)
     handler.record.append_normal_info("check start", handler.HANDLER_NAME)
     handler.record.change_status(CheckStatusEnum.STARTED.value)
-    handler.run()
-    handler.record.append_normal_info("check finish", handler.HANDLER_NAME)
-    handler.record.change_status(CheckStatusEnum.FINISH.value)
+    try:
+        handler.run()
+        if not handler.record.have_error:
+            handler.record.append_normal_info("check finish", handler.HANDLER_NAME)
+    except Exception as e:
+        handler.record.append_error_info(_("采集检查异常: {e}").format(e=e), handler.HANDLER_NAME)
+        raise
+    finally:
+        handler.record.change_status(CheckStatusEnum.FINISH.value)

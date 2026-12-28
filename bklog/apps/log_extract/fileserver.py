@@ -86,21 +86,10 @@ class FileServer(object):
 
     @staticmethod
     def get_host_list_log(host_list, job_instance_id, step_instance_id, bk_biz_id):
-        # 有bk_host_id优先取bk_host_id
-        host_id_list = []
-        ip_list = []
-        for ip in host_list:
-            if ip.get("bk_host_id"):
-                host_id_list.append(ip["bk_host_id"])
-                continue
-            ip.pop("bk_host_id", None)
-            ip_list.append(ip)
-
         return JobApi.batch_get_job_instance_ip_log(
             params={
                 "bk_biz_id": bk_biz_id,
-                "ip_list": ip_list,
-                "host_id_list": host_id_list,
+                **JobHelper.format_servers(host_list, job_result=True),
                 "job_instance_id": job_instance_id,
                 "step_instance_id": step_instance_id,
             },
@@ -136,8 +125,9 @@ class FileServer(object):
             for source in file_source_list
         ]
         hosts = [host for group in groups for host in group]
-        server_key = "host_id_list" if settings.ENABLE_DHCP else "ip_list"
-        targets = JobHelper.adapt_hosts_target_server(bk_biz_id=bk_biz_id, hosts=hosts)[server_key]
+        if not groups or not all(groups):
+            raise PipelineApiFailed(PipelineApiFailed.MESSAGE.format(message=_("文件源缺少主机")))
+        server_key, targets = next(iter(JobHelper.adapt_hosts_target_server(bk_biz_id, hosts).items()))
         sources = []
         offset = 0
         for source, group in zip(file_source_list, groups):
@@ -156,14 +146,13 @@ class FileServer(object):
             "account_alias": account,
             "file_target_path": file_target_path,
             "task_name": task_name,
-            "target_server": {},
+            "target_server": JobHelper.format_servers(
+                [
+                    {"ip": item.ip, "bk_cloud_id": item.bk_cloud_id, "bk_host_id": item.bk_host_id}
+                    for item in target_server
+                ]
+            ),
         }
-        if settings.ENABLE_DHCP:
-            kwargs["target_server"]["host_id_list"] = [item.bk_host_id for item in target_server]
-        else:
-            kwargs["target_server"]["ip_list"] = [
-                {"ip": item.ip, "bk_cloud_id": item.bk_cloud_id} for item in target_server
-            ]
 
         task_result = JobApi.fast_transfer_file(kwargs, raw=True, request_cookies=False)
         if not task_result["result"]:

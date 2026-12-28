@@ -279,3 +279,28 @@ def fill_ip_and_cloud_id(ip_list: List[Dict[str, Any]], bk_biz_id: Optional[int]
     if bk_biz_id is None:
         bk_biz_id = settings.BLUEKING_BK_BIZ_ID
     return _resolve_hosts(ip_list, bk_biz_id, require_ip=True)
+
+
+def job_requires_host_ids(hosts):
+    """JOB V3 的 ip_list 只支持非负管控区下的 IPv4，未分配区统一按主机身份下发。"""
+    if settings.ENABLE_DHCP:
+        return True
+    for host in hosts:
+        if ":" in str(host.get("ip", "")):
+            return True
+        if host.get("bk_cloud_id") is not None:
+            cloud = normalize_cloud_id(host["bk_cloud_id"])
+            if cloud < 0 or cloud == LEGACY_UNASSIGNED_CLOUD_ID:
+                return True
+    return False
+
+
+def resolve_job_hosts(hosts, bk_biz_id):
+    use_ids = job_requires_host_ids(hosts)
+    resolved = _resolve_hosts(hosts, bk_biz_id, require_id=use_ids, require_ip=not settings.ENABLE_DHCP)
+    # 只有 ID 的输入补齐地址后，才可能发现这批主机必须全部按 ID 下发。
+    if not use_ids and job_requires_host_ids(resolved):
+        missing = [host for host in resolved if not host.get("bk_host_id")]
+        for host, match in zip(missing, _resolve_hosts(missing, bk_biz_id, require_id=True)):
+            host.update(match)
+    return resolved

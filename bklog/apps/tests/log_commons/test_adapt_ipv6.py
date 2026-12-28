@@ -8,7 +8,7 @@ import copy
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from apps.log_commons.adapt_ipv6 import (
     LEGACY_UNASSIGNED_CLOUD_ID,
@@ -121,7 +121,7 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
             snapshot = copy.deepcopy(original)
             with patch("apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows)):
                 result = JobHelper.adapt_hosts_target_server(bk_biz_id=TEST_BIZ_ID, hosts=original)
-            self.assertEqual(result, {"ip_list": [{"ip": TEST_IPV4, "bk_cloud_id": UNASSIGNED_CLOUD_ID}]})
+            self.assertEqual(result, {"host_id_list": [100]})
             self.assertEqual(original, snapshot)
 
     @override_settings(ENABLE_DHCP=True)
@@ -210,13 +210,13 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
         with patch("apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows_new)):
             self.assertEqual(
                 JobHelper.adapt_hosts_target_server(TEST_BIZ_ID, original),
-                {"ip_list": [{"ip": TEST_IPV4, "bk_cloud_id": UNASSIGNED_CLOUD_ID}]},
+                {"host_id_list": [100]},
             )
 
         with patch("apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows_old)):
             self.assertEqual(
                 JobHelper.adapt_hosts_target_server(TEST_BIZ_ID, original),
-                {"ip_list": [{"ip": TEST_IPV4, "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}]},
+                {"host_id_list": [100]},
             )
         self.assertEqual(original[0]["bk_cloud_id"], LEGACY_UNASSIGNED_CLOUD_ID)
 
@@ -259,18 +259,8 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
                         task_name="demo",
                     )
                     kwargs = mock_transfer.call_args[0][0]
-                    if dhcp_enabled:
-                        self.assertEqual(kwargs["file_source_list"][0]["server"], {"host_id_list": [100]})
-                        self.assertEqual(kwargs["target_server"], {"host_id_list": [100]})
-                    else:
-                        self.assertEqual(
-                            kwargs["file_source_list"][0]["server"],
-                            {"ip_list": [{"ip": TEST_IPV4, "bk_cloud_id": UNASSIGNED_CLOUD_ID}]},
-                        )
-                        self.assertEqual(
-                            kwargs["target_server"],
-                            {"ip_list": [{"ip": TEST_IPV4, "bk_cloud_id": UNASSIGNED_CLOUD_ID}]},
-                        )
+                    self.assertEqual(kwargs["file_source_list"][0]["server"], {"host_id_list": [100]})
+                    self.assertEqual(kwargs["target_server"], {"host_id_list": [100]})
 
     def test_explorer_get_module_by_ip_resolves_legacy_unassigned_host(self):
         rows = [_make_host(UNASSIGNED_CLOUD_ID, 100)]
@@ -505,21 +495,7 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
                 self.assertEqual(cc.call_count, 2)
                 self.assertEqual(sources, snapshot)
                 sent = [source["server"] for source in job.call_args[0][0]["file_source_list"]]
-                if dhcp:
-                    self.assertEqual(sent, [{"host_id_list": [101, 102]}, {"host_id_list": [103]}])
-                else:
-                    self.assertEqual(
-                        sent,
-                        [
-                            {
-                                "ip_list": [
-                                    {"ip": TEST_IPV4, "bk_cloud_id": -1},
-                                    {"ip": TEST_IPV4_OTHER, "bk_cloud_id": 0},
-                                ]
-                            },
-                            {"ip_list": [{"ip": TEST_IPV6, "bk_cloud_id": -1}]},
-                        ],
-                    )
+                self.assertEqual(sent, [{"host_id_list": [101, 102]}, {"host_id_list": [103]}])
 
     @override_settings(ENABLE_DHCP=True)
     def test_ambiguous_results_across_pages_rejected(self):
@@ -646,3 +622,161 @@ class LegacyUnassignedCloudCompatTest(SimpleTestCase):
             status_list = handler.format_task_instance_status(instance_data + [{**instance_data[0], "task_id": "1"}])
         self.assertEqual(len(status_list), 1)
         self.assertEqual(status_list[0]["task_id"], "2")
+
+    @override_settings(ENABLE_DHCP=False)
+    def test_job_mixed_targets_and_log_lookup(self):
+        hosts = [{"ip": TEST_IPV4, "bk_cloud_id": 0}, {"ip": TEST_IPV6, "bk_cloud_id": -1}]
+        rows = [_make_host(0, 101), _make_host(-1, 102, ipv4="")]
+        with patch("apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows)):
+            self.assertEqual(JobHelper.adapt_hosts_target_server(TEST_BIZ_ID, hosts), {"host_id_list": [101, 102]})
+            self.assertEqual(
+                JobHelper.adapt_hosts_target_server(TEST_BIZ_ID, [hosts[0], {"bk_host_id": 102}]),
+                {"host_id_list": [101, 102]},
+            )
+            self.assertEqual(JobHelper.adapt_hosts_target_server(TEST_BIZ_ID, hosts[:1]), {"ip_list": hosts[:1]})
+        status = [dict(hosts[0], bk_host_id=101), dict(hosts[1], bk_host_id=102)]
+        with patch("apps.log_extract.fileserver.JobApi.batch_get_job_instance_ip_log") as logs:
+            FileServer.get_host_list_log(status, 3, 4, TEST_BIZ_ID)
+            params = logs.call_args[1]["params"]
+            self.assertNotIn("ip_list", params)
+            self.assertEqual(params["host_id_list"], [101, 102])
+
+    @override_settings(ENABLE_DHCP=False)
+    def test_agent_log_uses_job_identity_across_cloud_change(self):
+        from apps.log_databus.handlers.check_collector.checker.agent_checker import (
+            JOB_SUCCESS_STATUS,
+            AgentChecker,
+        )
+
+        record = MagicMock()
+        checker = AgentChecker(TEST_BIZ_ID, {}, 1, "", "", check_collector_record=record)
+        checker.ip_status = [
+            {
+                "ip": TEST_IPV6,
+                "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID,
+                "bk_host_id": 101,
+                "status": JOB_SUCCESS_STATUS,
+            }
+        ]
+        with patch(
+            "apps.log_databus.handlers.check_collector.checker.agent_checker.JobApi.batch_get_job_instance_ip_log"
+        ) as fetch:
+            fetch.return_value = {
+                "script_task_logs": [
+                    {"host_id": 101, "ip": TEST_IPV6, "bk_cloud_id": -1, "log_content": '{"status":true,"data":[]}'}
+                ]
+            }
+            checker.get_job_ip_logs()
+            checker.format_ip_logs()
+            params = fetch.call_args[1]["params"]
+            self.assertEqual(params["host_id_list"], [101])
+            self.assertNotIn("ip_list", params)
+            record.append_normal_info.assert_called_once()
+            record.append_error_info.assert_not_called()
+
+    @override_settings(ENABLE_DHCP=False)
+    def test_ambiguous_collector_always_finishes(self):
+        from apps.log_databus.handlers.check_collector import handler
+
+        targets = [{"ip": TEST_IPV4, "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}]
+        rows = [_make_host(-1, 101), _make_host(-1, 102)]
+        for hosts in (None, targets):
+            with patch.object(handler, "CheckCollectorRecord") as records, patch.object(
+                handler.CollectorConfig.objects, "get"
+            ) as config, patch.object(handler.CheckCollectorHandler, "execute_check") as execute, patch(
+                "apps.log_commons.adapt_ipv6.CCApi.list_biz_hosts", side_effect=_fake_list_biz_hosts(rows)
+            ):
+                config.return_value = MagicMock(
+                    bk_biz_id=TEST_BIZ_ID, target_node_type=TargetNodeTypeEnum.INSTANCE.value, target_nodes=targets
+                )
+                record = records.return_value
+                record.have_error = False
+                record.append_error_info.side_effect = lambda *args: setattr(record, "have_error", True)
+                handler.async_run_check(1, hosts=hosts)
+                record.append_error_info.assert_called_once()
+                self.assertIn(TEST_IPV4, record.append_error_info.call_args[0][0])
+                self.assertEqual(
+                    [c[0][0] for c in record.change_status.call_args_list],
+                    [handler.CheckStatusEnum.STARTED.value, handler.CheckStatusEnum.FINISH.value],
+                )
+                execute.assert_not_called()
+
+    def test_ipv6_clone_round_trip_and_legacy_ambiguity(self):
+        addr = {"ip": TEST_IPV6, "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID}
+        bound = dict(addr, bk_host_id=101)
+        for host in [addr, bound, dict(bound, ip=TEST_IPV4)]:
+            key = TasksHandler._host_key(host)
+            task = TasksHandler.format_task_ip_details({"ip_list": [key], "preview_ip": key, "preview_ip_list": "{}"})
+            self.assertTrue(task["enable_clone"])
+            self.assertEqual(task["ip_list"], [host])
+            self.assertEqual(task["preview_ip_list"], [host])
+        legacy = f"{LEGACY_UNASSIGNED_CLOUD_ID}:{TEST_IPV6}"
+        self.assertEqual(TasksHandler.format_ip(legacy), addr)
+        self.assertEqual(TasksHandler.format_ip(legacy + ":12345"), dict(bound, bk_host_id=12345))
+        key = legacy + ":101"
+        self.assertEqual(
+            TasksHandler.format_task_ip_details({"ip_list": [key], "preview_ip_list": str([bound])})["ip_list"], [bound]
+        )
+        task = TasksHandler.format_task_ip_details({"ip_list": [legacy, key], "preview_ip_list": "{}"})
+        self.assertFalse(task["enable_clone"])
+        self.assertEqual(task["ip_list"], [legacy, key])
+
+    def test_explorer_ipv6_resolves_before_authorization(self):
+        host = {"ip": TEST_IPV6, "bk_cloud_id": 0}
+        with patch("apps.log_extract.handlers.explorer.batch_request") as fetch:
+            fetch.return_value = [{"host": _make_host(0, 101, ipv4=""), "topo": []}]
+            ExplorerHandler.get_module_by_ip(TEST_BIZ_ID, [host], resolved=True)
+            params = fetch.call_args[1]["params"]
+            self.assertIn("bk_host_innerip_v6", params["fields"])
+            self.assertEqual(params["host_property_filter"]["rules"][0]["rules"][0]["field"], "bk_host_innerip_v6")
+            self.assertEqual(host["bk_host_id"], 101)
+
+
+class ExtractCloneTest(TestCase):
+    @override_settings(IS_K8S_DEPLOY_MODE=False)
+    def test_persist_read_recreate_ipv6_rechecks_permissions(self):
+        from apps.log_extract.models import ExtractLink, Tasks
+        from apps.log_extract.serializers import TaskListSerializer
+
+        link = ExtractLink.objects.create(
+            name="demo", link_type=ExtractLinkType.COMMON.value, operator="demo", op_bk_biz_id=TEST_BIZ_ID
+        )
+        host = {"ip": TEST_IPV6, "bk_cloud_id": LEGACY_UNASSIGNED_CLOUD_ID, "bk_host_id": 101}
+        current = dict(host, bk_cloud_id=-1)
+        path = "apps.log_extract.handlers.tasks."
+        with patch(path + "get_request_username", return_value="demo"), patch(
+            path + "get_request_external_username", return_value=None
+        ), patch(path + "user_operation_record.delay"), patch(path + "ExplorerHandler") as explorer, patch.object(
+            TasksHandler, "run_pipeline"
+        ) as run:
+            handler = TasksHandler()
+            authorize = explorer.return_value.get_strategies
+            authorize.return_value = {
+                "allowed_dir_file_list": [],
+                "authorized_hosts": [current],
+                "operator": "demo",
+                "bk_os_type": "Linux",
+            }
+            created = handler.create(
+                bk_biz_id=TEST_BIZ_ID,
+                ip_list=[host],
+                request_file_list=["/tmp/demo.log"],
+                filter_type="",
+                remark="",
+                filter_content={},
+                preview_directory="/tmp",
+                preview_ip_list=[host],
+                preview_time_range="",
+                preview_is_search_child=False,
+                preview_start_time="",
+                preview_end_time="",
+                link_id=link.link_id,
+            )
+            task = Tasks.objects.get(task_id=created["task_id"])
+            self.assertEqual(TasksHandler.format_task_ip_details(TaskListSerializer(task).data)["ip_list"], [host])
+            Tasks.objects.filter(task_id=task.task_id).update(ip_list=[f"{LEGACY_UNASSIGNED_CLOUD_ID}:{TEST_IPV6}:101"])
+            authorize.reset_mock()
+            run.reset_mock()
+            handler.recreate(task.task_id)
+            authorize.assert_called_once_with(TEST_BIZ_ID, [host])
+            self.assertEqual(run.call_args[1]["ip_list"], [current])

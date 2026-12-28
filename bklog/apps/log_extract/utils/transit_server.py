@@ -23,7 +23,7 @@ from dataclasses import InitVar, dataclass
 
 from django.conf import settings
 
-from apps.log_commons.adapt_ipv6 import fill_bk_host_id, fill_ip_and_cloud_id
+from apps.log_commons.adapt_ipv6 import resolve_job_hosts
 
 
 @dataclass
@@ -38,9 +38,6 @@ class TransitServer(object):
         if bk_biz_id is None:
             bk_biz_id = settings.BLUEKING_BK_BIZ_ID
         host_info = {"bk_cloud_id": self.bk_cloud_id, "ip": self.ip}
-        if settings.ENABLE_DHCP:
-            resolved = fill_bk_host_id(ip_list=[host_info], bk_biz_id=bk_biz_id)[0]
-        else:
-            resolved = fill_ip_and_cloud_id(ip_list=[host_info], bk_biz_id=bk_biz_id)[0]
+        resolved = resolve_job_hosts([host_info], bk_biz_id)[0]
         self.bk_host_id = resolved.get("bk_host_id", 0)
         self.bk_cloud_id = resolved.get("bk_cloud_id", self.bk_cloud_id)

@@ -220,13 +220,7 @@ class LogExtractUtils(object):
         if not has_success:
             raise Exception(_("任务打包异常: {}").format(job_message))
 
-        ip_list_group = array_chunk(
-            [
-                {"ip": item["ip"], "bk_cloud_id": item["bk_cloud_id"], "bk_host_id": item.get("bk_host_id", 0)}
-                for item in step_ip_result_list
-            ],
-            BATCH_GET_JOB_INSTANCE_IP_LOG_IP_LIST_SIZE,
-        )
+        ip_list_group = array_chunk(step_ip_result_list, BATCH_GET_JOB_INSTANCE_IP_LOG_IP_LIST_SIZE)
         ip_log_output_kv = {}
         step_instance_id = FileServer.get_step_instance_id(query_result)
         try:
@@ -238,10 +232,8 @@ class LogExtractUtils(object):
                     content = html.unescape(log_content.get("log_content"))
                     log_output_kv = FileServer.get_bk_kv_log(content)
                     log_output_kv = {kv[constants.BKLOG_LOG_KEY]: kv[constants.BKLOG_LOG_VALUE] for kv in log_output_kv}
-                    if log_content["bk_host_id"]:
-                        ip_log_output_kv[log_content["bk_host_id"]] = log_output_kv
-                    else:
-                        ip_log_output_kv[log_content["ip"]] = log_output_kv
+                    host_id = log_content.get("bk_host_id") or log_content.get("host_id")
+                    ip_log_output_kv[host_id or log_content["ip"]] = log_output_kv
         except Exception as e:
             logger.exception(f"[packing get bklog] get log content failed => {e}")
 

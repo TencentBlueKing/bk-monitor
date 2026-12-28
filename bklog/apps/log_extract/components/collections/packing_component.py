@@ -21,6 +21,10 @@ the project delivered to anyone in the future.
 """
 import html
 
+from django.utils.translation import ugettext as _
+from pipeline.component_framework.component import Component
+from pipeline.core.flow.activity import Service, StaticIntervalGenerator
+
 from apps.log_extract import constants
 from apps.log_extract.constants import (
     BATCH_GET_JOB_INSTANCE_IP_LOG_IP_LIST_SIZE,
@@ -36,9 +40,6 @@ from apps.log_extract.utils.packing import (
 from apps.utils.db import array_chunk
 from apps.utils.log import logger
 from apps.utils.pipline import BaseService
-from django.utils.translation import ugettext as _
-from pipeline.component_framework.component import Component
-from pipeline.core.flow.activity import Service, StaticIntervalGenerator
 
 
 class FilePackingService(BaseService):
@@ -175,13 +176,7 @@ class FilePackingService(BaseService):
         if not has_success:
             raise Exception(_("任务打包异常: {}").format(job_message))
 
-        host_list_group = array_chunk(
-            [
-                {"ip": item["ip"], "bk_cloud_id": item["bk_cloud_id"], "bk_host_id": item.get("bk_host_id", 0)}
-                for item in step_ip_result_list
-            ],
-            BATCH_GET_JOB_INSTANCE_IP_LOG_IP_LIST_SIZE,
-        )
+        host_list_group = array_chunk(step_ip_result_list, BATCH_GET_JOB_INSTANCE_IP_LOG_IP_LIST_SIZE)
         ip_log_output_kv = {}
         step_instance_id = FileServer.get_step_instance_id(query_result)
         try:

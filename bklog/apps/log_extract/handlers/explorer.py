@@ -31,7 +31,7 @@ from apps.api import CCApi
 from apps.constants import ExternalPermissionActionEnum
 from apps.exceptions import ApiResultError
 from apps.iam import ActionEnum, Permission
-from apps.log_commons.adapt_ipv6 import adapt_legacy_unassigned_hosts
+from apps.log_commons.adapt_ipv6 import adapt_legacy_unassigned_hosts, get_ip_field
 from apps.log_commons.exceptions import SearchHostException
 from apps.log_commons.models import ExternalPermission
 from apps.log_extract import constants, exceptions
@@ -113,10 +113,7 @@ class ExplorerHandler(object):
 
         query_result = self.get_finished_result(task_result["job_instance_id"], operator, bk_biz_id)
         success_step = self.get_success_step(query_result)
-        host_list = [
-            {"ip": ip["ip"], "bk_cloud_id": ip["bk_cloud_id"], "bk_host_id": ip.get("bk_host_id", 0)}
-            for ip in success_step.get("step_ip_result_list", [])
-        ]
+        host_list = success_step.get("step_ip_result_list", [])
         host_logs = self.get_all_host_logs(
             host_list, task_result["job_instance_id"], success_step["step_instance_id"], bk_biz_id
         )
@@ -180,7 +177,7 @@ class ExplorerHandler(object):
                         {
                             "ip": ip_log["ip"],
                             "bk_cloud_id": ip_log["bk_cloud_id"],
-                            "bk_host_id": ip_log["host_id"],
+                            "bk_host_id": ip_log.get("bk_host_id") or ip_log.get("host_id"),
                             "type": "dir" if file_type == "dirname" else "file",
                             "path": file_name,
                             "size": format_size(int(file_size[-1])) if file_type != "dirname" else "0",
@@ -633,7 +630,7 @@ class ExplorerHandler(object):
                 ]
             else:
                 rules = [
-                    {"field": "bk_host_innerip", "operator": "equal", "value": ip["ip"]},
+                    {"field": get_ip_field(ip["ip"]), "operator": "equal", "value": ip["ip"]},
                     {"field": "bk_cloud_id", "operator": "equal", "value": ip["bk_cloud_id"]},
                 ]
             condition["rules"].append({"condition": "AND", "rules": rules})
@@ -652,7 +649,14 @@ class ExplorerHandler(object):
         resolved_ip_list = ip_list if resolved else cls._resolve_targets(bk_biz_id, ip_list)
         search_topo_of_host = {
             "bk_biz_id": bk_biz_id,
-            "fields": ["bk_host_id", "bk_os_type", "bk_os_name", "bk_cloud_id", "bk_host_innerip"],
+            "fields": [
+                "bk_host_id",
+                "bk_os_type",
+                "bk_os_name",
+                "bk_cloud_id",
+                "bk_host_innerip",
+                "bk_host_innerip_v6",
+            ],
             "host_property_filter": cls._get_topo_filter_rule(resolved_ip_list),
         }
         # host_info 是一个列表，host_info[i-1](host_info[1]) 代表所查询第i台(第2台)主机的信息，包括topo信息和主机详情信息
