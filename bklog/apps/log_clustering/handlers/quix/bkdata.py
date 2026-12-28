@@ -39,13 +39,14 @@ def require(condition, detail):
 
 
 def check_source(index, runtime):
-    indexes = index.get_indexes(has_applied=True)
+    # 索引集可以包含多张已授权表，任务始终绑定接管时指定的那一张，不依赖索引顺序。
+    tables = [item["result_table_id"] for item in index.get_indexes(has_applied=True)]
     require(
         index.scenario_id == Scenario.BKDATA
         and not index.is_group
         and not index.is_platform_index
-        and len(indexes) == 1
-        and indexes[0]["result_table_id"] == runtime.table_id
+        and runtime.table_id
+        and tables.count(runtime.table_id) == 1
         and index.space_uid == runtime.sink["space_uid"]
         and Space.get_tenant_id(space_uid=index.space_uid, is_need_default=False) == runtime.bk_tenant_id,
         _("源索引集、结果表或所属租户与接管信息不一致"),
@@ -102,21 +103,43 @@ def _resource(runtime, kind, name, namespace=None):
     return resource
 
 
-def _source_biz(runtime, ref):
-    """从已应用的源表反查 DataId。数据业务与索引集所在业务可能不同。"""
-    require(
-        ref.get("kind") == "DataId"
-        and ref.get("namespace")
-        and _same_tenant(runtime, ref.get("tenant", runtime.bk_tenant_id)),
-        _("独立清洗链路的数据源不匹配"),
+def _result_table_ids(table):
+    ids = (
+        (table["metadata"].get("annotations") or {}).get("ResultTableId"),
+        table["spec"].get("predefiendResultTableId"),  # 旧版协议拼写
+        table["spec"].get("predefinedResultTableId"),
     )
+    return {value for value in ids if value}
+
+
+def _source_biz(runtime, ref):
+    """核对源表与 Databus 实际引用。数据业务与索引集所在业务可能不同。"""
+    require(_same_tenant(runtime, ref.get("tenant", runtime.bk_tenant_id)), _("独立清洗链路的数据源不匹配"))
+    expected = runtime.sink.get("source_data_id")
+    if ref["kind"] == "ResultTable":
+        table = _resource(runtime, "ResultTable", ref.get("name"), ref.get("namespace"))
+        biz = table["spec"].get("bizId")
+        # 源表可能是派生表，没有 DataId。未指定正式表 ID 时沿用数据平台的业务前缀命名。
+        ids = _result_table_ids(table) or {f"{biz}_{ref['name']}"}
+        require(biz and ids == {runtime.table_id}, _("独立聚类链路的源结果表不一致"))
+        # 已接管任务可能同时保存了上游 DataId，仍需核对该绑定。
+        if expected is not None:
+            require(str(_source_data_biz(runtime, expected)) == str(biz), _("源结果表的数据业务不一致"))
+        return biz
+
+    require(ref.get("namespace") and expected, _("独立清洗链路缺少源 DataId"))
     data = _resource(runtime, "DataId", ref.get("name"), ref["namespace"])
     spec = data["spec"]
-    ids = (
+    data_ids = (
         (data["metadata"].get("annotations") or {}).get("dataId"),
         (spec.get("predefined") or {}).get("dataId"),
         spec.get("dataId"),
     )
+    require({str(value) for value in data_ids if value is not None} == {str(expected)}, _("源 DataId 不一致"))
+    return _source_data_biz(runtime, expected)
+
+
+def _source_data_biz(runtime, expected):
     username = get_online_clustering_config(runtime.bk_biz_id).get("bk_username")
     require(username, _("未配置数据平台聚类账号"))
     source = (
@@ -133,12 +156,10 @@ def _source_biz(runtime, ref):
         )
         or {}
     )
-    expected = str(runtime.sink["source_data_id"])
     require(
         source.get("rt.id") == runtime.table_id
         and source.get("bk_biz_id")
-        and str(source.get("data.id")) == expected
-        and {str(value) for value in ids if value is not None} == {expected},
+        and str(source.get("data.id")) == str(expected),
         _("独立清洗链路的 DataId 与源表不一致"),
     )
     return source["bk_biz_id"]
@@ -149,12 +170,18 @@ def _check_clean_link(runtime, bus, sink):
     name = f"{base}_clustering"
     spec = bus["spec"]
     transforms = spec.get("transforms") or []
+    source_ref = spec["sources"][0]
     require(
         runtime.sink["name"] == runtime.sink["databus"] == name
         and spec.get("consumerGroup") == f"{name}_source"
         and len(spec["sinks"]) == 1
         and len(transforms) == 1
-        and transforms[0].get("kind") in ("Clean", "TransferAdaptor")
+        and (source_ref.get("kind"), transforms[0].get("kind"))
+        in (
+            ("DataId", "Clean"),
+            ("DataId", "TransferAdaptor"),
+            ("ResultTable", "PreDefinedLogic"),
+        )
         and "raw_sink" not in sink["spec"],
         _("需使用独立的聚类清洗链路"),
     )
@@ -169,7 +196,6 @@ def _check_clean_link(runtime, bus, sink):
         )
 
     require(owned(bus) and owned(sink), _("聚类迁移链路归属不匹配"))
-    source_ref = spec["sources"][0]
     biz = _source_biz(runtime, source_ref)
     clustering = sink["spec"]["clustering"]
     output_namespace = (clustering["result"].get("result_table") or {}).get("namespace", runtime.sink["namespace"])
@@ -197,13 +223,8 @@ def _check_clean_link(runtime, bus, sink):
             all((item.get("status") or {}).get("phase") == "Ok" for item in (table, es)),
             _("聚类结果表或存储绑定未就绪"),
         )
-        ids = (
-            (table["metadata"].get("annotations") or {}).get("ResultTableId"),
-            table["spec"].get("predefiendResultTableId"),  # 旧版协议拼写
-            table["spec"].get("predefinedResultTableId"),
-        )
         require(
-            {value for value in ids if value} == {rt}
+            _result_table_ids(table) == {rt}
             and str(table["spec"].get("bizId")) == str(biz)
             and _matches(runtime, es["spec"].get("data") or {}, "ResultTable", resource_name, output_namespace)
             and es["spec"].get("write_alias") == {"Fixed": rt},
@@ -263,7 +284,7 @@ def check_task(runtime, *, adopting=False, replaying_model=False) -> bool:
     status = clustering.get("runtime_status")
     if not isinstance(status, dict) or status.get("ready") is not True:
         return False
-    if runtime.sink.get("source_data_id"):
+    if runtime.active_config["result_mode"] == "append_clustered_only":
         key = task.get("runtime_key") or {}
         require(
             key.get("domain") == "log-clustering"
