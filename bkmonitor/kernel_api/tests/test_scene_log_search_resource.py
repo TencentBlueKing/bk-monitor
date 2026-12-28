@@ -358,7 +358,6 @@ def test_search_log_index_set_partial_results_passthrough(monkeypatch, extra, ex
         "list": [{"log": "partial"}],
         "total": 1,
         "status": {"code": "QUERY_RAW_PARTIAL", "message": "shard failure"},
-        "is_partial": True,
     }
     query_raw = Mock(return_value=partial_result if expected_present else {"list": [], "total": 0})
     monkeypatch.setattr(api.unify_query, "query_raw", query_raw)
@@ -381,7 +380,7 @@ def test_search_log_index_set_partial_results_passthrough(monkeypatch, extra, ex
         assert params["allow_partial_es_results"] is True
         assert result == partial_result
         assert result["status"]["code"] == "QUERY_RAW_PARTIAL"
-        assert result["is_partial"] is True
+        assert "is_partial" not in result
     else:
         assert result == {"list": [], "total": 0}
     assert "allow_partial_results" not in params
@@ -394,7 +393,6 @@ def test_search_log_index_set_partial_results_maps_for_mcp_request(monkeypatch):
         "list": [{"log": "partial"}],
         "total": 1,
         "status": {"code": "QUERY_RAW_PARTIAL", "message": "shard failure"},
-        "is_partial": True,
     }
     query_uq = Mock(return_value=partial_result)
     module = ModuleType("kernel_api.resource.mcp_uq")
@@ -427,7 +425,7 @@ def test_search_log_index_set_partial_results_maps_for_mcp_request(monkeypatch):
     assert "allow_partial_results" not in params
     assert result == partial_result
     assert result["status"]["code"] == "QUERY_RAW_PARTIAL"
-    assert result["is_partial"] is True
+    assert "is_partial" not in result
 
 
 @override_settings(MCP_MAX_TIME_SPAN_SECONDS=86400)

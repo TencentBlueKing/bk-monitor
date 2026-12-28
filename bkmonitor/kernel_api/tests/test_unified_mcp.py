@@ -132,6 +132,10 @@ def test_log_mcp_partial_results_schema_and_descriptions():
         for methods in document["paths"].values()
         for operation in methods.values()
     }
+    markers = {
+        "search_logs": ("status", "QUERY_RAW_PARTIAL"),
+        "analyze_field": ("is_partial", "QUERY_TS_PARTIAL"),
+    }
     for op_id in ("search_logs", "analyze_field"):
         operation = operations[op_id]
         schema = operation["requestBody"]["content"]["application/json"]["schema"]
@@ -142,15 +146,15 @@ def test_log_mcp_partial_results_schema_and_descriptions():
         property_description = partial["description"]
         assert "86400" not in property_description
         assert "1800" not in property_description
-        assert "status" in property_description
-        assert "is_partial" in property_description
+        for marker in markers[op_id]:
+            assert marker in property_description
         assert "incomplete" in property_description.lower()
         assert "不完整" in property_description
 
         operation_description = operation["description"]
         assert "allow_partial_results" in operation_description
-        assert "status" in operation_description
-        assert "is_partial" in operation_description
+        for marker in markers[op_id]:
+            assert marker in operation_description
         assert "incomplete" in operation_description.lower()
         assert "不完整" in operation_description
 
@@ -159,8 +163,8 @@ def test_log_mcp_partial_results_schema_and_descriptions():
         tool = registry.get(tool_name)
         assert tool.input_schema["properties"]["allow_partial_results"]["type"] == "boolean"
         assert "allow_partial_results" in tool.description
-        assert "status" in tool.description
-        assert "is_partial" in tool.description
+        for marker in markers[tool_name]:
+            assert marker in tool.description
         assert "incomplete" in tool.description.lower()
         assert "不完整" in tool.description
         baseline_schema = {
