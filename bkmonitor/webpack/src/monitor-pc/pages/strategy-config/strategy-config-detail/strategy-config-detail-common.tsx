@@ -51,6 +51,7 @@ import { handleSetTargetDesc, isRecoveryDisable, isStatusSetterNoData } from '..
 import { type PromqlSourceData, createPromqlSourceData } from '../strategy-config-common/promql-query/model';
 import PromqlQueryEditor from '../strategy-config-common/promql-query/promql-query-editor';
 import { signalNames } from '../strategy-config-set-new/alarm-handling/alarm-handling-list';
+import { getEnabledIssueConfig } from '../strategy-config-set-new/alarm-handling/issue-config';
 import { RecoveryConfigStatusSetter } from '../strategy-config-set-new/judging-condition/judging-condition';
 import AiopsMonitorData from '../strategy-config-set-new/monitor-data/aiops-monitor-data';
 import {
@@ -884,7 +885,7 @@ export default class StrategyConfigDetailCommon extends tsc<object> {
         skip_delay: item.options?.skip_delay ? item.options?.skip_delay / 60 : 0,
       },
     }));
-    this.issueConfig = data?.issue_config || null;
+    this.issueConfig = getEnabledIssueConfig(data.issue_config);
   }
 
   // 获取通知设置数据

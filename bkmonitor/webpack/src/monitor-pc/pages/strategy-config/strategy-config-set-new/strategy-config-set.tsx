@@ -76,6 +76,7 @@ import { matchStrategyMetric, transformLogMetricId } from '../strategy-config-de
 import StrategyView from '../strategy-config-set/strategy-view/strategy-view';
 import { type IValue as IAlarmItem, type IAllDefense, actionConfigGroupList } from './alarm-handling/alarm-handling';
 import AlarmHandlingList from './alarm-handling/alarm-handling-list-new';
+import { buildIssueConfigParams, getEnabledIssueConfig } from './alarm-handling/issue-config';
 import BaseConfig, { type IBaseConfig } from './base-config/base-config';
 import GroupPanel from './components/group-panel';
 import { isAutoAlertLevelRule } from './detection-rules/alert-level';
@@ -447,6 +448,7 @@ export default class StrategyConfigSet extends tsc<IStrategyConfigSetProps, IStr
   priority_group_key = '';
   /* issue聚合 */
   issueConfig: IIssueConfig = null;
+  wasIssueConfigDisabled = false;
 
   get isEdit(): boolean {
     return !!this.$route.params.id;
@@ -940,6 +942,8 @@ export default class StrategyConfigSet extends tsc<IStrategyConfigSetProps, IStr
     // this.actionList = [];
     // 告警处理(新)
     this.actionsData = [];
+    this.issueConfig = null;
+    this.wasIssueConfigDisabled = false;
     // 通知设置(新)
     this.noticeData = {
       config_id: 0, // 套餐id
@@ -1511,7 +1515,8 @@ export default class StrategyConfigSet extends tsc<IStrategyConfigSetProps, IStr
     this.initDetectionUnit(queryConfigs, algorithms);
     this.metricSelector.type = metric_type || MetricType.TimeSeries;
     // issue聚合数据回显
-    this.issueConfig = issueConfig;
+    this.wasIssueConfigDisabled = issueConfig?.is_enabled === false;
+    this.issueConfig = getEnabledIssueConfig(issueConfig);
     this.alarmHandlingListRefreshKey = random(8);
   }
   /**
@@ -2069,17 +2074,7 @@ export default class StrategyConfigSet extends tsc<IStrategyConfigSetProps, IStr
         },
         metric_type: this.metricSelector.type || this.selectMetricData?.[0]?.metric_type || MetricType.TimeSeries,
         priority_group_key: this.priority_group_key || '', // 优先级组key 只有编辑策略的时候 才会有 从 API 获取  前端无需配置
-        issue_config:
-          this.issueConfig?.alert_levels?.length ||
-          this.issueConfig?.conditions?.length ||
-          this.issueConfig?.aggregate_dimensions?.length
-            ? {
-                is_enabled: true,
-                aggregate_dimensions: this.issueConfig.aggregate_dimensions,
-                alert_levels: this.issueConfig.alert_levels,
-                conditions: this.issueConfig.conditions,
-              }
-            : null,
+        ...buildIssueConfigParams(this.issueConfig, this.wasIssueConfigDisabled),
       };
       this.loading = true;
 
