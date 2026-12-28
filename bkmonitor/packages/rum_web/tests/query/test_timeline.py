@@ -914,7 +914,7 @@ class TestTimelineQuery:
             "action-1-span",
             "action",
             start_time=1_150_000,
-            attrs={"action.id": "action-1", "action.type": "click"},
+            attrs={"action.id": "action-1", "action.type": "click", "action.target.name": "Submit"},
         )
         resource = _span(
             "resource-1",
@@ -1008,6 +1008,7 @@ class TestTimelineQuery:
         assert {"unknown-type", "untyped"} <= records.keys()
         assert records["view-span-1"]["origin_data"]["attributes"]["view.id"] == "view-1"
         assert records["action-1-span"]["origin_data"]["attributes"]["action.id"] == "action-1"
+        assert records["action-1-span"]["origin_data"]["attributes"]["action.target.name"] == "Submit"
         assert records["resource-1"]["origin_data"]["attributes"]["action.ids"] == ["action-1"]
         assert records["websocket-1"]["origin_data"]["attributes"]["websocket.connection.id"] == "ws-1"
         assert records["error"]["origin_data"]["attributes"]["blank_screen.id"] == "bs-1"
@@ -1046,9 +1047,11 @@ class TestTimelineQuery:
             "attributes.blank_screen.id",
             "attributes.error.source",
         }
+        assert "attributes.action.target.name" not in lifecycle_fields | event_fields
         assert member_fields >= {
             "attributes.action.id",
             "attributes.action.ids",
+            "attributes.action.target.name",
             "attributes.url.full",
             "attributes.websocket.connection.id",
             "attributes.http.response.status_code",
