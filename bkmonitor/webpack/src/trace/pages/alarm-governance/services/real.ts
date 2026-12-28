@@ -49,6 +49,36 @@ import type {
   Translate,
 } from '../typings';
 
+interface SpaceEntry {
+  bk_biz_id?: number;
+  id?: number;
+  space_id?: string;
+  space_type_id?: string;
+}
+
+/**
+ * 生成当前空间的 BKFARA 资源管理入口地址
+ * @description 保留站点路径并去掉末尾斜杠，将 `${space_type_id}_${space_id}` 按单个路径段编码；
+ * 缺少站点地址或空间标识时返回 undefined，页面保持禁用态。
+ * @param {number} bizId - 当前业务空间标识
+ * @param {string} [host] - BKFARA 站点地址，默认读取 window.bk_incident_saas_host
+ * @param {SpaceEntry[]} [spaces] - 空间列表，默认读取 window.space_list
+ * @returns {string | undefined} 完整资源管理地址
+ */
+export function bkfaraResourceUrl(
+  bizId: number,
+  host = typeof window !== 'undefined' ? window.bk_incident_saas_host : undefined,
+  spaces: SpaceEntry[] | undefined = typeof window !== 'undefined' ? window.space_list : undefined
+): string | undefined {
+  const base = String(host ?? '').trim().replace(/\/+$/, '');
+  if (!base || !Array.isArray(spaces)) return undefined;
+  const space = spaces.find(item => item?.bk_biz_id === bizId || item?.id === bizId);
+  const typeId = String(space?.space_type_id ?? '').trim();
+  const spaceId = String(space?.space_id ?? '').trim();
+  if (!typeId || !spaceId) return undefined;
+  return `${base}/${encodeURIComponent(`${typeId}_${spaceId}`)}/space/resource`;
+}
+
 /**
  * 构造真实接口数据源
  * @description 将业务空间上下文、翻译函数与取消信号绑定到各接口调用，返回满足统一能力边界的实现；
@@ -66,6 +96,7 @@ export function realSource(bizId: number, t: Translate, signal: AbortSignal): Go
   const options = { needMessage: false, needBiz: false, reject403: true, signal };
 
   return {
+    resourceUrl: bkfaraResourceUrl(bizId),
     /** 创建匹配字段加载器，每次调用生成独立的字段能力集合 */
     createFields: () => useMatchRuleFields(bizId),
     permissions: reference.permissions,

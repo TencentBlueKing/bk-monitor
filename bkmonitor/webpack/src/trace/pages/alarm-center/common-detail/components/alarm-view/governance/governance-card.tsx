@@ -9,7 +9,7 @@ import Conditions from './conditions';
 import GroupLink from './group-link';
 import { useDetailGovernance } from './hooks/use-governance';
 import { type GovernanceCard, type RuleGroupResult, isEffective } from './model';
-import { editorUrl, effectLabels, groupTitle, matchTime, ruleReasons } from './presentation';
+import { effectLabels, governanceUrl, groupTitle, matchTime, ruleReasons } from './presentation';
 import RuleHistory from './rule-history';
 import { modeNames } from '@/pages/alarm-governance/utils/rules';
 
@@ -41,8 +41,8 @@ export default defineComponent({
       const request = ++revision;
       expanded.value = group.id;
       const result = await compare(group.rows[0]);
-      if (revision === request && result?.editable) {
-        window.open(editorUrl(result.group.bizId, result.group.id), '_blank', 'noopener,noreferrer');
+      if (revision === request && result?.state === 'ready') {
+        window.open(governanceUrl(result.group.bizId, `?groupId=${result.group.id}`), '_blank', 'noopener,noreferrer');
       }
     };
     onDeactivated(() => {
