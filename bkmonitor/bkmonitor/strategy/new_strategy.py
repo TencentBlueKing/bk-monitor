@@ -2176,12 +2176,19 @@ class IssueConfig:
             raise ValidationError(detail=f"conditions.key={key} 不在可用维度集合中")
 
     def save(self, strategy_id: int, bk_biz_id: int):
-        """创建或更新 StrategyIssueConfig，由 Strategy.save_issue_config() 调用。"""
+        """创建或更新 StrategyIssueConfig，由 Strategy.save_issue_config() 调用。
+
+        issue_config 没有启停交互，is_enabled=False 按关闭处理，直接删除已有记录。
+        """
+        if not self.is_enabled:
+            self.delete(strategy_id)
+            return
         from bkmonitor.models.issue import StrategyIssueConfig
 
         defaults = {
             "bk_biz_id": bk_biz_id,
             "is_enabled": self.is_enabled,
+            "is_deleted": False,
             "aggregate_dimensions": self.aggregate_dimensions,
             "conditions": self.conditions,
             "alert_levels": self.alert_levels,
@@ -2191,7 +2198,9 @@ class IssueConfig:
         temp = StrategyIssueConfig(strategy_id=strategy_id, **defaults)
         temp.full_clean(validate_unique=False)
 
-        StrategyIssueConfig.objects.update_or_create(
+        # 用 origin_objects 看到软删除行（base 路径删除会保留 is_deleted=True），
+        # 否则 update_or_create 找不到行、插入会撞 strategy_id 唯一约束。
+        StrategyIssueConfig.origin_objects.update_or_create(
             strategy_id=strategy_id,
             defaults=defaults,
         )
@@ -2449,9 +2458,14 @@ class Strategy(AbstractConfig):
         self.instance = instance
         # ISSUE_CONFIG_EMPTY（sentinel）= 字段未传，不操作已有配置
         # None = 显式传 null，删除已有配置
-        # dict = 显式传值，upsert 配置
+        # dict = 显式传值，upsert 配置；is_enabled=False 与删除等价，归一化为 None
         self._issue_config_in_request: bool = not isinstance(issue_config, _Empty)
-        self.issue_config: IssueConfig | None = IssueConfig(**issue_config) if isinstance(issue_config, dict) else None
+        if isinstance(issue_config, dict) and issue_config.get("is_enabled", True) is False:
+            self.issue_config = None
+        else:
+            self.issue_config: IssueConfig | None = (
+                IssueConfig(**issue_config) if isinstance(issue_config, dict) else None
+            )
 
         if isinstance(self.update_time, int | str):
             self.update_time = arrow.get(update_time).datetime
@@ -3019,10 +3033,10 @@ class Strategy(AbstractConfig):
     def save_issue_config(self):
         """持久化 issue_config。仅当 _issue_config_in_request=True 时调用。
 
-        - issue_config 非 None：validate + upsert StrategyIssueConfig
-        - issue_config 为 None（显式传 null）：删除已有 StrategyIssueConfig（关闭 Issues 功能）
+        - issue_config 非 None 且 is_enabled=True：validate + upsert StrategyIssueConfig
+        - issue_config 为 None / is_enabled=False（显式传 null 或关闭）：删除已有 StrategyIssueConfig
         """
-        if self.issue_config is not None:
+        if self.issue_config is not None and self.issue_config.is_enabled:
             self.issue_config.validate(self)
             self.issue_config.save(self.id, self.bk_biz_id)
         else:
@@ -3962,10 +3976,11 @@ class Strategy(AbstractConfig):
         # 批量加载 StrategyIssueConfig（避免 N+1）
         from bkmonitor.models.issue import StrategyIssueConfig
 
+        # is_enabled=False 是历史遗留的关闭记录，与删除等价，不返回给调用方
         if len(strategy_ids) > 500:
-            issue_config_query = StrategyIssueConfig.objects.all()
+            issue_config_query = StrategyIssueConfig.objects.filter(is_enabled=True)
         else:
-            issue_config_query = StrategyIssueConfig.objects.filter(strategy_id__in=strategy_ids)
+            issue_config_query = StrategyIssueConfig.objects.filter(strategy_id__in=strategy_ids, is_enabled=True)
         issue_configs: dict[int, IssueConfig] = {c.strategy_id: IssueConfig.from_model(c) for c in issue_config_query}
         for record in records:
             record.issue_config = issue_configs.get(record.id)
