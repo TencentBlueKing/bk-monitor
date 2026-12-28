@@ -30,6 +30,7 @@ from ai_agent.services.alert_diagnosis_cards import (
 from ai_agent.services.manual_alert import ManualAlertSubmission
 from ai_agent.services.alert_followup import verified_alert_detail
 from ai_agent.services.card_interactions import decorate_trusted_card_data
+from ai_agent.services.log_records import complete_log_trend, safe_log_query
 from ai_agent.services.generative_ui import (
     CARD_COMPONENT_MAP,
     GENERATIVE_UI_PUBLICATION_MARKER,
@@ -1424,6 +1425,7 @@ def build_generative_ui_tools(
                 data, meta = extract_observability_from_evidence(
                     "log_records", entry, title=title, sample_count=sample_count
                 )
+                complete_log_trend(data, entry, collector, user_ctx)
                 log_query_ctx = {}
                 if entry["tool_name"] == "search_logs":
                     scope = entry.get("resource_scope") or entry["arguments"]
@@ -1438,7 +1440,7 @@ def build_generative_ui_tools(
                     }
                     log_query_ctx = {
                         **context,
-                        "query_string": (entry.get("arguments") or {}).get("query_string"),
+                        "query_string": safe_log_query(entry["arguments"].get("query_string")),
                     }
                 data = decorate_trusted_card_data(
                     "log_records",

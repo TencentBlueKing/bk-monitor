@@ -14,6 +14,7 @@ from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.alert_timeline import alert_event_times, alert_timeline
+from ai_agent.services.log_records import log_pattern
 from ai_agent.services.manual_alert import ManualAlertSubmission
 from ai_agent.services.generative_ui import MAX_CARDS_PER_TURN, normalize_bk_biz_id
 
@@ -882,7 +883,7 @@ def normalize_log_records_data(
     if not isinstance(samples, list):
         raise CardNormalizationError("samples", "samples 必须是日志样本数组")
 
-    norm_pattern = _normalize_tokens(pattern if pattern is not None else "*", field_path="pattern")
+    norm_pattern = _normalize_tokens(pattern or "未提供日志模式", field_path="pattern")
     if type(sample_count) is not int or not 1 <= sample_count <= 50:
         raise CardNormalizationError("sample_count", "展示样本数必须为 1 到 50 的整数")
     norm_samples = [
@@ -1179,7 +1180,7 @@ def extract_observability_from_evidence(
             raise CardNormalizationError("result_ref", "引用的结果缺少真实 match_count 或 samples，无法自动生成日志卡")
         return normalize_log_records_data(
             match_count=match_count,
-            pattern=payload.get("pattern") or "*",
+            pattern=log_pattern(evidence_entry, payload.get("pattern")),
             samples=samples,
             sample_count=sample_count,
             series=payload.get("series") if isinstance(payload.get("series"), list) else [],
