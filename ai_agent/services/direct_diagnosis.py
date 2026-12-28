@@ -823,11 +823,14 @@ def log_events(plan, question, span, *, match_traces):
         yield from _finish(question, str(error), span, True)
         return
     if summary.samples:
+        fields = ("total", "series", "pattern", "is_partial", "truncated")
+        card_data = {key: entry["data"][key] for key in fields if key in entry["data"]}
         ref = plan["store"].record(
             entry["tool_name"],
-            {"total": entry["data"]["total"], "samples": summary.samples},
+            {**card_data, "samples": summary.samples},
             arguments=entry["arguments"],
             time_window=entry["time_window"],
+            resource_scope=entry.get("resource_scope"),
         )
         if not (yield from _publish(plan["publish"], ref, "告警时段异常日志")):
             yield from _finish(question, "已查到日志，但样本保存失败，请稍后重试。", span, True)
