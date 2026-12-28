@@ -908,8 +908,16 @@ class InlineObservabilitySession:
         else:
             values["bk_biz_id"] = self.biz_id
 
-        if tool_name == "list_alerts" and "show_aggs" in properties:
-            values.setdefault("show_aggs", False)
+        if tool_name == "list_alerts":
+            if "show_aggs" in properties:
+                values.setdefault("show_aggs", False)
+            if isinstance(values.get("status"), list):
+                values["status"] = [
+                    upper
+                    if isinstance(item, str) and (upper := item.strip().upper()) in {"ABNORMAL", "RECOVERED", "CLOSED"}
+                    else item
+                    for item in values["status"]
+                ]
 
         # Enforce pagination bounds <= 100
         for key in ("page_size", "limit", "size", "per_page"):
@@ -938,6 +946,14 @@ class InlineObservabilitySession:
                         "query_limit_exceeds_100",
                         f"分页参数 {key} 不能超过 {MAX_PAGE_SIZE}。",
                     )
+                if field.get("type") == "string" and type(values[key]) is int:
+                    values[key] = str(count)
+        if (
+            (properties.get("page") or {}).get("type") == "string"
+            and type(values.get("page")) is int
+            and values["page"] >= 1
+        ):
+            values["page"] = str(values["page"])
 
         # Host-managed time_range generation
         time_window = None

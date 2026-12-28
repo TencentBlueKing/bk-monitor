@@ -3711,3 +3711,170 @@ def test_derivation_scope_binding_cross_receipt_revocation_and_publication_id_ma
         assert [len(item["shown_evidence"]) for item in dup_tools] == [1, 1, 1]
         assert [item["shown_evidence"][0]["title"] for item in dup_tools] == expected_titles
         assert all("publication_ids" not in item for item in dup_tools)
+
+
+def test_incident_diagnosis_model_receipt_includes_clean_shown_digest_and_followup_preserves_trace_pattern(
+    monkeypatch, settings
+):
+    from contextlib import nullcontext
+
+    from ai_agent.services import hermes_history, observability_tools, tool_presentation
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, TurnPublicationCollector
+    from kernel_api.unified_mcp import permissions, registry
+
+    settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
+    _mock_user_scope(monkeypatch)
+    monkeypatch.setattr(
+        observability_tools,
+        "inprocess_request_scope",
+        lambda u, b: nullcontext(SimpleNamespace(user=u)),
+    )
+    monkeypatch.setattr(
+        registry,
+        "get_tool_registry",
+        lambda: SimpleNamespace(get=lambda _n: SimpleNamespace(iam_action="view_event_v2", native_only=False)),
+    )
+    monkeypatch.setattr(
+        permissions,
+        "session_permission_state",
+        lambda *a, **kw: {"authorized": True, "state": "granted", "authorization_source": "native"},
+    )
+    monkeypatch.setattr(
+        permissions, "ensure_session_monitor_business_permission", lambda *_a, **_kw: "view_business_v2"
+    )
+
+    projected = project_alert_analysis_result(
+        {
+            "schema_version": "1.0",
+            "subject": {"type": "alert", "alert_id": "17000003310001"},
+            "status": "succeeded",
+            "source": {
+                "type": "incident_analysis",
+                "reuse_incident": True,
+                "mode": 1,
+                "incident_id": "90202",
+                "workspace_version_id": 9902,
+            },
+            "is_mock": False,
+            "analysis": {
+                "incident_summary": (
+                    "**最终结论：[synth_query_api](https://monitor.example.invalid/?workspace_version_id=9902) "
+                    "向下游传入非法 9 位时间戳参数导致调用失败。**"
+                ),
+                "suggestion": "修正上游时间戳参数精度校验",
+                "trace_summary": "错误调用集中在 synth_query_api -> synth_ts_engine",
+                "logs_summary": "关联日志未见连接超时",
+                "tool_call_results": {
+                    "alerts_analysis": {"dimension_drill": [{"dimensions": {"service_name": "synth_query_api"}}]},
+                    "trace_analysis": {
+                        "trace_messages_analysis": [
+                            {
+                                "app_name": "synth_apm_demo",
+                                "service_name": "synth_query_api",
+                                "span_name": "POST /ts/query",
+                                "pattern": "timestamp must be 10 digits, got 9",
+                                "log_count": 32,
+                            }
+                        ]
+                    },
+                    "logs_analysis": {
+                        "logs_from_alerts": [
+                            {"index_set_id": 8101, "pattern": "minor parameter warning", "log_count": 3}
+                        ]
+                    },
+                },
+            },
+        },
+        alert_id="17000003310001",
+        components=["report"],
+        resource_permission=lambda _tool, _scope: "granted",
+    )
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lambda **kw: deepcopy(projected))
+
+    llm_collector = TurnPublicationCollector(
+        session_code="sess-inc-digest", username="alice", tenant_id="default", bk_biz_id=101, turn_id="t-1"
+    )
+    llm_tool = next(
+        t
+        for t in tool_presentation.build_generative_ui_tools(llm_collector, for_model=True)
+        if t.name == "publish_alert_diagnosis"
+    )
+    raw_llm_receipt = asyncio.run(llm_tool.handler(alert_id="17000003310001", components=["report"]))
+    llm_receipt = json.loads(raw_llm_receipt)
+    assert llm_receipt["evidence_summary"] == {
+        "incident_id": "90202",
+        "dimension_count": 1,
+        "trace_count": 1,
+        "log_count": 1,
+    }
+    assert "workspace_version_id" not in raw_llm_receipt
+    digest_by_panel = {item["panel"]: item for item in llm_receipt["shown_digest"]}
+    assert "非法 9 位时间戳参数" in digest_by_panel["alert_conclusion"]["conclusion_fields"][0]["value"]
+    assert digest_by_panel["alert_trace"]["trace_samples"][0]["pattern"] == "timestamp must be 10 digits, got 9"
+    assert digest_by_panel["alert_log"]["log_samples"][0]["pattern"] == "minor parameter warning"
+
+    # Public/persisted tool result strips shown_digest so card text never leaks into persisted tool receipts.
+    public_json, is_err = tool_presentation.format_public_tool_result("publish_alert_diagnosis", raw_llm_receipt)
+    assert is_err is False
+    assert "shown_digest" not in json.loads(public_json)
+
+    # Turn 2 history restoration also preserves pattern on alert_trace when demo_log/error is absent.
+    llm_collector.bind(assistant_message_id="msg-inc-1")
+    records = [
+        {"role": "user", "content": "分析告警 17000003310001", "property": {"turn_id": "t-1"}},
+        {
+            "role": "assistant",
+            "content": "",
+            "property": {
+                "turn_id": "t-1",
+                "builtin_property": {
+                    "tool_calls": [
+                        {
+                            "id": "call-inc-1",
+                            "function": {
+                                "name": "publish_alert_diagnosis",
+                                "arguments": '{"alert_id":"17000003310001"}',
+                            },
+                        }
+                    ]
+                },
+            },
+        },
+        {
+            "role": "tool",
+            "content": public_json,
+            "property": {"turn_id": "t-1", "builtin_property": {"tool_call_id": "call-inc-1"}},
+        },
+        {
+            "role": "assistant",
+            "content": "结合关联故障 #90202，上游传入非法 9 位时间戳。",
+            "property": {
+                "turn_id": "t-1",
+                "builtin_property": {"message_id": "msg-inc-1"},
+                "extra": {GENERATIVE_UI_EXTRA_KEY: list(llm_collector.refs)},
+            },
+        },
+        {"role": "user", "content": "这个结论的依据是什么？", "property": {"turn_id": "t-2"}},
+    ]
+    _, hist, _ = hermes_history.convert_session_context(
+        records, session_code="sess-inc-digest", username="alice", bk_biz_id=101
+    )
+    restored_tool = json.loads(next(m["content"] for m in hist if m["role"] == "tool"))
+    trace_ev = next(ev for ev in restored_tool["shown_evidence"] if ev.get("title") == "Trace 分析")
+    assert trace_ev["app_name"] == "synth_apm_demo"
+    assert trace_ev["trace_samples"][0]["pattern"] == "timestamp must be 10 digits, got 9"
+
+    # Sub-panel re-query returning analysis_task_missing reminds model not to contradict prior shown_evidence.
+    monkeypatch.setattr(
+        tool_presentation,
+        "load_and_project_alert_diagnosis",
+        lambda **kw: {
+            "status": "analysis_task_missing",
+            "hint": "该告警尚无独立分析任务，可按需使用监控工具实时查证。",
+        },
+    )
+    missing_receipt = json.loads(asyncio.run(llm_tool.handler(alert_id="17000003310001", components=["trace"])))
+    assert missing_receipt["error"] == "analysis_task_missing"
+    assert "shown_evidence" in missing_receipt["message"]
+    assert "切勿向用户声称无独立分析任务" in missing_receipt["message"]
