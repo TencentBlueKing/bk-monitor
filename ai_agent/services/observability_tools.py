@@ -22,6 +22,7 @@ from jsonschema import Draft7Validator, Draft202012Validator, ValidationError as
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from ai_agent.services.agent_timing import DIRECTORY_TOOLS, TIMING_TOOLS, project_timing
+from ai_agent.services.log_records import log_total_may_be_capped
 from ai_agent.services.metric_series import normalize_metric_series
 from ai_agent.services.query_summary import compact_query_result, enrich_strategy_result
 from ai_agent.services.trace_summary import annotate_trace_result, trace_detail_summary
@@ -1229,6 +1230,10 @@ class InlineObservabilitySession:
                     "不能据此推断真实独立事件数或断言业务无异常。"
                 ),
             }
+            if resource_scope.get("target_type") == "index_set" and log_total_may_be_capped(final_data):
+                facts["total_scope"] += (
+                    "明细计数可能已达上限，不能视为精确总数。若日志卡回执给出更大的 match_count，以聚合计数为准。"
+                )
             if all(isinstance(row, dict) and "dtEventTimeStamp" in row and "log" in row for row in rows):
                 facts["distinct_timestamp_content_pairs"] = len(
                     {

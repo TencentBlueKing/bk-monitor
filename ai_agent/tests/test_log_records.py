@@ -84,9 +84,12 @@ def log_card(monkeypatch, settings):
         else:
             tools = {t.name: t.handler for t in build_generative_ui_tools(collector)}
             result = tools["publish_log_records_card"](result_ref=ref, pattern="ignored", series=[{"key": "ignored"}])
-        assert json.loads(asyncio.run(result))["status"] == "staged"
+        receipt = json.loads(asyncio.run(result))
+        assert receipt["status"] == "staged"
         spec = json.loads(collector.fences[-1].split("\n", 1)[1].rsplit("\n", 1)[0])
-        return spec["elements"]["card"]["props"]["data"]["result"]
+        card = spec["elements"]["card"]["props"]["data"]["result"]
+        assert receipt["match_count"] == card["matchCount"]
+        return card
 
     return publish
 
@@ -109,6 +112,52 @@ def test_log_card_uses_full_query_not_sample_page(monkeypatch, log_card, generic
     assert (query, filters, start, end, step) == ("failed", _FILTERS, _START, _START + 180000, "1m")
 
 
+def test_histogram_keeps_hits_at_inclusive_end(monkeypatch, log_card):
+    end = _START + 180000
+    buckets = [[end, 2], [_START, 15]]
+    monkeypatch.setattr(
+        "ai_agent.services.log_records._read_histogram", Mock(return_value={"series": [{"values": buckets}]})
+    )
+    card = log_card()
+    assert card["series"][0]["datapoints"] == [[15, _START], [2, end]]
+    assert card["matchCount"] == 17
+
+
+@pytest.mark.parametrize("generic", [False, True])
+@pytest.mark.parametrize(("first", "at_end"), [(6000, 0), (12_000, 0), (6000, 3)])
+def test_histogram_resolves_raw_hit_limit(monkeypatch, log_card, generic, first, at_end):
+    buckets = [[_START, first], [_START + 60000, 3000], [_START + 120000, 1000], [_START + 180000, at_end]]
+    histogram = Mock(return_value={"series": [{"values": buckets}], "is_partial": False})
+    monkeypatch.setattr("ai_agent.services.log_records._read_histogram", histogram)
+    data = {**_entry()["data"], "total": 10_000, "done": False}
+    card = log_card(data=data, generic=generic)
+    assert card["matchCount"] == first + 4000 + at_end
+    assert card["series"][0]["datapoints"] == [[n, t] for t, n in buckets if n]
+    assert data["total"] == 10_000 and len(card["samples"]) == 1
+    histogram.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("detail", "count", "flags"),
+    [
+        ({"total": 10_000, "total_exact": True}, 10_001, {}),
+        ({"total": 10_000, "matchCount": 10_000}, 10_001, {}),
+        ({"total": 10_000, "match_count": 10_000}, 10_001, {}),
+        ({"total": 10_000}, 9999, {}),
+        ({"total": 10_000}, 10_001, {"is_partial": True}),
+        ({"total": 10_000}, 10_001, {"truncated": True}),
+        ({"total": 10_001}, 10_002, {}),
+        ({"total": 17}, 18, {}),
+    ],
+)
+def test_unverified_histogram_never_changes_total(monkeypatch, log_card, detail, count, flags):
+    response = {"series": [{"values": [[_START, count]]}], **flags}
+    monkeypatch.setattr("ai_agent.services.log_records._read_histogram", Mock(return_value=response))
+    card = log_card(data={**_entry()["data"], **detail})
+    assert card["series"] == [] and card["matchCount"] == detail["total"]
+    assert len(card["samples"]) == 1
+
+
 @pytest.mark.parametrize("generic", [True, False])
 def test_sensitive_query_is_not_in_pattern_or_link(log_card, generic):
     card = log_card(args={"query_string": 'password:"synthetic phrase"'}, window=None, generic=generic)
@@ -125,7 +174,7 @@ def test_sensitive_query_is_not_in_pattern_or_link(log_card, generic):
         {"is_partial": True, "series": [{"values": [[_START, 17]]}]},
         {"series": [{"values": [[_START, 1]]}]},
         {"series": [{"values": [[_START, 16], [_START, 1]]}]},
-        {"series": [{"values": [[_START + 180000, 17]]}]},
+        {"series": [{"values": [[_START + 180001, 17]]}]},
         {"series": [{"values": [[_START, -1], [_START + 60000, 18]]}]},
         {"series": [{"values": [[None]]}]},
         RuntimeError("unavailable"),
@@ -178,9 +227,12 @@ def test_scene_counts_only_a_complete_unpaginated_result(monkeypatch, log_card):
     read = Mock()
     monkeypatch.setattr(log_records, "_read_histogram", read)
     scope = {"target_type": "scene", "index_set_ids": [3, 6]}
-    rows = [{"log": "sample", "dtEventTimeStamp": _START + offset} for offset in (0, 1, 60000)]
-    data = {"list": rows, "total": 3}
+    rows = [{"log": "sample", "dtEventTimeStamp": _START + offset} for offset in (0, 1, 60000, 180000)]
+    data = {"list": rows, "total": 4}
     card = log_card(scope=scope, args={"target_type": "scene"}, data=data)
-    assert card["series"][0]["datapoints"] == [[2, _START], [1, _START + 60000]]
-    assert log_card(scope=scope, data={**data, "total": 4})["series"] == []
+    assert card["series"][0]["datapoints"] == [[2, _START], [1, _START + 60000], [1, _START + 180000]]
+    assert log_card(scope=scope, data={**data, "total": 5})["series"] == []
+    assert log_card(scope=scope, data={**data, "done": False})["series"] == []
+    rows[-1]["dtEventTimeStamp"] += 1
+    assert log_card(scope=scope, data=data)["series"] == []
     read.assert_not_called()

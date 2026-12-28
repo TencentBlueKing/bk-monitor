@@ -834,6 +834,12 @@ def test_search_logs_reports_only_upstream_filters_and_preserves_page_scope(monk
     assert result["host_evidence"]["structured_filter_fields"] == ["level"]
     assert dispatch.call_args.args[1]["conditions"] == args["tool_args"]["conditions"]
 
+    dispatch.return_value = {"list": [{"body": "one"}], "total": 10_000}
+    capped = session.call("execute_tool", args)["host_evidence"]
+    assert capped["reported_total"] == 10_000 and "上限" in capped["total_scope"]
+    dispatch.return_value["total_exact"] = True
+    assert "上限" not in session.call("execute_tool", args)["host_evidence"]["total_scope"]
+
 
 def _trend_alert():
     config = {
