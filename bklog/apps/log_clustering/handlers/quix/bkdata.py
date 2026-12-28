@@ -26,7 +26,7 @@ from copy import deepcopy
 from django.conf import settings
 from django.utils.translation import gettext as _
 
-from apps.api import BkDataAccessApi, BkDataDatabusApi, BkFaraApi
+from apps.api import BkDataAccessApi, BkDataDatabusApi, BkDataMetaApi, BkFaraApi
 from apps.log_clustering.exceptions import QuixClusteringParamsInvalidException
 from apps.log_clustering.handlers.aiops.config import get_online_clustering_config
 from apps.log_clustering.handlers.quix.adapter import build_binding
@@ -51,6 +51,16 @@ def check_source(index, runtime):
         and Space.get_tenant_id(space_uid=index.space_uid, is_need_default=False) == runtime.bk_tenant_id,
         _("源索引集、结果表或所属租户与接管信息不一致"),
     )
+
+
+def check_input_fields(runtime, input_config):
+    # 索引集快照合并了各表字段，移除其他表后也可能尚未刷新。只认当前 Sink 绑定的源表。
+    fields = BkDataMetaApi.result_tables.fields(
+        _source_table_params(runtime), bk_tenant_id=runtime.bk_tenant_id, request_cookies=False
+    )
+    require(fields, _("未获取到绑定源结果表的字段"))
+    required = {input_config["input_mapping"]["log"], *(rule["key"] for rule in input_config["log_filter"])}
+    require(required <= {field["field_name"] for field in fields}, _("聚类字段或过滤字段不在绑定源结果表中"))
 
 
 def _same_tenant(runtime, tenant):
@@ -104,12 +114,13 @@ def _resource(runtime, kind, name, namespace=None):
 
 
 def _result_table_ids(table):
-    ids = (
-        (table["metadata"].get("annotations") or {}).get("ResultTableId"),
-        table["spec"].get("predefiendResultTableId"),  # 旧版协议拼写
-        table["spec"].get("predefinedResultTableId"),
-    )
-    return {value for value in ids if value}
+    # BKBase annotation 的大小写和下划线存在差异。保留所有显式值，让调用方拒绝冲突。
+    annotations = table["metadata"].get("annotations") or {}
+    ids = {value for key, value in annotations.items() if key.replace("_", "").lower() == "resulttableid" and value}
+    for key in ("predefiendResultTableId", "predefinedResultTableId"):  # 兼容旧版协议拼写
+        if value := table["spec"].get(key):
+            ids.add(value)
+    return ids
 
 
 def _source_biz(runtime, ref):
@@ -139,20 +150,22 @@ def _source_biz(runtime, ref):
     return _source_data_biz(runtime, expected)
 
 
-def _source_data_biz(runtime, expected):
+def _source_table_params(runtime):
     username = get_online_clustering_config(runtime.bk_biz_id).get("bk_username")
     require(username, _("未配置数据平台聚类账号"))
+    return {
+        "result_table_id": runtime.table_id,
+        "bk_biz_id": runtime.bk_biz_id,
+        "bk_username": username,
+        "operator": username,
+        "no_request": True,
+    }
+
+
+def _source_data_biz(runtime, expected):
     source = (
         BkDataDatabusApi.get_result_table(
-            {
-                "result_table_id": runtime.table_id,
-                "bk_biz_id": runtime.bk_biz_id,
-                "bk_username": username,
-                "operator": username,
-                "no_request": True,
-            },
-            bk_tenant_id=runtime.bk_tenant_id,
-            request_cookies=False,
+            _source_table_params(runtime), bk_tenant_id=runtime.bk_tenant_id, request_cookies=False
         )
         or {}
     )
@@ -339,6 +352,7 @@ def update_inputs(runtime, *, confirm=False):
     require(input_matches(resource, runtime.active_config), _("聚类输入已在数据平台变更，请核对后重试"))
     if not ready:
         return False
+    check_input_fields(runtime, runtime.pending_config)
     spec = deepcopy(resource["spec"])
     for key in ("log_filter", "input_mapping"):
         spec["clustering"]["binding"][key] = runtime.pending_config[key]
