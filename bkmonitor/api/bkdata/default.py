@@ -1307,10 +1307,13 @@ class _ResultTablePage(ListDataLink):
         storages = serializers.CharField()
 
 
-def list_bkbase_namespaces(bk_tenant_id: str) -> list[dict]:
-    """以后台身份查询租户下的 BKBase V4 项目。"""
+def list_bkbase_namespaces(bk_tenant_id: str, *, use_cache: bool = True) -> list[dict]:
+    """以应用身份查询租户下的 BKBase V4 项目，授权前可实时核对项目归属。"""
     tenant = bk_tenant_id if settings.ENABLE_MULTI_TENANT_MODE else "default"
-    return _ResultTableNamespaces().request(bk_tenant_id=bk_tenant_id, tenant=tenant)
+    request = _ResultTableNamespaces().request
+    if not use_cache:
+        request = request.cacheless
+    return request(bk_tenant_id=bk_tenant_id, tenant=tenant)
 
 
 def iter_result_table_pages(bk_tenant_id, biz_ids, storages, page_size=500):

@@ -14,6 +14,7 @@ import pytest
 
 from api.bkdata import default as bkdata
 from api.bkdata import result_table
+from bkmonitor.utils.cache import UsingCache
 from core.drf_resource import api
 
 
@@ -95,6 +96,25 @@ def test_v4_single_tenant_page(v4, mocker, settings):
     assert calls[1][1]["page_size"] == 500
     assert "mysql" in calls[1][1]["storages"].split(",")
     assert tables[0]["storages"] == {}
+
+
+@pytest.mark.parametrize("multi_tenant,tenant", [(False, "default"), (True, "alpha")])
+def test_namespace_list_can_check_current_ownership(settings, mocker, multi_tenant, tenant):
+    settings.ENABLE_MULTI_TENANT_MODE = multi_tenant
+    cached = mocker.patch.object(UsingCache, "_cached", return_value=[])
+    fetch = mocker.patch.object(bkdata._ResultTableNamespaces, "perform_request", autospec=True, return_value=[])
+
+    bkdata.list_bkbase_namespaces("alpha", use_cache=False)
+
+    cached.assert_not_called()
+    fetch.assert_called_once()
+    client, data = fetch.call_args.args
+    assert client.get_request_url(data).endswith(f"/system/v4/tenants/{tenant}/namespaces/")
+    assert client.bk_tenant_id == "alpha"
+
+    bkdata.list_bkbase_namespaces("alpha")
+    cached.assert_called_once()
+    fetch.assert_called_once()
 
 
 def test_v4_fields():

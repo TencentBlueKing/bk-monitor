@@ -17,7 +17,6 @@ from bkm_space.api import SpaceApi
 from bkm_space.define import SpaceTypeEnum
 from constants.common import DEFAULT_TENANT_ID
 from constants.data_source import DATA_LINK_V4_VERSION_NAME
-from core.drf_resource import api
 from core.errors.api import BKAPIError
 from metadata.models import DataSource
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR
@@ -34,6 +33,7 @@ class Command(BaseCommand):
         parser.add_argument("--app-name", "--app_name", required=True, help="APM 应用名称")
         parser.add_argument(
             "--namespace",
+            type=str.strip,
             help="目标 BKBase 项目英文名；指定后按目标项目自身的所属业务登记，"
             "不要求空间关联 CMDB 业务；未指定时按空间关联 CMDB 业务自动选择唯一项目",
         )
@@ -66,14 +66,8 @@ class Command(BaseCommand):
         if not any(find_registered_bkdata_data_id_name(source, ns) for ns in MANAGED_NAMESPACES):
             raise CommandError(f"Trace Data ID {trace.bk_data_id} 尚未在本租户的 bklog 或 bkmonitor 登记")
 
-        namespace = options["namespace"]
         try:
-            if namespace is not None:
-                # 显式指定目标项目时，以目标项目自身配置的所属业务为准，不反查空间关联的 CMDB 业务。
-                target_biz_id = self.resolve_explicit_namespace(tenant, namespace)
-            else:
-                target_biz_id = self.resolve_business(bk_biz_id, tenant)
-                namespace = self.resolve_namespace(tenant, target_biz_id)
+            namespace, target_biz_id = self.resolve_namespace(tenant, bk_biz_id, options["namespace"])
         except (BKAPIError, ValueError) as exc:
             raise CommandError(f"查询目标 BKBase 项目失败：{exc}") from exc
 
@@ -119,48 +113,46 @@ class Command(BaseCommand):
             raise CommandError(f"空间 {bk_biz_id} 的关联业务不属于应用租户")
         return space.bk_biz_id
 
-    @staticmethod
-    def resolve_namespace(tenant: str, target_biz_id: int) -> str:
-        def belongs_to_business(project: dict) -> bool:
-            spec = project.get("spec") or {}
-            return str(spec.get("bk_biz_id", spec.get("bkBizId"))) == str(target_biz_id)
-
-        candidates = set()
-        for project in list_bkbase_namespaces(tenant):
-            name = project["metadata"]["name"]
-            if name and name not in MANAGED_NAMESPACES and belongs_to_business(project):
-                candidates.add(name)
-
-        if not candidates:
-            raise CommandError(f"业务 {target_biz_id} 没有可用的 BKBase 项目，请通过 --namespace 指定目标 BKBase 项目")
-        elif len(candidates) != 1:
-            raise CommandError(
-                f"业务 {target_biz_id} 有多个 BKBase 项目，请通过 --namespace 指定：{', '.join(sorted(candidates))}"
-            )
-        else:
-            (namespace,) = candidates
-
-        # 列表可能来自缓存，下发前用项目详情重新确认业务归属。
-        project = api.bkdata.get_namespace(bk_tenant_id=tenant, name=namespace)
-        if not belongs_to_business(project):
-            raise CommandError(f"BKBase 项目 {namespace!r} 已不属于业务 {target_biz_id}")
-        return namespace
-
-    @staticmethod
-    def resolve_explicit_namespace(tenant: str, namespace: str) -> int:
-        """校验显式指定的目标项目，并返回该项目自身配置的所属业务 ID。"""
-        if not namespace:
+    @classmethod
+    def resolve_namespace(cls, tenant: str, bk_biz_id: int, namespace: str | None) -> tuple[str, int]:
+        """指定项目时使用项目自身的业务，否则只选空间关联业务的唯一项目。"""
+        if namespace == "":
             raise CommandError("请指定有效的目标 BKBase 项目")
         if namespace in MANAGED_NAMESPACES:
             raise CommandError(f"不能将 Trace Data ID 登记到平台受管命名空间 {namespace!r}")
 
-        # 与 DataSource.apply_to_namespace 一致，按当前租户读取项目详情，项目不存在时由接口报错。
-        project = api.bkdata.get_namespace(bk_tenant_id=tenant, name=namespace)
-        spec = (project or {}).get("spec") or {}
-        target_biz_id = spec.get("bk_biz_id", spec.get("bkBizId"))
-        if target_biz_id in (None, ""):
-            raise CommandError(f"BKBase 项目 {namespace!r} 不存在或未配置所属业务")
-        try:
-            return int(target_biz_id)
-        except (TypeError, ValueError) as exc:
-            raise CommandError(f"BKBase 项目 {namespace!r} 配置的所属业务 {target_biz_id!r} 无效") from exc
+        related_biz_id = cls.resolve_business(bk_biz_id, tenant) if namespace is None else None
+        # 命令没有网页登录态，直接从应用态项目列表实时核对归属，避免使用缓存或请求用户态详情。
+        projects: dict[str, int] = {}
+        for project in list_bkbase_namespaces(tenant, use_cache=False):
+            metadata = project.get("metadata") or {}
+            name = metadata.get("name")
+            if not name or name in MANAGED_NAMESPACES or (namespace is not None and name != namespace):
+                continue
+            if settings.ENABLE_MULTI_TENANT_MODE and metadata.get("tenant", tenant) != tenant:
+                continue
+
+            spec = project.get("spec") or {}
+            raw_biz_id = spec.get("bk_biz_id", spec.get("bkBizId"))
+            biz_id = int(raw_biz_id) if str(raw_biz_id).isdecimal() else 0
+            if biz_id <= 0:
+                if namespace is not None:
+                    raise CommandError(f"BKBase 项目 {namespace!r} 未配置有效的所属业务")
+                continue
+            if name in projects and projects[name] != biz_id:
+                raise CommandError(f"BKBase 项目 {name!r} 的业务归属冲突")
+            projects[name] = biz_id
+
+        if namespace is not None:
+            if namespace not in projects:
+                raise CommandError(f"BKBase 项目 {namespace!r} 不在当前租户的可选项目范围内")
+            return namespace, projects[namespace]
+
+        candidates = sorted(name for name, biz_id in projects.items() if biz_id == related_biz_id)
+        if not candidates:
+            raise CommandError(f"业务 {related_biz_id} 没有可用的 BKBase 项目，请通过 --namespace 指定目标 BKBase 项目")
+        if len(candidates) > 1:
+            raise CommandError(
+                f"业务 {related_biz_id} 有多个 BKBase 项目，请通过 --namespace 指定：{', '.join(candidates)}"
+            )
+        return candidates[0], projects[candidates[0]]
