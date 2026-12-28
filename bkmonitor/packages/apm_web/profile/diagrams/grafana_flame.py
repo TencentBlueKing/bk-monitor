@@ -7,14 +7,14 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+
 import logging
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import List
 
 from django.utils.translation import gettext_lazy as _
 
-from apm_web.profile.diagrams.base import FunctionNode
+from apm_web.profile.diagrams.base import ROOT_DISPLAY_NAME, FunctionNode
 from apm_web.profile.diagrams.tree_converter import TreeConverter
 
 logger = logging.getLogger("apm")
@@ -28,14 +28,27 @@ class GrafanaFlameDiagrammer:
         "bytes": "bytes",
     }
 
+    @classmethod
+    def format_label(cls, node: FunctionNode) -> str:
+        if node.is_root or (node.id == ROOT_DISPLAY_NAME and not node.filename and not node.system_name):
+            return node.name or node.id
+        fn = (node.filename or "").strip()
+        func_name = (node.name or node.system_name or "").strip()
+        if fn:
+            display_fn = f"<{fn}>" if fn.startswith("frozen ") else fn
+            if func_name and display_fn != func_name:
+                return f"{display_fn}:{func_name}"
+            return display_fn
+        return func_name or node.id
+
     def convert(
         self,
         node: FunctionNode,
         level: int = 0,
-        levels: List[int] = None,
-        labels: List[str] = None,
-        selfs: List[int] = None,
-        values: List[int] = None,
+        levels: list[int] = None,
+        labels: list[str] = None,
+        selfs: list[int] = None,
+        values: list[int] = None,
     ):
         if levels is None:
             levels = []
@@ -47,7 +60,7 @@ class GrafanaFlameDiagrammer:
             values = []
 
         levels.append(level)
-        labels.append(node.id)
+        labels.append(self.format_label(node))
         values.append(node.value)
         selfs.append(node.self_time)
 

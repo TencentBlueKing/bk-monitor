@@ -1843,3 +1843,44 @@ def test_inline_session_attestation_allows_readonly_resources_and_blocks_unattes
         scoped_req.skip_check = True
         with pytest.raises(obs.PermissionDenied):
             auth.verified_mcp_or_inline_user(scoped_req, 7)
+
+
+def test_list_alerts_normalizes_case_insensitive_status_and_string_pagination(monkeypatch, patched_env):
+    monkeypatch.setattr(settings, "BASE_DIR", str(Path(__file__).resolve().parents[2] / "bkmonitor"), raising=False)
+    real_list_alerts = load_tool_registry(native_tools=tuple(NATIVE_PERMISSIONS)).get("list_alerts")
+    patched_env._tools["list_alerts"] = real_list_alerts
+
+    perm = _FakePermissionClient(allowed_actions={"view_event_v2"})
+    monkeypatch.setattr(auth, "_monitor_permission", lambda user: (setattr(perm, "skip_check", False) or perm))
+
+    dispatched_args = {}
+
+    def fake_dispatch(tool, values, request=None):
+        dispatched_args.update(values)
+        return {"alerts": [], "total": 0}
+
+    monkeypatch.setattr(obs, "dispatch_tool", fake_dispatch)
+    session = obs.InlineObservabilitySession(user_ctx=obs.capture_user_context(request=_fake_request()), bk_biz_id=2)
+    res = session.call(
+        "execute_tool",
+        {
+            "tool_name": "list_alerts",
+            "tool_args": {"status": ["abnormal", "Recovered"], "page": 1, "page_size": 5},
+            "time_range": {"lookback": 30, "unit": "minutes"},
+        },
+    )
+    assert res["status"] == "success"
+    assert dispatched_args["status"] == ["ABNORMAL", "RECOVERED"]
+    assert dispatched_args["page"] == "1"
+    assert dispatched_args["page_size"] == "5"
+
+    with pytest.raises(obs.InlineObservabilityError) as bad_err:
+        session.call(
+            "execute_tool",
+            {
+                "tool_name": "list_alerts",
+                "tool_args": {"status": ["invalid_state"]},
+                "time_range": {"lookback": 30, "unit": "minutes"},
+            },
+        )
+    assert bad_err.value.code == "arguments_do_not_match_tool_schema"

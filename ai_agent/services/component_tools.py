@@ -17,6 +17,7 @@ from ai_agent.services.generative_ui import (
     resolve_canonical_card_type,
     sdk_component_catalog,
 )
+from ai_agent.services.log_records import complete_log_trend, safe_log_query
 from ai_agent.services.tool_presentation import _err, _ok_receipt
 
 _OBSERVABILITY_CARDS = {"alert_list", "event_records", "log_records", "metric_series"}
@@ -76,6 +77,8 @@ def query_context_from_evidence(entry):
     selected = {}
     for key in _CONTEXT_FIELDS:
         value = arguments.get(key)
+        if key == "query_string" and entry.get("tool_name") == "search_logs":
+            value = safe_log_query(value)
         if type(value) is int and len(str(value)) <= 1000:
             selected[key] = value
         elif isinstance(value, str) and value.strip() and len(value) <= 1000:
@@ -267,6 +270,8 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                     if result_hint.get("dimensions") is not None:
                         extra_kwargs["dimensions"] = result_hint["dimensions"]
                 data, _ = extract_observability_from_evidence(canonical, entry, **extra_kwargs)
+                if canonical == "log_records":
+                    complete_log_trend(data, entry, collector, user)
                 props = {"data": data}
                 trusted_evidence_card = True
             if entry and canonical == "alert_trace" and entry["tool_name"] == "get_trace_detail":
