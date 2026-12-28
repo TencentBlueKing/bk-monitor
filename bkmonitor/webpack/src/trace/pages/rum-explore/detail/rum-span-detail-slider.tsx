@@ -304,7 +304,7 @@ export default defineComponent({
         errorStackLocateSignal.value += 1;
       },
     });
-    const { blocks, keywords } = useOriginData(originData, toRef(props, 'fields'));
+    const { blocks, keywords } = useOriginData(originData, toRef(props, 'fields'), detailMode);
 
     const setTraceContextScrollRef = (el: unknown) => {
       traceContextScrollRef.value = (el as HTMLElement) ?? null;

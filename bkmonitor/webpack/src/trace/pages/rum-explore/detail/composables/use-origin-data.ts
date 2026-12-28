@@ -28,10 +28,11 @@ import type { MaybeRef } from 'vue';
 
 import dayjs from 'dayjs';
 
+import { RumModeEnum } from '../../constants';
 import { formatUnitValue } from '../../utils';
 import { ORIGIN_NESTED_KEYS, VITAL_METRIC_META } from '../constants';
 
-import type { IRumField } from '../../typings';
+import type { IRumField, RumModeType } from '../../typings';
 import type { IRumOriginBlockVM, IRumOriginRowVM } from '../typings';
 
 /** datetime 字段合法的时间单位（小写比较，µs 为微秒在量纲表里的写法） */
@@ -49,10 +50,12 @@ const SUMMARY_ITEM_LIMIT = 8;
  * Links 按 trace_id 分组，Events 按事件名分组（SENT / RECEIVED 等），Attributes 与 Events 支持在块内按键或值搜索过滤。
  * @param originData 当前 span 的原始数据
  * @param fields 视图配置里的全量字段，originKey 命中字段 name 时按元信息格式化展示值
+ * @param mode 当前抽屉的详情视角
  */
 export function useOriginData(
   originData: MaybeRef<Record<string, any> | undefined>,
-  fields: MaybeRef<IRumField[]> = []
+  fields: MaybeRef<IRumField[]>,
+  mode: MaybeRef<RumModeType>
 ) {
   /** 各折叠块独立的搜索关键字，按 block.key 索引 */
   const keywords = shallowRef<Record<string, string>>({});
@@ -95,7 +98,11 @@ export function useOriginData(
         }
         return [toRow(key, value, '', resolveOriginDisplay)];
       });
-    const attributeRows = toRows(data.attributes, 'attributes', resolveOriginDisplay);
+    // View 详情按字段目录补齐了未上报的时序字段，需在空值转为展示文本前过滤。
+    const isView = unref(mode) === RumModeEnum.VIEW;
+    const attributeRows = Object.entries(data.attributes ?? {})
+      .filter(([key, value]) => !isView || !key.startsWith('timing.') || value != null)
+      .map(([key, value]) => toRow(key, value, 'attributes', resolveOriginDisplay));
     const resourceRows = toRows(data.resource, 'resource', resolveOriginDisplay);
 
     /** 块内搜索关键字：所有折叠块统一按 Key（含中文别名）/ Value / 展示值过滤 */
