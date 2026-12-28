@@ -61,6 +61,15 @@ class TestAIOpsSDKDetect(TestCase):
             }
         ]
 
+    def test_direct_and_batch_prediction_use_same_interval(self):
+        engine = IntelligentDetect(config={"args": {}, "plan_id": 1})
+        self.datapoint99.item.query_configs[0]["agg_interval"] = 300
+        self.datapoint99.item.strategy = SimpleNamespace(id="101", name="interval", bk_biz_id=2)
+        with mock.patch.object(engine, "PREDICT_FUNC", return_value=self.common_pre_detect) as predict:
+            engine.detect_by_sdk(self.datapoint99)
+            engine.pre_detect([self.datapoint99])
+            assert [call.kwargs["interval"] for call in predict.call_args_list] == [300, 300]
+
     def test_detect_anomaly(self):
         with mock.patch(
             "alarm_backends.service.detect.strategy.intelligent_detect.IntelligentDetect.PREDICT_FUNC",
@@ -226,3 +235,19 @@ def test_prediction_log_error_preserves_detection(predict_batch, monkeypatch):
     assert predict_batch([("a", 60)], predict) == []
     predict.assert_called_once()
     failing_log.assert_called_once()
+
+
+def test_preheat_failure_keeps_successful_dimensions(predict_batch, monkeypatch):
+    enqueue = mock.Mock(side_effect=RuntimeError("broker down"))
+    monkeypatch.setattr("alarm_backends.service.preparation.aiops.warmup.enqueue_missing_history", enqueue)
+
+    def partial(data, dimensions, **kwargs):
+        if dimensions["mocked"] == "cold":
+            raise RuntimeError("('1583143', 'short history')")
+        return [dict(data[0], is_anomaly=0)]
+
+    (cycle,) = predict_batch([("cold", 60), ("ok", 60)], partial)
+    assert cycle["matched_points"] == "1"
+    assert cycle["batch_failed_requests"] == "1"
+    enqueue.assert_called_once()
+    assert enqueue.call_args.args[1][0][0] == {"mocked": "cold", "strategy_id": 101}
