@@ -8,3 +8,4 @@ from .entity_relation import *  # noqa
 from .resources import *  # noqa
 from .space import *  # noqa
 from .vm import *  # noqa
+from .operation import MetadataOperationResource  # noqa: F401

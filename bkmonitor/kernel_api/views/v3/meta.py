@@ -572,3 +572,7 @@ class SyncBkBaseRtMetaByBizIdViewSet(MetaViewSet):
 
 class ListBkBaseRtInfoByBizIdViewSet(MetaViewSet):
     resource_routes = [ResourceRoute("GET", resource.ListBkBaseRtInfoByBizIdResource)]
+
+
+class OperationViewSet(MetaViewSet):
+    resource_routes = [ResourceRoute("POST", resource.MetadataOperationResource)]

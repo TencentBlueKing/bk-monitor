@@ -3259,7 +3259,7 @@ class ESStorage(models.Model, StorageResultTable):
         pass
 
     @classmethod
-    def move_last_day_write_alias(cls, es_storage: Self, force_move: bool = False, dry_run: bool = False):
+    def move_last_day_write_alias(cls, es_storage: Self, force_move: bool = False, dry_run: bool = False, *, output=print):
         """移动前一天的写别名到当前最新的索引
 
         Notes:
@@ -3300,24 +3300,24 @@ class ESStorage(models.Model, StorageResultTable):
         except (elasticsearch5.NotFoundError, elasticsearch.NotFoundError, elasticsearch6.NotFoundError):
             last_indexes = []
         if not last_indexes:
-            print("上一个索引没有进行配置，因此也不需要进行写别名的移动")
+            output("上一个索引没有进行配置，因此也不需要进行写别名的移动")
             return
 
         # 如果写别名已经指向最新的索引，则不需要进行写别名的移动
         if latest_index_name in last_indexes:
-            print(f"最新的索引->[{latest_index_name}]已经在写别名指向的索引列表中，因此不需要进行写别名的移动")
+            output(f"最新的索引->[{latest_index_name}]已经在写别名指向的索引列表中，因此不需要进行写别名的移动")
             return
 
         # 如果写别名指向了多个索引，配置存在问题，后续需要检查为什么会出现这种情况？
         if len(last_indexes) > 1:
-            print(f"Warning: 写别名指向了多个索引！索引列表->[{last_indexes}]")
+            output(f"Warning: 写别名指向了多个索引！索引列表->[{last_indexes}]")
 
         # 检查索引状态，如果索引状态为red，则强制进行写别名的移动
         if not force_move:
             for index in last_indexes:
                 index_info = es_storage.get_index_info(index)
                 if index_info.get("index_status") == "red":
-                    print(f"索引->[{index}]状态为red，因此要强制进行写别名的移动")
+                    output(f"索引->[{index}]状态为red，因此要强制进行写别名的移动")
                     force_move = True
                     break
 
@@ -3328,20 +3328,22 @@ class ESStorage(models.Model, StorageResultTable):
                 {"add": {"index": latest_index_name, "alias": last_read_alias_name}},
             ]
 
-            print(f"将写别名->[{last_write_alias_name}]指向索引->[{latest_index_name}]")
-            print(f"将读别名->[{last_read_alias_name}]指向索引->[{latest_index_name}]")
+            output(f"将写别名->[{last_write_alias_name}]指向索引->[{latest_index_name}]")
+            output(f"将读别名->[{last_read_alias_name}]指向索引->[{latest_index_name}]")
 
             # 删除旧的写别名指向的索引
             for index in last_indexes:
                 actions.append({"remove": {"index": index, "alias": last_write_alias_name}})
-                print(f"删除写别名->[{last_write_alias_name}]指向索引->[{index}]")
+                output(f"删除写别名->[{last_write_alias_name}]指向索引->[{index}]")
 
             if not dry_run:
                 es_storage._update_aliases_with_retry(actions=actions, new_index_name=latest_index_name)
+                return "moved"
             else:
-                print(
+                output(
                     f"模拟执行, _update_aliases_with_retry, actions->[{actions}], new_index_name->[{latest_index_name}]"
                 )
+                return "planned"
 
     def create_or_update_aliases(
         self,
@@ -3428,7 +3430,7 @@ class ESStorage(models.Model, StorageResultTable):
                         last_index_name,
                     )
                 except RetryError:  # 若重试后依然失败，则认为未就绪
-                    if strict:
+                    if strict and not force_rotate:
                         raise
                     is_ready = False
 
