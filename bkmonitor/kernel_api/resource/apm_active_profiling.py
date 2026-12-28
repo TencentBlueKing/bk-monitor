@@ -41,6 +41,7 @@ from apm_web.profile.active_collection.serializers import TaskSubmitRequestSeria
 from bkmonitor.iam.drf import ViewBusinessPermission
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from core.drf_resource import Resource
+from kernel_api.mcp_read_routes import is_user_gateway_route
 from kernel_api.middlewares.authentication import AuthenticationMiddleware, is_match_api_token
 from kernel_api.resource.apm import (
     RESULT_DEFAULT_LIMIT,
@@ -65,9 +66,10 @@ PARSING_STATUS = "parsing"
 
 def ensure_app_can_access_business(bk_biz_id):
     """中间件按请求参数中最先出现的业务字段校验应用授权，Resource 按请求体的 bk_biz_id 执行；
-    与图片渲染接口一致，网关请求按实际操作的业务再校验一次应用授权；拒绝时用 DRF 的 PermissionDenied，对外返回 403"""
+    与图片渲染接口一致，网关请求按实际操作的业务再校验一次应用授权；拒绝时用 DRF 的 PermissionDenied，对外返回 403。
+    用户态请求只看用户本人的权限，与中间件一致，不校验应用授权"""
     request = get_request(peaceful=True)
-    if request and AuthenticationMiddleware.use_apigw_auth(request):
+    if request and AuthenticationMiddleware.use_apigw_auth(request) and not is_user_gateway_route(request.path_info):
         jwt_app = getattr(getattr(request, "jwt", None), "app", None) or {}
         app_code = jwt_app.get("app_code")
         if app_code:

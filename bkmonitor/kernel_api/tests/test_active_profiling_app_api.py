@@ -46,6 +46,7 @@ def app_request(monkeypatch):
             user={"verified": False},
         ),
         META={},
+        path_info="/api/v4/apm_active_profiling/start/",
         biz_id=None,
     )
     monkeypatch.setattr(facade, "get_request", lambda *args, **kwargs: request)
@@ -450,11 +451,14 @@ def test_user_api_rejects_requests_without_a_verified_user(through_gateway, endp
 
 @pytest.fixture
 def user_post(through_gateway, dispatch):
-    """用 alice 的个人 token 请求用户态接口：网关只验证用户，没有应用身份"""
+    """用 alice 的 token 请求用户态接口，默认没有应用身份"""
 
-    def _post(endpoint, payload):
+    def _post(endpoint, payload, app=None):
         request, rejection = through_gateway(
-            f"/api/v4/user_apm_active_profiling/{endpoint}/", payload, user={"verified": True, "username": "alice"}
+            f"/api/v4/user_apm_active_profiling/{endpoint}/",
+            payload,
+            user={"verified": True, "username": "alice"},
+            app=app,
         )
         assert rejection is None
         assert request.user.username == "alice"
@@ -487,6 +491,15 @@ def test_user_api_starts_queries_and_exports_with_a_personal_token(web, cmdb, st
     assert user_post("query_result", host)["result"]["data_types"] == ["cpu/nanoseconds"]
     assert user_post("export_result", host)["download_url"].startswith("https://artifacts.example.com/")
     assert operator_checks == [("alice", "view_business", "2")] * 3
+
+
+def test_user_api_ignores_the_business_scope_of_the_app(web, cmdb, operator_checks, user_post):
+    """用户的 token 也可能由某个应用签发，应用被限定的业务范围不影响用户本人的权限"""
+    authentication.APP_CODE_TOKENS["system"] = {"pipeline-app": ["biz#3"]}
+    response = user_post("start", START_ARGS, app={"verified": True, "app_code": "pipeline-app"})
+
+    assert response.get("task_id") == TASK_ID, response
+    assert operator_checks == [("alice", "view_business", "2")]
 
 
 # -------------------- 查询 -------------------- #
