@@ -1043,7 +1043,9 @@ def test_preflight_syncs_once_and_excludes_builtin_events(phase_io, records, tmp
         text = (tmp_path / name).read_text()
         assert "701" in text and "702" not in text and "703" not in text
     assert "可以继续迁移" in (tmp_path / "preflight.md").read_text()
-    assert not json.loads((tmp_path / "migrate.json").read_text())["blocked"]
+    plan = json.loads((tmp_path / "migrate.json").read_text())
+    assert not plan["blocked"]
+    assert plan["summary"]["跳过"] == len(plan["skipped"]) == 0
     assert 'upgrade_v4 results "$D"' in (tmp_path / "migrate.md").read_text()
 
 

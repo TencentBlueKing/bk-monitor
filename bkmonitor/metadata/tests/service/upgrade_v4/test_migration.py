@@ -355,3 +355,16 @@ def test_existing_input_problem_never_hides_a_regression(error):
     assert verification.assess(current, {**before, "outputs": [{"has_data": True}]})["state"] == "output_lost"
     unknown = {"state": "error", "error": "timeout"}
     assert not verification.assess({**current, "kafka": unknown}, {"kafka": unknown})["success"]
+
+
+@pytest.mark.parametrize("error", ["data/query_route: not found", "Kafka topic 元数据不可用"])
+def test_existing_input_issue_with_shared_es_output_keeps_transfer(error):
+    from metadata.service.upgrade_v4.workflow import verified_sources
+
+    output = {"table_id": "synthetic.event", "storage": "elasticsearch", "state": "has_data", "has_data": True}
+    baseline = {"data_id": 1, "kafka": {"state": "error", "error": error}, "outputs": [output]}
+    current = {**baseline, "components": {"ready": True}}
+    current["assessment"] = verification.assess(current, baseline)
+    assert current["assessment"]["success"]
+    assert verified_sources([item(1, scene="custom-event")], {"results": [current]}) == []
+    assert current["assessment"]["state"] == "existing_input_issue"

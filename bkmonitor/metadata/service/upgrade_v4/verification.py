@@ -277,6 +277,14 @@ def input_issue(kafka):
     return ""
 
 
+def existing_input_issue(issue):
+    return {
+        "state": "existing_input_issue",
+        "success": True,
+        "reason": f"迁移前已有{issue}，未验证写入，保留旧链路",
+    }
+
+
 def assess(result, baseline=None):
     """查询失败、未就绪和断流分别呈现；基线未知不会被冒充成基线无数据。"""
     if result.get("skipped"):
@@ -300,6 +308,9 @@ def assess(result, baseline=None):
             return {"state": "no_targets", "success": False}
         return {"state": "not_checked", "success": bool(result.get("components") or result.get("kafka"))}
     if all(x.get("has_data") is True for x in outputs):
+        # 复用的 ES 表可能仍由旧 Transfer 写入，历史输入异常时不能凭输出交接。
+        if existing:
+            return existing_input_issue(issue)
         return {"state": "has_output", "success": True}
     if result.get("kafka", {}).get("sample_record_count") == 0 and all(x["state"] == "no_data" for x in outputs):
         return {
@@ -313,11 +324,7 @@ def assess(result, baseline=None):
     if any(x.get("has_data") is True for x in previous):
         return {"state": "output_lost", "success": False}
     if existing and all(x["state"] == "no_data" for x in outputs):
-        return {
-            "state": "existing_input_issue",
-            "success": True,
-            "reason": f"迁移前已有{issue}，未验证写入，保留旧链路",
-        }
+        return existing_input_issue(issue)
     if (
         (baseline or {}).get("kafka", {}).get("state") == "no_data"
         and result.get("kafka", {}).get("state") == "no_data"

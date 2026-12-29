@@ -166,8 +166,9 @@ def source_rows(report, inventory, migration):
                 )
                 add(key, "配置成功，待验收", target)
     if step == "preview":
+        assigned = report.get("vm_by_data_id", {})
         for key in report.get("planned", []):
-            add(key, "待迁移", report["vm_by_data_id"].get(key, "沿用 ES"))
+            add(key, "待迁移", assigned.get(key, assigned.get(str(key), "沿用 ES")))
     if step == "verify":
         parents = {
             target: r["data_id"] for r in migration.get("results", []) for target in r.get("target_data_ids", [])
@@ -220,6 +221,9 @@ def next_steps(report, migration):
             if "finalize" not in report
             else "保留报告，核对交接数量和未交接来源。"
         )
+    elif step == "verify" and "results" not in report:
+        lines.append("验收尚未生成明细，请根据上述错误检查报告目录及前置条件，修复后重试验收。")
+        commands.append('python manage.py upgrade_v4 results "$D"')
     elif not migration.get("success"):
         lines.append(
             "核对上述错误及同名 JSON，修复后使用原范围和 VM 参数重试。"

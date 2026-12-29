@@ -133,3 +133,24 @@ def test_partial_failure_report_retries_only_failed_sources(tmp_path):
     text = render(report, inventory, report)
     assert "bad &#124; config" in text and "test &#124; metric" in text
     assert 'apply "$R" --data-ids 2 --vm-for-data-id 2 second' in text and "--all" not in text
+
+
+def test_preview_after_json_round_trip_keeps_vm():
+    from metadata.service.upgrade_v4.report import source_rows
+
+    plan = {"step": "preview", "planned": [1, 2], "vm_by_data_id": {1: "synthetic_vm"}}
+    for preview in (plan, json.loads(json.dumps(plan))):
+        rows = source_rows(preview, {}, preview)
+        assert "synthetic_vm" in rows[0] and "沿用 ES" in rows[1]
+
+
+def test_verify_error_before_inspection_retries_results(tmp_path):
+    from metadata.service.upgrade_v4.report import write_report
+
+    path = tmp_path / "verify.md"
+    write_report(
+        path, {"step": "verify", "success": False, "parameters": {"directory": str(tmp_path)}, "error": "failed"}
+    )
+    text = path.read_text()
+    assert 'upgrade_v4 results "$D"' in text
+    assert "upgrade_v4 apply" not in text
