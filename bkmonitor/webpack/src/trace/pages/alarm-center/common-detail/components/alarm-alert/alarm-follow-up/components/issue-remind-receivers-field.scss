@@ -1,0 +1,230 @@
+/* stylelint-disable selector-class-pattern */
+.issue-remind-receivers-field {
+  position: relative;
+  box-sizing: border-box;
+  width: 752px;
+  max-width: 100%;
+  font-size: 14px;
+  color: #63656e;
+
+  &__label {
+    display: flex;
+    align-items: center;
+    height: 20px;
+    margin-bottom: 10px;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+    color: #63656e;
+  }
+
+  &__select {
+    position: relative;
+    box-sizing: border-box;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    width: 100%;
+    min-height: 32px;
+    padding: 3px 36px 3px 3px;
+    cursor: pointer;
+    background-color: #fff;
+    border: 1px solid #c1cde5;
+    border-radius: 4px;
+    transition: border-color 0.15s;
+
+    &:hover {
+      border-color: #979ba5;
+    }
+
+    &.is-open {
+      border-color: #3a84ff;
+    }
+  }
+
+  &__tags {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+    min-width: 0;
+  }
+
+  &__placeholder {
+    padding-left: 5px;
+    font-size: 13px;
+    line-height: 24px;
+    color: #979ba5;
+  }
+
+  &__tag {
+    box-sizing: border-box;
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    height: 24px;
+    padding: 0 4px;
+    background-color: #f0f4fa;
+    border-radius: 4px;
+  }
+
+  &__tag-icon {
+    flex: 0 0 auto;
+    margin-right: 4px;
+    font-size: 20px;
+    line-height: 1;
+    color: #b0c8ff;
+  }
+
+  &__tag-name {
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 13px;
+    line-height: 20px;
+    color: #313238;
+    white-space: nowrap;
+  }
+
+  &__tag-close {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+    font-size: 12px;
+    line-height: 1;
+    color: #63656e;
+    cursor: pointer;
+
+    &:hover {
+      color: #3a84ff;
+    }
+  }
+
+  &__arrow {
+    position: absolute;
+    top: 0;
+    right: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 100%;
+    font-size: 20px;
+    color: #4d4f56;
+    pointer-events: none;
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+    &.is-open {
+      transform: rotate(180deg);
+    }
+  }
+
+  &__dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 20;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 400px;
+    max-width: 100%;
+    padding-top: 4px;
+    overflow: hidden;
+    background-color: #fff;
+    border: 1px solid #dcdee5;
+    border-radius: 6px;
+    box-shadow: 0 2px 4px #1919290d;
+  }
+
+  &__search {
+    box-sizing: border-box;
+    display: flex;
+    flex: 0 0 auto;
+    gap: 8px;
+    align-items: center;
+    height: 28px;
+    margin: 0 8px;
+    border-bottom: 1px solid #dcdee5;
+  }
+
+  &__search-icon {
+    flex: 0 0 auto;
+    font-size: 16px;
+    line-height: 1;
+    color: #979ba5;
+  }
+
+  &__search-input {
+    flex: 1;
+    min-width: 0;
+    height: 20px;
+    padding: 0;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 20px;
+    color: #313238;
+    outline: none;
+    background-color: transparent;
+    border: 0;
+  }
+
+  &__options {
+    display: flex;
+    flex-direction: column;
+    max-height: 192px;
+    overflow-y: auto;
+  }
+
+  &__option {
+    box-sizing: border-box;
+    display: flex;
+    flex: 0 0 auto;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    height: 32px;
+    padding: 6px 12px;
+    font-size: 12px;
+    line-height: 20px;
+    color: #63656e;
+    cursor: pointer;
+
+    &:hover {
+      background-color: #f5f7fa;
+    }
+
+    &.is-selected {
+      color: #313238;
+    }
+  }
+
+  &__option-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__option-check {
+    flex: 0 0 auto;
+    font-size: 16px;
+    line-height: 1;
+    color: #3a84ff;
+  }
+
+  &__status {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 56px;
+    font-size: 12px;
+    color: #979ba5;
+  }
+}

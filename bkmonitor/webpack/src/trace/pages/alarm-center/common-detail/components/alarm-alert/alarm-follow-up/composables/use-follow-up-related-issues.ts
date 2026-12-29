@@ -33,6 +33,14 @@ import type { IssueStatusType } from '../../../../../alarm-issues/typing/constan
 import type { LinkExistingIssueItem } from '../../../../../components/link-existing-issue/link-existing-issue';
 import type { AlertIssueItem, AlertIssuesResponse, FollowUpDialogProps } from '../types';
 
+/** 查询已关联 Issue 选项 */
+export interface FetchAlertIssuesOptions {
+  /** 保留当前活跃 Issue，刷新结果暂未返回刚关联的 Issue 时不切到其他 Issue */
+  preserveActive?: boolean;
+  /** 是否进入摘要态 */
+  summary?: boolean;
+}
+
 export type RelatedIssuesFetchOutcome =
   | {
       activeIssueId: string;
@@ -80,7 +88,7 @@ export function useFollowUpRelatedIssues(props: FollowUpDialogProps) {
    * @returns {AlertIssueItem | null} 摘要项
    */
   function buildLinkedIssueFallback(
-    item: LinkExistingIssueItem | null,
+    item: AlertIssueItem | LinkExistingIssueItem | null,
     issueId: string,
     issueName: string
   ): AlertIssueItem | null {
@@ -98,7 +106,11 @@ export function useFollowUpRelatedIssues(props: FollowUpDialogProps) {
   }
 
   /** 将刚关联的 Issue 写入摘要列表兜底 */
-  function upsertLinkedIssueFallback(item: LinkExistingIssueItem | null, issueId: string, issueName: string) {
+  function upsertLinkedIssueFallback(
+    item: AlertIssueItem | LinkExistingIssueItem | null,
+    issueId: string,
+    issueName: string
+  ) {
     if (!issueId) return;
     const fallback = buildLinkedIssueFallback(item, issueId, issueName);
     if (!fallback) return;
@@ -125,10 +137,10 @@ export function useFollowUpRelatedIssues(props: FollowUpDialogProps) {
 
   /**
    * @description 查询告警已关联 Issue；查询失败不影响后续跟进流程，仅不展示已关联 Issue 状态栏
-   * @param {{ summary?: boolean }} options - 是否进入摘要态
+   * @param {FetchAlertIssuesOptions} options - 查询选项
    * @returns {Promise<RelatedIssuesFetchOutcome | null>} 请求结果；过期响应返回 null
    */
-  async function fetchAlertIssues(options: { summary?: boolean } = {}): Promise<null | RelatedIssuesFetchOutcome> {
+  async function fetchAlertIssues(options: FetchAlertIssuesOptions = {}): Promise<null | RelatedIssuesFetchOutcome> {
     if (!props.bizId || !props.alertId) {
       relatedRequestId += 1;
       relatedIssues.value = [];
@@ -137,6 +149,8 @@ export function useFollowUpRelatedIssues(props: FollowUpDialogProps) {
       relatedLoading.value = false;
       return { type: 'invalid' };
     }
+    const previousIssues = relatedIssues.value;
+    const activeIssueId = String(activeSummaryIssueId.value || '');
     const current = ++relatedRequestId;
     relatedLoading.value = true;
     try {
@@ -151,19 +165,30 @@ export function useFollowUpRelatedIssues(props: FollowUpDialogProps) {
       const found = res?.alert_found !== false;
       alertFound.value = found;
       readPartial.value = !!res?.read_partial;
-      const issues = (res?.issues || []) as AlertIssueItem[];
-      if (options.summary && readPartial.value && relatedIssues.value.length > 0) {
-        const previousMap = new Map(relatedIssues.value.map(item => [String(item.id), item]));
+      let issues = (res?.issues || []) as AlertIssueItem[];
+      if (
+        options.preserveActive &&
+        activeIssueId &&
+        issues.length > 0 &&
+        !issues.some(item => String(item.id) === activeIssueId)
+      ) {
+        const activeFallback = previousIssues.find(item => String(item.id) === activeIssueId);
+        if (activeFallback) {
+          issues = [...issues, activeFallback];
+        }
+      }
+      if (options.summary && readPartial.value && previousIssues.length > 0) {
+        const previousMap = new Map(previousIssues.map(item => [String(item.id), item]));
         const mergedMap = new Map<string, AlertIssueItem>();
         for (const item of issues) {
           const previous = previousMap.get(String(item.id));
           mergedMap.set(String(item.id), previous ? { ...previous, ...item } : item);
         }
-        for (const item of relatedIssues.value) {
+        for (const item of previousIssues) {
           if (!mergedMap.has(String(item.id))) mergedMap.set(String(item.id), item);
         }
         relatedIssues.value = [...mergedMap.values()];
-      } else if (!(options.summary && issues.length === 0 && relatedIssues.value.length > 0)) {
+      } else if (!(options.summary && issues.length === 0 && previousIssues.length > 0)) {
         relatedIssues.value = issues;
       }
       if (!found) {

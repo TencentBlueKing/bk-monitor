@@ -26,10 +26,19 @@
 import { shallowRef } from 'vue';
 
 import { Message } from 'bkui-vue';
-import { linkAlert } from 'monitor-api/modules/issue';
+import { createIssueFromAlert, linkAlert } from 'monitor-api/modules/issue';
 import { useI18n } from 'vue-i18n';
 
-import type { FollowUpDialogProps, LinkAlertResponse } from '../types';
+import type {
+  AlertIssueItem,
+  CreateIssueDisplayInfo,
+  CreateIssueFormData,
+  CreateIssueRequest,
+  CreateIssueResponse,
+  FollowUpDialogProps,
+  FollowUpResultMode,
+  LinkAlertResponse,
+} from '../types';
 
 export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   const { t } = useI18n();
@@ -38,10 +47,38 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   const submitLoading = shallowRef(false);
   /** 结果弹窗是否显示 */
   const resultShow = shallowRef(false);
+  /** 结果弹窗来源 */
+  const resultMode = shallowRef<FollowUpResultMode>('link');
   /** 结果 Issue ID */
   const resultIssueId = shallowRef('');
   /** 结果 Issue 名称 */
   const resultIssueName = shallowRef('');
+  /** 新建成功后的摘要兜底 Issue 数据 */
+  const resultIssueFallback = shallowRef<AlertIssueItem | null>(null);
+  /** 新建完成态：预期解决时间（Unix 秒） */
+  const resultExpectedResolveTime = shallowRef<null | number>(null);
+  /** 新建完成态：超时通知提醒人展示名称 */
+  const resultRemindReceiverNames = shallowRef<string[]>([]);
+  /** 新建完成态：是否请求了快捷屏蔽 */
+  const resultShieldRequested = shallowRef(false);
+  /** 新建完成态：快捷屏蔽展示信息 */
+  const resultShieldDisplay = shallowRef<CreateIssueDisplayInfo['shield']>({
+    dimensions: '--',
+    enabled: false,
+    end_time: '',
+    strategy: '--',
+  });
+  /** 快捷屏蔽失败信息；null 表示无失败 */
+  const resultShieldError = shallowRef<null | string>(null);
+  /** 跟进提交失败状态（控制失败提示框与重试按钮） */
+  const submitError = shallowRef(false);
+  /** 新建 Issue 幂等键（失败重试沿用，重置/成功后清空） */
+  let createRequestId = '';
+
+  /** 关闭失败提示 */
+  function clearSubmitError() {
+    submitError.value = false;
+  }
 
   /**
    * @description 将未知异常转为对象
@@ -58,6 +95,7 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
    * @returns {void}
    */
   function handleLinkError(error: unknown) {
+    submitError.value = true;
     const errorObj = toRecord(error);
     const data = toRecord(errorObj.data);
     const response = toRecord(errorObj.response);
@@ -75,8 +113,114 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     });
   }
 
+  /** 获取本次新建 Issue 的幂等键 */
+  function getCreateRequestId(): string {
+    if (!createRequestId) {
+      createRequestId = generateClientRequestId();
+    }
+    return createRequestId;
+  }
+
+  /** 新建 Issue 失败提示 */
+  function handleCreateError(error: unknown) {
+    submitError.value = true;
+    const errorObj = toRecord(error);
+    const data = toRecord(errorObj.data);
+    const response = toRecord(errorObj.response);
+    const responseData = toRecord(response.data);
+    const code = errorObj.code ?? data.code ?? responseData.code;
+    const status = errorObj.status ?? response.status;
+    if (Number(code) === 3327015 || Number(status) === 404) {
+      Message({ theme: 'error', message: t('无法定位该告警') });
+      return;
+    }
+    if (data.issue_id || responseData.issue_id) {
+      Message({ theme: 'error', message: t('Issue 已创建但关联失败，请重试') });
+      return;
+    }
+    const serverMessage = data.message ?? responseData.message ?? errorObj.message;
+    Message({
+      theme: 'error',
+      message:
+        typeof serverMessage === 'string' && serverMessage
+          ? `${t('新建 Issue 失败')}：${serverMessage}`
+          : t('新建 Issue 失败'),
+    });
+  }
+
+  /** 构造新建成功后的摘要兜底 Issue */
+  function buildCreateIssueFallback(res: CreateIssueResponse, issueId: string, issueName: string): AlertIssueItem {
+    return {
+      id: issueId,
+      name: issueName,
+      status: (res.status || 'unresolved') as AlertIssueItem['status'],
+      assignee: Array.isArray(res.assignee) ? res.assignee.map(item => String(item)) : [],
+      expected_resolve_time: res.expected_resolve_time ?? null,
+      is_overdue: false,
+      remind_receivers: Array.isArray(res.remind_receivers)
+        ? res.remind_receivers.map(item => ({ type: item.type, id: item.id }))
+        : [],
+    };
+  }
+
+  /** 从告警新建 Issue */
+  async function submitCreate(data: CreateIssueFormData, displayInfo?: CreateIssueDisplayInfo) {
+    if (submitLoading.value) return;
+    submitError.value = false;
+    submitLoading.value = true;
+    try {
+      const payload: CreateIssueRequest = {
+        bk_biz_id: Number(props.bizId),
+        alert_id: props.alertId,
+        client_request_id: getCreateRequestId(),
+        expected_resolve_time: data.expected_resolve_time,
+        remind_receivers: data.remind_receivers.map(({ type, id }) => ({ type, id })),
+        shield: data.shield,
+      };
+      const res = await createIssueFromAlert<CreateIssueRequest, CreateIssueResponse>(payload, { needMessage: false });
+      const issueId = String(res?.issue_id || '');
+      if (!issueId) {
+        submitError.value = true;
+        Message({ theme: 'error', message: t('新建 Issue 失败') });
+        return;
+      }
+      const issueName = res.name || issueId;
+      resultMode.value = 'create';
+      resultIssueId.value = issueId;
+      resultIssueName.value = issueName;
+      resultIssueFallback.value = buildCreateIssueFallback(res, issueId, issueName);
+      resultExpectedResolveTime.value = res.expected_resolve_time ?? data.expected_resolve_time;
+      const fallbackNames = Array.isArray(res.remind_receivers)
+        ? res.remind_receivers.map(item => String(item.id))
+        : data.remind_receivers.map(item => String(item.id));
+      resultRemindReceiverNames.value = displayInfo?.remind_receiver_names?.length
+        ? displayInfo.remind_receiver_names
+        : fallbackNames;
+      const displayShield = displayInfo?.shield || {
+        dimensions: '--',
+        enabled: Boolean(data.shield?.enabled),
+        end_time: '',
+        strategy: '--',
+      };
+      resultShieldDisplay.value = displayShield;
+      const shieldResult = res.shield_result;
+      const shieldRequested =
+        typeof shieldResult?.requested === 'boolean' ? shieldResult.requested : Boolean(data.shield?.enabled);
+      resultShieldRequested.value = shieldRequested;
+      resultShieldError.value =
+        shieldRequested && shieldResult?.status === 'failed' ? String(shieldResult.error || '') : null;
+      resultShow.value = true;
+    } catch (error) {
+      handleCreateError(error);
+    } finally {
+      submitLoading.value = false;
+    }
+  }
+
   /** 提交关联已有 Issue */
   async function submitLink(issueId: string, issueName: string) {
+    if (submitLoading.value) return;
+    submitError.value = false;
     submitLoading.value = true;
     try {
       await linkAlert<{ alert_id: string; bk_biz_id: number; issue_id: string }, LinkAlertResponse>(
@@ -87,8 +231,20 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
         },
         { needMessage: false }
       );
+      resultMode.value = 'link';
       resultIssueId.value = issueId;
       resultIssueName.value = issueName;
+      resultIssueFallback.value = null;
+      resultExpectedResolveTime.value = null;
+      resultRemindReceiverNames.value = [];
+      resultShieldRequested.value = false;
+      resultShieldDisplay.value = {
+        dimensions: '--',
+        enabled: false,
+        end_time: '',
+        strategy: '--',
+      };
+      resultShieldError.value = null;
       resultShow.value = true;
     } catch (error) {
       handleLinkError(error);
@@ -105,8 +261,22 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   /** 清空结果弹窗数据 */
   function clearResultState() {
     resultShow.value = false;
+    resultMode.value = 'link';
     resultIssueId.value = '';
     resultIssueName.value = '';
+    resultIssueFallback.value = null;
+    resultExpectedResolveTime.value = null;
+    resultRemindReceiverNames.value = [];
+    resultShieldRequested.value = false;
+    resultShieldDisplay.value = {
+      dimensions: '--',
+      enabled: false,
+      end_time: '',
+      strategy: '--',
+    };
+    resultShieldError.value = null;
+    submitError.value = false;
+    createRequestId = '';
   }
 
   /** 重置提交状态 */
@@ -118,11 +288,29 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   return {
     submitLoading,
     resultShow,
+    resultMode,
     resultIssueId,
     resultIssueName,
+    resultIssueFallback,
+    resultExpectedResolveTime,
+    resultRemindReceiverNames,
+    resultShieldRequested,
+    resultShieldDisplay,
+    resultShieldError,
+    submitError,
+    clearSubmitError,
+    submitCreate,
     submitLink,
     hideResult,
     clearResultState,
     resetSubmitState,
   };
+}
+
+/** 生成幂等请求 ID */
+function generateClientRequestId(): string {
+  if (typeof window !== 'undefined' && typeof window.crypto?.randomUUID === 'function') {
+    return window.crypto.randomUUID();
+  }
+  return `followup-${Date.now()}-${Math.random().toString(16).slice(2, 10)}${Math.random().toString(16).slice(2, 10)}`;
 }

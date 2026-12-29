@@ -548,6 +548,8 @@ export default {
   '有权限时可继续新建或关联。': 'You can continue to create or link if you have permission.',
   关联成功: 'Linked successfully',
   关联失败: 'Link failed',
+  '新建 Issue 失败': 'Failed to create Issue',
+  'Issue 已创建但关联失败，请重试': 'Issue was created but linking the alert failed. Please try again.',
   当前告警已关联: 'The current alert has been linked to',
   '该 Issue 已合并，请关联主 Issue': 'This Issue has been merged. Please link the main Issue.',
   合并后保留: 'After merging, retain',

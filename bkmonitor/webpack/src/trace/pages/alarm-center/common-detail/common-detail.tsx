@@ -349,6 +349,7 @@ export default defineComponent({
           mealInfo={mealInfo.value}
         />
         <AlarmFollowUpDialog
+          alertDetail={alarmDetail.value}
           alertId={alarmId.value}
           bizId={bizId.value}
           isShow={followUpDialogShow.value}

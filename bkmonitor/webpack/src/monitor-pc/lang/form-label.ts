@@ -891,6 +891,7 @@ export default {
   未设置: 'Not set',
   '选择 Issue': 'Select Issue',
   预期解决时间: 'Expected Resolve Time',
+  Issue预期解决时间: 'Issue Expected Resolve Time',
   超时通知提醒人: 'Timeout Notification Receivers',
   当前告警屏蔽: 'Current Alert Shield',
   升级: 'Upgrade',
