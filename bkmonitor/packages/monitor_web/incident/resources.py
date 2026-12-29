@@ -62,6 +62,7 @@ from fta_web.alert.resources import BaseTopNResource
 from fta_web.alert.serializers import AlertSearchSerializer
 from fta_web.alert.utils import slice_time_interval
 from fta_web.models.alert import SearchHistory, SearchType
+from iam_engine.exceptions import ProviderUnavailable
 from monitor_web.incident.events.resources import IncidentEventsDetailResource, IncidentEventsSearchResource  # noqa
 from monitor_web.incident.metrics.resources import IncidentMetricsSearchResource  # noqa
 from monitor_web.incident.serializers import IncidentSearchSerializer
@@ -521,11 +522,39 @@ class IncidentListResource(IncidentBaseResource):
     def get_authorized_query_biz_ids(bk_biz_ids):
         """返回原查询的授权 ID，完整解析时同时返回普通空间选择器中的可见范围。"""
         permission = Permission(username=get_global_user(), bk_tenant_id=get_request_tenant_id())
+        requested_biz_ids = [biz_id for biz_id in (bk_biz_ids or []) if biz_id not in (None, "")]
         visible_ids = None
+        rows = None
+        complete = False
         if not hasattr(SpaceApi, "read_space_records"):
             rows = permission.filter_space_list_by_action(ActionEnum.VIEW_BUSINESS)
         else:
-            rows, complete = permission.list_authorized_space_records_with_status(ActionEnum.VIEW_BUSINESS)
+            unique_requested_biz_ids = list(dict.fromkeys(requested_biz_ids))
+            is_all_canonical = bool(unique_requested_biz_ids) and all(
+                isinstance(biz_id, int) and not isinstance(biz_id, bool) and biz_id != 0
+                for biz_id in unique_requested_biz_ids
+            )
+            candidate_biz_ids = unique_requested_biz_ids if is_all_canonical else []
+            use_narrowed = (
+                is_all_canonical
+                and not (set(unique_requested_biz_ids) & MONITOR_SCOPE_QUERY_SENTINELS)
+                and bool(getattr(permission, "bk_tenant_id", ""))
+            )
+            if use_narrowed:
+                try:
+                    rows, complete = permission.list_authorized_space_records_with_status(
+                        ActionEnum.VIEW_BUSINESS, candidate_biz_ids=candidate_biz_ids
+                    )
+                except ProviderUnavailable:
+                    raise
+                except Exception:
+                    logger.warning(
+                        "narrowed incident space scope query failed, fallback to full space list",
+                        exc_info=True,
+                    )
+                    rows = None
+            if rows is None:
+                rows, complete = permission.list_authorized_space_records_with_status(ActionEnum.VIEW_BUSINESS)
             # External links use a separate directory grant. The service's skip-check mode also
             # cannot determine the signed-in user's directory count from this lookup.
             if (
@@ -535,7 +564,6 @@ class IncidentListResource(IncidentBaseResource):
             ):
                 visible_ids = {row["bk_biz_id"] for row in rows if not is_disabled_bkms_space(row)}
         authorized_biz_ids = list(dict.fromkeys(row["bk_biz_id"] for row in rows))
-        requested_biz_ids = [biz_id for biz_id in (bk_biz_ids or []) if biz_id not in (None, "")]
         if not requested_biz_ids or set(requested_biz_ids) & MONITOR_SCOPE_QUERY_SENTINELS:
             return authorized_biz_ids, visible_ids
 
