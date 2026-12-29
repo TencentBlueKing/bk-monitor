@@ -1,14 +1,11 @@
 """V4 迁移前检查 Transfer 采集项，仅为确认的内置单数据节点 ES 降低副本。"""
 
 import logging
-import os
 import re
 from collections import Counter
 from contextlib import ExitStack, nullcontext
 from copy import copy
 
-import yaml
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
@@ -28,7 +25,6 @@ from apps.log_databus.management.commands.migrate_log_collectors_to_v4 import (
 from apps.log_databus.models import CollectorConfig
 from apps.log_databus.tasks.collector import modify_result_table_sync
 from apps.log_esquery.utils.es_client import get_es_client
-from apps.log_search.constants import CollectorScenarioEnum
 from apps.log_search.models import LogIndexSet
 from apps.utils.local import temporary_request
 
@@ -37,37 +33,8 @@ class Blocked(Exception):
     """可安全输出的阻塞原因。"""
 
 
-def builtin_collectors():
-    path = os.getenv("BK_LOG_BUILTIN_COLLECT_CONFIG_PATH")
-    if not path:
-        return {}
-    try:
-        with open(path, encoding="utf-8") as stream:
-            entries = yaml.safe_load(stream)["builtin_collect"]
-        result = {}
-        for entry in entries:
-            data_id = int(entry["dataId"])
-            if data_id in result:
-                raise CommandError("内置清单存在重复 DataID")
-            if BUILT_IN_MIN_DATAID <= data_id <= BUILT_IN_MAX_DATAID:
-                result[data_id] = entry["moduleName"].replace("-", "_")
-        return result
-    except FileNotFoundError:
-        # 常驻容器可能继承了初始化任务的清单路径，但没有挂载该文件。
-        return {}
-    except (OSError, KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError):
-        raise CommandError("无法读取内置采集清单，请检查 BK_LOG_BUILTIN_COLLECT_CONFIG_PATH") from None
-
-
-def is_builtin(collector, tenant, manifest):
-    return (
-        tenant == settings.BK_APP_TENANT_ID
-        and collector.bk_biz_id == collector.get_bk_biz_id() == settings.BLUEKING_BK_BIZ_ID
-        and collector.collector_scenario_id == CollectorScenarioEnum.CUSTOM.value
-        and collector.bk_app_code == settings.APP_CODE
-        and collector.collector_config_name_en
-        and manifest.get(collector.bk_data_id) == collector.collector_config_name_en
-    )
+def is_builtin(data_id: int | None) -> bool:
+    return data_id is not None and BUILT_IN_MIN_DATAID <= data_id <= BUILT_IN_MAX_DATAID
 
 
 def read_storage(collector):
@@ -276,7 +243,11 @@ class Command(BaseCommand):
         scope.add_argument("--bk_biz_id", type=int)
         scope.add_argument("--all", action="store_true", help="检查该租户的所有 Transfer 采集项")
         parser.add_argument("--collector_config_ids", type=int, nargs="+", help="指定业务下的采集项 ID，以空格分隔")
-        parser.add_argument("--builtin-only", action="store_true", help="仅处理清单可核实的内置采集项")
+        parser.add_argument(
+            "--builtin-only",
+            action="store_true",
+            help=f"仅处理 DataID 在 {BUILT_IN_MIN_DATAID} 至 {BUILT_IN_MAX_DATAID} 之间（含两端）的采集项",
+        )
         parser.add_argument("--config-only", action="store_true", help="仅校正受管索引已全部转绿的采集项配置，不改 ES")
         parser.add_argument("--builtin-es-cluster-id", type=int, help="经部署方确认的蓝鲸自带单数据节点 ES 集群 ID")
         parser.add_argument("--confirm", action="store_true", help="确认接受零副本风险并执行修复，默认只预演")
@@ -291,13 +262,6 @@ class Command(BaseCommand):
         if apply and ((options["builtin_es_cluster_id"] or 0) <= 0 or not (ids or options["builtin_only"])):
             raise CommandError("正式执行须指定 --builtin-es-cluster-id，并使用 --builtin-only 或指定采集项 ID")
         selected = get_scope(options["bk_tenant_id"], biz, ids)
-        manifest = builtin_collectors()
-        if not manifest:
-            if options["builtin_only"]:
-                raise CommandError(
-                    "无法执行 --builtin-only，请将 BK_LOG_BUILTIN_COLLECT_CONFIG_PATH 指向有效的内置采集清单"
-                )
-            self.stdout.write("未找到有效的内置采集清单，无法识别内置项。修复时请指定业务和采集项 ID。")
         self.stdout.write(f"mode={'APPLY' if apply else 'PREVIEW'} selected={len(selected)}")
         counts = Counter()
         level = logging.root.manager.disable
@@ -308,7 +272,7 @@ class Command(BaseCommand):
                 clients = {}
                 for pk in selected:
                     try:
-                        status = self.run_one(pk, options, manifest, clients, stack)
+                        status = self.run_one(pk, options, clients, stack)
                     except Blocked as exc:
                         status = f"BLOCKED {exc}"
                     except IndexProbeError as exc:
@@ -323,7 +287,7 @@ class Command(BaseCommand):
         if counts["BLOCKED"] or counts["FAILED"]:
             raise CommandError("存在未完成的采集项，请回读 ES 和 Metadata 后重新预演")
 
-    def run_one(self, pk, options, manifest, clients, stack):
+    def run_one(self, pk, options, clients, stack):
         apply = options["confirm"]
         tenant = options["bk_tenant_id"]
         biz = options["bk_biz_id"]
@@ -332,9 +296,9 @@ class Command(BaseCommand):
             collector = (query.select_for_update() if apply else query).get(pk=pk)
             if biz is not None and collector.bk_biz_id != biz:
                 raise Blocked("业务已变化")
-            builtin = is_builtin(collector, tenant, manifest)
+            builtin = is_builtin(collector.bk_data_id)
             if options["builtin_only"] and not builtin:
-                return "SKIP 非内置或无法核实"
+                return "SKIP 非内置采集项或缺少 DataID"
             if (
                 collector.etl_processor != ETLProcessorChoices.TRANSFER.value
                 or collector.storage_cluster_type != STORAGE_CLUSTER_TYPE
@@ -370,7 +334,7 @@ class Command(BaseCommand):
         remote = int(index_settings["number_of_replicas"])
         self.stdout.write(
             f"collector_config_id={collector.pk} biz={collector.bk_biz_id} table={collector.table_id} "
-            f"index_set={collector.index_set_id} builtin={bool(builtin)} cluster={cluster_id} "
+            f"index_set={collector.index_set_id} data_id={collector.bk_data_id} builtin={builtin} cluster={cluster_id} "
             f"metadata={remote} local={collector.storage_replies} indices={len(rows)} yellow={len(yellow)}"
         )
         for row in targets:
@@ -417,7 +381,7 @@ class Command(BaseCommand):
             f"metadata_change={remote != 0} local_change={collector.storage_replies != 0}"
         )
         if not builtin and not options["collector_config_ids"]:
-            return "REVIEW 非内置或无法核实，请按业务显式指定采集项"
+            return "REVIEW 非内置采集项，请按业务显式指定采集项"
         if yellow:
             self.stdout.write("  分配检查通过，未分配副本仅受同分片不能共用数据节点的限制")
         if not options["confirm"]:

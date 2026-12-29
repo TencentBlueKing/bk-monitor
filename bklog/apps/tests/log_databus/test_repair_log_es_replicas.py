@@ -2,7 +2,7 @@ from contextlib import nullcontext, redirect_stdout
 from copy import deepcopy
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import Mock, patch
 
 from django.core.management import CommandError, call_command
 from django.test import SimpleTestCase, override_settings
@@ -10,8 +10,6 @@ from django.test import SimpleTestCase, override_settings
 from apps.log_databus.management.commands import repair_log_es_replicas as repair
 
 
-@patch.dict(repair.os.environ, {"BK_LOG_BUILTIN_COLLECT_CONFIG_PATH": "manifest"})
-@override_settings(BK_APP_TENANT_ID="sample", BLUEKING_BK_BIZ_ID=101, APP_CODE="unit")
 class RepairReplicaTests(SimpleTestCase):
     def mock(self, obj, name):
         patcher = patch.object(obj, name)
@@ -23,9 +21,6 @@ class RepairReplicaTests(SimpleTestCase):
         self.item = SimpleNamespace(
             pk=11,
             bk_biz_id=101,
-            bk_app_code="unit",
-            collector_config_name_en="sample",
-            collector_scenario_id=repair.CollectorScenarioEnum.CUSTOM.value,
             get_bk_biz_id=lambda: 101,
             bk_data_id=repair.BUILT_IN_MIN_DATAID,
             is_active=True,
@@ -40,12 +35,6 @@ class RepairReplicaTests(SimpleTestCase):
         self.mock(repair, "get_request_for_collector")
         self.mock(repair, "temporary_request").return_value = nullcontext()
         self.mock(repair.transaction, "atomic").return_value = nullcontext()
-        self.manifest = mock_open(
-            read_data=f"builtin_collect:\n  - dataId: {self.item.bk_data_id}\n    moduleName: sample\n"
-        )
-        manifest_patch = patch.object(repair, "open", self.manifest, create=True)
-        manifest_patch.start()
-        self.addCleanup(manifest_patch.stop)
         self.objects = self.mock(repair.CollectorConfig, "objects")
         self.objects.select_for_update.return_value = self.objects
         self.objects.get.return_value = self.item
@@ -181,9 +170,12 @@ class RepairReplicaTests(SimpleTestCase):
         self.save.assert_not_called()
         self.local.assert_not_called()
 
-    def test_unknown_collector_requires_explicit_business_and_id(self):
-        self.item.collector_config_name_en = "custom"
-        self.assertIn("REVIEW", self.run_command("--all"))
+    def test_non_builtin_requires_explicit_business_and_id(self):
+        self.item.bk_data_id = repair.BUILT_IN_MAX_DATAID + 1
+        repair.TransferApi.get_result_table.return_value["bk_data_id"] = self.item.bk_data_id
+        preview = self.run_command("--all")
+        self.assertIn("builtin=False", preview)
+        self.assertIn("REVIEW", preview)
         self.assertIn("SKIP", self.apply())
         self.assert_no_writes()
         self.assertIn(
@@ -501,36 +493,24 @@ class RepairReplicaTests(SimpleTestCase):
         self.assertIn("WOULD_REPAIR", self.out.getvalue())
         self.assert_no_writes()
 
-    def test_missing_mount_allows_preview_and_explicit_repair(self):
-        self.manifest.side_effect = FileNotFoundError
-        preview = self.run_command("--all")
-        self.assertIn("builtin=False", preview)
-        self.assertIn("REVIEW", preview)
-        self.out = StringIO()
-        flags = ("--bk_biz_id", "101", "--collector_config_ids", "11", "--builtin-es-cluster-id", "17")
-        self.assertIn("WOULD_REPAIR", self.run_command(*flags))
+    def test_builtin_range_includes_both_endpoints(self):
+        for data_id in (repair.BUILT_IN_MIN_DATAID, repair.BUILT_IN_MIN_DATAID + 1, repair.BUILT_IN_MAX_DATAID):
+            with self.subTest(data_id=data_id):
+                self.item.bk_data_id = data_id
+                repair.TransferApi.get_result_table.return_value["bk_data_id"] = data_id
+                self.out = StringIO()
+                preview = self.run_command("--all", "--builtin-only")
+                self.assertIn(f"data_id={data_id} builtin=True", preview)
+                self.assertIn("WOULD_REPAIR", preview)
         self.assert_no_writes()
-        self.assertIn("REPAIRED", self.run_command(*flags, "--confirm"))
-        self.put.assert_called_once()
 
-    def test_missing_mount_disallows_builtin_only(self):
-        self.manifest.side_effect = FileNotFoundError
-        with self.assertRaisesMessage(CommandError, "--builtin-only"):
-            self.apply()
+    def test_builtin_only_skips_missing_and_out_of_range_data_ids(self):
+        for data_id in (None, repair.BUILT_IN_MIN_DATAID - 1, repair.BUILT_IN_MAX_DATAID + 1):
+            with self.subTest(data_id=data_id):
+                self.item.bk_data_id = data_id
+                self.out = StringIO()
+                self.assertIn("SKIP 非内置", self.apply())
         self.indices.assert_not_called()
-        self.assert_no_writes()
-
-    def test_unreadable_manifest_is_not_a_missing_mount(self):
-        self.manifest.side_effect = PermissionError
-        with self.assertRaisesMessage(CommandError, "无法读取内置采集清单"):
-            self.run_command("--all")
-        self.indices.assert_not_called()
-        self.assert_no_writes()
-
-    @patch.dict(repair.os.environ, {"BK_LOG_BUILTIN_COLLECT_CONFIG_PATH": ""})
-    def test_no_manifest_disallows_batch(self):
-        with self.assertRaises(CommandError):
-            self.apply()
         self.assert_no_writes()
 
     def test_auto_expand_replicas(self):
@@ -546,18 +526,6 @@ class RepairCommandTests(SimpleTestCase):
         with redirect_stdout(output):
             repair.Command().print_help("manage.py", "repair_log_es_replicas")
         self.assertIn("--builtin-es-cluster-id", output.getvalue())
-
-    @patch.dict(repair.os.environ, {"BK_LOG_BUILTIN_COLLECT_CONFIG_PATH": "manifest"})
-    def test_manifest_matches_builtin_importer(self):
-        data_id = repair.BUILT_IN_MIN_DATAID
-        entry = f"  - dataId: {data_id}\n    moduleName: unit-test\n"
-        with patch("builtins.open", mock_open(read_data="builtin_collect:\n" + entry)):
-            self.assertEqual(repair.builtin_collectors(), {data_id: "unit_test"})
-        with (
-            patch("builtins.open", mock_open(read_data="builtin_collect:\n" + entry * 2)),
-            self.assertRaises(CommandError),
-        ):
-            repair.builtin_collectors()
 
     @override_settings(ENABLE_MULTI_TENANT_MODE=False, BK_APP_TENANT_ID="sample")
     def test_reject_wrong_tenant(self):
