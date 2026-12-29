@@ -241,7 +241,7 @@ class Command(BaseCommand):
         parser.add_argument("--bk_tenant_id", required=True)
         scope = parser.add_mutually_exclusive_group(required=True)
         scope.add_argument("--bk_biz_id", type=int)
-        scope.add_argument("--all", action="store_true", help="检查该租户的所有 Transfer 采集项")
+        scope.add_argument("--all", action="store_true", help="处理该租户下符合条件的内置和自建 Transfer 采集项")
         parser.add_argument("--collector_config_ids", type=int, nargs="+", help="指定业务下的采集项 ID，以空格分隔")
         parser.add_argument(
             "--builtin-only",
@@ -259,8 +259,10 @@ class Command(BaseCommand):
         apply = options["confirm"]
         if ids and (biz is None or any(i <= 0 for i in ids)):
             raise CommandError("请使用 --bk_biz_id 和有效的 --collector_config_ids")
-        if apply and ((options["builtin_es_cluster_id"] or 0) <= 0 or not (ids or options["builtin_only"])):
-            raise CommandError("正式执行须指定 --builtin-es-cluster-id，并使用 --builtin-only 或指定采集项 ID")
+        if apply and (options["builtin_es_cluster_id"] or 0) <= 0:
+            raise CommandError("正式执行须指定有效的 --builtin-es-cluster-id")
+        if apply and not (options["all"] or ids or options["builtin_only"]):
+            raise CommandError("按业务执行须指定 --collector_config_ids 或使用 --builtin-only")
         selected = get_scope(options["bk_tenant_id"], biz, ids)
         self.stdout.write(f"mode={'APPLY' if apply else 'PREVIEW'} selected={len(selected)}")
         counts = Counter()
@@ -380,7 +382,7 @@ class Command(BaseCommand):
             f"  target_replicas=0 physical_changes={len(yellow)} "
             f"metadata_change={remote != 0} local_change={collector.storage_replies != 0}"
         )
-        if not builtin and not options["collector_config_ids"]:
+        if not builtin and not options["all"] and not options["collector_config_ids"]:
             return "REVIEW 非内置采集项，请按业务显式指定采集项"
         if yellow:
             self.stdout.write("  分配检查通过，未分配副本仅受同分片不能共用数据节点的限制")
