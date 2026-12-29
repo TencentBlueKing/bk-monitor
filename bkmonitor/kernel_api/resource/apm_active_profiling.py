@@ -17,26 +17,33 @@ specific language governing permissions and limitations under the License.
   调用方由网关的应用权限审批与 app_code 的业务授权控制，网关请求按实际操作的业务再校验一次应用授权；
 - 用户态请求必有用户，应用态请求可以声明操作人，两种情况都按页面权限校验这个人能否访问实际操作的业务；
 - 写操作不需要 confirm；
-- 立即执行返回 task_id（执行行 id），查询与导出带上它精确定位，避免同一毫秒并发下发时定位到另一次执行；
-  执行详情在本进程直接调用后台接口按业务、时间与 task_id 精确查找（含 ES 回退），不经过任务历史分页；
-- 结果只在主机成功结束后查询，parsing 期间数据还未刷盘，调用方继续轮询。
+- 立即执行返回 execution_id（执行行 id，与 task_id 相同），查询与导出只带它即可精确定位；原来的三个定位字段仍可用，
+  带 task_id 时同样精确。执行详情在本进程直接调用后台接口精确查找（含 ES 回退），不经过任务历史分页；
+- 结果只在主机成功结束后查询，parsing 期间数据还未刷盘；查询返回 ready（数据可取）与 terminal（不用再等），
+  调用方据此决定继续轮询还是取结果，不必自己解释两层状态。
 
 参数组装、目标主机解析、TopN 裁剪与 pprof 发布复用 MCP 门面的函数，门面本身不改动。
+计划、执行列表与配置接口见 kernel_api.resource.apm_active_profiling_plan。
 """
 
 import copy
+import json
 import logging
 import time
 from datetime import datetime
+from urllib.parse import quote, urljoin
 
+from django.conf import settings
 from django.utils import timezone
 from django.utils.translation import gettext as _
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from apm.constants import ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED, ACTIVE_PROFILING_SUCCEED_STATUSES
+from apm.models import ActiveProfilingExecution
 from apm.resources import QueryActiveProfilingExecutionDetailResource
 from apm_web.profile.active_collection import resources as active_collection
+from apm_web.profile.active_collection.constants import SCHEDULE_TYPE_CHOICES
 from apm_web.profile.active_collection.serializers import TaskSubmitRequestSerializer
 from bkmonitor.iam.drf import ViewBusinessPermission
 from bkmonitor.utils.request import get_request, get_request_tenant_id
@@ -56,12 +63,17 @@ from kernel_api.resource.apm import (
     user_facing_errors,
     validate_page_request,
 )
+from kernel_api.resource.apm_active_profiling_suggestion import build_suggestion
 
 logger = logging.getLogger(__name__)
 
 # 只有成功结束、且已过数据刷盘窗口（parsing）的主机才有可查询的结果
 RESULT_READY_STATUSES = ACTIVE_PROFILING_SUCCEED_STATUSES
 PARSING_STATUS = "parsing"
+# 还会变化的主机状态。自动升级 bkmonitorbeat（PR #14123）合入后，升级期间的主机也是 running，同样继续等，这里不用改
+PENDING_STATUSES = ("running", PARSING_STATUS)
+# 采集端没采到样本时上报 failed，所以成功的主机查不到数据只会是还没入库；超过这么久仍没有就不再等
+RESULT_WAIT_MS = 5 * 60 * 1000
 
 
 def ensure_app_can_access_business(bk_biz_id):
@@ -115,12 +127,21 @@ class ActiveProfilingAppMixin:
 
 
 class ExecutionLocatorSerializer(ExecutionKeySerializer):
-    """执行定位键：立即执行的 task_id 是下发接口返回的执行行 id，传入后精确定位；计划执行必须传计划 ID"""
+    """执行定位键：传 execution_id（执行行 id，由下发与执行列表接口返回）即可。
+    不传时用执行方式、计划时间与 task_id 定位：立即执行的 task_id 就是执行行 id，传入后精确定位；计划执行必须传计划 ID"""
 
+    execution_id = serializers.IntegerField(label="执行 ID", min_value=1, required=False)
+    schedule_type = serializers.ChoiceField(label="执行方式", choices=SCHEDULE_TYPE_CHOICES, required=False)
+    scheduled_at = serializers.IntegerField(label="执行计划时间", required=False)
     task_id = serializers.IntegerField(label="任务 ID", min_value=1, required=False)
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        if "execution_id" in attrs:
+            return attrs
+        missing = [field for field in ("schedule_type", "scheduled_at") if field not in attrs]
+        if missing:
+            raise serializers.ValidationError({field: _("不传 execution_id 时必传") for field in missing})
         if attrs["schedule_type"] != "immediate" and "task_id" not in attrs:
             raise serializers.ValidationError({"task_id": _("once_at/cron 执行必须传 task_id")})
         return attrs
@@ -135,10 +156,58 @@ class HostLocatorSerializer(ExecutionLocatorSerializer):
 
 
 def build_execution_key(validated_request_data):
+    """后台按执行方式、计划时间与 task_id 查找执行、匹配样本标签，传 execution_id 时先换成这组定位键"""
+    if "execution_id" in validated_request_data:
+        return find_execution_key(validated_request_data)
     key = {field: validated_request_data[field] for field in ("bk_biz_id", "schedule_type", "scheduled_at")}
     if "task_id" in validated_request_data:
         key["task_id"] = validated_request_data["task_id"]
     return key
+
+
+def find_execution_key(validated_request_data):
+    """按执行行 id 在请求的业务内查找；同时传了其他定位字段时须与这次执行一致，不一致按不存在处理"""
+    bk_biz_id = validated_request_data["bk_biz_id"]
+    others = {
+        field: validated_request_data[field]
+        for field in ("schedule_type", "scheduled_at", "task_id")
+        if field in validated_request_data
+    }
+    execution = ActiveProfilingExecution.objects.filter(
+        bk_tenant_id=get_request_tenant_id(), bk_biz_id=bk_biz_id, id=validated_request_data["execution_id"], **others
+    ).first()
+    if execution is None:
+        raise ValidationError({"execution_id": _("执行记录不存在")})
+    key = {
+        "bk_biz_id": bk_biz_id,
+        "schedule_type": execution.schedule_type,
+        "scheduled_at": execution.scheduled_at,
+    }
+    # 早期的立即执行没有上报 task_id，执行行里是 0，样本也没有这个标签
+    if execution.task_id:
+        key["task_id"] = execution.task_id
+    return key
+
+
+def build_report_url(execution_key, bk_host_id=None):
+    """监控 Profiling 页面的采集结果链接：不指定主机时列出这次执行的全部主机，指定时直接打开该主机的结果。
+    查看要登录且有业务访问权限，结果过了 Profiling 数据保留期会显示已过期。
+
+    profiling 参数是前端 profiling-explore 页面的状态，只传定位需要的字段，其余由页面补默认值；页面调整这几个字段
+    （view.tab、collection.tab、collection.result）时要同步这里。立即执行不带 task_id：页面按下发时间定位立即执行"""
+    result = {"schedule_type": execution_key["schedule_type"], "scheduled_at": execution_key["scheduled_at"]}
+    if execution_key["schedule_type"] != "immediate":
+        result["task_id"] = execution_key["task_id"]
+    if bk_host_id is None:
+        result["scope"] = "execution"
+    else:
+        result.update(scope="host", bk_host_id=bk_host_id)
+    state = {"view": {"tab": "collection"}, "collection": {"tab": "results", "result": result}}
+    profiling = quote(json.dumps(state, separators=(",", ":")), safe="")
+    return urljoin(
+        settings.BK_MONITOR_HOST,
+        f"?bizId={execution_key['bk_biz_id']}#/trace/profiling-explore?profiling={profiling}",
+    )
 
 
 def get_execution_detail(execution_key):
@@ -157,6 +226,30 @@ def get_execution_detail(execution_key):
         if host.get("error_type") == ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED:
             host["message"] = _("采集作业下发失败，请检查目标主机的 Agent 状态后重试")
     return detail
+
+
+def mark_progress(execution_key, detail):
+    """给每台主机和整次执行标出 ready（数据已入库，可以查结果与导出）与 terminal（不用再等）。
+    主机：ready 即 terminal；未成功的主机结束后 terminal 而不 ready；成功却一直查不到数据的，超过 RESULT_WAIT_MS 后 terminal。
+    整次执行：全部主机都满足时才为真，部分主机失败时 terminal 为真、ready 为假，按主机的 ready 取结果"""
+    hosts = detail["hosts"]
+    succeeded = [host for host in hosts if host["status"] in RESULT_READY_STATUSES]
+    results = []
+    if succeeded:
+        with user_facing_errors():
+            results = active_collection.QueryResultDataTypesResource().bulk_request(
+                [build_result_key(execution_key, host) for host in succeeded]
+            )
+    ready_host_ids = {host["bk_host_id"] for host, result in zip(succeeded, results) if result["data_types"]}
+    now = int(time.time() * 1000)
+    for host in hosts:
+        host["ready"] = host["bk_host_id"] in ready_host_ids
+        if host["status"] in RESULT_READY_STATUSES:
+            host["terminal"] = host["ready"] or now - host["finished_at"] > RESULT_WAIT_MS
+        else:
+            host["terminal"] = host["status"] not in PENDING_STATUSES
+    detail["ready"] = all(host["ready"] for host in hosts)
+    detail["terminal"] = all(host["terminal"] for host in hosts)
 
 
 def find_execution_host(hosts, validated_request_data):
@@ -180,9 +273,8 @@ def find_execution_host(hosts, validated_request_data):
     return matched[0]
 
 
-def locate_result(execution_key, host, validated_request_data):
-    """定位单台主机一次采集的样本，返回 (主机摘要, 页面结果接口的定位参数, 本次采集包含的采样类型)；
-    带 task_id 时按样本的 task_id 标签精确匹配"""
+def build_result_key(execution_key, host):
+    """页面结果接口的定位参数；带 task_id 时按样本的 task_id 标签精确匹配"""
     result_key = {
         "bk_biz_id": execution_key["bk_biz_id"],
         "scheduled_at": execution_key["scheduled_at"],
@@ -192,7 +284,12 @@ def locate_result(execution_key, host, validated_request_data):
     }
     if "task_id" in execution_key:
         result_key["task_id"] = execution_key["task_id"]
+    return result_key
 
+
+def locate_result(execution_key, host, validated_request_data):
+    """定位单台主机一次采集的样本，返回 (主机摘要, 页面结果接口的定位参数, 本次采集包含的采样类型)"""
+    result_key = build_result_key(execution_key, host)
     processes = host.get("processes") or []
     if "pid" in validated_request_data:
         pid = validated_request_data["pid"]
@@ -224,7 +321,7 @@ def locate_result(execution_key, host, validated_request_data):
 
 
 class StartActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
-    """立即执行一次采集，返回执行定位键（schedule_type、scheduled_at、task_id）与目标主机"""
+    """立即执行一次采集，返回 execution_id、结果链接与目标主机"""
 
     requires_enabled = True
     RequestSerializer = StartActiveProfilingResource.RequestSerializer
@@ -249,7 +346,15 @@ class StartActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
                 validated_request_data["bk_biz_id"],
                 scheduled_at,
             )
+        execution_key = {
+            "bk_biz_id": validated_request_data["bk_biz_id"],
+            "schedule_type": "immediate",
+            "scheduled_at": scheduled_at,
+        }
         return {
+            # 立即执行的 task_id 就是执行行 id；计划执行的 task_id 是计划 ID，所以对外统一用 execution_id 定位
+            "execution_id": task_id,
+            "report_url": build_report_url(execution_key),
             "schedule_type": "immediate",
             "scheduled_at": scheduled_at,
             "task_id": task_id,
@@ -261,8 +366,8 @@ class StartActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
 
 
 class QueryActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
-    """查询一次执行：返回执行状态与全部主机状态；指定主机且该主机成功结束（不再是 parsing）时，
-    result 为该主机的函数 TopN，否则为 null，调用方按主机状态决定继续轮询还是终止"""
+    """查询一次执行：返回执行状态、全部主机状态、是否就绪与是否不用再等；指定主机且该主机成功结束（不再是 parsing）时，
+    result 为该主机的函数 TopN，否则为 null"""
 
     class RequestSerializer(HostLocatorSerializer):
         sort_by = serializers.ChoiceField(label="排序字段", choices=RESULT_SORT_FIELDS, default="self")
@@ -273,12 +378,24 @@ class QueryActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
     def perform_request(self, validated_request_data):
         execution_key = build_execution_key(validated_request_data)
         detail = get_execution_detail(execution_key)
-        result = None
+        result, bk_host_id = None, None
         if "bk_host_id" in validated_request_data or validated_request_data.get("ip"):
             host = find_execution_host(detail["hosts"], validated_request_data)
+            bk_host_id = host["bk_host_id"]
             if host["status"] in RESULT_READY_STATUSES:
                 result = self._query_top_n(execution_key, host, validated_request_data)
-        return {**detail, "result": result}
+        mark_progress(execution_key, detail)
+        for host in detail["hosts"]:
+            suggestion = build_suggestion(host)
+            if suggestion:
+                host["suggestion"] = suggestion
+        return {
+            **detail,
+            # 执行行由后台按上报的 Event 生成，还没生成时按 Event 回查，没有行 id
+            "execution_id": detail["id"],
+            "report_url": build_report_url(execution_key, bk_host_id),
+            "result": result,
+        }
 
     @staticmethod
     def _query_top_n(execution_key, host, validated_request_data):
@@ -347,6 +464,7 @@ class ExportActiveProfilingAppResource(ActiveProfilingAppMixin, Resource):
             "data_type": data_type,
             "data_types": data_types,
             "host": summary,
+            "report_url": build_report_url(execution_key, host["bk_host_id"]),
         }
         if "pid" in result_key:
             response["pid"] = result_key["pid"]

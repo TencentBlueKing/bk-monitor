@@ -891,6 +891,13 @@ def test_personal_tokens_are_opted_in_and_survive_merge(tmp_path):
         "user_apm_start_active_profiling": "apm",
         "user_apm_query_active_profiling_result": "apm",
         "user_apm_export_active_profiling_result": "apm",
+        "user_apm_get_active_profiling_config": "apm",
+        "user_apm_create_active_profiling_plan": "apm",
+        "user_apm_list_active_profiling_plans": "apm",
+        "user_apm_update_active_profiling_plan": "apm",
+        "user_apm_switch_active_profiling_plan": "apm",
+        "user_apm_delete_active_profiling_plan": "apm",
+        "user_apm_list_active_profiling_executions": "apm",
     }
     enabled = set()
     hidden_files = ("operation_mcp.yaml", "ops_mcp.yaml", "openclaw_recovering_mcp.yaml")
