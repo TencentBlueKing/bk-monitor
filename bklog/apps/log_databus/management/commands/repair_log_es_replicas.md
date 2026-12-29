@@ -40,5 +40,5 @@ SCOPE=(--all)
 - **限定集群**。用 `SCOPE=(--all --builtin-es-cluster-id 17)`，将 `17` 替换为目标默认集群 ID。其他集群的 yellow 索引只诊断，标记为 `BLOCKED`，不会写入。
 - **仅内置项**。用 `SCOPE=(--all --builtin-only)`。仅按 DataID 保留区间 `1110001` 至 `1119999`（含两端）识别，无需 YAML 清单。跳过 DataID 为空或区间外的采集项。
 - **指定业务和采集项**。用 `SCOPE=(--bk_biz_id 123 --collector_config_ids 456 789)`，替换为实际 ID。
-- **索引已绿但配置未同步**。在选定范围后执行 `SCOPE+=(--config-only)`，先预演再执行。仅校正配置，不改 ES。
+- **索引已绿但配置未同步**。在选定范围后执行 `SCOPE+=(--config-only)`，先预演再执行。受管索引全部转绿后，仅同步副本配置，不直接修改已有物理索引的副本数。Metadata 可能触发索引轮转及别名更新。
 - **FAILED / BLOCKED**。命令继续检查其他采集项，结束时返回非零。已完成的修改不自动回滚，按提示排查后重试。

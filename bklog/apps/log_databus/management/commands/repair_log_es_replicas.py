@@ -248,7 +248,14 @@ class Command(BaseCommand):
             action="store_true",
             help=f"仅处理 DataID 在 {BUILT_IN_MIN_DATAID} 至 {BUILT_IN_MAX_DATAID} 之间（含两端）的采集项",
         )
-        parser.add_argument("--config-only", action="store_true", help="仅校正受管索引已全部转绿的采集项配置，不改 ES")
+        parser.add_argument(
+            "--config-only",
+            action="store_true",
+            help=(
+                "受管索引全部转绿后，仅同步副本配置，不直接修改已有物理索引的副本数。"
+                "Metadata 可能触发索引轮转及别名更新。"
+            ),
+        )
         parser.add_argument("--builtin-es-cluster-id", type=int, help="可选，仅修复指定 ID 的默认 ES 集群")
         parser.add_argument("--confirm", action="store_true", help="确认接受零副本风险并执行修复，默认只预演")
 
