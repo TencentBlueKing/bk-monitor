@@ -32,17 +32,20 @@ export interface IIoSummaryCell {
 /** 列定义。只描述元数据，渲染逻辑由表格组件按 cellType 决定 */
 export interface ILlmColumn {
   cellType: LlmCellType;
-  /** 同时挂到表头 th 与单元格 td，用于列级样式 */
-  className?: string;
   /** 列 id，同时是视图行上的取值字段 */
   id: string;
   label: string;
   minWidth?: number;
-  /** 本地排序取值字段，指向视图行上的原始数值，供展开子表使用 */
-  sortBy?: string;
   /** 远程排序字段；缺省表示接口暂未提供该列的排序键 */
   sortField?: string;
   width?: number;
+}
+
+export interface ILlmSessionDetail {
+  appName: string;
+  bizId: number;
+  sessionId: string;
+  status: '' | LlmStatus;
 }
 
 /**
@@ -88,9 +91,8 @@ export interface ILlmTraceListData {
   offset: number;
 }
 
-/** 会话行。children 直接来自接口的 childs，展开时无需二次请求 */
+/** 会话行 */
 export interface ISessionRow {
-  children: ITraceRow[];
   /** 完整耗时，供紧凑展示的悬停提示使用 */
   elapsedDetailText: string;
   elapsedText: string;
@@ -117,19 +119,13 @@ export interface ITraceRow {
   /** 完整耗时，供紧凑展示的悬停提示使用 */
   elapsedDetailText: string;
   elapsedText: string;
-  /** 耗时原始值（微秒），供展开子表本地排序 */
-  elapsedValue: number;
   ioSummary: IIoSummaryCell;
   key: string;
   lastActiveText: string;
-  /** 最近活动时间原始值（微秒），供展开子表本地排序 */
-  lastActiveValue: number;
   sessionId: string;
   /** 未返回或非法枚举时为空串，渲染期回退占位 */
   status: '' | LlmStatus;
   tokens: ITokensCell;
-  /** Tokens 总量原始值，供展开子表本地排序 */
-  tokensTotalValue: number;
   traceId: string;
   userId: string;
 }
@@ -154,5 +150,5 @@ export type LlmRow = ISessionRow | ITraceRow;
 /** 会话或 Trace 状态，接口枚举 */
 export type LlmStatus = 'error' | 'success';
 
-/** 视角：会话视角按会话字段折叠，Trace 视角按 trace_id 平铺 */
+/** 会话视角按会话 ID 分组，Trace 视角按 trace_id 分组 */
 export type LlmViewMode = 'session' | 'trace';

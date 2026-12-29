@@ -29,20 +29,18 @@ import { formatElapsed, formatMicroTime, formatTokens } from './formatters';
 import type { IIoSummaryCell, ILlmTraceItem, ISessionRow, ITokensCell, ITraceRow, LlmStatus } from '../typings';
 
 export function toSessionRow(item: ILlmTraceItem): ISessionRow {
-  const children = (item.childs || []).map(toTraceRow);
   const elapsed = Math.max(0, item.end_time - item.start_time);
   return {
     key: item.group_id,
     sessionId: item.group_id,
     userId: item.user_id,
     lastActiveText: formatMicroTime(item.end_time),
-    traceCountText: `${children.length}`,
+    traceCountText: String(item.childs?.length ?? 0),
     ioSummary: toIoSummary(item),
     elapsedText: formatElapsed(elapsed),
     elapsedDetailText: formatElapsed(elapsed, true),
     tokens: toTokensCell(item.input_tokens || 0, item.output_tokens || 0),
     status: toStatus(item.status),
-    children,
   };
 }
 
@@ -55,13 +53,10 @@ export function toTraceRow(item: ILlmTraceItem): ITraceRow {
     traceId: item.trace_id || item.group_id,
     sessionId: item.conversation_id || EMPTY_TEXT,
     userId: item.user_id,
-    lastActiveValue: item.end_time,
     lastActiveText: formatMicroTime(item.end_time),
     ioSummary: toIoSummary(item),
-    elapsedValue: elapsed,
     elapsedText: formatElapsed(elapsed),
     elapsedDetailText: formatElapsed(elapsed, true),
-    tokensTotalValue: inputTokens + outputTokens,
     tokens: toTokensCell(inputTokens, outputTokens),
     status: toStatus(item.status),
   };
