@@ -119,7 +119,7 @@ class RepairReplicaTests(SimpleTestCase):
         return self.out.getvalue()
 
     def apply(self, *args):
-        return self.run_command("--all", "--builtin-only", "--builtin-es-cluster-id", "17", "--confirm", *args)
+        return self.run_command("--all", "--builtin-only", "--confirm", *args)
 
     def assert_no_writes(self):
         self.put.assert_not_called()
@@ -180,9 +180,7 @@ class RepairReplicaTests(SimpleTestCase):
         self.assert_no_writes()
         self.assertIn(
             "REPAIRED",
-            self.run_command(
-                "--bk_biz_id", "101", "--collector_config_ids", "11", "--builtin-es-cluster-id", "17", "--confirm"
-            ),
+            self.run_command("--bk_biz_id", "101", "--collector_config_ids", "11", "--confirm"),
         )
 
     def test_all_previews_and_repairs_builtin_and_custom_in_one_batch(self):
@@ -214,14 +212,13 @@ class RepairReplicaTests(SimpleTestCase):
             return self.item
 
         self.objects.get.side_effect = select_collector
-        flags = ("--all", "--builtin-es-cluster-id", "17")
-        preview = self.run_command(*flags)
+        preview = self.run_command("--all")
         self.assertIn("collector_config_id=11 WOULD_REPAIR", preview)
         self.assertIn("collector_config_id=12 WOULD_REPAIR", preview)
         self.assertIn("collector_config_id=13 SKIP 停用", preview)
         self.assert_no_writes()
         self.out = StringIO()
-        result = self.run_command(*flags, "--confirm")
+        result = self.run_command("--all", "--confirm")
         self.assertIn("collector_config_id=11 REPAIRED", result)
         self.assertIn("collector_config_id=12 REPAIRED", result)
         self.assertIn("REPAIRED=2 SKIP=1", result)
@@ -229,7 +226,7 @@ class RepairReplicaTests(SimpleTestCase):
         self.assertEqual([c.args[0]["table_id"] for c in self.save.call_args_list], ["sample.logs", "sample.custom"])
         self.assertEqual({pk: item.storage_replies for pk, item in items.items()}, {11: 0, 12: 0, 13: 1})
         self.out = StringIO()
-        self.assertIn("OK=2 SKIP=1", self.run_command(*flags, "--confirm"))
+        self.assertIn("OK=2 SKIP=1", self.run_command("--all", "--confirm"))
         self.assertEqual(self.put.call_count, 2)
         self.assertEqual(self.save.call_count, 2)
         self.assertEqual(self.local.call_count, 2)
@@ -238,7 +235,7 @@ class RepairReplicaTests(SimpleTestCase):
         self.item.bk_data_id = repair.BUILT_IN_MAX_DATAID + 1
         repair.TransferApi.get_result_table.return_value["bk_data_id"] = self.item.bk_data_id
         self.set_green()
-        flags = ("--all", "--builtin-es-cluster-id", "17", "--config-only")
+        flags = ("--all", "--config-only")
         self.assertIn("WOULD_REPAIR", self.run_command(*flags))
         self.assert_no_writes()
         self.assertIn("REPAIRED", self.run_command(*flags, "--confirm"))
@@ -266,10 +263,9 @@ class RepairReplicaTests(SimpleTestCase):
 
     def test_unbounded_writes_rejected(self):
         for args in (
-            ["--all", "--confirm"],
+            ["--all", "--builtin-es-cluster-id", "-1"],
             ["--all", "--confirm", "--builtin-es-cluster-id", "0"],
             ["--bk_biz_id", "101", "--confirm", "--builtin-es-cluster-id", "17"],
-            ["--all", "--builtin-only", "--confirm"],
             ["--all", "--collector_config_ids", "11", "--confirm"],
         ):
             with self.assertRaises(CommandError):
@@ -280,14 +276,26 @@ class RepairReplicaTests(SimpleTestCase):
         self.nodes = 2
         with self.assertRaises(CommandError):
             self.apply()
+        self.assertIn("BLOCKED 多数据节点集群", self.out.getvalue())
         self.nodes = 1
         self.storage["cluster_config"]["is_default_cluster"] = False
         with self.assertRaises(CommandError):
             self.apply()
-        self.storage["cluster_config"].update(is_default_cluster=True, cluster_id=99)
-        with self.assertRaises(CommandError):
-            self.apply()
+        self.assertIn("BLOCKED 非目标默认集群", self.out.getvalue())
+        self.set_green()
+        self.assertIn("SKIP 非目标默认集群", self.apply("--config-only"))
         self.assert_no_writes()
+
+    def test_optional_cluster_filter(self):
+        for args in ((), ("--confirm",)):
+            with self.assertRaises(CommandError):
+                self.run_command("--all", "--builtin-es-cluster-id", "99", *args)
+        self.assert_no_writes()
+        flags = ("--all", "--builtin-es-cluster-id", "17")
+        self.assertIn("WOULD_REPAIR", self.run_command(*flags))
+        self.assert_no_writes()
+        self.assertIn("REPAIRED", self.run_command(*flags, "--confirm"))
+        self.put.assert_called_once()
 
     def test_healthy_targets_in_red_cluster(self):
         self.cluster_status = "red"

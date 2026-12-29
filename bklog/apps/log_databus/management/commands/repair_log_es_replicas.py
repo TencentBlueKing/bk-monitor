@@ -1,4 +1,4 @@
-"""V4 迁移前检查 Transfer 采集项，仅为确认的内置单数据节点 ES 降低副本。"""
+"""V4 迁移前检查 Transfer 采集项，仅对只有一个数据节点的默认 ES 集群降低副本。"""
 
 import logging
 import re
@@ -235,7 +235,7 @@ def sync_config(collector, original):
 
 
 class Command(BaseCommand):
-    help = "默认仅检查 yellow 索引。仅对明确确认的蓝鲸自带单数据节点集群降至零副本。"
+    help = "默认仅检查 yellow 索引。仅对只有一个数据节点的默认 ES 集群降至零副本。"
 
     def add_arguments(self, parser):
         parser.add_argument("--bk_tenant_id", required=True)
@@ -249,7 +249,7 @@ class Command(BaseCommand):
             help=f"仅处理 DataID 在 {BUILT_IN_MIN_DATAID} 至 {BUILT_IN_MAX_DATAID} 之间（含两端）的采集项",
         )
         parser.add_argument("--config-only", action="store_true", help="仅校正受管索引已全部转绿的采集项配置，不改 ES")
-        parser.add_argument("--builtin-es-cluster-id", type=int, help="经部署方确认的蓝鲸自带单数据节点 ES 集群 ID")
+        parser.add_argument("--builtin-es-cluster-id", type=int, help="可选，仅修复指定 ID 的默认 ES 集群")
         parser.add_argument("--confirm", action="store_true", help="确认接受零副本风险并执行修复，默认只预演")
 
     def handle(self, *args, **options):
@@ -259,8 +259,8 @@ class Command(BaseCommand):
         apply = options["confirm"]
         if ids and (biz is None or any(i <= 0 for i in ids)):
             raise CommandError("请使用 --bk_biz_id 和有效的 --collector_config_ids")
-        if apply and (options["builtin_es_cluster_id"] or 0) <= 0:
-            raise CommandError("正式执行须指定有效的 --builtin-es-cluster-id")
+        if options["builtin_es_cluster_id"] is not None and options["builtin_es_cluster_id"] <= 0:
+            raise CommandError("--builtin-es-cluster-id 须为正整数")
         if apply and not (options["all"] or ids or options["builtin_only"]):
             raise CommandError("按业务执行须指定 --collector_config_ids 或使用 --builtin-only")
         selected = get_scope(options["bk_tenant_id"], biz, ids)
@@ -387,7 +387,7 @@ class Command(BaseCommand):
         if yellow:
             self.stdout.write("  分配检查通过，未分配副本仅受同分片不能共用数据节点的限制")
         if not options["confirm"]:
-            return "WOULD_REPAIR 请确认集群为蓝鲸自带单数据节点 ES"
+            return "WOULD_REPAIR 请确认该默认集群长期只有一个数据节点且可接受零副本"
         if yellow and read_storage(collector) != storage:
             raise Blocked("存储配置已变化，取消索引修改")
         for row in yellow:
