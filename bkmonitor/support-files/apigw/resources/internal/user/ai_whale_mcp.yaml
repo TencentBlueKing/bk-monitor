@@ -200,6 +200,10 @@ paths:
                       pattern: "^-?[1-9][0-9]{0,18}$"
                     - type: integer
                   description: Optional business/space ID filter. 可选，按业务/空间 ID 过滤。
+                bk_biz_name:
+                  type: string
+                  maxLength: 128
+                  description: Optional exact authorized business/space full name; returns needs_business with candidates if ambiguous. 可选，按精确业务/空间全名过滤；存在歧义或未命中时返回 needs_business 与候选清单。
                 page:
                   type: integer
                   minimum: 1

@@ -75,9 +75,13 @@ def _aidev_errors():
         raise WhaleUnavailable("小鲸会话服务暂不可用，请稍后重试。") from exc
 
 
-def _ensure_ready_history(interface, run: WhaleRunState) -> None:
+def _ensure_ready_history(interface, run: WhaleRunState, *, records: list[dict[str, Any]] | None = None) -> None:
     """Reject incomplete Web turns left by a disconnected client or an expired reservation."""
-    records = list(interface.iter_chat_session_contents(run.session_code, username=run.username))
+    records = (
+        list(records)
+        if records is not None
+        else list(interface.iter_chat_session_contents(run.session_code, username=run.username))
+    )
     last_user = next((idx for idx in reversed(range(len(records))) if records[idx].get("role") == "user"), None)
     if last_user is None:
         return
@@ -494,7 +498,10 @@ def _authorized_records(actor, session_code, biz, records):
 
 
 def authorized_model_history(actor, run, session, records):
-    _verify_session_scope(session, actor, run.session_code, run.bk_biz_id)
+    web_fork = _is_web_fork(run.session_code, records)
+    _verify_session_scope(session, actor, run.session_code, run.bk_biz_id, web_fork=web_fork)
+    if web_fork:
+        records = _restore_fork_message_ids(records)
     if (
         not records
         or records[-1].get("role") != "user"
@@ -722,20 +729,65 @@ def list_whale_sessions(
     actor: WhaleActor,
     *,
     bk_biz_id: Any = None,
+    bk_biz_name: str = "",
     page: int = 1,
     page_size: int = 20,
     include_spaces: bool = False,
     interface=None,
 ) -> dict[str, Any]:
+    parsed_id = None
+    if bk_biz_id is not None:
+        parsed_id = parse_strict_biz_id(bk_biz_id)
+        if parsed_id is None:
+            raise ValidationError({"bk_biz_id": "业务 ID 无效"})
+
+    clean_name = (bk_biz_name or "").strip()
     spaces = fetch_authorized_spaces(actor)
     by_id = {row["bk_biz_id"]: row for row in spaces}
-    if bk_biz_id is not None:
-        biz = parse_strict_biz_id(bk_biz_id)
-        if biz is None:
-            raise ValidationError({"bk_biz_id": "业务 ID 无效"})
-        if biz not in by_id:
+    scoped_space: dict[str, Any] | None = None
+
+    if clean_name:
+        folded = clean_name.casefold()
+        matches = [
+            row
+            for row in spaces
+            if (row.get("space_name") or "").casefold() == folded
+            or (row.get("display_name") or "").casefold() == folded
+        ]
+        if parsed_id is not None:
+            matches = [row for row in matches if row["bk_biz_id"] == parsed_id]
+            if len(matches) != 1:
+                raise PermissionDenied("指定的业务 ID 与业务名称不一致，或当前账号无权查看该业务的小鲸会话")
+            scoped_space = matches[0]
+            by_id = {parsed_id: scoped_space}
+        elif len(matches) != 1:
+            candidates = (
+                matches[:10]
+                if matches
+                else [
+                    row
+                    for row in spaces
+                    if folded in (row.get("space_name") or "").casefold()
+                    or folded in (row.get("display_name") or "").casefold()
+                ][:10]
+            )
+            needs_payload: dict[str, Any] = {
+                "schema_version": SCHEMA_VERSION,
+                "status": "needs_business",
+                "resolution": "ambiguous" if len(matches) > 1 else "no_match",
+                "candidates": candidates,
+            }
+            if include_spaces:
+                needs_payload["authorized_spaces"] = spaces
+            return needs_payload
+        else:
+            scoped_space = matches[0]
+            by_id = {scoped_space["bk_biz_id"]: scoped_space}
+    elif parsed_id is not None:
+        if parsed_id not in by_id:
             raise PermissionDenied("当前账号无权查看该业务的小鲸会话")
-        by_id = {biz: by_id[biz]}
+        scoped_space = by_id[parsed_id]
+        by_id = {parsed_id: scoped_space}
 
     start = (page - 1) * page_size
     total = 0
@@ -765,7 +817,7 @@ def list_whale_sessions(
                         "created_at": format_shanghai_iso(row.get("created_at") or row.get("create_time")),
                     }
                 )
-    payload = {
+    payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "account": {"username": actor.username, **current_environment_summary()},
         "items": items,
@@ -774,6 +826,13 @@ def list_whale_sessions(
         "page_size": page_size,
         "has_more": start + len(items) < total,
     }
+    if scoped_space is not None:
+        payload["scope"] = {
+            "bk_biz_id": scoped_space["bk_biz_id"],
+            "space_uid": scoped_space.get("space_uid", ""),
+            "space_name": scoped_space.get("space_name", ""),
+            "display_name": scoped_space.get("display_name", ""),
+        }
     if include_spaces:
         payload["authorized_spaces"] = spaces
     return payload
@@ -804,6 +863,16 @@ def _session_target(session_code, web_url, bk_biz_id):
 def _owned_run(actor, request_id, session_code=""):
     return WhaleSessionCoordinator.get_owned_run(
         tenant_id=actor.tenant_id, username=actor.username, request_id=request_id, session_code=session_code
+    )
+
+
+def _may_be_web_fork(response, code: str) -> bool:
+    data = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
+    return (
+        isinstance(data, dict)
+        and parse_monitor_session_biz_id(code) is None
+        and data.get("bk_biz_id") is None
+        and bool(re.fullmatch(r"[a-f0-9]{32}", code))
     )
 
 
@@ -880,7 +949,9 @@ def get_whale_session(
     active, busy = None, False
     with _aidev_errors():
         aidev = interface or _get_aidev_interface()
-        data = _owned_session(aidev, actor, session_code, biz)
+        session_response = aidev.retrieve_owned_chat_session(session_code, username=actor.username, access_only=False)
+        fork_candidate = _may_be_web_fork(session_response, session_code)
+        data = _verify_session_scope(session_response, actor, session_code, biz, web_fork=fork_candidate)
     before = None
     if run is None:
         before, _ = WhaleSessionCoordinator.session_state(actor.tenant_id, actor.username, session_code)
@@ -888,6 +959,10 @@ def get_whale_session(
     def read_history():
         with _aidev_errors():
             records = list(aidev.iter_chat_session_contents(session_code, username=actor.username))
+        if fork_candidate:
+            web_fork = _is_web_fork(session_code, records)
+            _verify_session_scope(session_response, actor, session_code, biz, web_fork=web_fork)
+            records = _restore_fork_message_ids(records)
         with log_catalog_read_scope(actor.tenant_id, actor.username, biz):
             turns, warnings = project_session_turns(
                 records,
@@ -975,8 +1050,23 @@ def _initialize_run(actor, run, interface, new_session, title, message):
             if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
                 _owned_session(aidev, actor, run.session_code, run.bk_biz_id)
         else:
-            _owned_session(aidev, actor, run.session_code, run.bk_biz_id, access_only=True)
-            _ensure_ready_history(aidev, run)
+            session_response = aidev.retrieve_owned_chat_session(
+                run.session_code, username=actor.username, access_only=True
+            )
+            fork_candidate = _may_be_web_fork(session_response, run.session_code)
+            _verify_session_scope(session_response, actor, run.session_code, run.bk_biz_id, web_fork=fork_candidate)
+            records = None
+            if fork_candidate:
+                records = list(aidev.iter_chat_session_contents(run.session_code, username=run.username))
+                _verify_session_scope(
+                    session_response,
+                    actor,
+                    run.session_code,
+                    run.bk_biz_id,
+                    web_fork=_is_web_fork(run.session_code, records),
+                )
+                records = _restore_fork_message_ids(records)
+            _ensure_ready_history(aidev, run, records=records)
         if not valid() or not WhaleSessionCoordinator.refresh_run_heartbeat(
             run.request_id, run.lease_token, run.generation
         ):

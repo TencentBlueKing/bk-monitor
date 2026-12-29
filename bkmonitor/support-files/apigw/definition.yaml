@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.33
+  version: 0.0.34
   # 版本标题
-  title: "主动 Profiling 新增外部用户态接口"
+  title: "完善监控小鲸 MCP 会话过滤与告警取证"
   # 版本描述
-  comment: "新增 /user/apm/active_profiling/ 下的 start、query_result、export_result，支持个人 access_token，按当前用户校验业务访问权限。"
+  comment: "whale_list_sessions 新增 bk_biz_name 精确业务全名过滤；告警取证与会话读取同步支持关联故障复用及分支会话续聊。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:
