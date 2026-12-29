@@ -27,8 +27,9 @@
 import { tableCell, tableFilterOptions, tableFilterValues, tablePagination, tableSortValue, updateTablePage } from '@/shared/ui/table/table-state';
 import { Table as TTable, Button as TButton } from 'tdesign-vue-next';
 
-import { computed, defineComponent, ref } from 'vue';
+import { computed, defineComponent, ref, type PropType } from 'vue';
 
+import type { PermissionFailure } from '@/platform/http/permission';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { t } from '@/shared/composables/use-locale';
@@ -53,6 +54,7 @@ export default defineComponent({
       default: false,
     },
     failed: Boolean,
+    permissionFailure: Object as PropType<PermissionFailure>,
     updatedBys: {
       type: Array as () => { text: string; value: string }[],
       default: () => [],
@@ -274,6 +276,7 @@ export default defineComponent({
                   {!props.loading && (
                     <EmptyStatus
                       emptyType={emptyType.value}
+                      permissionFailure={props.permissionFailure}
                       onOperation={operation => {
                         if (operation === 'refresh') emit('retry');
                         else clearFilters();

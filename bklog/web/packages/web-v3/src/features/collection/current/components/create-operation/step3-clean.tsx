@@ -27,7 +27,7 @@
 import { runDialogConfirmation, isDialogConfirming } from '@/shared/ui/dialog/run-dialog-confirmation';
 import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 import { cloneDeep } from 'lodash-es';
-import { defineAsyncComponent, defineComponent, ref, onMounted, computed, onBeforeUnmount, watch } from 'vue';
+import { defineAsyncComponent, defineComponent, ref, onMounted, computed, onBeforeUnmount, watch, nextTick } from 'vue';
 import { Alert as TAlert, Select as TSelect } from 'tdesign-vue-next';
 import { Switch as TSwitch, RadioGroup as TRadioGroup, Radio as TRadio, Checkbox as TCheckbox } from 'tdesign-vue-next';
 import { Button as TButton, Dialog as TDialog, MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
@@ -42,6 +42,7 @@ import { useOverlayZIndex } from '@/shared/global/overlay';
 import { Z_INDEX_LAYERS } from '@/shared/global/overlay/z-index-manager.js';
 import type { EtlParams, EtlField, EtlConfigInput, CleanFormState, CleanTemplate, TemplateConfigSnapshot } from './clean-form.type';
 import { renderCleaningFormSkeleton } from './form-skeleton';
+import { resolveCleanStorageSubmitFields } from './storage-submit-params';
 import {
   loadCleanResultPreviewDialog,
   loadCleanTemplateDialog,
@@ -56,6 +57,8 @@ import { useOperation } from '../../hook/useOperation';
 import { useCollectList } from '../../hook/useCollectList';
 import { showCollectSaveFailure, showMessage, showUnshownRequestError, visibleScopeSelectList } from '../../utils';
 import { deepClone, deepEqual, judgeNumber, MAX_INT_VALUE } from '@/shared/lib/util';
+import { createChangeDetector } from '@/shared/lib/change-detector';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
 import { resolveCleanTemplateDraft } from '@/features/management/manage-v2/utils/clean-template';
 import FieldList from '../business-comp/step3/field-list';
 import InfoTips from '../common-comp/info-tips';
@@ -63,6 +66,7 @@ import BklogPopover from '@/shared/ui/bklog-popover/index';
 import GrokModeSwitch from '@/features/grok/current/components/grok-mode-switch';
 import { useSpaceSelector } from '@/shared/composables/use-space-selector';
 import * as authorityMap from '@/shared/lib/authority-map';
+import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
 import {
   DEFAULT_EXPAND_DEPTH,
   EXT_JSON_EXPAND_DEPTH_TOGGLE,
@@ -157,10 +161,8 @@ export default defineComponent({
     const fieldListRef = ref();
     const grokModeEnabled = ref(true);
     let isUnmounted = false;
-    /**
-     * 初始表单数据快照，用于对比是否有变更
-     */
-    const initialFormData = ref<CleanFormState | null>(null);
+    let collectorRequestId = 0;
+    let sampleRequestId = 0;
     /** 模板核心配置快照，仅用于判断保存模板时是否需要同步提醒 */
     const initialTemplateConfigSnapshot = ref<TemplateConfigSnapshot | null>(null);
 
@@ -407,7 +409,7 @@ export default defineComponent({
 
     /** 将接口清洗配置统一转换为表单数据及其派生 UI 状态 */
     const applyEtlConfigToForm = <T extends EtlConfigInput>(data: T): T => {
-      const appliedConfig = structuredClone(data);
+      const appliedConfig = cloneDeep(data);
       const cleanType = appliedConfig.clean_type ?? appliedConfig.etl_config ?? formData.value.etl_config;
       const sourceEtlParams = appliedConfig.etl_params ?? {};
       if (
@@ -588,6 +590,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
 
     /** 根据采集项返回的模板 ID 恢复关联，并加载当前绑定模板详情 */
     const restoreCleanTemplateAssociation = async (templateId: number | null) => {
+      const requestId = collectorRequestId;
       const normalizedTemplateId = templateId ?? null;
       cleanTemplateId.value = normalizedTemplateId;
       cleanRuleMode.value = normalizedTemplateId === null ? 'manual' : 'template';
@@ -607,7 +610,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             clean_template_id: normalizedTemplateId,
           },
         });
-        if (!isUnmounted && res.data) {
+        if (!isUnmounted && requestId === collectorRequestId && cleanTemplateId.value === normalizedTemplateId && res.data) {
           currentSelectedTemplate.value = res.data;
         }
       } catch (error) {
@@ -615,20 +618,52 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       }
     };
 
-    /**
-     * 保存初始表单数据快照
-     */
-    const saveInitialFormData = () => {
-      initialFormData.value = structuredClone({
-        ...formData.value,
-        expandDepthSelect: expandDepthSelect.value,
-      });
-      initialCleanTemplateId.value = getSubmitCleanTemplateId();
+    const readConfig = () => ({
+      formData: formData.value,
+      cleaningMode: cleaningMode.value,
+      cleanRuleMode: cleanRuleMode.value,
+      cleanTemplateId: getSubmitCleanTemplateId(),
+      collectorId: cleanCollectorId.value,
+      delimiter: delimiter.value,
+      grokModeEnabled: grokModeEnabled.value,
+      enableMetaData: enableMetaData.value,
+      originParticipleState: originParticipleState.value,
+      expandDepthSelect: expandDepthSelect.value,
+      visibleBkBiz: visibleBkBiz.value,
+      templateName: templateName.value,
+      templateDescription: templateDescription.value,
+    });
+    const captureConfig = () => {
+      const detector = createChangeDetector(readConfig);
+      detector.captureBaseline();
+      return detector;
     };
+    let changeDetector = createChangeDetector(readConfig);
+    const sampleBaseline = { log: logOriginal.value, path: pathExample.value };
+    // 成功后采用发起提交时的快照，等待响应期间的新编辑仍需保护。
+    const prepareSave = () => {
+      const submitted = captureConfig();
+      const log = logOriginal.value;
+      const path = pathExample.value;
+      const previous = { ...sampleBaseline };
+      return () => {
+        changeDetector = submitted;
+        if (sampleBaseline.log === previous.log) sampleBaseline.log = log;
+        if (sampleBaseline.path === previous.path) sampleBaseline.path = path;
+      };
+    };
+    const hasConfigChanged = (leavingPage = false) =>
+      changeDetector.hasChanges() ||
+      (leavingPage &&
+        (basicLoading.value || logOriginal.value !== sampleBaseline.log || pathExample.value !== sampleBaseline.path));
+    if (props.isCleanField || props.isTempField) {
+      // 独立清洗页面没有采集向导父组件，由全局守卫统一检查。
+      usePageChangeDetector({ hasChanges: () => hasConfigChanged(true) });
+    }
 
     /** 构造模板实际提交的清洗参数，保证变更判断与提交口径一致 */
     const buildTemplateEtlParams = (): EtlParams => {
-      const etlParams = structuredClone(formData.value.etl_params);
+      const etlParams = cloneDeep(formData.value.etl_params);
       if (!enableMetaData.value) {
         etlParams.path_regexp = null;
         etlParams.metadata_fields = [];
@@ -651,7 +686,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         is_time: field.is_time,
         is_delete: field.is_delete,
         is_built_in: field.is_built_in,
-        option: structuredClone(field.option ?? {}),
+        option: cloneDeep(field.option ?? {}),
         is_case_sensitive: field.is_case_sensitive,
         tokenize_on_chars: field.tokenize_on_chars,
       }));
@@ -671,16 +706,6 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       initialTemplateConfigSnapshot.value === null ||
       !deepEqual(getTemplateConfigSnapshot(), initialTemplateConfigSnapshot.value);
 
-    /**
-     * 判断配置是否有变更
-     */
-    const hasConfigChanged = () => {
-      return (
-        !deepEqual({ ...formData.value, expandDepthSelect: expandDepthSelect.value }, initialFormData.value) ||
-        getSubmitCleanTemplateId() !== initialCleanTemplateId.value
-      );
-    };
-
     const isEditCleanItem = computed(() => route.name === 'clean-edit' || route.name === 'v2-clean-edit');
 
     // 用于追踪 separator_regexp 的变化，确保响应式更新
@@ -692,6 +717,8 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         initCleanItem();
         if (isEditCleanItem.value) {
           await handleCollectorChange(Number(route.params.collectorId));
+        } else {
+          changeDetector.captureBaseline();
         }
         return;
       }
@@ -699,7 +726,8 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       if (props.isTempField) {
         cleaningMode.value = 'bk_log_json';
         initCleanItem();
-        isEditTemp.value && initCleanTemp();
+        changeDetector.captureBaseline();
+        if (isEditTemp.value) initCleanTemp();
         return;
       }
       const id = isUpdate.value ? route.params.collectorId : route.query.collectorId;
@@ -754,9 +782,10 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           },
         })
         .then(res => {
-          if (res.data) {
+          if (!isUnmounted && res.data && !changeDetector.hasChanges()) {
             setTempDetail(resolveCleanTemplateDraft(res.data));
             saveInitialTemplateConfigSnapshot();
+            nextTick(changeDetector.captureBaseline);
           }
         })
         .finally(() => {
@@ -765,25 +794,30 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           }
         });
     };
-    const getCleanStash = async (id: number) => {
+    const getCleanStash = async (id: number, requestId: number, pending: ReturnType<typeof captureConfig>) => {
       try {
         const res = await ServicesInstance.clean.getCleanStash({
           params: {
             collector_config_id: id,
           },
         });
+        if (isUnmounted || requestId !== collectorRequestId || pending.hasChanges()) return;
+        const untouched = !changeDetector.hasChanges();
         if (res.data) {
           const { etl_params } = res.data;
           applyEtlConfigToForm(res.data);
           formData.value.visible_bk_biz_id = res.data.visible_bk_biz_id ?? [];
           visibleBkBiz.value = res.data.visible_bk_biz_id ?? [];
-          await restoreCleanTemplateAssociation(res.data.clean_template_id);
           initExpandDepthFromEtlParams(etl_params);
+          const association = restoreCleanTemplateAssociation(res.data.clean_template_id);
+          if (untouched) nextTick(changeDetector.captureBaseline);
           cacheTemplateData.value = deepClone(formData.value);
+          await association;
           return;
         }
         formData.value.etl_params.retain_original_text = true;
         formData.value.etl_params.enable_retain_content = true;
+        if (untouched) nextTick(changeDetector.captureBaseline);
         cacheTemplateData.value = deepClone(formData.value);
       } catch (error) {
         console.log(error);
@@ -793,9 +827,11 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
     // 新建、编辑采集项时获取更新详情
     onBeforeUnmount(() => {
       isUnmounted = true;
+      collectorRequestId++;
+      sampleRequestId++;
     });
 
-    const setDetail = (id: number|LocationQueryValue|LocationQueryValue[]) => {
+    const setDetail = (id: number|LocationQueryValue|LocationQueryValue[], requestId = collectorRequestId) => {
       cleanTemplateId.value = null;
       currentSelectedTemplate.value = null;
       pendingSelectedTemplate.value = null;
@@ -810,24 +846,29 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         ...props.configData,
         etl_fields: eltField,
       };
-      // 保存初始表单数据快照
-      saveInitialFormData();
+      initialCleanTemplateId.value = getSubmitCleanTemplateId();
+      // 新增清洗时，主动选择采集项及其联动回填都属于用户修改。
+      const initializing = !props.isCleanField || isEditCleanItem.value;
+      if (initializing) changeDetector.captureBaseline();
       if (!id) {
         return;
       }
+      const pending = captureConfig();
       basicLoading.value = true;
       ServicesInstance.collect.details({
           params: { collector_config_id: id },
         })
         .then(async res => {
-          if (isUnmounted || !res.data) {
+          if (isUnmounted || requestId !== collectorRequestId || !res.data) {
             return;
           }
           if (res.data) {
+            const untouched = initializing && !changeDetector.hasChanges();
             // 克隆时不覆盖curCollect，避免把第一步创建的新采集项ID覆盖为旧ID
             if (!props.isClone) {
               useCollectionStore().setCurCollect(res.data);
             }
+            if (pending.hasChanges()) return;
             const fieldsSource = props.isClone ? res.data.fields : curCollect.value.fields;
             builtInFieldsList.value = (fieldsSource || []).filter((item: { is_built_in: any; }) => item.is_built_in);
 
@@ -836,11 +877,11 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
 
             // 处理 fields：清空 value、处理 is_delete、确保 option 存在
             const option = { time_zone: '', time_format: '' };
-            const copyFields = fields ? structuredClone(fields) : [];
+            const copyFields = fields ? cloneDeep(fields) : [];
             copyFields.forEach((row: { value: string; is_delete: any; option: { time_zone: string; time_format: string; }; }) => {
               row.value = '';
               if (row.is_delete) {
-                const copyRow = Object.assign(structuredClone(rowTemplate.value), structuredClone(row));
+                const copyRow = Object.assign(cloneDeep(rowTemplate.value), row);
                 Object.assign(row, copyRow);
               }
               if (row.option) {
@@ -878,7 +919,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                 },
                 etlParams
                   ? {
-                      ...structuredClone(etlParams),
+                      ...cloneDeep(etlParams),
                       metadata_fields: etlParams.metadata_fields || [],
                     }
                   : {},
@@ -886,18 +927,24 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
               etl_fields: copyFields.filter((item: { is_built_in: any; }) => !item.is_built_in),
             };
             initExpandDepthFromEtlParams(formData.value.etl_params);
-            await restoreCleanTemplateAssociation(res.data.clean_template_id);
+            const association = restoreCleanTemplateAssociation(res.data.clean_template_id);
+            await nextTick();
+            if (requestId !== collectorRequestId) return;
+            if (untouched) changeDetector.captureBaseline();
             cacheTemplateData.value = deepClone(formData.value);
-
+            const beforeAssociation = captureConfig();
+            await association;
+            if (requestId !== collectorRequestId) return;
             if (props.isEdit || props.isClone || props.isCleanField) {
               getDataLog('init');
-              await getCleanStash(id);
-              saveInitialFormData();
+              await getCleanStash(id, requestId, beforeAssociation);
+              if (requestId !== collectorRequestId) return;
+              initialCleanTemplateId.value = getSubmitCleanTemplateId();
             }
           }
         })
         .finally(() => {
-          basicLoading.value = false;
+          if (requestId === collectorRequestId) basicLoading.value = false;
         });
     };
     /**
@@ -1233,14 +1280,17 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
      * 获取清洗的相关信息，如日志样例、上报日志（origin字段）
      * @param type
      */
-    let sampleRequestId = 0;
     const getDataLog = (type: string, collectorConfigId?: number) => {
       const requestId = ++sampleRequestId;
+      const log = logOriginal.value;
+      const path = pathExample.value;
+      const refreshLog = type === 'refresh' || log === sampleBaseline.log;
+      const refreshPath = type === 'pathRefresh' || path === sampleBaseline.path;
       logOriginalLoading.value = type === 'refresh';
       pathExampleLoading.value = type === 'pathRefresh';
       ServicesInstance.source.dataList({
           params: {
-            collector_config_id: collectorConfigId ?? curCollect.value.collector_config_id,
+            collector_config_id: collectorConfigId ?? (props.isTempField ? cleanCollectorId.value : curCollect.value.collector_config_id),
           },
         })
         .then(res => {
@@ -1248,8 +1298,15 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             copyText.value = Object.assign(res.data[0].etl, res.data[0].etl.items[0]) || {};
             const data = res.data[0];
             jsonText.value = data.origin || {};
-            pathExample.value = jsonText.value.filename;
-            logOriginal.value = data.etl.data || '';
+            // 显式刷新只允许覆盖目标字段的旧输入，发出请求后的输入始终优先。
+            if (refreshPath && pathExample.value === path) {
+              pathExample.value = jsonText.value.filename;
+              sampleBaseline.path = pathExample.value;
+            }
+            if (refreshLog && logOriginal.value === log) {
+              logOriginal.value = data.etl.data || '';
+              sampleBaseline.log = logOriginal.value;
+            }
             copyBuiltField.value.forEach(item => {
               const fieldName = item.field_name;
               if (fieldName) {
@@ -1295,6 +1352,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
       }
       const updateData = { params: urlParams, data };
       const requestUrl = (isEditTemp.value ? ServicesInstance.clean.updateTemplate : ServicesInstance.clean.createTemplate);
+      const markSaved = props.isTempField ? prepareSave() : undefined;
       try {
         const res = await requestUrl(updateData);
         if (!res.result) {
@@ -1332,7 +1390,8 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         if (!syncFailed) {
           showMessage(t('保存成功'));
         }
-        if (props.isTempField) {
+        if (markSaved && !syncFailed) {
+          markSaved();
           emit('change-submit', true);
         }
       } finally {
@@ -1394,60 +1453,49 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
         });
       return result;
     };
+    const collectionPermission = (id: number) => ({
+      action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
+      resources: [{ type: 'collection', id }],
+    });
     /**
      * 在清洗列表进入的时候，选择采集项之后的操作
      * @param id
      * @returns
      */
-    const handleCollectorChange = async (id: number) => {
+    const selectCollector = (id: number) => {
+      sampleRequestId++;
+      logOriginalLoading.value = false;
+      pathExampleLoading.value = false;
       cleanCollectorId.value = id;
+      return ++collectorRequestId;
+    };
+    const handleCollectorChange = async (id: number) => {
+      const requestId = selectCollector(id);
+      basicLoading.value = true;
       // 先校验有无采集项管理权限
-      const paramData = {
-        action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
-        resources: [
-          {
-            type: 'collection',
-            id,
-          },
-        ],
-      };
-      const res = await store.checkAndGetData(paramData);
-      if (res.isAllowed === false) {
-        return;
+      try {
+        const res = await checkPermission(store, collectionPermission(id));
+        if (requestId !== collectorRequestId || res.isAllowed === false) return;
+      } finally {
+        if (requestId === collectorRequestId) basicLoading.value = false;
       }
-      setDetail(id);
+      setDetail(id, requestId);
     };
     /** 模板场景仅使用采集项获取调试日志，不回填采集项已有的清洗规则 */
     const handleTemplateDebugSourceChange = async (id: number) => {
-      cleanCollectorId.value = id;
-      const res = await store.checkAndGetData({
-        action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
-        resources: [
-          {
-            type: 'collection',
-            id,
-          },
-        ],
-      });
+      const requestId = selectCollector(id);
+      const res = await checkPermission(store, collectionPermission(id));
+      if (requestId !== collectorRequestId) return;
       if (res.isAllowed === false) {
         cleanCollectorId.value = undefined;
         return;
       }
-      getDataLog('refresh', id);
+      getDataLog('init', id);
     };
     // 采集项列表点击申请采集项目管理权限
-    const applyProjectAccess = async (item: never) => {
+    const applyProjectAccess = async (item: { collector_config_id: number }) => {
       try {
-        const res = await store.getApplyData({
-          action_ids: [authorityMap.MANAGE_COLLECTION_AUTH],
-          resources: [
-            {
-              type: 'collection',
-              id: item.collector_config_id,
-            },
-          ],
-        });
-        window.open(res.data.apply_url);
+        await requestPermission(store, collectionPermission(item.collector_config_id), 'link');
       } catch (err) {
         console.warn(err);
       }
@@ -2238,7 +2286,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                 value={formData.value.visible_type}
                 onChange={(value) => { if (typeof value === 'string') ((val: string) => {
                   formData.value.visible_type = val;
-                  visibleBkBiz.value = val !== 'multi_biz' ? [] : structuredClone(cacheVisibleList.value);
+                  visibleBkBiz.value = val !== 'multi_biz' ? [] : cloneDeep(cacheVisibleList.value);
                 })(value); }}
               >
                 {visibleScopeSelectList.map(item => (
@@ -2456,7 +2504,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           syncLogTimeFields();
 
           const { etl_params: etlParams, etl_fields: etlFields } = formData.value;
-          const submitEtlParams = structuredClone(etlParams);
+          const submitEtlParams = cloneDeep(etlParams);
           if (enableMetaData.value) {
             // 为 metadata_fields 每项补充 metadata_type（对齐旧版）
             const metadataFields =
@@ -2471,11 +2519,9 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
           }
           const {
             storage_cluster_id: storageClusterId,
-            allocation_min_days: allocationMinDays,
             storage_replies,
             es_shards: esShards,
             table_id,
-            retention,
             storage_shards_nums: storageShardsNums,
           } = curCollect.value;
           /**
@@ -2528,18 +2574,18 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             },
           };
           const fieldsList = cleaningMode.value === 'bk_log_text' ? [] : etlFields;
-          const isDorisEdit = isUpdate.value && curCollect.value.storage_cluster_type === 'doris';
+          const cleanStorageSubmitFields = resolveCleanStorageSubmitFields(curCollect.value);
           const requestData = isNeedCreate
             ? {
                 ...data,
                 clean_template_id: getSubmitCleanTemplateId(),
                 fields: fieldsList,
                 storage_cluster_id: storageClusterId,
-                allocation_min_days: allocationMinDays ?? (isDorisEdit ? 0 : undefined),
+                allocation_min_days: cleanStorageSubmitFields.allocation_min_days,
                 storage_replies,
                 es_shards: esShards ?? storageShardsNums,
                 table_id,
-                retention: retention ?? (isDorisEdit ? 7 : undefined),
+                retention: cleanStorageSubmitFields.retention,
                 etl_config: cleaningMode.value,
               }
             : {
@@ -2548,6 +2594,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                 etl_fields: fieldsList,
                 clean_type: cleaningMode.value,
               };
+          const markSaved = prepareSave();
           url({
               params: {
                 collector_config_id: curCollect.value.collector_config_id,
@@ -2556,7 +2603,9 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
             })
             .then(res => {
               loading.value = false;
+              if (isUnmounted) return;
               if (res?.result) {
+                markSaved();
                 const showedDepthSuccess = isChangingExpandDepth.value && isNeedCreate;
                 if (showedDepthSuccess) {
                   const depthLabel = getExpandDepthLabel(expandDepthSelect.value, key => t(key));
@@ -2571,7 +2620,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
                   if (!showedDepthSuccess) {
                     showMessage(t('保存成功'));
                   }
-                  callback?.(true);
+                  callback?.(!hasConfigChanged(true));
                 } else if (action === 'back') {
                   if (!showedDepthSuccess) {
                     showMessage(t('保存成功'));
@@ -2624,6 +2673,7 @@ __ext_json.service.labels   ${t('动态对象字段')}`;
     expose({
       hasConfigChanged,
       handleSubmitSave,
+      isSubmitting: () => loading.value,
     });
 
     return () => (

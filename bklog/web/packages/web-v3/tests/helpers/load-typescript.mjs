@@ -38,6 +38,9 @@ export function loadTypeScript(file, dependencies = {}, compilerOptions = {}) {
   new Function('exports', 'require', outputText)(exports, id => {
     if (id in dependencies) return dependencies[id];
     if (/\.(scss|css)$/.test(id)) return {};
+    if (id === '@/platform/http/permission' || id === '@/shared/lib/permission-actions') {
+      return loadTypeScript(new URL(`../../src/${id.slice(2)}.ts`, import.meta.url), dependencies);
+    }
     if (id === '@/shared/utils/runtime-flags') return loadTypeScript(new URL('../../src/shared/utils/runtime-flags.ts', import.meta.url));
     if (id === '@/shared/ui/form/feedback') return loadTypeScript(new URL('../../src/shared/ui/form/feedback.ts', import.meta.url), dependencies);
     if (id === './list-skeleton' || id === '@/shared/ui/loading/list-skeleton') return loadTypeScript(new URL('../../src/shared/ui/loading/list-skeleton.ts', import.meta.url), dependencies);

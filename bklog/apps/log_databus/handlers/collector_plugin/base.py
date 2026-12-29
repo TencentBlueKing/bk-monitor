@@ -36,6 +36,10 @@ from apps.log_databus.exceptions import (
 )
 from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.handlers.collector import HostCollectorHandler
+from apps.log_databus.handlers.namespace_display import (
+    NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH,
+    build_namespace_description,
+)
 from apps.log_databus.models import CollectorConfig, CollectorPlugin, DataLinkConfig
 from apps.log_search.models import Space
 from apps.models import model_to_dict
@@ -441,6 +445,23 @@ class CollectorPluginHandler:
             ],
         }
 
+    def _namespace_display_params(self) -> dict:
+        """
+        生成授权数据源的别名和描述
+        """
+        plugin = self.collector_plugin
+        name = (plugin.collector_plugin_name or "").strip()
+        name_en = (plugin.collector_plugin_name_en or "").strip()
+        alias = name[:NAMESPACE_DATA_SOURCE_ALIAS_MAX_LENGTH]
+        params = {}
+        if len(alias) >= 2:
+            params["alias"] = alias
+
+        prefix = "来源于日志平台，采集插件：" if name else "来源于日志平台"
+        suffix = f"，采集插件 ID：{plugin.collector_plugin_id}"
+        params["description"] = build_namespace_description(name, name_en, prefix, suffix)
+        return params
+
     def authorize_namespace(self, bk_biz_id: int, namespace: str) -> dict:
         """
         将插件 Data ID 下发到目标 BKBase 项目
@@ -449,8 +470,10 @@ class CollectorPluginHandler:
         目标项目的存在性、所属业务和受管项目拦截都交给 Metadata，错误原样透传。
         """
         bk_data_id = self._check_namespace_scope(bk_biz_id)
+        params = {"bk_data_id": bk_data_id, "target_namespace": namespace}
+        params.update(self._namespace_display_params())
         result = TransferApi.apply_data_source(
-            {"bk_data_id": bk_data_id, "target_namespace": namespace},
+            params,
             bk_tenant_id=get_request_tenant_id(),
             request_cookies=False,
         )

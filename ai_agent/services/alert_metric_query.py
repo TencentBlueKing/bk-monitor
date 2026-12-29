@@ -1,12 +1,14 @@
 """从已授权的告警详情还原单指标查询，不执行上游返回的代码或任意表达式。"""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import math
 import re
 
 from ai_agent.services.alert_questions import alert_question_key
+
+_SHANGHAI_TZ = timezone(timedelta(hours=8))
 
 _NAME = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*")
 _DEFAULT_TABLE = re.compile(r"[a-zA-Z0-9_]+\.__default__")
@@ -152,8 +154,8 @@ def alert_metric_query(alert, *, alert_id, bk_biz_id):
         if not 0 < end - start <= 86400:
             return None
         window = {
-            "start": datetime.fromtimestamp(start, timezone.utc).isoformat(),
-            "end": datetime.fromtimestamp(end, timezone.utc).isoformat(),
+            "start": datetime.fromtimestamp(start, _SHANGHAI_TZ).isoformat(),
+            "end": datetime.fromtimestamp(end, _SHANGHAI_TZ).isoformat(),
         }
     except (ValueError, OverflowError, OSError):
         return None

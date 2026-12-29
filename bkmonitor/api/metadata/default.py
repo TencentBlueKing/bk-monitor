@@ -348,6 +348,7 @@ class ModifyDataIdResource(MetaDataAPIGWResource):
         data_description = serializers.CharField(required=False, label="数据源描述")
         option = serializers.DictField(required=False, label="数据源配置项")
         is_enable = serializers.BooleanField(required=False, label="是否启用数据源")
+        is_platform_data_id = serializers.BooleanField(required=False, label="是否为平台级 ID")
 
 
 class CreateResultTableMetricSplitResource(MetaDataAPIGWResource):

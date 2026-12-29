@@ -1,3 +1,5 @@
+import type { VNode } from 'vue';
+
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -32,8 +34,6 @@ import {
 } from 'monitor-pc/components/ai-whale/types';
 import { isPromQL } from 'monitor-pc/utils/promql-detector';
 
-import type { VNode } from 'vue';
-
 import type { IUserMessage } from '@blueking/chat-helper';
 import type { Shortcut } from '@blueking/chat-x';
 
@@ -49,7 +49,7 @@ export const CITE_SHORTCUT_ID = 'ai-whale-cite';
 
 export type ShortcutValues = Record<string, unknown>;
 
-export const isTemporarySessionShortcut = (shortcut: AIBluekingShortcut) =>
+export const isTemporarySessionShortcut = (shortcut: Pick<AIBluekingShortcut, 'id'>) =>
   TEMPORARY_SESSION_SHORTCUT_IDS.includes(shortcut.id);
 
 /** 浮窗可能正在查看其他业务的告警，隐藏业务字段始终取实际会话的业务。 */

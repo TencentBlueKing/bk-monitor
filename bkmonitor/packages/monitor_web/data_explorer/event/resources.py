@@ -507,7 +507,9 @@ class EventTotalResource(EventBaseResource):
         for query in queries:
             query_set = query_set.add_query(query)
 
-        return {"total": list(query_set)[0]["_result_"]}
+        rows = list(query_set)
+        raw_total = rows[0].get("_result_") if rows and isinstance(rows[0], dict) else 0
+        return {"total": 0 if raw_total is None else raw_total}
 
 
 class EventStatisticsGraphResource(EventBaseResource):

@@ -5,7 +5,7 @@ import { getFlatObjValues } from '@/common/util';
 import useFieldNameHook from '@/hooks/use-field-name';
 import useLocale from '@/hooks/use-locale';
 import useStore from '@/hooks/use-store';
-import { retrieveRowCacheService } from '@/storage';
+import { retrieveRowCacheService, storageHealthService } from '@/storage';
 import { createRetrieveRowRenderMeta } from '@/storage/utils/retrieve-render-meta';
 
 import { getDefaultDisplayFields } from '../../components/data-filter/fields-config/default-display-fields';
@@ -129,7 +129,8 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     logList.value = formatList(rawList);
     reverseLogList.value = formatList(reverseRawList);
     writeRowsToCache(reverseRows.concat(normalRows), reverseLogList.value.concat(logList.value)).catch(error => {
-      console.warn('[related-log] cache rows failed', error);
+      if (error?.indexedDBFailure) storageHealthService.notifyCompatibilityIssue();
+      else console.warn('[related-log] cache rows failed', error);
     });
   };
 
@@ -138,7 +139,8 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     rawList.push(...rows);
     logList.value.push(...renderRows);
     writeRowsToCache(rows, renderRows).catch(error => {
-      console.warn('[related-log] cache append rows failed', error);
+      if (error?.indexedDBFailure) storageHealthService.notifyCompatibilityIssue();
+      else console.warn('[related-log] cache append rows failed', error);
     });
   };
 
@@ -147,7 +149,8 @@ export const useCommonRelatedLog = (options: RelatedLogCommonOptions) => {
     reverseRawList.unshift(...rows);
     reverseLogList.value.unshift(...renderRows);
     writeRowsToCache(rows, renderRows).catch(error => {
-      console.warn('[related-log] cache prepend rows failed', error);
+      if (error?.indexedDBFailure) storageHealthService.notifyCompatibilityIssue();
+      else console.warn('[related-log] cache prepend rows failed', error);
     });
   };
 

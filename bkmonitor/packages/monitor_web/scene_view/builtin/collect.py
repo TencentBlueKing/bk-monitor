@@ -436,18 +436,20 @@ class CollectBuiltinProcessor(BuiltinProcessor):
             return
 
         view_config = cls.get_default_view_config(bk_biz_id, scene_id)
-        SceneViewModel.objects.create(
+        SceneViewModel.objects.get_or_create(
             bk_biz_id=bk_biz_id,
             scene_id=scene_id,
             type=view_type,
             id=view_config["id"],
-            name=view_config["name"],
-            mode="auto",
-            variables=view_config.get("variables", []),
-            panels=[],
-            list=[],
-            order=[],
-            options=view_config.get("options", {}),
+            defaults={
+                "name": view_config["name"],
+                "mode": "auto",
+                "variables": view_config.get("variables", []),
+                "panels": [],
+                "list": [],
+                "order": [],
+                "options": view_config.get("options", {}),
+            },
         )
 
     @classmethod

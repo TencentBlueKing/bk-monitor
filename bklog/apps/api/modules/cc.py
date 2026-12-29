@@ -30,7 +30,7 @@ from config.domains import CC_APIGATEWAY_ROOT_V2
 def get_supplier_account_before(params):
     params = add_esb_info_before_request(params)
     params = adapt_non_bkcc(params)
-    if settings.BK_SUPPLIER_ACCOUNT != "":
+    if settings.BK_SUPPLIER_ACCOUNT and settings.BK_SUPPLIER_ACCOUNT != "0":
         params["bk_supplier_account"] = settings.BK_SUPPLIER_ACCOUNT
     return params
 
@@ -54,7 +54,19 @@ def filter_bk_field_prefix_before(params):
     for key, value in params.items():
         if key.startswith("bk_"):
             filtered_params[key] = value
+    filtered_params.pop("bk_supplier_account", None)
     return filtered_params
+
+
+class CCDataAPI(DataAPI):
+    def build_actual_url(self, params):
+        if (
+            self.url_keys is not None
+            and "bk_supplier_account" in self.url_keys
+            and not params.get("bk_supplier_account")
+        ):
+            params = {**params, "bk_supplier_account": settings.BK_SUPPLIER_ACCOUNT or "0"}
+        return super().build_actual_url(params)
 
 
 class _CCApi:
@@ -72,7 +84,7 @@ class _CCApi:
         )
 
     def __init__(self):
-        self.get_app_list = DataAPI(
+        self.get_app_list = CCDataAPI(
             method="POST",
             url=self._build_url("api/v3/biz/search/{bk_supplier_account}", "search_business/"),
             module=self.MODULE,
@@ -82,7 +94,7 @@ class _CCApi:
             cache_time=60,
             use_superuser=True,
         )
-        self.search_inst_by_object = DataAPI(
+        self.search_inst_by_object = CCDataAPI(
             method="POST",
             url=self._build_url(
                 "api/v3/inst/search/owner/{bk_supplier_account}/object/{bk_obj_id}", "search_inst_by_object/"
@@ -104,7 +116,7 @@ class _CCApi:
             use_superuser=True,
             bk_tenant_id=biz_to_tenant_getter(),
         )
-        self.search_module = DataAPI(
+        self.search_module = CCDataAPI(
             method="POST",
             url=self._build_url("api/v3/module/search/{bk_supplier_account}/{bk_biz_id}/{bk_set_id}", "search_module"),
             module=self.MODULE,
@@ -115,7 +127,7 @@ class _CCApi:
             use_superuser=True,
             bk_tenant_id=biz_to_tenant_getter(),
         )
-        self.get_host_info = DataAPI(
+        self.get_host_info = CCDataAPI(
             method="GET",
             url=self._build_url("api/v3/module/search/{bk_supplier_account}/{bk_biz_id}/{bk_set_id}", "search_module"),
             module=self.MODULE,
@@ -124,7 +136,7 @@ class _CCApi:
             before_request=add_supplier_account_and_set_id_before,
             use_superuser=True,
         )
-        self.get_biz_internal_module = DataAPI(
+        self.get_biz_internal_module = CCDataAPI(
             method="GET",
             url=self._build_url("api/v3/topo/internal/{bk_supplier_account}/{bk_biz_id}", "get_biz_internal_module"),
             module=self.MODULE,
@@ -196,7 +208,7 @@ class _CCApi:
             use_superuser=True,
             bk_tenant_id=biz_to_tenant_getter(),
         )
-        self.search_set = DataAPI(
+        self.search_set = CCDataAPI(
             method="POST",
             url=self._build_url("api/v3/set/search/{bk_supplier_account}/{bk_biz_id}", "search_set"),
             module=self.MODULE,

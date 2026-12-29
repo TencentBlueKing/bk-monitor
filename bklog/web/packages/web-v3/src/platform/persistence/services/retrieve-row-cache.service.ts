@@ -25,7 +25,8 @@ import {
   type RetrieveRowRepository,
 } from '../repositories/retrieve-row.repository.ts';
 import { createRequestId, PAGE_INSTANCE_ID } from '../utils/page-instance';
-import { createRetrieveRowRenderMeta, type RetrieveRowRenderMeta } from '../utils/retrieve-render-meta';
+import type { RetrieveRowRenderMeta } from '../utils/retrieve-render-meta';
+import { diagnoseIndexedDB, IndexedDBSearchError } from '../utils/indexeddb-diagnostic';
 import { estimateValueBytes } from './retrieve-row-projection.service.ts';
 import { storageHealthService } from './storage-health.service.ts';
 
@@ -48,7 +49,6 @@ interface CopyRowsOptions {
 
 export class RetrieveRowCacheService {
   private rowMemory = new Map<string, RenderMemoryEntry>();
-  private volatileRows = new Map<string, Record<string, any>>();
   private maxRowMemoryBytes = 24 * 1024 * 1024;
   private rowMemoryBytes = 0;
   private readonly repository: RetrieveRowRepository;
@@ -75,43 +75,35 @@ export class RetrieveRowCacheService {
     return [this.queryKeyPrefix, PAGE_INSTANCE_ID, Math.abs(hash), createRequestId('query')].join(':');
   }
 
-  async replaceRows(queryKey: string, rows: Record<string, any>[], options: WriteOptions = {}) {
-    // 仅清空本实例内存，避免误伤主检索 / 本地检索另一侧的 LRU
-    this.clearMemory();
-    const keys = this.createRowKeys(queryKey, rows.length, 0);
+  private async access<T>(stage: 'read' | 'write', operation: () => Promise<T>): Promise<T> {
+    const failure = await storageHealthService.checkIndexedDB();
+    if (failure) throw new IndexedDBSearchError(failure);
     try {
-      await this.repository.replaceRows(queryKey, rows, 0, options);
-      this.rememberRows(keys, rows, options.fieldNames, false, options.renderMetas);
-      this.repository.gc().catch(error => {
-        console.warn(`[${this.logTag}] gc failed`, error);
-      });
-      return keys;
+      return await operation();
     } catch (error) {
       storageHealthService.resetIndexedDBUsable();
-      storageHealthService.notifyIndexedDBFallback();
-      console.warn(`[${this.logTag}] replace rows failed, fallback to volatile memory`, error);
-      this.rememberRows(keys, rows, options.fieldNames, true, options.renderMetas);
-      return keys;
+      throw new IndexedDBSearchError(diagnoseIndexedDB(error, stage));
     }
+  }
+
+  async replaceRows(queryKey: string, rows: Record<string, any>[], options: WriteOptions = {}) {
+    const keys = await this.access('write', () => this.repository.replaceRows(queryKey, rows, 0, options));
+    this.clearMemory();
+    this.rememberRows(keys, rows, options.renderMetas);
+    this.repository.gc().catch(error => {
+      console.warn(`[${this.logTag}] gc failed`, error);
+    });
+    return keys;
   }
 
   async appendRows(queryKey: string, rows: Record<string, any>[], startSeq: number, options: WriteOptions = {}) {
-    const keys = this.createRowKeys(queryKey, rows.length, startSeq);
-    try {
-      await this.repository.appendRows(queryKey, rows, startSeq, options);
-      this.rememberRows(keys, rows, options.fieldNames, false, options.renderMetas);
-      return keys;
-    } catch (error) {
-      storageHealthService.resetIndexedDBUsable();
-      storageHealthService.notifyIndexedDBFallback();
-      console.warn(`[${this.logTag}] append rows failed, fallback to volatile memory`, error);
-      this.rememberRows(keys, rows, options.fieldNames, true, options.renderMetas);
-      return keys;
-    }
+    const keys = await this.access('write', () => this.repository.appendRows(queryKey, rows, startSeq, options));
+    this.rememberRows(keys, rows, options.renderMetas);
+    return keys;
   }
 
   getMemoryRows(keys: string[]) {
-    return keys.map(key => this.volatileRows.get(key) || this.rowMemory.get(key)?.value).filter((item): item is NonNullable<typeof item> => Boolean(item));
+    return keys.map(key => this.rowMemory.get(key)?.value).filter((item): item is NonNullable<typeof item> => Boolean(item));
   }
 
   getCopyRowsFromMemory(keys: string[], options: CopyRowsOptions = {}) {
@@ -124,66 +116,39 @@ export class RetrieveRowCacheService {
     return entries.map(entry => entry?.row).filter((item): item is NonNullable<typeof item> => Boolean(item));
   }
 
-  async getRenderEntries(keys: string[]) {
+  async getRenderEntries(keys: string[], { allowPending = false } = {}) {
     if (!keys.length) return [];
-    try {
-      if (await storageHealthService.ensureIndexedDBUsable()) {
-        const entities = await this.repository.getEntitiesByKeys(keys);
-        return entities.map((entity, index) => {
-          if (!entity) return undefined;
-          const renderRow = this.repository.resolveRenderRow(entity);
-          if (entity.row) {
-            this.setRowMemory(keys[index], entity.row, entity.renderMeta);
-          }
-          return renderRow ? { row: renderRow, renderMeta: entity.renderMeta } : undefined;
-        });
-      }
-    } catch (error) {
-      storageHealthService.resetIndexedDBUsable();
-      storageHealthService.notifyIndexedDBFallback();
-      console.warn(`[${this.logTag}] get render entries failed`, error);
-    }
-
-    return keys.map(key => {
-      const row = this.volatileRows.get(key) || this.rowMemory.get(key)?.value;
-      if (!row) return undefined;
-      const renderMeta = this.rowMemory.get(key)?.renderMeta || createRetrieveRowRenderMeta(row);
-      const renderRow = this.repository.resolveRenderRow({ row, renderMeta } as any) ?? row;
-      return { row: renderRow, renderMeta };
+    const entities = await this.access('read', () => this.repository.getEntitiesByKeys(keys));
+    const entries = entities.map((entity, index) => {
+      if (!entity) return undefined;
+      const renderRow = this.repository.resolveRenderRow(entity);
+      if (entity.row) this.setRowMemory(keys[index], entity.row, entity.renderMeta);
+      return renderRow ? { row: renderRow, renderMeta: entity.renderMeta } : undefined;
     });
+    // 流式进度可先于批次落盘。最终结果不能跳过缺失行，否则展示索引和行键会错位。
+    if (!allowPending && (entries.length !== keys.length || entries.some(entry => !entry))) {
+      throw new IndexedDBSearchError(diagnoseIndexedDB(undefined, 'read'));
+    }
+    return entries;
   }
 
   async getRenderMetas(keys: string[]) {
     if (!keys.length) return [];
-    try {
-      if (await storageHealthService.ensureIndexedDBUsable()) {
-        return this.repository.getRenderMetasByKeys(keys);
-      }
-    } catch (error) {
-      storageHealthService.resetIndexedDBUsable();
-      storageHealthService.notifyIndexedDBFallback();
-      console.warn(`[${this.logTag}] get render metas failed`, error);
-    }
-
-    return keys.map(key => {
-      const memoryEntry = this.rowMemory.get(key);
-      const row = this.volatileRows.get(key) || memoryEntry?.value;
-      return memoryEntry?.renderMeta || (row ? createRetrieveRowRenderMeta(row) : undefined);
-    });
+    return this.access('read', () => this.repository.getRenderMetasByKeys(keys));
   }
 
   async getRows(keys: string[]) {
     const missingKeySet = new Set<string>();
     const output = keys.map(key => {
-      const value = this.volatileRows.get(key) || this.touchRow(key);
+      const value = this.touchRow(key);
       if (!value) missingKeySet.add(key);
       return value;
     });
 
-    if (missingKeySet.size && (await storageHealthService.ensureIndexedDBUsable())) {
+    if (missingKeySet.size) {
       const missingKeys = Array.from(missingKeySet);
       try {
-        const dbRows = await this.repository.getRowsByKeys(missingKeys);
+        const dbRows = await this.access('read', () => this.repository.getRowsByKeys(missingKeys));
         const rowMap = new Map<string, Record<string, any>>();
         missingKeys.forEach((key, index) => {
           const row = dbRows[index];
@@ -197,10 +162,9 @@ export class RetrieveRowCacheService {
             output[index] = rowMap.get(keys[index]);
           }
         });
-      } catch (error) {
-        storageHealthService.resetIndexedDBUsable();
-        storageHealthService.notifyIndexedDBFallback();
-        console.warn(`[${this.logTag}] get rows failed`, error);
+      } catch {
+        storageHealthService.notifyCompatibilityIssue();
+        return [];
       }
     }
 
@@ -213,17 +177,16 @@ export class RetrieveRowCacheService {
     const output = keys.map(key => this.sanitizeMemoryCopyRow(key, options));
     const missingIndexes = output.map((row, index) => (row ? -1 : index)).filter(index => index >= 0);
 
-    if (missingIndexes.length && (await storageHealthService.ensureIndexedDBUsable())) {
+    if (missingIndexes.length) {
       const missingKeys = missingIndexes.map(index => keys[index]);
       try {
-        const dbRows = await this.repository.getCopyRowsByKeys(missingKeys, options);
+        const dbRows = await this.access('read', () => this.repository.getCopyRowsByKeys(missingKeys, options));
         missingIndexes.forEach((outputIndex, dbIndex) => {
-          output[outputIndex] = dbRows[dbIndex] ?? this.sanitizeMemoryCopyRow(keys[outputIndex], options);
+          output[outputIndex] = dbRows[dbIndex];
         });
-      } catch (error) {
-        storageHealthService.resetIndexedDBUsable();
-        storageHealthService.notifyIndexedDBFallback();
-        console.warn(`[${this.logTag}] get copy rows failed`, error);
+      } catch {
+        storageHealthService.notifyCompatibilityIssue();
+        return [];
       }
     }
 
@@ -231,20 +194,15 @@ export class RetrieveRowCacheService {
   }
 
   async getRowsByQuery(queryKey: string, offset = 0, limit?: number) {
-    if (!(await storageHealthService.ensureIndexedDBUsable())) {
-      return this.getRows(this.createMemoryKeysByQuery(queryKey, offset, limit));
-    }
     try {
-      const entities = await this.repository.getEntitiesByQuery(queryKey, offset, limit);
+      const entities = await this.access('read', () => this.repository.getEntitiesByQuery(queryKey, offset, limit));
       entities.forEach(entity => {
         if (entity?.row) this.setRowMemory(entity.key, entity.row);
       });
       return entities.map(entity => entity?.row).filter((item): item is NonNullable<typeof item> => Boolean(item));
-    } catch (error) {
-      storageHealthService.resetIndexedDBUsable();
-      storageHealthService.notifyIndexedDBFallback();
-      console.warn(`[${this.logTag}] get rows by query failed`, error);
-      return this.getRows(this.createMemoryKeysByQuery(queryKey, offset, limit));
+    } catch {
+      storageHealthService.notifyCompatibilityIssue();
+      return [];
     }
   }
 
@@ -254,7 +212,6 @@ export class RetrieveRowCacheService {
 
   clearMemory() {
     this.rowMemory.clear();
-    this.volatileRows.clear();
     this.rowMemoryBytes = 0;
   }
 
@@ -264,7 +221,6 @@ export class RetrieveRowCacheService {
 
   releaseQuery(queryKey: string) {
     this.deleteByPrefix(this.rowMemory, queryKey);
-    this.deleteVolatileByPrefix(this.volatileRows, queryKey);
   }
 
   async clearQuery(queryKey: string) {
@@ -274,35 +230,16 @@ export class RetrieveRowCacheService {
   }
 
   private sanitizeMemoryCopyRow(key: string, options: CopyRowsOptions = {}) {
-    const row = this.volatileRows.get(key) || this.rowMemory.get(key)?.value;
+    const row = this.rowMemory.get(key)?.value;
     return sanitizeCopyRow(row, [], options.includeFields ?? []);
-  }
-
-  private createRowKeys(queryKey: string, length: number, startSeq = 0) {
-    return Array.from({ length }, (_, index) => `${queryKey}:${startSeq + index}`);
-  }
-
-  private createMemoryKeysByQuery(queryKey: string, offset = 0, limit?: number) {
-    const prefix = `${queryKey}:`;
-    return Array.from(new Set([...this.volatileRows.keys(), ...this.rowMemory.keys()]))
-      .filter(key => key.startsWith(prefix))
-      .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)))
-      .slice(offset, typeof limit === 'number' ? offset + limit : undefined);
   }
 
   private rememberRows(
     keys: string[],
     rows: Record<string, any>[],
-    fieldNames: string[] = [],
-    forceVolatile = false,
     renderMetas?: RetrieveRowRenderMeta[],
   ) {
     keys.forEach((key, index) => {
-      void fieldNames;
-      if (forceVolatile) {
-        this.volatileRows.set(key, rows[index]);
-        return;
-      }
       this.setRowMemory(key, rows[index], renderMetas?.[index]);
     });
   }
@@ -340,14 +277,6 @@ export class RetrieveRowCacheService {
       const entry = memory.get(key);
       memory.delete(key);
       this.rowMemoryBytes -= entry?.bytes ?? 0;
-    });
-  }
-
-  private deleteVolatileByPrefix(memory: Map<string, any>, queryKey: string) {
-    Array.from(memory.keys()).forEach(key => {
-      if (key.startsWith(`${queryKey}:`)) {
-        memory.delete(key);
-      }
     });
   }
 }

@@ -34,10 +34,10 @@
       class="article"
     >
       <step-field
+        ref="fieldRef"
         :cur-step="curStep"
         :is-clean-field="true"
         @change-clean="isCleaning = true"
-        @change-submit="changeSubmit"
         @step-change="stepChange"
       />
       <!-- <step-storage
@@ -60,12 +60,11 @@
 
 <script>
   import { renderDrawerInlineFormSkeleton } from '@/shared/ui/loading/drawer-skeleton';
-import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
-import { mapState as mapPiniaState } from 'pinia';
 
   // import stepStorage from '@/features/collection/access/step-storage';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { usePageChangeDetector } from '@/shared/composables/use-page-change-detector';
 import advanceCleanLand from '@/features/collection/access/advance-clean-land';
   import stepField from '@/features/collection/access/step-field';
 
@@ -82,32 +81,16 @@ import advanceCleanLand from '@/features/collection/access/advance-clean-land';
         curStep: 1,
         isCleaning: false,
         loading: false,
-        isSubmit: false,
         collectItem: '',
       };
     },
-    computed: {
-      ...mapPiniaState(useApplicationStore, {
-        showRouterLeaveTip: state => state.showRouterLeaveTip,
-      }),
-    },
-
-    beforeRouteLeave(to, from, next) {
-      if (!this.isSubmit && !this.showRouterLeaveTip) {
-        showConfirmation({
-          title: this.$t('是否放弃本次操作？'),
-          confirmFn: () => {
-            next();
-          },
-        });
-        return;
-      }
-      next();
+    created() {
+      usePageChangeDetector({ hasChanges: this.hasPageChanges });
     },
     methods: {
       renderDrawerInlineFormSkeleton,
-      changeSubmit(isSubmit) {
-        this.isSubmit = isSubmit;
+      hasPageChanges() {
+        return !this.isCleaning && this.$refs.fieldRef?.getIsUpdateSubmitValue?.(true) !== false;
       },
       stepChange(num) {
         if (num === 'back') {

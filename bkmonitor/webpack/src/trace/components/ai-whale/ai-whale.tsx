@@ -39,8 +39,6 @@ import {
 
 import {
   type AddToChatEvent,
-  type AlertConclusionData,
-  type ChatDraft,
   type DetailEvent,
   type PromptEvent,
   appendDiagnosisReference,
@@ -74,6 +72,8 @@ import { getTimezone } from 'monitor-common/utils/timezone';
 import { useI18n } from 'vue-i18n';
 
 import whaleLogo from '../../static/img/ai-logo.svg';
+import { adaptDiagnosisCards, resolveCardLink } from './diagnosis-cards';
+import { trackFileMention } from './file-mention-caret';
 import {
   AsideIcon,
   BluekingAssistantIcon,
@@ -91,6 +91,7 @@ import Nimbus from './nimbus';
 import { actionKey, collectVisibleTurns, getMessageTools } from './selection-tools';
 import SessionHistory from './session-history';
 import { CITE_SHORTCUT_ID, getSelectionShortcuts, toChatShortcut } from './shortcuts';
+import { useAiSelection } from './use-ai-selection';
 import { useAiWhaleChat } from './use-ai-whale-chat';
 import { RESIZE_EDGES, useWindowFrame } from './use-window-frame';
 import { createAsideFullscreen, isWhaleShortcut } from './window-preferences';
@@ -98,11 +99,11 @@ import { createAsideFullscreen, isWhaleShortcut } from './window-preferences';
 import type { AiWhaleRenderers } from './mount-options';
 import type {
   AIBluekingShortcut,
-  AiWhaleAlertOptions,
   AiWhaleDockHandle,
   AiWhaleDockOptions,
   AiWhaleEventListener,
   AiWhaleInstance,
+  AiWhaleMountOptions,
   AiWhaleSelectionAction,
   AiWhaleSessionOptions,
   AiWhaleSettings,
@@ -144,9 +145,7 @@ const tooltip = (content: string, options: Partial<TippyProps> = {}) => ({
   ...options,
 });
 const EDITOR_SELECTOR = '.ai-chat-input-container .ai-slash-input[contenteditable="true"]';
-
-/** 卡片里的跳转只允许站内路径、hash 路由和 http(s) 地址 */
-const SAFE_LINK = /^(https?:\/\/|\/(?!\/)|#)/;
+const MAIN_EDITOR_SELECTOR = '.ai-chat-input-container:not(.user-edit-input) .ai-slash-input[contenteditable="true"]';
 
 /** 机器人配置既可能是客服网页，也可能直接唤起企业微信。只允许后者的指定联系人会话。 */
 const getAssistantLink = (link: string) => {
@@ -164,10 +163,25 @@ const getAssistantLink = (link: string) => {
   }
 };
 
-/** 输入框草稿统一成按行的节点结构，卡片引用以标签追加 */
-const toChatDraft = (value: string | TagSchema): ChatDraft => {
-  if (typeof value !== 'string') return value as unknown as ChatDraft;
-  return value ? [[{ text: value, type: 'text' }]] : [];
+/** 让卡片包生成标题、引用和追问。直接传入整份草稿会把同组字段拼回首次出现的标题下。 */
+const appendCardReference = (value: string | TagSchema, event: AddToChatEvent): string | TagSchema => {
+  const lines: TagSchema =
+    typeof value === 'string' ? value.split(/\r\n?|\n/).map(text => [{ text, type: 'text' }]) : value;
+  const [heading, entry] = appendDiagnosisReference([], event) as TagSchema;
+  const tag = entry.find(node => node.type === 'tag');
+  const reference = (node: TagSchema[number][number]) =>
+    node.type === 'tag' && node.data.type === tag.data.type ? node.data : undefined;
+  if (lines.some(line => line.some(node => reference(node)?.value === tag.data.value))) return value;
+
+  // chat-x 清空或发送后可能留有空段落。仅去掉末尾空行，保留正文分段和文件等标签。
+  const last = lines.findLastIndex(line => line.some(node => node.type === 'tag' || node.text.trim()));
+  const draft = lines.slice(0, last + 1);
+  // 只复用草稿末尾这一组的标题，不跨越用户新写的正文。
+  const section = draft.findLast(line => !line.some(reference));
+  const title = section?.length === 1 && section[0].type === 'text' ? section[0].text : undefined;
+  if (heading[0].type !== 'text' || title !== heading[0].text) draft.push(heading);
+  draft.push(entry);
+  return draft;
 };
 
 export default defineComponent({
@@ -176,6 +190,7 @@ export default defineComponent({
     settings: Object as PropType<AiWhaleSettings>,
     renderers: Object as PropType<AiWhaleRenderers>,
     canToggle: Function as PropType<() => boolean>,
+    onCardDrawer: Function as PropType<AiWhaleMountOptions['onCardDrawer']>,
     onEvent: Function as PropType<AiWhaleEventListener>,
     getBizId: {
       type: Function as PropType<() => number | string>,
@@ -187,6 +202,7 @@ export default defineComponent({
     },
     /** 宿主是否已展示小鲸入口 */
     entryEnabled: Boolean,
+    standalone: Boolean,
   },
   emits: {
     visibleChange: (_visible: boolean) => true,
@@ -228,15 +244,8 @@ export default defineComponent({
       })
     );
 
-    const conclusionLabels: Record<string, string> = {
-      'conclusion.unlinkedBefore': '',
-      'conclusion.unlinkedStrong': t('告警分析'),
-      'conclusion.unlinkedAfter': t('以下结论基于告警自身的观测数据：'),
-    };
-
     // 卡片文案先走项目 i18n，没有翻译时用卡片包自带的中文
     const formatCardText = (key: string, params?: Record<string, number | string>) => {
-      if (key in conclusionLabels) return conclusionLabels[key];
       const source = zhCnMessages[key] ?? key;
       if (te(source)) return t(source, params ?? {});
       if (!params) return source;
@@ -247,9 +256,11 @@ export default defineComponent({
       timezone.value = getTimezone();
     };
     const formatTime = computed(() => createFormatTime(timezone.value));
+    const getOverlayContainer = () => activeFullscreen() || document.body;
     const cardServices = {
       ...createDefaultServices(),
       formatTime: (timestamp: number) => formatTime.value(timestamp),
+      getOverlayContainer,
       t: formatCardText,
     };
     provide(whaleCardsServicesKey, cardServices);
@@ -262,8 +273,15 @@ export default defineComponent({
     const historyVisible = shallowRef(false);
     const assistantLink = shallowRef('');
     const isEntryEnabled = shallowRef(props.entryEnabled);
-    const selectionVisible = shallowRef(false);
-    const selectionText = shallowRef('');
+    const selectionEnabled = computed(() => isEntryEnabled.value && chat.session.enablePopup.value);
+    const {
+      dismissSelection, handleSelectionChange, handleSelectionVisible, selectionExcludes, selectionKey, selectionText, selectionVisible,
+    } = useAiSelection(document, () => selectionEnabled.value);
+    const prepareEntry = () => {
+      if (!isEntryEnabled.value) return;
+      if (props.standalone) chat.session.preparePopup();
+      else void chat.session.init();
+    };
     const dock = shallowRef<DockState | null>(null);
     const fullscreen = createAsideFullscreen(() => windowRef.value);
     const asideCollapsed = shallowRef(true);
@@ -282,7 +300,7 @@ export default defineComponent({
     const sidebar = shallowRef<null | { target: AiWhaleSidebarTarget; token: symbol }>(null);
     let fullscreenSidebarToken: symbol | undefined;
     // 浮层挂到 body，避免被窗口裁剪
-    const commonTippyOptions = { appendTo: () => activeFullscreen() || document.body };
+    const commonTippyOptions = { appendTo: getOverlayContainer };
 
     const registerSelectionAction = (action: AiWhaleSelectionAction) => {
       if (!action.id || !action.name || !action.onConfirm) return () => undefined;
@@ -294,14 +312,18 @@ export default defineComponent({
     };
     // 停靠的告警可能来自其他空间，当前页面注册的业务操作不能读取该空间的问答。
     const currentActions = computed(() => (chat.session.onHost() ? selectionActions.value : []));
-    const nativeFeatures = Object.hasOwn(ChatContainer?.props || {}, 'features');
-    const messageTools = computed(() => getMessageTools(chat.session.features.value, currentActions.value, nativeFeatures));
+    const messageTools = computed(() => getMessageTools(chat.session.features.value, currentActions.value));
     // 当前 chat-x 的底部指令表单没有提交禁用参数。只锁定提交按钮，保留填写和取消，
     // 不影响消息里的历史表单。异步校验结束时 submitShortcut 还会复核会话状态。
     watch(
-      [windowRef, () => chat.session.selectedShortcut.value, () => chat.session.messageStatus.value],
-      ([root, form, status], _, cleanup) => {
-        if (!root || !form?.components?.length || status === MessageStatus.Complete || nativeFeatures) return;
+      [
+        windowRef,
+        () => chat.session.selectedShortcut.value,
+        () => chat.session.messageStatus.value,
+        () => chat.session.canSteer.value,
+      ],
+      ([root, form, status, canSteer], _, cleanup) => {
+        if (!root || !form?.components?.length || status === MessageStatus.Complete || canSteer) return;
         const button = root.querySelector<HTMLButtonElement>(
           '.ai-chat-container-resize-layout > main > .ai-shortcut-render .shortcut-footer > button:first-child'
         );
@@ -396,7 +418,7 @@ export default defineComponent({
     const hide = () => {
       visible.value = false;
       // 跨业务诊断结束，恢复页面业务的划词配置；同业务收起时仍保留会话。
-      if (chat.restoreHost() && isEntryEnabled.value) chat.session.init();
+      if (chat.restoreHost()) prepareEntry();
     };
 
     const undock = (token: symbol) => {
@@ -414,14 +436,14 @@ export default defineComponent({
       if (current && !current.options.el.isConnected) undock(current.token);
     };
 
-    const open = (options?: AiWhaleSessionOptions) => {
+    const open = (options?: AiWhaleSessionOptions, source?: 'popup') => {
       releaseStaleDock();
       if (!visible.value) chat.restoreHost();
       visible.value = true;
-      return chat.session.init(options);
+      return chat.session.init(options, source);
     };
 
-    /** 只在用户选择侧边栏模式后由告警详情调用 */
+    /** 告警详情渲染好侧栏占位节点后调用 */
     const dockWindow = (options: AiWhaleDockOptions): AiWhaleDockHandle => {
       const token = Symbol('ai-whale-dock');
       const previousVisible = dock.value ? dock.value.previousVisible : visible.value;
@@ -460,12 +482,6 @@ export default defineComponent({
           if (sidebar.value?.token === token) sidebar.value = null;
         },
       };
-    };
-
-    const diagnoseAlert = ({ alarmId, bizId }: AiWhaleAlertOptions) => {
-      releaseStaleDock();
-      visible.value = true;
-      chat.ask(t('帮我分析告警ID为{alarmId}的告警事件', { alarmId }), { alarmId, bizId });
     };
 
     const toggle = () => {
@@ -512,14 +528,15 @@ export default defineComponent({
         items.push(selected);
       return items;
     });
-    const menuSources = computed<IInputMenuItem[]>(() =>
-      chat.session.prompts.value.map((text, index) => ({
-        type: 'prompt',
+    const menuSources = computed<IInputMenuItem[]>(() => [
+      ...chat.session.menuSources.value,
+      ...chat.session.prompts.value.map((text, index) => ({
+        type: 'prompt' as const,
         id: `prompt-${index}`,
         name: text,
         content: text,
-      }))
-    );
+      })),
+    ]);
     const selectionShortcuts = computed<Shortcut[]>(() => [
       { components: [], id: CITE_SHORTCUT_ID, name: t('添加到聊天') },
       // 其他空间的告警只允许用户主动引用页面文本，不向页面过滤器传递该空间的指令。
@@ -528,19 +545,39 @@ export default defineComponent({
         .map(item => toChatShortcut(item)),
     ]);
 
-    const handleSelectionShortcut = async (shortcut: Shortcut, text: string) => {
+    const handleSelectionShortcut = async (shortcut: Shortcut, text: string, current: typeof chat.session) => {
+      if (current !== chat.session || !selectionEnabled.value || !text.trim() || props.canToggle?.() === false) return;
       selectionVisible.value = false;
-      const current = chat.session;
-      if (!current.enablePopup.value || !isEntryEnabled.value || props.canToggle?.() === false) return;
       const target = availableShortcuts.value.find(item => item.id === shortcut.id);
       if (shortcut.id !== CITE_SHORTCUT_ID && (!current.onHost() || !target)) return;
-      await open();
-      if (current !== chat.session || !visible.value || !current.enablePopup.value || !isEntryEnabled.value) return;
+      await open(undefined, 'popup');
+      // 首次唤起时先让 chat-x 完成快捷栏的挂载测量，再用选中的指令表单替换它。
+      if (target) await nextTick();
+      if (current !== chat.session || !visible.value || !selectionEnabled.value || props.canToggle?.() === false) return;
       if (shortcut.id === CITE_SHORTCUT_ID) current.cite.value = text;
       else await current.openShortcut(target, false, text, 'popup');
       await nextTick();
-      if (current === chat.session && visible.value)
-        windowRef.value?.querySelector<HTMLElement>(EDITOR_SELECTOR)?.focus();
+      if (current === chat.session && visible.value) {
+        const selector = current.selectedShortcut.value?.components?.length
+          ? '.ai-shortcut-render :is(input, textarea):not([disabled])'
+          : MAIN_EDITOR_SELECTOR;
+        windowRef.value?.querySelector<HTMLElement>(selector)?.focus();
+      }
+    };
+
+    // 编辑历史消息使用独立的 ChatInput，两个入口都从实际输入 @ 的编辑器开始跟踪。
+    let fileMention: AbortController | undefined;
+    const handleBeforeInput = (event: Event) => {
+      const editor = event.target;
+      if (
+        !('data' in event) ||
+        event.data !== '@' ||
+        !(editor instanceof HTMLElement) ||
+        !editor.matches(EDITOR_SELECTOR)
+      )
+        return;
+      fileMention?.abort();
+      fileMention = trackFileMention(editor);
     };
 
     const handleCardFollowup = (event: MouseEvent) => {
@@ -560,14 +597,22 @@ export default defineComponent({
 
     const generativeUi = createWhaleCardsGenerativeUi({
       onAddToChat: (event: AddToChatEvent) => {
-        chat.session.inputValue.value = appendDiagnosisReference(
-          toChatDraft(chat.session.inputValue.value),
-          event
-        ) as unknown as TagSchema;
+        chat.session.inputValue.value = appendCardReference(chat.session.inputValue.value, event);
       },
-      onDetail: ({ interaction }: DetailEvent) => {
+      onDetail: async ({ blockId, blockType, interaction }: DetailEvent) => {
         if (interaction.type === 'link') {
-          if (SAFE_LINK.test(interaction.target)) window.open(interaction.target, '_blank', 'noopener,noreferrer');
+          const link = resolveCardLink(interaction.target, window.location.href);
+          if (link) window.open(link, '_blank', 'noopener,noreferrer');
+          else notify(t('卡片链接无效'));
+          return;
+        }
+        if (interaction.type === 'drawer') {
+          if (!props.onCardDrawer) return notify(t('卡片详情暂不可用'));
+          try {
+            await props.onCardDrawer({ blockId, blockType, interaction });
+          } catch {
+            notify(t('卡片详情暂不可用'));
+          }
           return;
         }
         if (interaction.type === 'error') notify(interaction.message);
@@ -579,29 +624,7 @@ export default defineComponent({
       services: cardServices,
     });
 
-    // 旧会话也可能含有故障诊断的实体引用。只格式化可见文本，保留动作和已保存的卡片。
-    const conclusionCard = generativeUi.registry['alert.conclusion'];
-    type ConclusionElement = { props: { data: AlertConclusionData } };
-    const entityName = (text: string) =>
-      text.replace(
-        /\$\{(?:APMService|BcsCluster|BcsNamespace|BcsWorkload|BcsService|BcsPod|BkNodeHost|Alert|Strategy):([^{}\n]+)\}/g,
-        '$1'
-      );
-    const displayConclusion: FunctionalComponent<{ element: ConclusionElement }> = (props, { attrs, slots }) => {
-      const { element } = props;
-      const { data } = element.props;
-      const fields = data.fields.map(field => {
-        const value = field.value;
-        if (typeof value === 'string') return { ...field, value: entityName(value) };
-        return { ...field, value: { ...value, content: entityName(value.content) } };
-      });
-      return h(
-        conclusionCard,
-        { ...attrs, element: { ...element, props: { ...element.props, data: { ...data, fields } } } },
-        slots
-      );
-    };
-    generativeUi.registry['alert.conclusion'] = displayConclusion;
+    adaptDiagnosisCards(generativeUi.registry);
 
     const handleSelectSession = (sessionCode: string) => {
       historyVisible.value = false;
@@ -624,18 +647,23 @@ export default defineComponent({
       }
     };
 
-    const showNewChat = computed(() => chat.session.enableChatSession.value && props.settings?.showNewChatIcon !== false);
-    const showHistory = computed(() => chat.session.enableChatSession.value && props.settings?.showHistoryIcon !== false);
-    const showRename = computed(() => props.settings?.showMoreIcon !== false && props.settings?.dropdownMenuConfig?.showRename !== false);
-    const showAutoGenerate = computed(() => props.settings?.showMoreIcon !== false && props.settings?.dropdownMenuConfig?.showAutoGenerate !== false);
-    watch(
-      showHistory,
-      enabled => {
-        if (!enabled) historyVisible.value = false;
-      }
+    const showNewChat = computed(
+      () => chat.session.enableChatSession.value && props.settings?.showNewChatIcon !== false
     );
+    const showHistory = computed(
+      () => chat.session.enableChatSession.value && props.settings?.showHistoryIcon !== false
+    );
+    const showRename = computed(
+      () => props.settings?.showMoreIcon !== false && props.settings?.dropdownMenuConfig?.showRename !== false
+    );
+    const showAutoGenerate = computed(
+      () => props.settings?.showMoreIcon !== false && props.settings?.dropdownMenuConfig?.showAutoGenerate !== false
+    );
+    watch(showHistory, enabled => {
+      if (!enabled) historyVisible.value = false;
+    });
     watch(
-      [() => chat.session.bizId, () => chat.session.enablePopup.value],
+      [() => chat.session.bizId, selectionEnabled],
       ([biz, enabled], [previousBiz]) => {
         if (biz !== previousBiz || !enabled) {
           selectionText.value = '';
@@ -685,17 +713,21 @@ export default defineComponent({
     const isWindowFullscreen = computed(() => visible.value && windowMode.value === 'fullScreen');
     const showFullscreenHint = shallowRef(false);
 
-    watch(isWindowFullscreen, (active, _, onCleanup) => {
-      showFullscreenHint.value = active;
-      if (!active) {
-        fullscreenSidebarToken = undefined;
-        return;
-      }
-      const timer = setTimeout(() => {
-        showFullscreenHint.value = false;
-      }, FULLSCREEN_HINT_DURATION);
-      onCleanup(() => clearTimeout(timer));
-    }, { flush: 'sync' });
+    watch(
+      isWindowFullscreen,
+      (active, _, onCleanup) => {
+        showFullscreenHint.value = active;
+        if (!active) {
+          fullscreenSidebarToken = undefined;
+          return;
+        }
+        const timer = setTimeout(() => {
+          showFullscreenHint.value = false;
+        }, FULLSCREEN_HINT_DURATION);
+        onCleanup(() => clearTimeout(timer));
+      },
+      { flush: 'sync' }
+    );
 
     const switchMode = (mode: WindowMode) => {
       if (mode === windowMode.value) return;
@@ -710,14 +742,32 @@ export default defineComponent({
       // 退出停靠会销毁占位节点。只记住原告警的注册标识，不复用旧 DOM 或新的告警位置。
       const origin = dock.value?.options;
       const registered = sidebar.value;
+      // 普通浮窗可能同时缺少停靠来源和侧栏，不能把两个缺失的告警 ID 当成匹配。
       fullscreenSidebarToken =
-        mode === 'fullScreen' && origin && registered &&
-        registered.target.alarmId === origin.alarmId && registered.target.bizId === origin.bizId
+        mode === 'fullScreen' &&
+        origin !== undefined &&
+        registered !== null &&
+        registered.target.alarmId === origin.alarmId &&
+        registered.target.bizId === origin.bizId
           ? registered.token
           : undefined;
       frame.fullScreen.value = mode === 'fullScreen';
       // 内嵌时切到悬浮或全屏，退出内嵌后窗口继续显示
       exitDock(true);
+    };
+
+    const diagnoseAlert: AiWhaleExposed['diagnoseAlert'] = ({ alarmId, bizId, openInSidebar }) => {
+      releaseStaleDock();
+      if (openInSidebar) {
+        // 主站懒加载期间，详情可能已关闭或切换。过期的诊断不能占用其他告警的侧栏。
+        const target = sidebar.value?.target;
+        if (!target || target.alarmId !== alarmId || target.bizId !== bizId) return;
+        // 由 dockWindow 首次显示，避免闪出浮窗或退出详情时误恢复浮窗。
+        switchMode('sidebar');
+      } else {
+        visible.value = true;
+      }
+      chat.ask(t('帮我分析告警ID为{alarmId}的告警事件', { alarmId }), { alarmId, bizId });
     };
 
     /** 与 ai-blueking 一致：展开时侧栏随窗口加宽同时出现，收起时侧栏先消失再缩窄 */
@@ -842,14 +892,15 @@ export default defineComponent({
       }
     };
 
-    const handleFullscreenEscape = (event: KeyboardEvent) => {
-      if (!isWindowFullscreen.value || event.key !== 'Escape') return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || (!isWindowFullscreen.value && !selectionVisible.value)) return;
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
 
       // 先让编辑器和输入菜单消费 Esc，再拦住 window 上告警抽屉的关闭快捷键。
       event.stopPropagation();
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
-      if (document.fullscreenElement || ('webkitFullscreenElement' in document && document.webkitFullscreenElement)) return;
+      if (document.fullscreenElement || ('webkitFullscreenElement' in document && document.webkitFullscreenElement))
+        return;
       // chat-x 图片预览和诊断卡片菜单也在 document 处理 Esc，但不会标记 defaultPrevented。
       if (document.querySelector('.ai-image-preview, .ai-diagnosis-interactive-value__menu')) return;
 
@@ -864,17 +915,19 @@ export default defineComponent({
         return;
       }
       if (selectionVisible.value) {
-        selectionVisible.value = false;
+        dismissSelection();
         return;
       }
       const registered = sidebar.value;
-      const restoreSidebar = registered && registered.token === fullscreenSidebarToken &&
+      const restoreSidebar =
+        registered !== null &&
+        registered.token === fullscreenSidebarToken &&
         registered.target.bizId === chat.session.bizId;
       switchMode(restoreSidebar ? 'sidebar' : 'float');
     };
 
     const handleKeydown = (event: KeyboardEvent) => {
-      if (!isEntryEnabled.value || props.canToggle?.() === false || !isWhaleShortcut(event)) return;
+      if (props.standalone || !isEntryEnabled.value || props.canToggle?.() === false || !isWhaleShortcut(event)) return;
       event.preventDefault();
       toggle();
     };
@@ -884,14 +937,15 @@ export default defineComponent({
       await ready;
       await nextTick();
       if (current === chat.session && visible.value)
-        windowRef.value?.querySelector<HTMLElement>(EDITOR_SELECTOR)?.focus();
+        windowRef.value?.querySelector<HTMLElement>(MAIN_EDITOR_SELECTOR)?.focus();
     };
 
     onBeforeUnmount(() => {
       disposed = true;
+      fileMention?.abort();
       fullscreen.dispose();
       listeners.clear();
-      document.removeEventListener('keydown', handleFullscreenEscape);
+      document.removeEventListener('keydown', handleEscape);
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('hashchange', pageChanged);
       window.removeEventListener('popstate', pageChanged);
@@ -902,10 +956,7 @@ export default defineComponent({
 
     const setEntryEnabled = (enabled: boolean) => {
       isEntryEnabled.value = enabled;
-      if (enabled) {
-        chat.session.init();
-        return;
-      }
+      if (enabled) return prepareEntry();
       selectionVisible.value = false;
       selectionActions.value = [];
       historyVisible.value = false;
@@ -922,17 +973,17 @@ export default defineComponent({
       visible.value = false;
       chat.reset();
       // 划词弹窗依赖智能体配置，清空后重新拉取
-      if (isEntryEnabled.value) chat.session.init();
+      prepareEntry();
     };
 
     onMounted(() => {
       fullscreen.start();
-      document.addEventListener('keydown', handleFullscreenEscape);
+      document.addEventListener('keydown', handleEscape);
       window.addEventListener('keydown', handleKeydown);
       window.addEventListener('hashchange', pageChanged);
       window.addEventListener('popstate', pageChanged);
       // 划词弹窗是否可用取决于智能体配置
-      if (isEntryEnabled.value) chat.session.init();
+      prepareEntry();
     });
 
     const exposed: AiWhaleExposed = {
@@ -998,9 +1049,12 @@ export default defineComponent({
       getMessageProps,
       handleAsideResize,
       handleCardFollowup,
+      handleBeforeInput,
       handleNewChat,
       handleSelectSession,
+      handleSelectionChange,
       handleSelectionShortcut,
+      handleSelectionVisible,
       hasSessionContents,
       historyPosition,
       historyVisible,
@@ -1031,6 +1085,9 @@ export default defineComponent({
       toggle,
       toggleHistory,
       windowMode,
+      selectionEnabled,
+      selectionExcludes,
+      selectionKey,
       selectionShortcuts,
       selectionText,
       selectionVisible,
@@ -1189,29 +1246,31 @@ export default defineComponent({
                 class='ai-whale-menu is-more'
                 data-no-drag
               >
-                {this.showRename && renderMenuItem({
-                  disabled: !this.hasSessionContents,
-                  icon: <span class='ai-whale-menu__icon'>{EditIcon}</span>,
-                  label: this.t('重命名'),
-                  tips,
-                  onClick: this.startRename,
-                })}
-                {this.showAutoGenerate && renderMenuItem({
-                  disabled: !this.hasSessionContents || this.autoRenaming,
-                  icon: this.autoRenaming ? (
-                    <Loading
-                      class='ai-whale-menu__loading'
-                      mode='spin'
-                      size='mini'
-                      theme='primary'
-                    />
-                  ) : (
-                    <span class='ai-whale-menu__icon'>{RebuildIcon}</span>
-                  ),
-                  label: this.t('自动生成命名'),
-                  tips,
-                  onClick: this.autoRename,
-                })}
+                {this.showRename &&
+                  renderMenuItem({
+                    disabled: !this.hasSessionContents,
+                    icon: <span class='ai-whale-menu__icon'>{EditIcon}</span>,
+                    label: this.t('重命名'),
+                    tips,
+                    onClick: this.startRename,
+                  })}
+                {this.showAutoGenerate &&
+                  renderMenuItem({
+                    disabled: !this.hasSessionContents || this.autoRenaming,
+                    icon: this.autoRenaming ? (
+                      <Loading
+                        class='ai-whale-menu__loading'
+                        mode='spin'
+                        size='mini'
+                        theme='primary'
+                      />
+                    ) : (
+                      <span class='ai-whale-menu__icon'>{RebuildIcon}</span>
+                    ),
+                    label: this.t('自动生成命名'),
+                    tips,
+                    onClick: this.autoRename,
+                  })}
               </ul>
             ),
           }}
@@ -1326,7 +1385,8 @@ export default defineComponent({
     );
 
     const renderMessage = (slotProps: MessageSlotProps) => {
-      const renderDefault = () => h(MessageRender, this.getMessageProps(slotProps), codeHeader ? { codeHeader } : undefined);
+      const renderDefault = () =>
+        h(MessageRender, this.getMessageProps(slotProps), codeHeader ? { codeHeader } : undefined);
       return renderers?.message?.(h, { ...slotProps, renderDefault }) ?? renderDefault();
     };
 
@@ -1352,13 +1412,14 @@ export default defineComponent({
               },
             ]}
             v-show={this.visible}
+            onBeforeinput={this.handleBeforeInput}
             onPointerenter={this.refreshTimezone}
           >
             {renderHeader()}
             {this.showFullscreenHint && (
               <div
-                class='ai-whale-window__fullscreen-hint'
                 style={{ animationDuration: `${FULLSCREEN_HINT_DURATION}ms` }}
+                class='ai-whale-window__fullscreen-hint'
                 role='status'
               >
                 <i18n-t keypath={'按 {0} 退出全屏模式'}>
@@ -1375,13 +1436,17 @@ export default defineComponent({
                   class='ai-whale-window__unsent'
                   role='status'
                 >
-                  <span title={unsent.label}>{this.t('重发未完成，{message}', { message: unsent.label })}</span>
+                  <span title={unsent.label}>
+                    {unsent.action === 'send'
+                      ? this.t('附件消息未发送，{message}', { message: unsent.label })
+                      : this.t('重发未完成，{message}', { message: unsent.label })}
+                  </span>
                   <button
                     disabled={chat.toolsDisabled.value || !chat.allowResend(unsent)}
                     type='button'
                     onClick={() => chat.retryEdit(unsent)}
                   >
-                    {unsent.deleted ? this.t('重试发送') : this.t('重试并替换后续对话')}
+                    {unsent.action === 'send' || unsent.deleted ? this.t('重试发送') : this.t('重试并替换后续对话')}
                   </button>
                   <button
                     type='button'
@@ -1406,7 +1471,7 @@ export default defineComponent({
                 </div>
               ) : (
                 <ChatContainer
-                  key={chat.bizId}
+                  key={chat.files.inputKey.value}
                   ref='chatRef'
                   v-slots={{
                     message: renderMessage,
@@ -1421,24 +1486,34 @@ export default defineComponent({
                   chatLoading={chat.chatLoading.value}
                   cite={chat.cite.value}
                   commonTippyOptions={this.commonTippyOptions}
+                  enableMessageMinimap={true}
                   generativeUi={this.generativeUi}
                   menuSources={this.menuSources}
                   messages={chat.displayMessages.value}
                   messageStatus={chat.messageStatus.value}
                   messageToolsStatus={chat.toolsDisabled.value ? MessageToolsStatus.Disabled : undefined}
-                  models={[]}
-                  modelValue={chat.inputValue.value}
+                  models={chat.modelSelection.models.value}
+                  modelValue={chat.displayInputValue.value}
                   openingRemark={chat.conversationSettings.value?.openingRemark}
+                  pendingSteers={chat.pendingSteers.value}
+                  reasoningEffort={chat.modelSelection.reasoningEffort.value ?? undefined}
                   resizeProps={frame.resizeProps.value}
+                  selectedModel={chat.modelSelection.selectedModel.value}
                   selectedShortcut={chat.selectedShortcut.value}
+                  sendWhileStreaming={chat.canSteer.value}
                   shortcuts={this.inputShortcuts}
-                  supportUpload={false}
+                  supportUpload={chat.files.enabled.value}
                   timezone={this.timezone}
                   onAgentAction={chat.handleAgentAction}
                   onAgentFeedback={chat.handleAgentFeedback}
+                  onArtifactClick={chat.files.artifactClick}
                   onCollapseChange={this.handleAsideResize}
                   onConfirmShare={this.confirmSelection}
+                  onDeleteFile={chat.files.deleteFile}
                   onDeleteShortcut={chat.closeShortcut}
+                  onForkSourceClick={chat.openForkSource}
+                  onModelChange={chat.modelSelection.selectModel}
+                  onReasoningEffortChange={chat.modelSelection.selectEffort}
                   onSelectShortcut={chat.selectShortcut}
                   onSendMessage={chat.send}
                   onShortcutClose={chat.closeShortcut}
@@ -1450,11 +1525,14 @@ export default defineComponent({
                     chat.cite.value = value;
                   }}
                   onUpdate:modelValue={(value: string | TagSchema) => {
+                    chat.files.removeTags(chat.inputValue.value, value);
                     chat.inputValue.value = value;
                   }}
                   onUpdate:selectedShortcut={(value: null | Shortcut | undefined) => {
                     chat.selectedShortcut.value = value || null;
                   }}
+                  onUpload={chat.files.upload}
+                  onUploadFilesChange={chat.files.update}
                   onUserAction={chat.handleUserAction}
                   onUserInputConfirm={chat.editMessage}
                   onUserShortcutConfirm={chat.editShortcutMessage}
@@ -1504,7 +1582,7 @@ export default defineComponent({
           </div>
         )}
         {/* 内嵌到告警详情时悬浮球会被面板挡住，点击还会收起面板，先隐藏 */}
-        {this.isEntryEnabled && !this.dock && (
+        {this.isEntryEnabled && !this.standalone && !this.dock && (
           <Nimbus
             defaultMinimize={this.settings?.defaultMinimize}
             position={this.settings?.nimbusPosition}
@@ -1513,20 +1591,16 @@ export default defineComponent({
             onClick={this.handleNimbusClick}
           />
         )}
-        {this.isEntryEnabled && chat.enablePopup.value && (
+        {this.selectionEnabled && (
           <AiSelection
-            key={chat.bizId}
-            excludeSelectors={['.ai-whale-window']}
+            key={`${chat.bizId}-${this.selectionKey}`}
+            excludeSelectors={this.selectionExcludes}
             maxShortcutCount={this.settings?.shortcutLimit ?? 3}
             shortcuts={this.selectionShortcuts}
             visible={this.selectionVisible}
-            onSelectionChange={(text: string) => {
-              this.selectionText = text;
-            }}
-            onSelectShortcut={this.handleSelectionShortcut}
-            onUpdate:visible={(value: boolean) => {
-              this.selectionVisible = value;
-            }}
+            onSelectionChange={this.handleSelectionChange}
+            onSelectShortcut={(shortcut, text) => this.handleSelectionShortcut(shortcut, text, chat)}
+            onUpdate:visible={this.handleSelectionVisible}
           />
         )}
       </div>

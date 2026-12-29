@@ -195,9 +195,11 @@
     },
     {
       "file": "platform/observability/open-telemetry.ts",
-      "source": "@blueking/open-telemetry",
+      "source": "@blueking/rum-web",
       "symbols": [
-        "BkOpenTelemetry"
+        "BkRumWeb",
+        "BkRumWebPrivacyConfig",
+        "BkRumWebUserContext"
       ],
       "typeOnly": true,
       "compat": false,
@@ -207,7 +209,7 @@
     },
     {
       "file": "platform/observability/open-telemetry.ts",
-      "source": "@blueking/open-telemetry",
+      "source": "@blueking/rum-web",
       "symbols": [],
       "typeOnly": false,
       "compat": false,

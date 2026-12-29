@@ -14,6 +14,7 @@ from rum_web.meta.resources import (
     DeleteApplicationResource,
     GetAccessInfoResource,
     GetApplicationInfoByAppNameResource,
+    GetDataHistogramResource,
     GetDataSamplingResource,
     GetDataViewConfigResource,
     GetIndicesInfoResource,
@@ -71,6 +72,7 @@ class ApplicationViewSet(ResourceViewSet):
             ]
         if self.action in [
             "application_info_by_app_name",
+            "data_histogram",
             "data_sampling",
             "data_view_config",
             "storage_field_info",
@@ -121,6 +123,7 @@ class ApplicationViewSet(ResourceViewSet):
         ResourceRoute("POST", NoDataStrategyEnableResource, endpoint="nodata_strategy_enable"),
         ResourceRoute("POST", NoDataStrategyDisableResource, endpoint="nodata_strategy_disable"),
         ResourceRoute("POST", GetDataViewConfigResource, endpoint="data_view_config"),
+        ResourceRoute("POST", GetDataHistogramResource, endpoint="data_histogram"),
         ResourceRoute(
             "POST",
             ListApplicationResource,

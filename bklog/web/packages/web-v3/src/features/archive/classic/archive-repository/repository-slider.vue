@@ -327,6 +327,7 @@ import { mapState as mapPiniaState } from 'pinia';
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { requestPermission } from '@/shared/lib/permission-actions';
 import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
@@ -571,7 +572,7 @@ import { ServicesInstance } from '@/platform/services';
         this.$el.click(); // 手动关闭下拉
         const loading = this.showFullscreenLoading();
         try {
-          const res = await useApplicationStore().getApplyData({
+          const paramData = {
             action_ids: [authorityMap.MANAGE_ES_SOURCE_AUTH],
             resources: [
               {
@@ -579,8 +580,8 @@ import { ServicesInstance } from '@/platform/services';
                 id: option.cluster_config.cluster_id,
               },
             ],
-          });
-          window.open(res.data.apply_url);
+          };
+          await requestPermission(useApplicationStore(), paramData, 'link');
         } catch (err) {
           console.warn(err);
         } finally {

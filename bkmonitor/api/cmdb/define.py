@@ -459,7 +459,6 @@ class Host(BaseNode):
         "bk_state_name",
         "bk_isp_name",
         "bk_province_name",
-        "bk_supplier_account",
         "bk_state",
         "bk_os_version",
         "service_template_id",
@@ -490,6 +489,7 @@ class Host(BaseNode):
         attrs["bk_state"] = attrs.get("srv_status") or attrs.get("bk_state") or ""
         attrs["bk_set_ids"] = attrs.get("bk_set_ids") or []
         attrs["bk_module_ids"] = attrs.get("bk_module_ids") or []
+        attrs["bk_supplier_account"] = attrs.get("bk_supplier_account") or settings.BK_SUPPLIER_ACCOUNT or "0"
         for field in self.Fields:
             if field in ["bk_cloud_id", "bk_host_id", "bk_biz_id"]:
                 attrs[field] = int(attrs.get(field) or 0)

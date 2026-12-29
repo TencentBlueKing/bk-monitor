@@ -153,7 +153,10 @@ def declare(rt, options, *, delay=True, target_cluster_id=None):
             )
             if source_cluster != cluster.pk:
                 raise ValueError("指标明细与汇总 RT 应使用同一个 Doris 集群")
-            if option.query_table_id:
+            if option.query_table_id == "auto":
+                if source.get_related_datasource().pk != ds.pk:
+                    raise ValueError("指标明细与汇总表的数据源不匹配")
+            elif option.query_table_id:
                 original = ResultTable.objects.get(
                     bk_tenant_id=rt.bk_tenant_id, table_id=option.query_table_id, is_deleted=False
                 )
@@ -275,6 +278,9 @@ def compose_metric_configs(link, *, data_source, table_id, consumer_group=None):
     labels = ingest.labels if raw else pipeline.layout["labels"]
     fields = metric_fields(labels, aggregate=not raw)
     keys = [] if raw else ["thedate", "dtEventTimeStamp", "metric_name", *labels]
+    flush_timeout = (storage.doris_storage_config or {}).get("flush_timeout")
+    if raw and flush_timeout is None:
+        flush_timeout = 10
     binding_config = binding.compose_config(
         storage_cluster_name=binding.doris_cluster_name,
         rt_name=output.name,
@@ -282,7 +288,7 @@ def compose_metric_configs(link, *, data_source, table_id, consumer_group=None):
         table=target["table"],
         storage_keys=keys,
         table_type="duplicate_table" if raw else "primary_table",
-        flush_timeout=(storage.doris_storage_config or {}).get("flush_timeout"),
+        flush_timeout=flush_timeout,
         expires=f"{storage.expire_days}d",
         json_fields=[],
         field_config_group={},

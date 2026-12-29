@@ -38,6 +38,7 @@ import {
   buildIoPreviews,
   buildStatCards,
   buildTraceView,
+  collectErrorClassifyMatchSpanIds,
   collectSearchMatchSpanIds,
   collectSpanList,
   countSpanKinds,
@@ -50,6 +51,7 @@ import {
 
 import type { LlmTrendTimeRange } from '../utils/trend-buckets';
 import type {
+  LlmErrorClassifyFilter,
   LlmExecutionFilter,
   LlmFlowSpan,
   LlmFlowsResponse,
@@ -148,6 +150,8 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   const showSession = shallowRef(readShowSessionPreference());
   const filter = shallowRef<LlmExecutionFilter>('all');
   const keyword = shallowRef('');
+  /** 顶部错误分项注入的分类定位条件；非 null 时按错误类别而非关键词定位 */
+  const errorClassifyFilter = shallowRef<LlmErrorClassifyFilter | null>(null);
   /** 趋势图框选后同步到 Span 列表的时间范围（微秒），null 表示未框选 */
   const trendRange = shallowRef<LlmTrendTimeRange | null>(null);
   const expandedTraceIds = shallowRef<Set<string>>(new Set());
@@ -573,29 +577,63 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     filter.value = next;
   };
 
-  /** 页内搜索命中序列：跨全部已加载 flow 按深度优先收集命中 spanId；顺序与树一致 */
-  const searchMatchSpanIds = computed<string[]>(() =>
-    keyword.value.trim() ? traces.value.flatMap(item => collectSearchMatchSpanIds(item.flow || [], keyword.value)) : []
-  );
+  /** 页内命中序列：分类定位仅统计当前 Trace 的命中，否则按关键词跨全部已加载 flow 收集；顺序与树一致 */
+  const searchMatchSpanIds = computed<string[]>(() => {
+    const classify = errorClassifyFilter.value;
+    if (classify) {
+      const currentTraceId = get(options.traceId);
+      return traces.value
+        .filter(item => item.trace_id === currentTraceId)
+        .flatMap(item => collectErrorClassifyMatchSpanIds(item.flow || [], classify.spanTypes));
+    }
+    return keyword.value.trim() ? traces.value.flatMap(item => collectSearchMatchSpanIds(item.flow || [], keyword.value)) : [];
+  });
   const searchMatchCount = computed(() => searchMatchSpanIds.value.length);
+  /** 搜索框是否处于分类条件态：此时展示条件名称而非关键词 */
+  const isErrorClassifyActive = computed(() => Boolean(errorClassifyFilter.value));
 
   /**
    * 换词后延迟定位首条：用可取消的定时器而非 nextTick，避免 Enter（先 commit 换词再切下一条）
    * 时两次定位互相覆盖，最终停在错误的命中项。
    */
   let pendingSearchLocate = 0;
+  /** 分类条件已生效但 flow 尚未返回时暂存自动首条定位，待命中序列首次非空时补执行 */
+  let pendingErrorClassifyLocate = false;
   const scheduleSearchLocate = (index: number) => {
     window.clearTimeout(pendingSearchLocate);
     pendingSearchLocate = window.setTimeout(() => locateSearchMatch(index), 0);
   };
 
   const handleKeywordChange = (value: string) => {
+    // 开始编辑关键词即退出分类查找，仅按用户输入搜索，不把分类名称拼入关键词
+    errorClassifyFilter.value = null;
+    pendingErrorClassifyLocate = false;
     keyword.value = value;
     // 换词后命中序列重算，序号从第一条重新数并定位；先清空锚点，避免被旧 span 拉回
     searchActiveIndex.value = 0;
     searchActiveSpanId.value = '';
     if (value.trim()) scheduleSearchLocate(0);
     else window.clearTimeout(pendingSearchLocate);
+  };
+
+  /** 顶部错误分项点击：注入分类条件并定位当前 Trace 内首条命中；不改筛选 Tab 与同会话勾选 */
+  const applyErrorClassify = (classify: LlmErrorClassifyFilter) => {
+    errorClassifyFilter.value = classify;
+    keyword.value = '';
+    searchActiveIndex.value = 0;
+    searchActiveSpanId.value = '';
+    pendingErrorClassifyLocate = true;
+    scheduleSearchLocate(0);
+  };
+
+  /** 清空搜索框：同时移除分类条件与关键词 */
+  const clearErrorClassify = () => {
+    errorClassifyFilter.value = null;
+    pendingErrorClassifyLocate = false;
+    keyword.value = '';
+    searchActiveIndex.value = 0;
+    searchActiveSpanId.value = '';
+    window.clearTimeout(pendingSearchLocate);
   };
 
   /** 左右切换命中项：循环推进下标并滚动定位（不清空关键字） */
@@ -611,6 +649,12 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   // flow 懒加载 / 更靠前 Trace 展开会往命中序列里插入新命中，按数字下标会改指到另一个 span；
   // 改按 spanId 锚定：序列变化时把下标跟到同一 span，锚点已消失时再收敛越界下标
   watch(searchMatchSpanIds, ids => {
+    // 分类条件生效时 flow 可能尚未返回，命中序列首次非空时补定位首条
+    if (pendingErrorClassifyLocate && ids.length) {
+      searchActiveIndex.value = 0;
+      locateSearchMatch(0);
+      return;
+    }
     const anchor = searchActiveSpanId.value;
     if (!anchor || !ids.length) return;
     const nextIndex = ids.indexOf(anchor);
@@ -650,6 +694,8 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     if (!item) return;
     filter.value = 'all';
     keyword.value = '';
+    errorClassifyFilter.value = null;
+    pendingErrorClassifyLocate = false;
     // 目标 Span 可能落在框选范围外，定位前清空时间范围避免行被过滤
     trendRange.value = null;
     // Trace 列表为手风琴，收起块的 Span 行不渲染；跨 Trace 定位需把目标 Trace 切为展开项
@@ -675,6 +721,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   const locateSearchMatch = (index: number) => {
     const spanId = searchMatchSpanIds.value[index];
     if (!spanId) return;
+    pendingErrorClassifyLocate = false;
     // 记录实际定位到的 span，作为命中序列变化时的锚点
     searchActiveSpanId.value = spanId;
     const owner = traces.value.find(trace => collectSpanList(trace.flow).some(span => span.span_id === spanId));
@@ -744,6 +791,8 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
       conversationId.value = '';
       filter.value = 'all';
       keyword.value = '';
+      errorClassifyFilter.value = null;
+      pendingErrorClassifyLocate = false;
       trendRange.value = null;
       overviewStats.value = null;
       flowLoadedTraceIds.value = new Set();
@@ -781,7 +830,10 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
   });
 
   return {
+    applyErrorClassify,
+    clearErrorClassify,
     conversationId,
+    errorClassifyFilter,
     expandedSpanIds,
     expandedTraceIds,
     filter,
@@ -792,6 +844,7 @@ export function useLlmObservation(options: UseLlmObservationOptions) {
     handleTrendSelect,
     hasTraces,
     highlightedSpanId,
+    isErrorClassifyActive,
     keyword,
     kindCounts,
     loading,

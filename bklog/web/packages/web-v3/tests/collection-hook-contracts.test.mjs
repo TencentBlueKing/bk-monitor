@@ -169,7 +169,7 @@ const platform = {
 };
 const day = id => ({ id, name: `${id}天` });
 const storageRequest = [
-  'collect/getStorage', { query: { bk_biz_id: 1, data_link_id: 3, cluster_type: 'es' } }, { catchIsShowMessage: false },
+  'collect/getStorage', { query: { bk_biz_id: 1, data_link_id: 3, cluster_type: 'es' } }, { catchIsShowMessage: false, permissionMode: 'local' },
 ];
 
 function storageHarness(t, edit, failure) {

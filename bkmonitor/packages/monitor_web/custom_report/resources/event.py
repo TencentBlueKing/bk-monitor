@@ -19,7 +19,7 @@ from bkmonitor.models import QueryConfigModel
 from bkmonitor.utils.request import get_request_tenant_id, get_request_username
 from bkmonitor.utils.serializers import TenantIdField
 from bkmonitor.utils.time_tools import date_convert, parse_time_range
-from bkmonitor.utils.user import get_admin_username
+from bkmonitor.utils.user import get_backend_username
 from constants.data_source import DataSourceLabel, DataTypeLabel
 from core.drf_resource import api, resource
 from core.drf_resource.base import Resource
@@ -397,7 +397,7 @@ class CreateCustomEventGroup(Resource):
         return bk_data_id
 
     def perform_request(self, validated_request_data: dict[str, Any]):
-        operator = get_request_username() or get_admin_username(bk_tenant_id=get_request_tenant_id())
+        operator = get_request_username() or get_backend_username(bk_tenant_id=get_request_tenant_id())
         bk_biz_id = validated_request_data["bk_biz_id"]
 
         # 1. 查询或创建业务的 data_id
@@ -469,8 +469,9 @@ class ModifyCustomEventGroup(Resource):
     @atomic()
     def perform_request(self, params: dict):
         # 仅允许修改本业务下的自定义事件组
+        bk_tenant_id = get_request_tenant_id()
         group = CustomEventGroup.objects.filter(
-            bk_tenant_id=get_request_tenant_id(),
+            bk_tenant_id=bk_tenant_id,
             bk_biz_id=params["bk_biz_id"],
             type=EVENT_TYPE.CUSTOM_EVENT,
             bk_event_group_id=params["bk_event_group_id"],
@@ -479,8 +480,9 @@ class ModifyCustomEventGroup(Resource):
             raise CustomEventValidationError(msg=_("自定义事件组不存在"))
 
         # 1. 调用接口修改 event_group
+        operator = get_request_username() or get_backend_username(bk_tenant_id=bk_tenant_id)
         modify_params = {
-            "operator": get_request_username(),
+            "operator": operator,
             "event_group_id": params["bk_event_group_id"],
             "event_group_name": params.get("name"),
             "label": params.get("scenario"),
@@ -501,10 +503,10 @@ class ModifyCustomEventGroup(Resource):
             # 如果数据源平台级与修改后的平台级不一致，则调用接口修改平台级
             if data_id_info["is_platform_data_id"] != params["is_platform"]:
                 api.metadata.modify_data_id(
-                    bk_tenant_id=get_request_tenant_id(),
-                    bk_data_id=group.bk_data_id,
+                    bk_tenant_id=bk_tenant_id,
+                    data_id=group.bk_data_id,
                     is_platform_data_id=params["is_platform"],
-                    operator=get_request_username() or get_admin_username(bk_tenant_id=get_request_tenant_id()),
+                    operator=operator,
                 )
 
         # 3. 结果回写数据库

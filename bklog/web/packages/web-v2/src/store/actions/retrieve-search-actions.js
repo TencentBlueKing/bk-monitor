@@ -332,11 +332,13 @@ export async function requestIndexSetQueryAction(
     search_count: state.indexSetQueryResult.search_count || 0,
     is_error: state.indexSetQueryResult.is_error || false,
     exception_msg: state.indexSetQueryResult.exception_msg || '',
+    indexedDBFailure: state.indexSetQueryResult.indexedDBFailure,
   };
 
   if (!payload?.isPagination) {
     // 不在此处将 searchTotal 清零：保留上一次总数直到新结果（meta/最终）返回，避免因请求耗时/竞态导致标题闪成 0
     commit('updateIndexSetQueryResult', {
+      indexedDBFailure: undefined,
       row_keys: [],
       row_query_key: '',
       cached_count: 0,
@@ -417,6 +419,7 @@ export async function requestIndexSetQueryAction(
   const searchCount = payload.searchCount ?? state.indexSetQueryResult.search_count + 1;
   commit(payload.isPagination ? 'updateIndexSetQueryResult' : 'resetIndexSetQueryResult', {
     is_loading: true,
+    indexedDBFailure: undefined,
     is_pagination_loading: !!payload?.isPagination,
     search_count: searchCount,
   });
@@ -698,13 +701,19 @@ export async function requestIndexSetQueryAction(
         return { result: false, ignored: true, reason: 'request-canceled' };
       }
 
+      if (e?.indexedDBFailure && payload.isPagination && cachedQueryResult.row_keys.length) {
+        commit('updateIndexSetQueryResult', { indexedDBFailure: e.indexedDBFailure });
+        storageHealthService.notifyCompatibilityIssue();
+        return { result: false, ignored: true, reason: 'indexeddb' };
+      }
       if (!payload.isPagination) {
-        state.searchTotal = 0;
+        if (!e?.indexedDBFailure) state.searchTotal = 0;
         retrieveRowCacheService.clearMemory();
       }
       commit('updateSqlQueryFieldList', []);
       commit('updateIndexSetQueryResult', {
         is_error: true,
+        indexedDBFailure: e?.indexedDBFailure,
         exception_msg: e?.message ?? e?.toString(),
         total: payload.isPagination ? cachedQueryResult.total : 0,
       });

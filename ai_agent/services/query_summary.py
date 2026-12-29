@@ -149,6 +149,22 @@ def compact_query_result(result: dict, fits: Callable[[dict], bool]) -> dict | N
         key, rows = "fields", fields
         info = _pick(data, "time_field")
         hint = "仅展示部分字段，优先展示级别字段。不能据此推断未列出的字段不存在。"
+    elif tool == "list_rum_fields" and isinstance(data.get("fields"), list):
+        fields = [
+            _pick(f, "field_name", "field_alias", "field_type", "is_agg", "name", "alias", "type")
+            for f in data["fields"]
+            if isinstance(f, dict)
+        ]
+        # 省略上游冗余的 supported_operations 操作符下拉元数据，优先保留路径、视图、错误与状态字段。
+        fields.sort(
+            key=lambda f: not any(
+                s in str(f.get("field_name") or f.get("name") or "").lower()
+                for s in ("url", "view", "page", "error", "status", "span_name", "type", "service")
+            )
+        )
+        key, rows = "fields", fields
+        info = _pick(data, "default_sort", "mode")
+        hint = "仅展示字段摘要（已省略操作符下拉配置），优先保留路径、错误与状态字段；未列出时可传 row_keyword 过滤。"
     else:
         return None
 

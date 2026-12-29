@@ -41,6 +41,18 @@ export type LlmStatCard = LlmStatisticCard;
 /** Agent 执行线类型筛选 */
 export type LlmExecutionFilter = 'agent' | 'all' | 'error' | 'llm' | 'tool';
 
+/**
+ * 顶部 Trace 错误分项注入 LLM 观测的分类定位条件。
+ * 命中集合为当前 Trace 内 status.code === 2 且 llm_detail.span_type 属于 spanTypes 的 Span，
+ * 按错误类别查找而非关键词匹配，因此与 search 关键词互斥。
+ */
+export type LlmErrorClassifyFilter = {
+  /** 搜索框展示的条件名称，形如「当前 Trace · 模型执行错误」 */
+  label: string;
+  /** llm_detail.span_type 命中集合 */
+  spanTypes: string[];
+};
+
 /** list_llm_flows 树节点，字段与 list_llm_spans 的 spans 元素一致，childs 为直接子 Span */
 export interface LlmFlowSpan {
   attributes?: Record<string, unknown>;

@@ -1606,7 +1606,6 @@ CMDB_HOST_SEARCH_FIELDS = [
     "bk_os_name",
     "bk_cloud_id",
     "bk_host_innerip",
-    "bk_supplier_account",
 ]
 
 CMDB_SET_INFO_FIELDS = ["bk_set_id", "bk_chn_name"]

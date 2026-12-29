@@ -219,6 +219,9 @@ def test_update_alarm_strategy_prevalidates_issue_config(monkeypatch):
     with pytest.raises(ValidationError, match="alert_levels"):
         alert._validate_strategy_before_write({"issue_config": {}})
 
+    # is_enabled=False 等于删除，待删除的旧配置不再校验
+    alert._validate_strategy_before_write({"issue_config": {"is_enabled": False}})
+
 
 def test_update_alarm_strategy_requires_complete_config():
     serializer = alert.UpdateAlarmStrategyResource.RequestSerializer(

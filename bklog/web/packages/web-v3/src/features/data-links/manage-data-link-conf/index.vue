@@ -85,6 +85,7 @@
           <div>
             <empty-status
               :empty-type="emptyType"
+              :permission-failure="permissionFailure"
               @operation="handleOperation"
             />
           </div>
@@ -106,6 +107,7 @@
 import { tableTitle } from '@/shared/ui/table/table-state';
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { parsePermissionFailure } from '@/platform/http/permission';
 import { ServicesInstance } from '@/platform/services';
 
   import EmptyStatus from '@/shared/ui/empty-status/index';
@@ -135,6 +137,7 @@ import { ServicesInstance } from '@/platform/services';
           es: [],
         },
         emptyType: 'empty',
+        permissionFailure: undefined,
       };
     },
     computed: {
@@ -150,11 +153,13 @@ import { ServicesInstance } from '@/platform/services';
       async init() {
         try {
           this.tableLoading = true;
+          this.permissionFailure = undefined;
+          const options = { permissionMode: 'local' };
           const [listRes, kafkaRes, transferRes, esRes] = await Promise.all([
-            ServicesInstance.linkConfiguration.getLinkList(),
-            ServicesInstance.linkConfiguration.getClusterList({ query: { cluster_type: 'kafka' } }),
-            ServicesInstance.linkConfiguration.getClusterList({ query: { cluster_type: 'transfer' } }),
-            ServicesInstance.linkConfiguration.getClusterList({ query: { cluster_type: 'es' } }),
+            ServicesInstance.linkConfiguration.getLinkList({}, options),
+            ServicesInstance.linkConfiguration.getClusterList({ query: { cluster_type: 'kafka' } }, options),
+            ServicesInstance.linkConfiguration.getClusterList({ query: { cluster_type: 'transfer' } }, options),
+            ServicesInstance.linkConfiguration.getClusterList({ query: { cluster_type: 'es' } }, options),
           ]);
 
           listRes.data.forEach(item => {
@@ -167,7 +172,8 @@ import { ServicesInstance } from '@/platform/services';
             es: esRes.data,
           });
         } catch (e) {
-          console.warn(e);
+          this.permissionFailure = parsePermissionFailure(e);
+          if (!this.permissionFailure) console.warn(e);
           this.emptyType = '500';
         } finally {
           this.tableLoading = false;
@@ -176,14 +182,16 @@ import { ServicesInstance } from '@/platform/services';
       async getLinkData() {
         try {
           this.tableLoading = true;
-          const res = await ServicesInstance.linkConfiguration.getLinkList();
+          this.permissionFailure = undefined;
+          const res = await ServicesInstance.linkConfiguration.getLinkList({}, { permissionMode: 'local' });
           res.data.forEach(item => {
             item.bk_biz_id += '';
           });
           this.tableData = res.data;
         } catch (e) {
           this.tableData.splice(0);
-          console.warn(e);
+          this.permissionFailure = parsePermissionFailure(e);
+          if (!this.permissionFailure) console.warn(e);
         } finally {
           this.tableLoading = false;
         }

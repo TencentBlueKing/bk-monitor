@@ -37,6 +37,7 @@ import { VIEW_BUSINESS } from '@/shared/lib/authority-map';
 import { isMonitorIframeContext } from '@/shared/lib/embed-layout-query';
 import useResizeObserve from '@/shared/composables/use-resize-observe';
 import useRetrieveEvent from '@/shared/composables/use-retrieve-event';
+import { onRetrieveHistory } from '@/shared/composables/use-nav-menu';
 
 import { getDefaultRetrieveParams, updateURLArgs as updateUrlArgs } from '@/app/state/default-values';
 import { BK_LOG_STORAGE, type RouteParams, SEARCH_MODE_DIC } from '@/app/state/store.type.ts';
@@ -56,6 +57,7 @@ import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
 import {
   DEFAULT_SCENE_ACTIVE,
   omitRouteIndexId,
+  RETRIEVE_SPACE_SWITCH_KEEP_QUERY,
   shouldKeepSceneOnSpaceChange,
 } from '@/shared/global/bk-space-choice/space-switch-route';
 import { shouldStripIndexIdOnEmptyScene } from './scene-empty-view';
@@ -85,8 +87,7 @@ export default () => {
    * 在其他模块跳转过来时，这里需要解析路由参数
    * 更新相关参数到store
    */
-  const reoverRouteParams = () => {
-    updateUrlArgs(route);
+  const restoreRouteParams = () => {
     const routeParams = getDefaultRetrieveParams({
       spaceUid: store.storage[BK_LOG_STORAGE.BK_SPACE_UID],
       bkBizId: store.storage[BK_LOG_STORAGE.BK_BIZ_ID],
@@ -195,7 +196,8 @@ export default () => {
     return { width: '100%' };
   });
 
-  const resolveAdditionKeyword = (): Promise<void> => {
+  let indexLoad = 0;
+  const resolveAdditionKeyword = (load: number): Promise<void> => {
     const { search_mode: searchMode, addition, keyword } = route.query;
 
     if (!searchMode && addition?.length > 4 && keyword?.length > 0) {
@@ -212,7 +214,7 @@ export default () => {
             data: { addition: target.addition },
           })
           .then(res => {
-            if (res.result) {
+            if (load === indexLoad && res.result) {
               const newKeyword = `${keyword} AND ${res.data?.querystring}`;
               store.updateIndexItemParams({ keyword: newKeyword });
             }
@@ -262,6 +264,7 @@ export default () => {
    * @param beforeResolveFn 在结果返回解析之后，尚未进行路由解析之前的处理函数
    */
   const getIndexSetList = (beforeResolveFn?: () => void, options: { isSpaceChanging?: boolean } = {}) => {
+    const load = ++indexLoad;
     store.updateIndexSetQueryResult({
       row_keys: [],
       row_query_key: '',
@@ -337,6 +340,7 @@ export default () => {
         is_group: true,
       })
       .then(() => {
+        if (load !== indexLoad) return;
         // 如果扁平化索引集列表为空，则跳转到无权限页面
         // 避免出现索引集列表为空导致的频繁错误请求和异常提示
         if (flatIndexSetList.value.length === 0) {
@@ -477,7 +481,8 @@ export default () => {
 
           RetrieveHelper.fire(RetrieveEvent.TREND_GRAPH_PENDING);
 
-          resolveAdditionKeyword().then(async () => {
+          resolveAdditionKeyword(load).then(async () => {
+            if (load !== indexLoad) return;
             const isExternal = store.isExternal;
             if (
               !isExternal &&
@@ -486,6 +491,7 @@ export default () => {
               if (store.indexItem.retrieve_type === RetrieveType.Scene) {
                 // 场景化检索：请求场景配置，从URL获取筛选参数
                 const sceneCleared = await requestSceneConfigs();
+                if (load !== indexLoad) return;
                 if (!sceneCleared && store.isSceneFilterEmpty) {
                   RetrieveHelper.setSearchingValue(false);
                   resetRetrieveData(store);
@@ -510,7 +516,7 @@ export default () => {
 
             const requestScope = () => JSON.stringify([store.spaceUid, store.indexItem.ids, store.indexItem.retrieve_type]);
             const requestedScope = requestScope();
-            const isCurrentScope = () => requestScope() === requestedScope;
+            const isCurrentScope = () => load === indexLoad && requestScope() === requestedScope;
             store.requestIndexSetFieldInfo()
               .then(resp => {
                 if (!isCurrentScope() || resp?.ignored) return;
@@ -585,6 +591,7 @@ export default () => {
         // );
       })
       .catch(err => {
+        if (load !== indexLoad) return;
         // 任何异常（请求失败 / then 内同步代码抛错）都要确保 loading 能退出
         // 否则 isPreApiLoaded 永远为 false，页面 v-loading 会一直转圈
         console.error('getIndexSetList failed:', err);
@@ -669,7 +676,9 @@ export default () => {
    * 请求场景配置数据，接口返回后从 URL query 中回填场景筛选值
    */
   const requestSceneConfigs = async (): Promise<boolean> => {
+    const load = indexLoad;
     await useRetrieveStore().requestSceneConfigs();
+    if (load !== indexLoad) return false;
     const configs = useRetrieveStore().sceneConfigList;
     const sceneActive = store.indexItem.scene_active;
 
@@ -720,20 +729,25 @@ export default () => {
   };
 
   getIndexSetList(() => {
-    reoverRouteParams();
+    updateUrlArgs(route);
+    restoreRouteParams();
   });
 
   // 只接收浏览器前进、后退和手动修改 hash。页面内部的 router.replace 已由操作方提交检索。
-  let historyTarget: string | undefined;
-  const stopHistory = router.options.history.listen(to => {
-    historyTarget = to;
-  });
-  const stopRestore = router.afterEach((to, from, failure) => {
-    if (historyTarget !== to.fullPath) return;
-    historyTarget = undefined;
-    if (failure || to.name !== 'retrieve' || from.path !== to.path || store.isSceneMode) return;
+  let restoreSpaceHistory = false;
+  const stopHistory = onRetrieveHistory(router, (to, from, changedSpace) => {
+    if (changedSpace) {
+      // 由空间 watcher 统一取消旧请求、加载目标索引列表，再恢复该历史条目的条件。
+      restoreSpaceHistory = true;
+      return;
+    }
     const changed = (key: string) => to.query[key] !== from.query[key];
-    if (['spaceUid', 'bizId', 'unionList', 'retrieve_type', 'scene_active'].some(changed)) return;
+    // 同空间的历史条目也可能指向不同索引或不同检索模式，不能沿用当前字段和结果。
+    if (from.path !== to.path || ['unionList', 'retrieve_type', 'scene_active', 'pid'].some(changed)) {
+      handleSpaceIdChange(true);
+      return;
+    }
+    if (store.isSceneMode) return;
 
     const conditions = ['keyword', 'addition', 'search_mode', 'ip_chooser', 'host_scopes'];
     const time = ['start_time', 'end_time', 'timezone', 'format', 'interval'];
@@ -773,23 +787,26 @@ export default () => {
     }
   });
   onUnmounted(() => {
+    indexLoad++;
     stopHistory();
-    stopRestore();
   });
 
-  const handleSpaceIdChange = () => {
+  const handleSpaceIdChange = (restoreHistory: boolean) => {
     cancelPendingRetrieveRequests(store);
     // 与切换场景 tab 相同：取消请求后必须清字段/结果 loading，否则空筛选提前返回会永久转圈
     resetRetrieveData(store);
 
     const keepScene = shouldKeepSceneOnSpaceChange(store.indexItem.retrieve_type, route.query.retrieve_type);
 
+    // resetIndexsetItemParams 的默认值取自上次解析的 URL，不得沿用旧空间的默认条件。
+    if (restoreHistory || route.query.spaceUid === spaceUid.value) updateUrlArgs(route);
     const { start_time, end_time, timezone, datePickerValue } = store.indexItem;
     store.resetIndexsetItemParams({
       start_time,
       end_time,
       timezone,
       datePickerValue,
+      pid: [],
       retrieve_type: keepScene ? RetrieveType.Scene : 'normal',
       scene_active: keepScene ? DEFAULT_SCENE_ACTIVE : '',
       scene_filter_values: {},
@@ -798,14 +815,31 @@ export default () => {
     store.updateUnionIndexList([]);
     RetrieveHelper.setIndexsetId([], null);
 
-    getIndexSetList(undefined, { isSpaceChanging: true });
+    getIndexSetList(restoreHistory ? restoreRouteParams : undefined, { isSpaceChanging: !restoreHistory });
     store.requestFavoriteList();
   };
 
-  watch(spaceUid, () => {
+  // RetrieveHub 被 KeepAlive 缓存时，不能拿管理页的 query 发起检索或覆盖其地址。
+  let reloadOnReturn = false;
+  watch([spaceUid, () => route.name === 'retrieve'], ([uid, active], [previousUid, wasActive]) => {
+    if (!active) {
+      if (wasActive) indexLoad++;
+      if (uid !== previousUid || !isPreApiLoaded.value) reloadOnReturn = true;
+      return;
+    }
+    if (!wasActive) {
+      if (reloadOnReturn || uid !== previousUid) handleSpaceIdChange(true);
+      reloadOnReturn = false;
+      restoreSpaceHistory = false;
+      return;
+    }
     const keepScene = shouldKeepSceneOnSpaceChange(store.indexItem.retrieve_type, route.query.retrieve_type);
 
-    handleSpaceIdChange();
+    const restoreHistory = restoreSpaceHistory;
+    restoreSpaceHistory = false;
+    handleSpaceIdChange(restoreHistory);
+    // 仅含 bizId 的合法历史地址也要完整保留，不能复用主动切空间的条件清理逻辑。
+    if (restoreHistory) return;
     const routeQuery = route.query ?? {};
 
     if (routeQuery.spaceUid !== spaceUid.value) {
@@ -813,7 +847,7 @@ export default () => {
       const nextParams = omitRouteIndexId(route.params ?? {});
 
       const nextQuery: Record<string, any> = {
-        ...resolver.getDefUrlQuery(['start_time', 'end_time', 'format', 'interval', 'search_mode', 'timezone']),
+        ...resolver.getDefUrlQuery(RETRIEVE_SPACE_SWITCH_KEEP_QUERY),
         spaceUid: spaceUid.value,
         bizId: bkBizId.value,
       };

@@ -480,7 +480,7 @@ class GetHostByIP(CacheResource):
     def process_params(params):
         cloud_dict = defaultdict(list)
         for host in params["ips"]:
-            cloud_dict[host.get("bk_cloud_id", -1)].append(host["ip"])
+            cloud_dict[host.get("bk_cloud_id")].append(host["ip"])
 
         # 添加主机搜索条件
         conditions = []
@@ -493,37 +493,17 @@ class GetHostByIP(CacheResource):
                 else:
                     ipv4_ips.append(ip)
 
-            ipv4_condition = {
-                "condition": "AND",
-                "rules": [{"field": "bk_host_innerip", "operator": "in", "value": ipv4_ips}],
-            }
-            ipv6_condition = {
-                "condition": "AND",
-                "rules": [{"field": "bk_host_innerip_v6", "operator": "in", "value": ipv6_ips}],
-            }
-            if bk_cloud_id != -1:
-                ipv4_condition["rules"].append({"field": "bk_cloud_id", "operator": "equal", "value": bk_cloud_id})
-                ipv6_condition["rules"].append({"field": "bk_cloud_id", "operator": "equal", "value": bk_cloud_id})
-
-            if params.get("search_outer_ip", False):
-                if ipv4_ips:
-                    conditions.append(
-                        {
-                            "condition": "AND",
-                            "rules": [{"field": "bk_host_outerip", "operator": "in", "value": ipv4_ips}],
-                        }
-                    )
-                if ipv6_ips:
-                    conditions.append(
-                        {
-                            "condition": "AND",
-                            "rules": [{"field": "bk_host_outerip_v6", "operator": "in", "value": ipv6_ips}],
-                        }
-                    )
-            if ipv4_ips:
-                conditions.append(ipv4_condition)
-            if ipv6_ips:
-                conditions.append(ipv6_condition)
+            # 未分配管控区 -1 也是精确条件，内外网的每个 OR 分支都要保留它。
+            fields = [("bk_host_innerip", ipv4_ips), ("bk_host_innerip_v6", ipv6_ips)]
+            if params.get("search_outer_ip"):
+                fields.extend([("bk_host_outerip", ipv4_ips), ("bk_host_outerip_v6", ipv6_ips)])
+            for field, addresses in fields:
+                if not addresses:
+                    continue
+                rules = [{"field": field, "operator": "in", "value": addresses}]
+                if bk_cloud_id is not None:
+                    rules.append({"field": "bk_cloud_id", "operator": "equal", "value": bk_cloud_id})
+                conditions.append({"condition": "AND", "rules": rules})
 
         if len(conditions) == 1:
             conditions = conditions[0]

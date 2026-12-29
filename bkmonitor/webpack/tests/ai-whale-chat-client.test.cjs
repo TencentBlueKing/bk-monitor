@@ -65,3 +65,22 @@ test('按用户分页的历史列表兼容完整元数据、仅总数和旧版�
   assert.deepEqual(read({ count: 45, num_pages: 5, page: 3 }), [3, 5, 45]);
   assert.deepEqual(read(undefined, {}), [1, 1, 1]);
 });
+
+test('部署子路径下上传、历史回放和重新签发的文件地址一致，路径只编码一次', () => {
+  const app = {};
+  new Function('require', 'exports', 'window', 'process', outputText)(
+    id => deps[id], app, { site_url: '/monitor/' }, { env: { NODE_ENV: 'production' } }
+  );
+  const { interceptors } = app.createAiWhaleChatHelper({ getBizId: () => 10 });
+  const path = '/ai_whale/chat/session/demo/pv_files/content/?path=logs%2Fdemo.log&bk_biz_id=10';
+  const read = (url, data) => interceptors.response({
+    config: { method: 'GET', url }, data: { code: 0, data },
+  }).data.data;
+  const upload = read('session/demo/pv_files/upload/', { results: [{ download_url: path }] });
+  const history = read('session_content/content/', [{ role: 'user', content: [{ type: 'binary', url: path }] }]);
+  const access = read('session/demo/pv_files/download_url/', { download_url: path, preview_url: path });
+  for (const url of [upload.results[0].download_url, history[0].content[0].url, access.download_url, access.preview_url])
+    assert.equal(url, '/monitor' + path);
+  const invalid = read('session/demo/pv_files/download_url/', { download_url: 'javascript:void(0)' });
+  assert.equal(invalid.download_url, undefined);
+});

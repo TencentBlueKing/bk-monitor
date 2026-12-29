@@ -1038,11 +1038,14 @@ import { ServicesInstance } from '@/platform/services';
       },
       requestCollectStatus(isPrivate) {
         if (this.isDestroyed) return; // 组件已销毁，直接返回
-        ServicesInstance.collect.getCollectStatus({
+        ServicesInstance.collect.getCollectStatus(
+          {
             query: {
               collector_id_list: this.collectorIdStr,
             },
-          })
+          },
+          ...(isPrivate ? [{ permissionMode: 'silent' }] : []),
+        )
           .then(res => {
             if (this.isDestroyed) return; // 再次检查组件状态
             this.statusHandler(res.data || []);

@@ -35,6 +35,7 @@ import { ServicesInstance } from '@/platform/services';
 import { defineComponent, ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 
 import * as authorityMap from '@/shared/lib/authority-map';
+import { requestPermission } from '@/shared/lib/permission-actions';
 import { formatFileSize } from '@/shared/lib/util';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import useLocale from '@/shared/composables/use-locale';
@@ -192,11 +193,14 @@ export default defineComponent({
       const currentTimerNum = timerNum.value;
 
       try {
-        const res = await ServicesInstance.archive.getRestoreStatus({
-          data: {
-            restore_config_ids: restoreIds.value,
+        const res = await ServicesInstance.archive.getRestoreStatus(
+          {
+            data: {
+              restore_config_ids: restoreIds.value,
+            },
           },
-        });
+          ...(isPrivate ? [{ permissionMode: 'silent' as const }] : []),
+        );
 
         if (currentTimerNum === timerNum.value) {
           statusHandler(res.data || []);
@@ -319,8 +323,7 @@ export default defineComponent({
     const getOptionApplyData = async (paramData: any) => {
       try {
         isPermissionLoading.value = true;
-        const res = await store.getApplyData(paramData);
-        store.updateState({ authDialogData: res.data });
+        await requestPermission(store, paramData);
       } catch (err) {
         console.warn('权限申请失败:', err);
       } finally {

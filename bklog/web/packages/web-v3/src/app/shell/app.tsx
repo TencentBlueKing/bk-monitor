@@ -25,11 +25,14 @@
  */
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
-import { computed, defineAsyncComponent, defineComponent, KeepAlive, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, defineComponent, KeepAlive, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue';
 import { readRuntimeFlag } from '@/shared/utils/runtime-flags';
 import { releaseBootstrapShell } from '@/app/bootstrap/shell-gate';
 import jsCookie from 'js-cookie';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
+import { bindSpaceHistory } from '@/shared/composables/use-nav-menu';
+import { bindPageLeaveGuard } from '@/shared/composables/use-page-change-detector';
+import { showConfirmation } from '@/shared/ui/dialog/show-confirmation';
 
 import { getFeatureToggleStatus } from '../../shared/composables/use-feature-toggle';
 import { isMonitorIframeContext } from '../../shared/lib/embed-layout-query';
@@ -77,6 +80,14 @@ export default defineComponent({
       }
     }, { immediate: true, flush: 'post' });
     const { $t } = useLocale();
+    const router = useRouter();
+    onScopeDispose(bindPageLeaveGuard(router, route, () => store, options => showConfirmation({
+      title: $t('是否放弃本次操作？'),
+      okText: $t('离开'),
+      ...options,
+      onClose: options.cancelFn,
+    })));
+    onScopeDispose(bindSpaceHistory(router, store));
 
     const noticeComponentHeight = ref(0);
     const noticeContainer = ref<HTMLElement | null>(null);

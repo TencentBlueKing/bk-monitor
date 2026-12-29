@@ -31,7 +31,7 @@ import { ServicesInstance } from '@/platform/services';
 
 import './public-path';
 import '../../platform/compat/tdesign/legacy-control-styles';
-import { initOpenTelemetry } from '../../platform/observability/open-telemetry';
+import { attachRumApp, initOpenTelemetry, setRumUser } from '../../platform/observability/open-telemetry';
 import { pageTiming } from '../../platform/observability/page-timing';
 
 import { createApp, h, nextTick } from 'vue';
@@ -99,8 +99,6 @@ const setRouterErrorHandle = router => {
 
 window.bus = bus;
 
-let rumInstance;
-
 /** Publish the mounted Vue3 proxy, preserving the V2 mainComponent contract. */
 export const mountApplication = (app, target) => {
   const instance = app.mount(target);
@@ -120,7 +118,7 @@ const mountedVueInstance = () => {
   const finishPreload = pageTiming?.start('preload');
   preload({ http, store, isHeadless: isHeadlessRoute() }).then(([spaceRequest]) => {
     finishPreload?.();
-    rumInstance?.setUser({ id: useApplicationStore().userMeta?.username });
+    setRumUser({ id: store.userMeta?.username });
 
     const { space, spaceUid, bkBizId } = spaceRequest.value ?? {};
     useApplicationStore().updateState({ spaceResolveFailed: !space });
@@ -260,6 +258,7 @@ const mountedVueInstance = () => {
       configureApp(app);
       app.use(applicationPinia);
       app.use(i18n);
+      attachRumApp(app, router);
       app.use(router);
       const finishMount = pageTiming?.start('mount');
       const instance = mountApplication(app, '#app');
@@ -272,7 +271,7 @@ const mountedVueInstance = () => {
 // RUM is optional; when enabled it must start before preload issues API calls.
 const startApplication = async () => {
   try {
-    rumInstance = await initOpenTelemetry();
+    await initOpenTelemetry();
   } catch (error) {
     console.warn('[bklog-rum] initialization failed', error);
   }

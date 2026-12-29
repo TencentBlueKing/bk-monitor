@@ -19,6 +19,15 @@ import './index.scss';
 type CardStatus = 'success' | 'failed' | 'active' | 'pending';
 const LONG_RUNNING_MS = 30 * 60 * 1000;
 
+/** 后端步骤时间是不带时区后缀的 UTC 时间（YYYY-MM-DD HH:mm:ss） */
+const parseStepTime = (time?: string) => {
+  if (!time) return null;
+  const normalized = time.trim().replace(' ', 'T');
+  const iso = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized) ? normalized : `${normalized}Z`;
+  const value = new Date(iso).getTime();
+  return Number.isNaN(value) ? null : value;
+};
+
 export default defineComponent({
   name: 'ClusterDisableProgress',
   props: {
@@ -90,12 +99,11 @@ export default defineComponent({
         return 'pending';
       });
     });
+    /** 重试后从失败记录之后重新计时 */
     const startedAt = computed(() => {
       const records = props.operation.steps ?? [];
       const lastFailed = records.map(item => item.status).lastIndexOf('failed');
-      const time = records[lastFailed + 1]?.time;
-      const value = time ? new Date(time.replace(' ', 'T')).getTime() : NaN;
-      return Number.isNaN(value) ? null : value;
+      return parseStepTime(records[lastFailed + 1]?.time);
     });
     const isLongRunning = computed(
       () => !isFailed.value && startedAt.value !== null && now.value - startedAt.value > LONG_RUNNING_MS,

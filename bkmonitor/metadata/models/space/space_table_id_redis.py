@@ -1520,12 +1520,11 @@ class SpaceTableIDRedis:
                 values[record.table_id] = {"filters": []}
                 continue
             try:
-                route = compose_query_route(
-                    record.normalized_query_router_config,
-                    space,
-                    is_owner=record.space_type == space.space_type_id and record.space_id == space.space_id,
-                    short_link=True,
-                )
+                is_owner = record.space_type == space.space_type_id and record.space_id == space.space_id
+                config = record.query_router_for_space(space.space_type_id, is_owner=is_owner)
+                if config is None:
+                    continue
+                route = compose_query_route(config, space, is_owner=is_owner, short_link=True)
             except (AttributeError, TypeError, ValueError) as err:
                 logger.warning(
                     "_compose_vm_short_link_table_ids: invalid query_router_config, table_id->[%s], tenant->[%s]: %s",

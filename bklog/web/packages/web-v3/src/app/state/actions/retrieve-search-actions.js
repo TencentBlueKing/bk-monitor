@@ -23,6 +23,9 @@ import { ServicesInstance } from '@/platform/services';
 import axios from 'axios';
 import { toRaw } from 'vue';
 
+import { parsePermissionFailure } from '@/platform/http/permission';
+import { permissionDescription, presentPermission } from '@/shared/lib/permission-actions';
+import i18n from '@/platform/i18n/i18n';
 import { parseBigNumberList } from '@/shared/lib/util';
 import { handleTransformToTimestamp } from '@/shared/ui/time-range/utils';
 import {
@@ -98,6 +101,7 @@ const resolveDisplayTotal = (state, total) => {
 
 const applySearchStreamProgress = ({
   application,
+  isCurrent,
   payload,
   progress,
   requestCurrentRowKeys,
@@ -125,7 +129,7 @@ const applySearchStreamProgress = ({
   if (progress.stage === 'row' && progress.rowKeys?.length) {
     if (!payload?.isPagination && progress.rowCount === 1) {
       retrieveRowCacheService.getRows(progress.rowKeys.slice(0, 1)).then((layoutRows) => {
-        application.updateIsSetDefaultTableColumn({ list: layoutRows });
+        if (isCurrent()) application.updateIsSetDefaultTableColumn({ list: layoutRows });
       });
     }
   }
@@ -376,7 +380,7 @@ export async function requestIndexSetQueryAction(
   const isCurrentIntent = () => intent === session.searchIntentVersion && context === indexContextKey(application);
 
   let cachedQueryResult = {
-    row_keys: state.indexSetQueryResult.row_keys || [],
+    row_keys: [...(state.indexSetQueryResult.row_keys || [])],
     row_query_key: state.indexSetQueryResult.row_query_key || '',
     cached_count: state.indexSetQueryResult.cached_count || 0,
     total: state.indexSetQueryResult.total || 0,
@@ -384,11 +388,13 @@ export async function requestIndexSetQueryAction(
     search_count: state.indexSetQueryResult.search_count || 0,
     is_error: state.indexSetQueryResult.is_error || false,
     exception_msg: state.indexSetQueryResult.exception_msg || '',
+    indexedDBFailure: state.indexSetQueryResult.indexedDBFailure,
   };
 
   if (!payload?.isPagination) {
     // 不在此处将 searchTotal 清零：保留上一次总数直到新结果（meta/最终）返回，避免因请求耗时/竞态导致标题闪成 0
     application.updateIndexSetQueryResult({
+      indexedDBFailure: undefined,
       row_keys: [],
       row_query_key: '',
       cached_count: 0,
@@ -482,6 +488,7 @@ export async function requestIndexSetQueryAction(
   const searchCount = payload.searchCount ?? state.indexSetQueryResult.search_count + 1;
   (payload.isPagination ? application.updateIndexSetQueryResult : application.resetIndexSetQueryResult)({
     is_loading: true,
+    indexedDBFailure: undefined,
     is_pagination_loading: !!payload?.isPagination,
     search_count: searchCount,
   });
@@ -489,10 +496,11 @@ export async function requestIndexSetQueryAction(
   const baseUrl = process.env.NODE_ENV === 'development' ? 'api/v1' : window.AJAX_URL_PREFIX;
   const cancelTokenKey = 'requestIndexSetQueryCancelToken';
   application.requestPool.execCanceToken(cancelTokenKey);
+  let canceled = false;
   application.requestPool.setCancelToken(cancelTokenKey, () => {
-    if (querySession(application).currentMainSearchRequestId) {
-      retrieveSearchWorkerService.cancelSearch(querySession(application).currentMainSearchRequestId);
-      querySession(application).currentMainSearchRequestId = '';
+    canceled = true;
+    if (session.currentMainSearchRequestId) {
+      retrieveSearchWorkerService.cancelSearch(session.currentMainSearchRequestId);
     }
   });
 
@@ -559,20 +567,31 @@ export async function requestIndexSetQueryAction(
   const requestRowQueryKey = payload.isPagination
     ? state.indexSetQueryResult.row_query_key || querySession(application).currentRetrieveRowQueryKey
     : querySession(application).currentRetrieveRowQueryKey;
-  const requestCurrentRowKeys = payload.isPagination ? state.indexSetQueryResult.row_keys || [] : [];
+  const requestCurrentRowKeys = payload.isPagination ? cachedQueryResult.row_keys : [];
   const requestStartSeq = payload.isPagination ? requestCurrentRowKeys.length : 0;
   let isStaleSearchResponse = false;
   let thisMainSearchRequestId = '';
   // 追加会改变 row_keys.length。起始行只用于写入前校验，收尾必须按请求归属判断。
   const ownsSearchRequest = () =>
     isCurrentIntent() &&
-    (!session.currentMainSearchRequestId || session.currentMainSearchRequestId === thisMainSearchRequestId) &&
+    session.currentMainSearchRequestId === thisMainSearchRequestId &&
     requestRowQueryKey === (payload.isPagination
       ? state.indexSetQueryResult.row_query_key
       : session.currentRetrieveRowQueryKey);
   const isCurrentSearchRequest = () =>
     ownsSearchRequest() && (!payload.isPagination || requestStartSeq === (state.indexSetQueryResult.row_keys?.length ?? 0));
 
+  // 同一请求可能在 meta 和最终响应中重复携带拒绝信息。拒绝后不能再按成功流写入行。
+  let deniedMeta;
+  const handlePermission = (response) => {
+    if (deniedMeta) return true;
+    const failure = parsePermissionFailure(response);
+    if (!failure) return false;
+    deniedMeta = { ...response, message: i18n.t(permissionDescription(failure)) };
+    if (payload.from !== 'auto_refresh') presentPermission(application, failure);
+    return true;
+  };
+  const canApplyProgress = () => !canceled && !deniedMeta && isCurrentSearchRequest();
   const searchHeaders = buildSearchRequestHeaders(state);
 
   return retrieveSearchWorkerService
@@ -587,9 +606,11 @@ export async function requestIndexSetQueryAction(
         session.currentMainSearchRequestId = requestId;
       },
       onProgress: (progress) => {
-        if (!isCurrentSearchRequest()) return;
+        if (!canApplyProgress() || (progress.queryKey && progress.queryKey !== requestRowQueryKey)) return;
+        if (progress.stage === 'meta' && (handlePermission(progress.meta) || progress.meta?.result === false)) return;
         applySearchStreamProgress({
           application,
+          isCurrent: canApplyProgress,
           payload,
           progress,
           requestCurrentRowKeys,
@@ -603,7 +624,6 @@ export async function requestIndexSetQueryAction(
       writeMode: payload.isPagination ? 'append' : 'replace',
     })
     .then(async (workerResult) => {
-      const { code, data, result, message, permission, rowKeys, size, source } = workerResult;
       if (!isCurrentSearchRequest()) {
         isStaleSearchResponse = true;
         if (!payload.isPagination || requestRowQueryKey !== state.indexSetQueryResult.row_query_key) {
@@ -614,6 +634,10 @@ export async function requestIndexSetQueryAction(
         return { result: false, ignored: true };
       }
 
+      if (canceled) throw new Error('Search request canceled');
+      const denied = handlePermission(workerResult);
+      const { code, data, message, rowKeys, size, source } = deniedMeta ?? workerResult;
+      const result = !denied && workerResult.result;
       const rsolvedData = data;
       const currentRowKeys = payload.isPagination
         ? state.indexSetQueryResult.row_keys || requestCurrentRowKeys
@@ -644,6 +668,7 @@ export async function requestIndexSetQueryAction(
             isStaleSearchResponse = true;
             return { result: false, ignored: true };
           }
+          if (canceled) throw new Error('Search request canceled');
           application.updateIsSetDefaultTableColumn({ list: layoutRows });
         }
         application.updateSqlQueryFieldList([]);
@@ -687,22 +712,13 @@ export async function requestIndexSetQueryAction(
         };
       }
 
-      if (code === '9900403') {
-        application.updateState({
-          authDialogData: {
-            apply_url: data.apply_url,
-            apply_data: permission,
-          },
-        });
-      }
-
       // 首屏失败时权威清零；分页失败应保留已经成功加载的结果与总趋势总数。
       if (!payload.isPagination) {
         state.searchTotal = 0;
       }
       application.updateIndexSetQueryResult({
-        exception_msg: message,
-        is_error: !result,
+        exception_msg: denied && payload.isPagination ? '' : message,
+        is_error: !(denied && payload.isPagination),
         total: payload.isPagination ? cachedQueryResult.total : 0,
       });
 
@@ -710,6 +726,8 @@ export async function requestIndexSetQueryAction(
         data,
         message,
         code,
+        status: workerResult.status ?? deniedMeta?.status,
+        permission: workerResult.permission ?? deniedMeta?.permission,
         result,
         length: 0,
         size: 0,
@@ -721,7 +739,7 @@ export async function requestIndexSetQueryAction(
         return;
       }
 
-      if (isSearchRequestCanceled(e)) {
+      if (canceled || isSearchRequestCanceled(e)) {
         // load-more 被后续检索取消属于控制流，不是“检索无数据”。保留已有行缓存与总数，
         // 否则快速滚动触发的请求竞态会把一个正常结果集清空成 0。
         cachedQueryResult.is_loading = false;
@@ -730,14 +748,22 @@ export async function requestIndexSetQueryAction(
         return { result: false, ignored: true, reason: 'request-canceled' };
       }
 
+      handlePermission(e);
+      if (e?.indexedDBFailure && payload.isPagination && cachedQueryResult.row_keys.length) {
+        // 已展示的结果仍可读取，分页写入失败不能替换原有行或重置趋势总数。
+        application.updateIndexSetQueryResult({ indexedDBFailure: e.indexedDBFailure });
+        storageHealthService.notifyCompatibilityIssue();
+        return { result: false, ignored: true, reason: 'indexeddb' };
+      }
       if (!payload.isPagination) {
-        state.searchTotal = 0;
+        if (!e?.indexedDBFailure) state.searchTotal = 0;
         retrieveRowCacheService.clearMemory();
       }
       application.updateSqlQueryFieldList([]);
       application.updateIndexSetQueryResult({
-        is_error: true,
-        exception_msg: e?.message ?? e?.toString(),
+        is_error: !(deniedMeta && payload.isPagination),
+        indexedDBFailure: e?.indexedDBFailure,
+        exception_msg: deniedMeta && payload.isPagination ? '' : deniedMeta?.message ?? e?.message ?? e?.toString(),
         total: payload.isPagination ? cachedQueryResult.total : 0,
       });
     })

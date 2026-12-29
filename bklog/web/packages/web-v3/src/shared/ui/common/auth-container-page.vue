@@ -35,14 +35,16 @@
       <div class="flex-jsb">
         <div class="detail">{{ $t('您没有相应资源的访问权限') }}</div>
         <t-button
+          v-if="target"
           class="king-button"
           theme="primary"
           @click="confirmPageApply"
         >
-          {{ $t('去申请') }}
+          {{ $t(target.exact ? 'permission_apply' : 'permission_center') }}
         </t-button>
+        <span v-else>{{ $t('permission_contact') }}</span>
       </div>
-      <div class="permission-container">
+      <div v-if="rows.length" class="permission-container">
         <table class="permission-table table-header">
           <thead>
             <tr>
@@ -54,29 +56,12 @@
         <div class="table-content">
           <table class="permission-table">
             <tbody>
-              <template v-if="authorityDetail.actions && authorityDetail.actions.length > 0">
-                <tr
-                  v-for="(action, index) in authorityDetail.actions"
-                  :key="index"
-                >
-                  <td width="30%">{{ action.name }}</td>
-                  <td width="50%">
-                    <p
-                      v-for="(reItem, reIndex) in getResource(action.related_resource_types)"
-                      :key="reIndex"
-                      class="resource-type-item"
-                    >
-                      {{ reItem }}
-                    </p>
-                  </td>
-                </tr>
-              </template>
-              <tr v-else>
-                <td
-                  class="no-data"
-                  colspan="3"
-                >
-                  {{ $t('无数据') }}
+              <tr v-for="row in rows" :key="row.rowKey">
+                <td width="30%">{{ row.permission }}</td>
+                <td width="50%">
+                  <p v-for="(source, index) in row.sources" :key="index" class="resource-type-item">
+                    {{ source }}
+                  </p>
                 </td>
               </tr>
             </tbody>
@@ -88,6 +73,7 @@
 </template>
 
 <script>
+  import { openPermission, permissionRows, permissionTarget } from '@/shared/lib/permission-actions';
   export default {
     props: {
       info: {
@@ -95,31 +81,17 @@
         default: () => ({}),
       },
     },
-    data() {
-      return {
-        authNames: '',
-      };
-    },
     computed: {
-      authorityDetail() {
-        return this.info.apply_data || {};
+      rows() {
+        return permissionRows(this.info, true);
+      },
+      target() {
+        return permissionTarget(this.info);
       },
     },
     methods: {
       confirmPageApply() {
-        window.open(this.info.apply_url);
-      },
-      getResource(related) {
-        if (!Array.isArray(related)) return [];
-        try {
-          return related[0].instances[0].reduce(
-            (pre, cur) => (pre.push(`${cur.type_name}: [${cur.id}] ${cur.name}`), pre),
-            [],
-          );
-        } catch (error) {
-          console.warn(error);
-          return [];
-        }
+        openPermission(this.info);
       },
     },
   };
@@ -157,14 +129,14 @@
       font-size: 20px;
       font-weight: 500;
       line-height: 28px;
-      color: #313238;
+      color: var(--bk-text-strong);
     }
 
     .detail {
       margin: 30px 10px 0 0;
       font-size: 14px;
       line-height: 20px;
-      color: #63656e;
+      color: var(--bk-text-body);
     }
 
     .king-button {
@@ -173,14 +145,14 @@
 
     .permission-container {
       margin-top: 20px;
-      border: 1px solid #e7e8ed;
+      border: 1px solid var(--bk-border-weak);
       border-bottom: 0;
-      box-shadow: 1px -1px 2px #e7e8ed;
+      box-shadow: 1px -1px 2px var(--bk-border-weak);
     }
 
     .permission-table {
       width: 100%;
-      color: #63656e;
+      color: var(--bk-text-body);
       table-layout: fixed;
       border-collapse: collapse;
       border-bottom: 1px solid #e7e8ed;
@@ -191,12 +163,12 @@
         font-size: 12px;
         text-align: left;
         word-break: break-all;
-        border-bottom: 1px solid #e7e8ed;
+        border-bottom: 1px solid var(--bk-border-weak);
       }
 
       th {
-        color: #313238;
-        background: #f5f6fa;
+        color: var(--bk-text-strong);
+        background: var(--bk-bg-weak);
       }
     }
 
@@ -204,7 +176,7 @@
       max-height: 260px;
       overflow: auto;
       border-top: 0;
-      border-bottom: 1px solid #e7e8ed;
+      border-bottom: 1px solid var(--bk-border-weak);
 
       .permission-table {
         border-top: 0;
@@ -224,11 +196,6 @@
         }
       }
 
-      .no-data {
-        padding: 30px;
-        color: #999;
-        text-align: center;
-      }
     }
   }
 </style>

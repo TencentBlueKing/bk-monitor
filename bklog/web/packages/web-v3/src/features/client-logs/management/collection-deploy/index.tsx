@@ -26,6 +26,7 @@
 
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
+import { requestPermission } from '@/shared/lib/permission-actions';
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
@@ -260,7 +261,9 @@ export default defineComponent({
       try {
         const params = buildQueryParams();
 
-        const response = await ServicesInstance.collect.getTaskLogList<{ data: CollectionTaskList }>(params);
+        const response = await ServicesInstance.collect.getTaskLogList<{ data: CollectionTaskList }>(params, {
+          permissionMode: 'silent',
+        });
         if (response.data.list.length > 0) {
           checkShouldPoll(response.data.list);
         }
@@ -384,8 +387,7 @@ export default defineComponent({
             },
           ],
         };
-        const res = await store.getApplyData(paramData);
-        store.updateState({ authDialogData: res.data });
+        await requestPermission(store, paramData);
       }
     };
 

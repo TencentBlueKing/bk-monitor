@@ -253,7 +253,7 @@ class GetHostInstanceByIpResource(CacheResource):
                 "bk_cloud_name": host.bk_cloud_name,
                 "agent_status": agent_status_display.get(agent_status),
                 "bk_os_type": settings.OS_TYPE_NAME_DICT.get(int(host.bk_os_type)) if host.bk_os_type else "",
-                "bk_supplier_id": host.bk_supplier_account,
+                "bk_supplier_id": getattr(host, "bk_supplier_account", None) or settings.BK_SUPPLIER_ACCOUNT or "0",
                 "is_external_ip": False,
                 "is_innerip": is_innerip,
                 "is_outerip": is_outerip,

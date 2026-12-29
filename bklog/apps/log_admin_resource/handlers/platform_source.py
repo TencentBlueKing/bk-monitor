@@ -29,7 +29,12 @@ MAX_KAFKA_SAMPLES = 20
 DEFAULT_KAFKA_SAMPLES = 5
 DEFAULT_TIMEOUT_SECONDS = 10
 MAX_RESPONSE_BYTES = 512 * 1024
-CATALOG_REVISION = "2026-08-30.1"
+CATALOG_REVISION = "2026-12-21.1"
+BK_CLOUD_ID_SCHEMA = {
+    "type": "integer",
+    "minimum": -1,
+    "description": "未分配管控区为 -1，直连区为 0。按 IP 查询时按原值精确匹配，省略时不限定管控区。",
+}
 
 
 class PlatformSourceError(BklogBaseException):
@@ -190,6 +195,19 @@ def _invoke(domain, operation, invoke_params):
     )
 
 
+def normalize_cloud_id(value):
+    # 避免 int() 将 -1.5 截断成未分配管控区，或将布尔值当作管控区 ID。
+    if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+        raise ValidationError("bk_cloud_id must be an integer")
+    try:
+        cloud_id = int(value)
+    except (TypeError, ValueError):
+        raise ValidationError("bk_cloud_id must be an integer")
+    if cloud_id < BK_CLOUD_ID_SCHEMA["minimum"]:
+        raise ValidationError("bk_cloud_id is below the minimum")
+    return cloud_id
+
+
 def _validate_operation_params(spec, params):
     schema = spec.params_schema
     properties = schema.get("properties") or {}
@@ -207,7 +225,9 @@ def _validate_operation_params(spec, params):
             continue
         value = normalized[key]
         field_type = field_schema.get("type")
-        if field_type == "integer":
+        if key == "bk_cloud_id":
+            normalized[key] = normalize_cloud_id(value)
+        elif field_type == "integer":
             if isinstance(value, bool):
                 raise ValidationError(f"{key} must be an integer")
             try:
@@ -1275,7 +1295,7 @@ for _spec in (
         "按精确 IPv4/IPv6 定位主机与业务",
         {
             "type": "object",
-            "properties": {"ip": {"type": "string"}, "bk_cloud_id": {"type": "integer", "minimum": 0}},
+            "properties": {"ip": {"type": "string"}, "bk_cloud_id": BK_CLOUD_ID_SCHEMA},
             "required": ["ip"],
             "additionalProperties": False,
         },

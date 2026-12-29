@@ -101,6 +101,7 @@ export const useContextRelatedLog = (options: {
       }
     } catch (e) {
       if (currentSeq === requestSeq) {
+        if (common.handlePermission(e, () => requestContentLog(direction))) return;
         error.value = e?.message || String(e);
         console.warn(e);
       }
@@ -110,7 +111,7 @@ export const useContextRelatedLog = (options: {
   const handleScroll = () => {
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(() => {
-      if (common.loading.value || !common.scrollerRef.value) return;
+      if (common.loading.value || common.permissionIssue.value || !common.scrollerRef.value) return;
       const { scrollTop, scrollHeight, offsetHeight } = common.scrollerRef.value;
       if (scrollTop === 0) {
         const beforeHeight = scrollHeight;

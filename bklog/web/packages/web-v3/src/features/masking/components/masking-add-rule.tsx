@@ -30,6 +30,7 @@ import { Checkbox as Checkbox, RadioGroup as RadioGroup, Radio as Radio } from '
 
 import { Button as Button } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
+import { parsePermissionFailure, reportPermissionFailure } from '@/platform/http/permission';
 import { toRaw } from 'vue';
 import { asDictionary } from '@/shared/utils/typed-record';
 
@@ -393,13 +394,15 @@ export default class MaskingAddRule extends tsc<IProps> {
       operator: this.formData.operator,
       params: operatorParams,
     };
-    await ServicesInstance.masking.desensitizeDebug({ data }, { catchIsShowMessage: false })
+    await ServicesInstance.masking.desensitizeDebug({ data }, { catchIsShowMessage: false, permissionMode: 'local' })
       .then(res => {
         this.debugLog = res.data;
         this.debugErrorTipsStr = '';
       })
       .catch(err => {
-        this.debugErrorTipsStr = err.message;
+        const failure = parsePermissionFailure(err);
+        if (failure) reportPermissionFailure(failure);
+        this.debugErrorTipsStr = failure ? '' : err.message;
         this.debugLog = '';
       })
       .finally(() => {

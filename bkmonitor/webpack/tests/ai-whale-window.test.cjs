@@ -260,6 +260,40 @@ function setupFrame(t) {
   return { frame, window, events, scope, rect, move, up, edges: RESIZE_EDGES };
 }
 
+test('停靠把手独占聊天框左侧的间距，拖动不挤占详情和聊天的最小宽度', t => {
+  const { frame, window, rect, move, up } = setupFrame(t);
+  let refresh;
+  window.requestAnimationFrame = cb => {
+    refresh = cb;
+    return 1;
+  };
+  const holder = {
+    style: {},
+    parentElement: { clientWidth: 1100, getRootNode: () => ({}) },
+    getBoundingClientRect() {
+      const width = parseFloat(this.style.flexBasis);
+      return { top: 52, left: 1100 - width, height: 600, width };
+    },
+  };
+  frame.follow(holder);
+  const check = (detailWidth, chatWidth) => {
+    refresh();
+    assert.equal(holder.getBoundingClientRect().left, detailWidth);
+    assert.equal(rect().left, detailWidth + 12);
+    assert.equal(rect().width, chatWidth);
+    assert.equal(rect().left + rect().width, 1100);
+  };
+  check(672, 416);
+  frame.startDockResize(pointer());
+  move(-100, 0);
+  check(572, 516);
+  move(-900, 0);
+  check(400, 688);
+  move(900, 0);
+  check(728, 360);
+  up();
+});
+
 test('浮窗八向缩放固定对边，捕获指针，移动和结束各回传可见几何', t => {
   const { frame, rect, events, edges, move, up } = setupFrame(t);
   const cases = {

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
 Copyright (C) 2017-2025 Tencent. All rights reserved.
@@ -8,8 +7,8 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+
 import json
-from typing import Dict, Optional
 
 from monitor_web.models.scene_view import SceneViewModel
 from monitor_web.scene_view.builtin import BuiltinProcessor
@@ -30,22 +29,24 @@ class UptimeCheckBuiltinProcessor(BuiltinProcessor):
 
         cls.load_builtin_views()
         view_config = cls.task_detail_view
-        SceneViewModel.objects.create(
+        SceneViewModel.objects.get_or_create(
             bk_biz_id=bk_biz_id,
             scene_id=scene_id,
             type=view_type,
             id=view_config["id"],
-            name=view_config["name"],
-            mode=view_config["mode"],
-            variables=view_config.get("variables", []),
-            panels=view_config.get("panels", []),
-            list=view_config.get("list", []),
-            order=view_config.get("order", []),
-            options=view_config.get("options", {}),
+            defaults={
+                "name": view_config["name"],
+                "mode": view_config["mode"],
+                "variables": view_config.get("variables", []),
+                "panels": view_config.get("panels", []),
+                "list": view_config.get("list", []),
+                "order": view_config.get("order", []),
+                "options": view_config.get("options", {}),
+            },
         )
 
     @classmethod
-    def get_view_config(cls, view: SceneViewModel, *args, **kwargs) -> Dict:
+    def get_view_config(cls, view: SceneViewModel, *args, **kwargs) -> dict:
         if view.id != "task" or view.type != "detail":
             return {}
 
@@ -58,6 +59,6 @@ class UptimeCheckBuiltinProcessor(BuiltinProcessor):
 
     @classmethod
     def create_or_update_view(
-        cls, bk_biz_id: int, scene_id: str, view_type: str, view_id: str, view_config: Dict
-    ) -> Optional[SceneViewModel]:
+        cls, bk_biz_id: int, scene_id: str, view_type: str, view_id: str, view_config: dict
+    ) -> SceneViewModel | None:
         return None

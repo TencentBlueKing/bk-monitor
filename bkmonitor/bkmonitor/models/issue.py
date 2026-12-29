@@ -162,13 +162,18 @@ class StrategyIssueConfigService:
                 raise ValueError(e.message_dict.get("conditions", [str(e)])[0])
 
     @classmethod
-    def save(cls, strategy_id: int, config_data: dict) -> StrategyIssueConfig:
+    def save(cls, strategy_id: int, config_data: dict) -> StrategyIssueConfig | None:
         """
-        创建或更新配置。
+        创建或更新配置；is_enabled=False 与删除等价，直接删除已有记录。
         校验顺序：跨模型子集校验 → Model.clean() 格式校验 → 全部通过后才落库。
         """
         from bkmonitor.models.strategy import StrategyModel
         from bkmonitor.strategy.new_strategy import Strategy
+
+        if config_data.get("is_enabled", True) is False:
+            StrategyIssueConfig.objects.filter(strategy_id=strategy_id).delete()
+            return None
+        config_data.setdefault("is_enabled", True)
 
         strategies = Strategy.from_models(StrategyModel.objects.filter(id=strategy_id))
         if not strategies:
@@ -184,11 +189,12 @@ class StrategyIssueConfigService:
         if conditions:
             cls.validate_conditions(conditions, effective_dimensions)
         config_data["bk_biz_id"] = strategy_obj.bk_biz_id
+        config_data.setdefault("is_deleted", False)
 
         temp = StrategyIssueConfig(strategy_id=strategy_id, **config_data)
         temp.full_clean()
 
-        config, _ = StrategyIssueConfig.objects.update_or_create(
+        config, _ = StrategyIssueConfig.origin_objects.update_or_create(
             strategy_id=strategy_id,
             defaults=config_data,
         )
@@ -231,7 +237,7 @@ def refresh_strategy_cache_on_issue_config_change(sender, instance, **kwargs):
         strategy_dict = json.loads(cached_str)
         # 重新查 MySQL 获取最新 issue_config：
         # - post_save 后返回当前有效记录；post_delete 后返回 None（对应关闭 Issues）
-        cfg = StrategyIssueConfig.objects.filter(strategy_id=strategy_id).first()
+        cfg = StrategyIssueConfig.objects.filter(strategy_id=strategy_id, is_enabled=True).first()
         strategy_dict["issue_config"] = (
             {
                 "is_enabled": cfg.is_enabled,

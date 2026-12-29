@@ -36,7 +36,8 @@ import { Alert as TAlert } from 'tdesign-vue-next';
 import { Button as TButton } from 'tdesign-vue-next';
 import { ServicesInstance } from '@/platform/services';
 
-import { defineComponent, ref, watch, computed, type PropType } from 'vue';
+import { defineComponent, ref, watch, computed, onBeforeUnmount, type PropType } from 'vue';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 
 import useLocale from '@/shared/composables/use-locale';
 
@@ -211,7 +212,7 @@ export default defineComponent({
   },
   emits: ['next', 'prev', 'cancel'],
 
-  setup(props, { emit }) {
+  setup(props, { emit, expose }) {
     // ==================== 基础依赖 ====================
     const { t } = useLocale();
     const route = useRoute();
@@ -281,6 +282,15 @@ export default defineComponent({
       target_fields: [],
       sort_fields: [],
       parent_index_set_ids: [],
+    });
+    let disposed = false;
+    onBeforeUnmount(() => { disposed = true; });
+    const createDetector = () => createChangeDetector(() => configData.value, () => timeIndex.value);
+    let detector = createDetector();
+    if (!props.isEdit) detector.captureBaseline();
+    expose({
+      hasPageChanges: () => loading.value || submitLoading.value || isShowDialog.value || detector.hasChanges(),
+      isSubmitting: () => submitLoading.value,
     });
 
     const skeletonConfig = {
@@ -521,6 +531,7 @@ export default defineComponent({
           },
         })) as { data: IIndexSetData };
 
+        if (disposed) return;
         // 更新store中的当前索引集
         useCollectionStore().updateCurIndexSet(indexSetData);
 
@@ -556,6 +567,7 @@ export default defineComponent({
             time_field_unit,
           };
         }
+        detector.captureBaseline();
 
         /**
          * 如果有索引，初始化显示列表和字段选择列表
@@ -601,26 +613,13 @@ export default defineComponent({
 
           // 处理路由参数设置默认集群（仅新建模式）
           const targetClusterId = route.query.cluster;
-          if (targetClusterId) {
-            const numericClusterId = Number(targetClusterId);
-            const isClusterValid = clusterList.value.some(
-              cluster => Number(cluster.storage_cluster_id) === numericClusterId,
-            );
-
-            if (isClusterValid) {
-              configData.value.storage_cluster_id = numericClusterId;
-            } else {
-              /**
-               * 如果路由参数中的集群无效，使用第一个可用集群
-               */
-              configData.value.storage_cluster_id = clusterList.value[0]?.storage_cluster_id ?? null;
-            }
-          } else {
-            /**
-             * 没有路由参数，使用第一个可用集群
-             */
-            configData.value.storage_cluster_id = clusterList.value[0]?.storage_cluster_id ?? null;
-          }
+          const isClusterValid = targetClusterId && clusterList.value.some(
+            cluster => Number(cluster.storage_cluster_id) === Number(targetClusterId),
+          );
+          detector.applyDefault(
+            'storage_cluster_id',
+            isClusterValid ? Number(targetClusterId) : clusterList.value[0]?.storage_cluster_id ?? null,
+          );
         }
       } catch (error) {
         console.log('获取集群列表失败:', error);
@@ -660,7 +659,7 @@ export default defineComponent({
      * 4. 调用创建或更新接口
      */
     const handleSave = async (): Promise<void> => {
-      if (loading.value || submitLoading.value) return;
+      if (disposed || loading.value || submitLoading.value) return;
       submitLoading.value = true;
       try {
         // 检查索引列表是否为空
@@ -672,7 +671,7 @@ export default defineComponent({
         }
 
         // 如果索引列表为空，不继续提交
-        if (isIndexesEmpty.value) {
+        if (disposed || isIndexesEmpty.value) {
           return;
         }
 
@@ -701,20 +700,23 @@ export default defineComponent({
             },
           };
         }
+        const submitted = createDetector();
+        submitted.captureBaseline();
         const res = await url(paramsData);
-
-        if (res?.result) {
-          showMessage(props.isEdit ? t('设置成功') : t('创建成功'), 'success');
-          handleClose();
-        }
+        if (disposed || !res?.result) return;
+        detector = submitted;
+        showMessage(props.isEdit ? t('设置成功') : t('创建成功'), 'success');
+        if (detector.hasChanges()) return;
       } catch (error) {
         // 表单验证失败或其他错误
         if (error && typeof error === 'object' && 'message' in error) {
           console.error('保存配置失败:', error);
         }
+        return;
       } finally {
         submitLoading.value = false;
       }
+      handleClose();
     };
 
     /**

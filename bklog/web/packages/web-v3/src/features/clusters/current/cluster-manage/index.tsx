@@ -49,6 +49,7 @@ import { ServicesInstance } from '@/platform/services';
 import { defineComponent, ref, computed, onMounted, nextTick } from 'vue';
 
 import * as authorityMap from '@/shared/lib/authority-map';
+import { checkPermission, requestPermission } from '@/shared/lib/permission-actions';
 import { formatFileSize, isIPv6, getDefaultSettingSelectFiled, setDefaultSettingSelectFiled } from '@/shared/lib/util';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
@@ -122,7 +123,7 @@ export default defineComponent({
     });
     const isAllowedCreate = ref<boolean | null>(null); // 是否有权限新建
     const showSlider = ref(false); // 显示编辑或新建ES源侧边栏
-    const editClusterId = ref(null); // 编辑ES源ID
+    const editClusterId = ref<number>(); // 编辑ES源ID
     const editClusterData = ref<
       ({ cluster_config: { cluster_id: any }; permission: { [x: string]: any } } | null) | null
     >(null); // 编辑的集群行数据
@@ -231,7 +232,7 @@ export default defineComponent({
     // 检查创建权限
     const checkCreateAuth = async () => {
       try {
-        const res = await store.checkAllowed({
+        const res = await checkPermission(store, {
           action_ids: [authorityMapComputed.value.CREATE_ES_SOURCE_AUTH],
           resources: [
             {
@@ -438,13 +439,13 @@ export default defineComponent({
     // 新建ES源
     const addDataSource = async () => {
       if (isAllowedCreate.value) {
-        editClusterId.value = null;
+        editClusterId.value = undefined;
         editClusterData.value = null;
         showSlider.value = true;
       } else {
         try {
           tableLoading.value = true;
-          const res = await store.getApplyData({
+          await requestPermission(store, {
             action_ids: [authorityMapComputed.value.CREATE_ES_SOURCE_AUTH],
             resources: [
               {
@@ -453,7 +454,6 @@ export default defineComponent({
               },
             ],
           });
-          store.updateState({ authDialogData: res.data });
         } catch (err) {
           console.warn(err);
         } finally {
@@ -473,31 +473,25 @@ export default defineComponent({
       });
     };
 
+    const requestManagePermission = async (id: number) => {
+      try {
+        tableLoading.value = true;
+        await requestPermission(store, {
+          action_ids: [authorityMapComputed.value.MANAGE_ES_SOURCE_AUTH],
+          resources: [{ type: 'es_source', id }],
+        });
+      } catch (err) {
+        console.warn(err);
+      } finally {
+        tableLoading.value = false;
+      }
+    };
+
     // 编辑ES源
-    const editDataSource = async (
-      item: { cluster_config: { cluster_id: any }; permission: { [x: string]: any } } | null,
-    ) => {
+    const editDataSource = async (item: ClusterActionRow) => {
       const id = item.cluster_config.cluster_id;
       if (!item.permission?.[authorityMapComputed.value.MANAGE_ES_SOURCE_AUTH]) {
-        try {
-          const paramData = {
-            action_ids: [authorityMapComputed.value.MANAGE_ES_SOURCE_AUTH],
-            resources: [
-              {
-                type: 'es_source',
-                id,
-              },
-            ],
-          };
-          tableLoading.value = true;
-          const res = await store.getApplyData(paramData);
-          store.updateState({ authDialogData: res.data });
-        } catch (err) {
-          console.warn(err);
-        } finally {
-          tableLoading.value = false;
-        }
-        return;
+        return requestManagePermission(id);
       }
 
       editClusterId.value = id;
@@ -506,31 +500,9 @@ export default defineComponent({
     };
 
     // 删除ES源
-    const deleteDataSource = async (row: {
-      cluster_config: { cluster_id: any; domain_name: any };
-      permission: { [x: string]: any };
-    }) => {
-      const id = row.cluster_config.cluster_id;
+    const deleteDataSource = async (row: ClusterActionRow) => {
       if (!row.permission?.[authorityMapComputed.value.MANAGE_ES_SOURCE_AUTH]) {
-        try {
-          const paramData = {
-            action_ids: [authorityMapComputed.value.MANAGE_ES_SOURCE_AUTH],
-            resources: [
-              {
-                type: 'es_source',
-                id,
-              },
-            ],
-          };
-          tableLoading.value = true;
-          const res = await store.getApplyData(paramData);
-          store.updateState({ authDialogData: res.data });
-        } catch (err) {
-          console.warn(err);
-        } finally {
-          tableLoading.value = false;
-        }
-        return;
+        return requestManagePermission(row.cluster_config.cluster_id);
       }
 
       showConfirmation({

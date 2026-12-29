@@ -36,6 +36,7 @@ from apps.log_clustering.constants import (
 from apps.log_clustering.exceptions import ClusteringConfigHasExistException, QuixClusteringParamsInvalidException
 from apps.log_clustering.handlers.dataflow.constants import OnlineTaskTrainingArgs
 from apps.log_clustering.handlers.dataflow.dataflow_handler import DataFlowHandler
+from apps.log_clustering.handlers.quix import bkdata
 from apps.log_clustering.handlers.quix.adapter import build_clustering_config
 from apps.log_clustering.handlers.quix.cleanup import ClusteringAlertCleaner
 from apps.log_clustering.handlers.quix.config import get_quix_config
@@ -215,10 +216,8 @@ class QuixClusteringHandler:
                 if key in runtime.active_config:
                     clustering_config[key] = runtime.active_config[key]
             if runtime.is_bkdata and clustering_config != runtime.active_config:
-                fields = {field["field_name"] for field in self.index_set.get_fields()["fields"]}
-                required = {clustering_fields, *(rule["key"] for rule in clustering_config["log_filter"])}
-                if not required <= fields:
-                    raise QuixClusteringParamsInvalidException(_("聚类字段或过滤字段不在源索引集中"))
+                bkdata.check_source(self.index_set, runtime)
+                bkdata.check_input_fields(runtime, clustering_config)
             elif clustering_config["input_mapping"] != runtime.active_config["input_mapping"]:
                 collector = CollectorConfig.objects.get(collector_config_id=runtime.collector_config_id)
                 ClusteringConfigHandler.pre_check_fields(

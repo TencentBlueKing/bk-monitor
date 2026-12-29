@@ -577,11 +577,36 @@ export default class JsonView {
 
   private handleMouseUp(e: MouseEvent) {
     // 与行级划词判定对齐：仅「本次拖拽划选」或「点在当前选区上」时放行冒泡；
-    // 残留选区下的普通点击仍拦截，避免误触发行展开/收起。
     if (RetrieveHelper.isMouseSelectionUpEvent(e) || RetrieveHelper.isClickOnSelection(e, 2)) {
       return;
     }
-    e.stopPropagation();
+    // 仅在命中 JSON 内容/交互叶子节点时阻止冒泡；
+    // 点击 .bklog-json-view-row / .bklog-json-view-node / .field-value 等空白区域时放行，
+    // 让外层行容器正常响应点击空白展开/收起 ROW（展开面板内由 expandPanel.contains 拦截）。
+    const rawTarget = e.target as Node | null;
+    const targetElement = rawTarget instanceof Element ? rawTarget : rawTarget?.parentElement ?? null;
+    if (
+      targetElement?.closest(
+        [
+          '.valid-text',
+          '.others-text',
+          '.blob-text',
+          '.bklog-json-view-field',
+          '.bklog-json-view-text',
+          '.bklog-json-view-symbol',
+          '.bklog-json-view-icon-expand',
+          '.bklog-json-view-icon-text',
+          '.bklog-json-view-copy',
+          '.bklog-json-view-more-rows',
+          '.btn-json-leaf-more',
+          'a',
+          'button',
+          '[role="button"]',
+        ].join(', '),
+      )
+    ) {
+      e.stopPropagation();
+    }
   }
 
   public setValue(val: any, depth = this.options.depth) {

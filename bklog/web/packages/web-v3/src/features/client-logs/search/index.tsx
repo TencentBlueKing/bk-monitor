@@ -44,6 +44,7 @@ import useUrlSync from './use-url-sync';
 import { handleTransformToTimestamp } from '@/shared/ui/time-range/utils';
 import { t } from '@/shared/composables/use-locale';
 import * as authorityMap from '@/shared/lib/authority-map';
+import { checkPermissionList } from '@/shared/lib/permission-actions';
 import { isFeatureToggleOn } from '@/shared/composables/use-feature-toggle';
 import { getExternalDefaultRoute } from '@/app/router/helper';
 import { useDownloadFile } from '../management/hooks/use-download-file';
@@ -81,7 +82,11 @@ export default defineComponent({
     const isAllowedDownload = ref(false);
 
     /** 获取下载权限 */
+    let permissionVersion = 0;
     const checkDownloadPermission = async () => {
+      const version = ++permissionVersion;
+      const spaceUid = store.spaceUid;
+      isAllowedDownload.value = false;
       try {
         const params = {
           data: {
@@ -94,19 +99,15 @@ export default defineComponent({
             ],
           },
         };
-        const response = await ServicesInstance.auth.checkAllowed(params);
-        if (response.data && Array.isArray(response.data)) {
-          response.data.forEach((item: any) => {
-            if (item.action_id === authorityMap.DOWNLOAD_FILE_AUTH) {
-              isAllowedDownload.value = item.is_allowed;
-            }
-          });
-        } else {
-          isAllowedDownload.value = false;
-        }
+        const response = await checkPermissionList<typeof params, { data: { action_id: string; is_allowed: boolean }[] }>(
+          ServicesInstance.auth,
+          params,
+        );
+        if (version !== permissionVersion || spaceUid !== store.spaceUid) return;
+        isAllowedDownload.value = response.data.some(item =>
+          item.action_id === authorityMap.DOWNLOAD_FILE_AUTH && item.is_allowed);
       } catch (err) {
         console.warn('权限检查失败:', err);
-        isAllowedDownload.value = false;
       }
     };
 
@@ -560,12 +561,15 @@ export default defineComponent({
           ),
         ];
         queries.push(
-          ServicesInstance.clientLog.getTaskStatus({
+          ServicesInstance.clientLog.getTaskStatus(
+            {
               data: {
                 bk_biz_id: bkBizId,
                 task_id_list: taskIdList,
               },
-            })
+            },
+            { permissionMode: 'silent' },
+          )
             .then(res => {
               if (res?.data && Array.isArray(res.data)) {
                 res.data.forEach((statusItem: any) => {
@@ -581,11 +585,14 @@ export default defineComponent({
       if (reportItems.length > 0) {
         const fileNameList = [...new Set(reportItems.map(item => item.file_name))];
         queries.push(
-          ServicesInstance.collect.getFileStatus({
+          ServicesInstance.collect.getFileStatus(
+            {
               data: {
                 file_name_list: fileNameList,
               },
-            })
+            },
+            { permissionMode: 'silent' },
+          )
             .then(res => {
               if (res?.data && Array.isArray(res.data)) {
                 res.data.forEach((statusItem: any) => {

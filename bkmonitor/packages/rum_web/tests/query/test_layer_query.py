@@ -936,6 +936,28 @@ def test_summary_builders_preserve_sources_windows_and_metric_values(mocker, que
     }
 
 
+def test_view_detail_only_returns_reported_timing_fields(mocker):
+    handler = RumLevelHandlerFactory.create("view", [target()])
+    view = {"span_type": "view", "view.id": "view-1"}
+    start = {"start_time": 1000, "attributes": {**view, "timing.start_time": 0, "timing.fetch_start": None}}
+    update = {"start_time": 2000, "attributes": {**view, "timing.incomplete": False}}
+    mocker.patch.object(handler.query, "query_detail", return_value=start)
+    mocker.patch.object(handler.query.raw_query, "query_list", return_value=[start, update])
+    mocker.patch.object(handler.query, "query_summary", return_value={"attributes.timing.dom_complete": 50})
+
+    attributes = handler.record_detail("view-1")["origin_data"]["attributes"]
+
+    assert {key for key in attributes if key.startswith("timing.")} == {
+        "timing.start_time",
+        "timing.incomplete",
+        "timing.dom_complete",
+    }
+    assert attributes["timing.start_time"] == 0
+    assert attributes["timing.incomplete"] is False
+    assert attributes["timing.dom_complete"] == 50
+    assert attributes["view.loading_time"] is None
+
+
 @pytest.mark.parametrize("mode", ["session", "view"])
 @pytest.mark.parametrize("precomputed", [False, True])
 @pytest.mark.parametrize("span_id", ["first", "last"])
@@ -1030,7 +1052,7 @@ def test_business_detail_matches_each_lifecycle_span(mode, precomputed, span_id)
 
     expected_spec_fields = {
         field.get_full_field_name() for field in business_handler.SPEC.fields() if "virtual" not in field.extra_config
-    }
+    } - VIEW_TIMING
     origin = business_detail["origin_data"]
     assert set(origin["attributes"]) == {
         name.removeprefix("attributes.") for name in expected_spec_fields if name.startswith("attributes.")
@@ -1199,11 +1221,11 @@ def test_business_detail_falls_back_and_keeps_spec_origin_data(mocker, mode):
     assert detail_queries[1][1] == ["start_time"]
     assert detail["overview"]["title"] == mode
 
-    # origin_data 按当前层级 SPEC 输出，虚拟字段除外。
+    # 回退到其他类型的 Span 时，不应将其时序当作 View 的导航时序。
     origin = detail["origin_data"]
     expected_spec_fields = {
         field.get_full_field_name() for field in handler.SPEC.fields() if "virtual" not in field.extra_config
-    }
+    } - VIEW_TIMING
     assert set(origin["attributes"]) == {
         name.removeprefix("attributes.") for name in expected_spec_fields if name.startswith("attributes.")
     }
@@ -1241,8 +1263,6 @@ def test_business_detail_falls_back_and_keeps_spec_origin_data(mocker, mode):
         assert items["display.span_type"] == "View"
         assert origin["attributes"]["view.id"] == "view-fallback"
         assert origin["attributes"]["view.url_template"] == "/demo"
-        assert origin["attributes"]["timing.start_time"] is None
-        assert origin["attributes"]["timing.dom_complete"] is None
         assert origin["web_vitals.lcp"] == 1200
         assert origin["duration"] == 1500000
         assert origin["is_active"] is True

@@ -44,6 +44,7 @@ import { defineComponent, ref, watch } from 'vue';
 import { BK_LOG_STORAGE } from '@/app/state/store.type.ts';
 
 import { t } from '@/shared/composables/use-locale';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import { TRIGGER_FREQUENCY_OPTIONS, CLIENT_TYPE_OPTIONS, TASK_STAGE_OPTIONS, SUSTAIN_TIME_OPTIONS } from '../constant';
 
 
@@ -83,6 +84,10 @@ export default defineComponent({
       fileModifyTimeRange: [new Date(), new Date()] as DateRangeValue, // 文件修改时间范围
       comment: '', // 备注
     });
+    const detector = createChangeDetector(() => ({
+      bk_biz_id: store.storage[BK_LOG_STORAGE.BK_BIZ_ID],
+      form: formData.value,
+    }));
     const formRef = ref(null);
 
     // 通用表单验证规则
@@ -198,7 +203,7 @@ export default defineComponent({
 
     // 取消操作/关闭侧滑弹窗
     const handleCancel = () => {
-      if (props.operateType === 'view') {
+      if (props.operateType === 'view' || !detector.hasChanges()) {
         emit('cancel-slider');
         return;
       }
@@ -215,12 +220,17 @@ export default defineComponent({
     watch(
       () => props.showSlider,
       newVal => {
+        detector.reset();
         if (newVal && props.logData) {
           setFormData(props.logData);
         } else {
           initFormData();
         }
+        if (newVal) {
+          detector.captureBaseline();
+        }
       },
+      { immediate: true },
     );
 
     // 根据操作类型获取标题

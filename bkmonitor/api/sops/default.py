@@ -18,7 +18,7 @@ from rest_framework import serializers
 from bkm_space.validate import validate_bk_biz_id
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
-from bkmonitor.utils.user import get_admin_username
+from bkmonitor.utils.user import get_backend_username
 from core.drf_resource.contrib.api import APIResource
 from core.errors.alarm_backends import EmptyAssigneeError
 from core.errors.api import BKAPIError
@@ -61,7 +61,7 @@ class SopsBaseResource(APIResource, metaclass=abc.ABCMeta):
             bk_tenant_id = get_request_tenant_id(peaceful=True) or bk_biz_id_to_bk_tenant_id(
                 validated_request_data["bk_biz_id"]
             )
-            assignee = [get_admin_username(bk_tenant_id)]
+            assignee = [get_backend_username(bk_tenant_id=bk_tenant_id)]
         if not assignee:
             self.report_api_failure_metric(
                 error_code=EmptyAssigneeError.code, exception_type=EmptyAssigneeError.__name__

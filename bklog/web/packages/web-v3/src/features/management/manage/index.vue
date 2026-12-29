@@ -109,6 +109,7 @@ import { isNavigationFailure, NavigationFailureType, onBeforeRouteUpdate, useRou
 
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
+import { formRouteKey } from '@/shared/composables/use-page-change-detector';
 
 import { Menu as TMenu, MenuGroup as TMenuGroup, MenuItem as TMenuItem } from 'tdesign-vue-next';
 import SubNav from '@/features/navigation/manage-nav';
@@ -160,10 +161,13 @@ export default {
       isExpand: false,
       isFixed: false,
       hoverEnterTimer: null,
-      refreshKey: '',
     };
   },
   computed: {
+    refreshKey() {
+      // 只在实际换空间或编辑对象时重建；补齐 URL、切换 tab 不能重置草稿。
+      return `${this.spaceUid}:${this.$route.meta.needBack ? formRouteKey(this.$route) : ''}`;
+    },
     alignManagementList() {
       return this.$route.meta.navId !== 'log-collection'
         && !/^\/manage\/log-collection(?:\/|$)/.test(this.$route.path);
@@ -223,7 +227,8 @@ export default {
           return;
         }
 
-        // 获取最外层路径
+        // 主动切换和历史恢复已在 afterEach 提交，不能再将历史编辑页重定向为顶层列表。
+        if (newSpaceUid == null || newSpaceUid === this.spaceUid) return;
         const topLevelRoute = this.getTopLevelRoute();
 
         this.$router
@@ -234,15 +239,11 @@ export default {
               spaceUid: this.spaceUid,
               bizId: this.bkBizId,
             },
-          })
-          .then(() => {
-            this.updateRefreshKey();
           });
       }
     },
   },
   created() {
-    this.refreshKey = this.buildRefreshKey();
     this.isFixed = localStorage.getItem('bklog-manage-nav-fixed') === 'true';
     this.isExpand = this.isFixed;
   },
@@ -257,24 +258,12 @@ export default {
           spaceUid,
           ...this.$route.query,
         },
-      })
-      .then(() => {
-        this.updateRefreshKey();
       });
   },
   beforeUnmount() {
     this.clearHoverTimer();
   },
   methods: {
-    buildRefreshKey() {
-      return `${this.$router.name}_${this.$route.query.spaceUid ?? ''}`;
-    },
-    updateRefreshKey() {
-      const nextKey = this.buildRefreshKey();
-      if (nextKey !== this.refreshKey) {
-        this.refreshKey = nextKey;
-      }
-    },
     getMenuIcon(item) {
       if (item.icon) {
         return `bklog-icon bklog-${item.icon}`;

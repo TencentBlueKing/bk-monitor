@@ -1727,15 +1727,18 @@ export default defineComponent({
      * 轮询状态
      * @param collectorConfigIdList
      */
-    const getCollectStatus = (collectorConfigIdList: Array<number | string>) => {
+    const getCollectStatus = (collectorConfigIdList: Array<number | string>, isPolling = false) => {
       if (collectorConfigIdList.length === 0) {
         return;
       }
-      ServicesInstance.collect.getCollectorStatus({
+      ServicesInstance.collect.getCollectorStatus(
+        {
           data: {
             collector_config_id_list: collectorConfigIdList,
           },
-        })
+        },
+        ...(isPolling ? [{ permissionMode: 'silent' as const }] : []),
+      )
         .then(res => {
           if (isUnmounted || !res.result) {
             stopCollectStatusTimer();
@@ -1759,7 +1762,7 @@ export default defineComponent({
             // 清除之前的定时器（如果存在）
             stopCollectStatusTimer();
             collectStatusTimer = setTimeout(() => {
-              getCollectStatus(collectorConfigIdList);
+              getCollectStatus(collectorConfigIdList, true);
             }, 10000);
           } else {
             // 没有部署中或未知状态，停止轮询
@@ -1977,20 +1980,23 @@ export default defineComponent({
      * 处理采集项检测
      * @param checkRecordId - 检测记录ID
      */
-    const handleCollectorCheck = async (checkRecordId: string | number) => {
+    const handleCollectorCheck = async (checkRecordId: string | number, isPolling = false) => {
       try {
-        const res = await ServicesInstance.collect.getCheckInfos({
-          data: {
-            check_record_id: checkRecordId,
+        const res = await ServicesInstance.collect.getCheckInfos(
+          {
+            data: {
+              check_record_id: checkRecordId,
+            },
           },
-        });
+          ...(isPolling ? [{ permissionMode: 'silent' as const }] : []),
+        );
         if (res.data) {
           checkInfo.value = res.data.infos || '';
 
           if (!res.data.finished && isShowDetection.value) {
             // 未完成检测 且 弹窗未关闭则继续请求
             setTimeout(() => {
-              handleCollectorCheck(checkRecordId);
+              handleCollectorCheck(checkRecordId, true);
             }, 1000);
           }
         }

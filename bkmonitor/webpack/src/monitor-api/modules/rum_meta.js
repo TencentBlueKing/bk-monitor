@@ -15,6 +15,7 @@ export const getNoDataStrategyInfo = request('POST', 'rum/meta/application/nodat
 export const noDataStrategyEnable = request('POST', 'rum/meta/application/nodata_strategy_enable/');
 export const noDataStrategyDisable = request('POST', 'rum/meta/application/nodata_strategy_disable/');
 export const getDataViewConfig = request('POST', 'rum/meta/application/data_view_config/');
+export const dataHistogram = request('POST', 'rum/meta/application/data_histogram/');
 export const listApplication = request('POST', 'rum/meta/application/list_application/');
 export const listApplicationAsync = request('POST', 'rum/meta/application/list_application_async/');
 export const getAccessInfo = request('POST', 'rum/meta/application/access_info/');
@@ -37,6 +38,7 @@ export default {
   noDataStrategyEnable,
   noDataStrategyDisable,
   getDataViewConfig,
+  dataHistogram,
   listApplication,
   listApplicationAsync,
   getAccessInfo,

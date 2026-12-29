@@ -141,6 +141,8 @@ import { ServicesInstance } from '@/platform/services';
             data: queryData,
           },
           {
+            // 首段可能独立于主检索被拒绝；只有后续分段轮询保持静默。
+            permissionMode: isInit ? 'global' : 'silent',
             cancelToken: new CancelToken(c => {
               logChartCancel = c;
             }),

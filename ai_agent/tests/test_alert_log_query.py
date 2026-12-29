@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ai_agent.services import agui_api, direct_diagnosis, hermes_executor, observability_tools as obs
+from ai_agent.services import agui_api, direct_diagnosis, hermes_executor, log_records, observability_tools as obs
 from ai_agent.services.alert_log_query import AlertLogScope, LogScopeError, log_alert_id, trace_log_alert_id
 from ai_agent.services.generative_ui import TurnPublicationCollector
 from ai_agent.tests.test_generative_ui import _fake_api, _install_fake_hermes
@@ -426,6 +426,8 @@ def test_trace_match_rejects_ambiguous_scope():
 )
 def test_log_stream_keeps_permissions_and_query_scope(monkeypatch, settings, case):
     _install_fake_hermes(monkeypatch)
+    histogram = Mock(return_value={"series": [{"values": [[1699999980, 4], [1700000040, 2]]}]})
+    monkeypatch.setattr(log_records, "_read_histogram", histogram)
     settings.AI_WHALE_GENERATIVE_UI_ENABLED = True
     settings.AI_WHALE_GENERATIVE_UI_COMPONENT_PREFIX = "alert"
     settings.BK_IAM_SYSTEM_ID = "sample"
@@ -518,6 +520,7 @@ def test_log_stream_keeps_permissions_and_query_scope(monkeypatch, settings, cas
     assert frames[-1]["type"] == "RUN_FINISHED"
     answer = rows[-1]["content"]
     cards = [f["delta"] for f in frames if "```generative_ui" in f.get("delta", "")]
+    assert histogram.call_count == int(case in ("ok", "no_trace"))
     if matching:
         assert not cards and "sample failure" not in answer
         assert checks == _READS + ([] if case == "match_missing" else ["get_alert_traces"])
@@ -545,5 +548,6 @@ def test_log_stream_keeps_permissions_and_query_scope(monkeypatch, settings, cas
     assert "上游未确认查询完成" in answer
     assert "命中 6 条" in answer and "核对 3 条" in answer and "2 个不同的 Trace ID" in answer
     assert len(cards) == 1 and cards[0].count("sample failure") == 1 and "other failure" in cards[0]
+    assert "1699999980000" in cards[0] and "severity_text IN" in cards[0]
     assert "2023-11-15 06:13:20" in cards[0] and '"matchCount":6' in cards[0].replace(" ", "")
     assert frames[-2]["name"] == "monitor.report_suggestions" and _QUESTION not in frames[-2]["value"]["questions"]

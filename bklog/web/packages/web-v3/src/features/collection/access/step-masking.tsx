@@ -38,7 +38,7 @@ import { Component as tsc } from 'vue-tsx-support';
 
 
 
-import { deepEqual } from '../../../shared/lib/util';
+import { createChangeDetector } from '@/shared/lib/change-detector';
 import MaskingField from '../../masking/components/masking-field';
 
 import './step-masking.scss';
@@ -50,7 +50,6 @@ interface IProps {
   "operateType": string;
   "isFinishCreateStep"?: boolean;
   "onStepChange"?: (value: "" | "back") => void;
-  "onChangeSubmit"?: (value: boolean, arg0: boolean) => void;
   "onChangeIndexSetId"?: (value0: any) => void;
 }
 
@@ -60,10 +59,15 @@ export default class StepMasking extends tsc<IProps> {
   @Prop({ type: Boolean, default: false }) isFinishCreateStep!: boolean;
 
   submitLoading = false;
+  private disposed = false;
+
+  beforeUnmount() {
+    this.disposed = true;
+  }
   /** 应用模式下 是否请求了接口 */
   isApplicationSubmit = false;
 
-  editComparedData = {};
+  changeDetector: ReturnType<typeof createChangeDetector> | null = null;
 
   @Ref('maskingField') private readonly maskingFieldRef!: HTMLElement; // 移动到分组实例
 
@@ -83,24 +87,18 @@ export default class StepMasking extends tsc<IProps> {
     return this.isShowJump ? '' : 'back';
   }
 
-  @Emit('change-submit')
-  emitSubmitChange(val: boolean) {
-    return val;
-  }
-
   initEditCompared() {
-    if (this.isFinishCreateStep) {
-      this.editComparedData = (this.maskingFieldRef as any).getQueryConfigParams();
-    }
+    this.changeDetector = createChangeDetector(() => (this.maskingFieldRef as any).getQueryConfigParams());
+    this.changeDetector.captureBaseline();
   }
 
-  getIsUpdateSubmitValue() {
-    // 如果还在初始化的时候快速切换其他导航则直接跳转 不进行数据修改判断
-    if ((this.maskingFieldRef as any).tableLoading) {
-      return false;
+  getIsUpdateSubmitValue(leavingPage = false) {
+    const field = this.maskingFieldRef as any;
+    if (!field || field.tableLoading) {
+      return leavingPage;
     }
-    const params = (this.maskingFieldRef as any).getQueryConfigParams();
-    return !deepEqual(this.editComparedData, params);
+    if (leavingPage && (this.submitLoading || field.isShowRuleSideslider)) return true;
+    return this.changeDetector?.hasChanges() ?? true;
   }
 
   /** 导航切换提交函数 */
@@ -113,10 +111,11 @@ export default class StepMasking extends tsc<IProps> {
     const isUpdate = (this.maskingFieldRef as any).isUpdate;
     if (!(data.field_configs.length || isUpdate)) {
       this.isApplicationSubmit = true;
+      this.initEditCompared();
+      if (callback) return callback(true);
       if (this.isFinishCreateStep) {
         this.cancelSelectRule();
       } else {
-        this.emitSubmitChange(true);
         this.emitStepChange();
       }
       return;
@@ -127,17 +126,20 @@ export default class StepMasking extends tsc<IProps> {
     } // 无任何字段且是更新时 则删除当前索引集配置
     try {
       this.submitLoading = true;
+      const markSaved = this.changeDetector?.prepareBaseline();
       const res = await requestStr({
         params: { index_set_id: this.curCollect?.index_set_id },
         data,
       });
+      if (this.disposed || !res.result) return callback?.(false);
+      markSaved?.();
+      if (this.changeDetector?.hasChanges()) return callback?.(false);
       this.$emit('change-index-set-id', this.curCollect?.index_set_id || '');
       if (callback) {
         callback(true);
         return;
       }
-      this.emitSubmitChange(true);
-      if (res.result && stepChange) {
+      if (stepChange) {
         this.isApplicationSubmit = true;
         this.emitStepChange();
       } else {
@@ -145,7 +147,6 @@ export default class StepMasking extends tsc<IProps> {
       }
     } catch {
       callback?.(false);
-      this.emitSubmitChange(false);
     } finally {
       this.submitLoading = false;
     }
@@ -153,15 +154,11 @@ export default class StepMasking extends tsc<IProps> {
 
   /** 跳过 */
   handleNextPage() {
-    this.emitSubmitChange(true);
     this.emitStepChange();
   }
 
   /** 取消 回到列表里 */
   cancelSelectRule() {
-    if (this.isFinishCreateStep) {
-      this.emitSubmitChange(true);
-    }
     this.$router.push({
       name: 'collection-item',
       query: {

@@ -64,19 +64,22 @@ import { ServicesInstance } from '@/platform/services';
     },
     methods: {
       /** 获取检测信息 */
-      async handleCollectorCheck() {
-        const res = await ServicesInstance.collect.getCheckInfos({
-          data: {
-            check_record_id: this.checkRecordId,
+      async handleCollectorCheck(isPolling = false) {
+        const res = await ServicesInstance.collect.getCheckInfos(
+          {
+            data: {
+              check_record_id: this.checkRecordId,
+            },
           },
-        });
+          ...(isPolling ? [{ permissionMode: 'silent' }] : []),
+        );
         if (res.data) {
           this.checkInfo = res.data.infos || '';
 
           if (!res.data.finished && this.isShow) {
             // 未完成检测 且 弹窗未关闭则继续请求
             setTimeout(() => {
-              this.handleCollectorCheck();
+              this.handleCollectorCheck(true);
             }, 1000);
           }
         }
