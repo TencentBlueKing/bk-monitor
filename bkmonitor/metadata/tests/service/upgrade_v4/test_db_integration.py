@@ -977,37 +977,82 @@ def test_phases_reject_multitenant_before_writes(settings, tmp_path, phase):
     api.bkdata.apply_data_link.assert_not_called()
 
 
-def test_phases_uptime_reentry_keeps_targets_without_redeploy(phase_io, records, tmp_path, mocker):
-    from monitor_web.models.uptime_check import UptimeCheckTask
+@pytest.mark.parametrize(
+    ("protocol", "etl"),
+    [
+        ("TCP", "bk_uptimecheck_tcp"),
+        ("HTTP", "bk_uptimecheck_http"),
+        ("UDP", "bk_uptimecheck_udp"),
+        ("ICMP", "bk_standard"),
+    ],
+)
+def test_phases_uptime_reentry_preserves_shared_source(phase_io, records, tmp_path, mocker, settings, protocol, etl):
     from monitor_web.commons.data_access import UptimecheckDataAccessor
+    from monitor_web.models.uptime_check import UptimeCheckTask
 
-    deploy = mocker.patch("bk_monitor_base.uptime_check.control_task", return_value={})
-    mocker.patch.object(api.bkdata, "query_metric_and_dimension", return_value={"metrics": []})
+    settings.BKBASE_INNER_KAFKA_CHANNEL_MAP = {"system:bkmonitor": "synthetic-inner"}
+    deploy = mocker.patch("bk_monitor_base.uptime_check.control_task")
     task = UptimeCheckTask.objects.create(
-        bk_biz_id=2, name="synthetic", protocol="TCP", status=UptimeCheckTask.Status.RUNNING, indepentent_dataid=False
+        bk_biz_id=2,
+        name="synthetic",
+        protocol=protocol,
+        status=UptimeCheckTask.Status.RUNNING,
+        indepentent_dataid=False,
     )
-    accessor = UptimecheckDataAccessor(task)
-    original = accessor.DATAID_MAP["TCP"]
-    records[0](original, "synthetic_shared", etl="bk_uptimecheck_tcp")
+    original = UptimecheckDataAccessor.DATAID_MAP[protocol]
+    source, table = records[0](original, "synthetic_shared", etl=etl)
     run_phase("preflight", tmp_path, "--wait-timeout", "0")
-    snapshot = (tmp_path / "inventory.json").read_text()
-    source, table = records[0](name=accessor.data_name)
-    models.TimeSeriesGroup.objects.create(
-        bk_data_id=source.pk, bk_biz_id=2, table_id=table.table_id, time_series_group_name="synthetic", is_enable=True
-    )
     for _ in range(2):
         run_phase("apply", tmp_path, "--all")
         report = json.loads((tmp_path / "migrate.json").read_text())
-        assert report["results"][0]["target_data_ids"] == [source.pk]
         assert report["results"][0]["data_id"] == original
-        deploy.assert_called_once()
-    run_phase("preflight", tmp_path, "--wait-timeout", "0")
-    assert (tmp_path / "inventory.json").read_text() == snapshot
+        assert report["results"][0]["table_ids"] == [table.table_id]
+        link = models.DataLink.objects.get(bk_data_id=original)
+        assert link.data_link_strategy == (
+            models.DataLink.BK_STANDARD_TIME_SERIES if protocol == "ICMP" else models.DataLink.UPTIMECHECK_TIME_SERIES
+        )
+        source.refresh_from_db()
+        task.refresh_from_db()
+        assert source.created_from == "bkgse"
+        assert not task.indepentent_dataid
+        assert models.DataSource.objects.count() == 1
+        deploy.assert_not_called()
+        models.DataSource.delete_consul_config.assert_not_called()
     run_phase("results", tmp_path, "--finalize", "--wait-timeout", "0")
     result = json.loads((tmp_path / "verify.json").read_text())
-    assert result["results"][0]["data_id"] == source.pk
-    assert result["display"]["已交接"] == 0
-    models.DataSource.delete_consul_config.assert_not_called()
+    assert result["results"][0]["data_id"] == original
+    assert result["display"]["已交接"] == 1
+    models.DataSource.delete_consul_config.assert_called_once()
+
+
+def test_uptime_inventory_keeps_idle_shared_source_and_excludes_heartbeat(records):
+    from monitor_web.commons.data_access import UptimecheckDataAccessor
+    from monitor_web.models.uptime_check import UptimeCheckTask
+
+    original = UptimecheckDataAccessor.DATAID_MAP["HTTP"]
+    records[0](original, "synthetic_shared", etl="bk_uptimecheck_http")
+    heartbeat, _ = records[0](name="synthetic_heartbeat", etl="bk_uptimecheck_heartbeat")
+    UptimeCheckTask.objects.create(bk_biz_id=2, name="synthetic", protocol="HTTP", indepentent_dataid=False)
+    states = {row["data_id"]: row["state"] for row in inventory(scene="uptimecheck")["items"]}
+    assert states == {original: "pending", heartbeat.pk: "excluded"}
+
+
+def test_independent_uptime_reuses_existing_data_id(records):
+    from monitor_web.commons.data_access import UptimecheckDataAccessor
+    from monitor_web.models.uptime_check import UptimeCheckTask
+
+    task = UptimeCheckTask.objects.create(
+        bk_biz_id=2, name="synthetic", protocol="TCP", status=UptimeCheckTask.Status.RUNNING, indepentent_dataid=True
+    )
+    source, table = records[0](name=UptimecheckDataAccessor(task).data_name)
+    items = inventory(scene="uptimecheck")["items"]
+    result = migration.migrate_items(items, vm_cluster_name=records[1].cluster_name)
+    assert result["success"]
+    assert result["results"][0]["table_ids"] == [table.table_id]
+    assert (
+        models.DataLink.objects.get(bk_data_id=source.pk).data_link_strategy
+        == models.DataLink.BK_STANDARD_V2_TIME_SERIES
+    )
 
 
 def test_phases_storage_failure_stops_before_migration(phase_io, records, tmp_path):

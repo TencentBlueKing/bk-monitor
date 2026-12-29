@@ -121,7 +121,7 @@ class Command(BaseCommand):
                 phase.add_argument("--wait-timeout", type=float, default=300, help="批量等待秒数，0 只查一次")
                 phase.add_argument("--poll-interval", type=float, default=5)
             if name == "results":
-                phase.add_argument("--finalize", action="store_true", help="验收成功后清理有输出的非拨测来源旧配置")
+                phase.add_argument("--finalize", action="store_true", help="验收成功后清理有输出的原地迁移来源旧配置")
 
         check = step("check", "第一步：只读检查基础配置、BKBase V4 及 unify-query 连通性")
         check.add_argument("--storage-cluster-ids", nargs="+", type=int)
@@ -549,12 +549,6 @@ class Command(BaseCommand):
         if not active:
             return {**report, "success": False, "error": "没有成功迁移的来源，请查看 results"}
         try:
-            tasks = workflow.uptime_tasks(active, pending)
-            if tasks:
-                switched = run_items(tasks, lambda task_id: upgrade.switch_uptimecheck_tasks([task_id], deploy=True))
-                report["uptime"] = switched
-                report["success"] &= switched["success"]
-                report["summary"]["拨测切换失败"] = [r["item"] for r in switched["results"] if not r["success"]]
             ids = [target for r in active for target in r.get("target_data_ids", [r["data_id"]])]
             report["metrics"] = upgrade.sync_metric_metadata(ids)
             report["success"] &= report["metrics"]["success"]

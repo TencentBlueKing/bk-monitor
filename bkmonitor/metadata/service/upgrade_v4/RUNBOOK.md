@@ -29,7 +29,7 @@ python manage.py upgrade_v4 preflight "$D"
 python manage.py upgrade_v4 apply "$D" --all
 ```
 
-查看 **migrate.md** 中各 DataID 的配置结果。配置成功后继续第 3 步验收。此命令一次下发全部可迁移的数据源，切换运行中的拨测任务，同步指标列表，最后统一刷新一次查询路由。无需逐个等待。指标写入 VM，事件和普通 APM 调用链沿用原 ES，历史数据不搬迁。
+查看 **migrate.md** 中各 DataID 的配置结果。配置成功后继续第 3 步验收。此命令一次下发全部可迁移的数据源，保留拨测任务的当前 DataID 和采集配置，同步指标列表，最后统一刷新一次查询路由。无需逐个等待。指标写入 VM，事件和普通 APM 调用链沿用原 ES，历史数据不搬迁。
 
 ## 3. 结果检查与交接
 
@@ -37,7 +37,7 @@ python manage.py upgrade_v4 apply "$D" --all
 python manage.py upgrade_v4 results "$D" --finalize
 ```
 
-统一检查服务状态、上报和查询结果，默认等待时间为 5 分钟。**只检查时去掉 `--finalize`**。带上它时，整批验收成功后才清理有输出的普通数据源的旧 Transfer 配置。没有输出的来源和拨测来源保留旧配置。
+统一检查服务状态、上报和查询结果，默认等待时间为 5 分钟。**只检查时去掉 `--finalize`**。带上它时，整批验收成功后才清理有输出的原地迁移数据源的旧 Transfer 配置。没有输出的来源保留旧配置。
 
 在 **verify.md** 查看验收结果、已交接数量和待处理编号。将整个报告目录备份到容器外，保留 Markdown 和 JSON。下载归档后，macOS 用户可在访达中双击解压，用文本编辑器打开对应的 .md 文件。预览计划见 preview.md。
 

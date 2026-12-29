@@ -178,6 +178,29 @@ class TestDeploy:
 
         return task
 
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_redeploy_shared_task(self, deploy_task, mocker, enabled):
+        config = mocker.patch("bk_monitor_base.domains.uptime_check.services.task_manager.get_config")
+        config.return_value.metadata.enable_uptimecheck_bkdata = enabled
+        manager = TaskManager(task=deploy_task)
+        mocker.patch.object(manager, "_use_deploy_policy", return_value=False)
+        access = mocker.patch.object(manager.data_access_service, "access", return_value=42)
+        deploy = mocker.patch.object(manager, "_deploy_by_subscription", side_effect=RuntimeError("failed"))
+        with pytest.raises(RuntimeError, match="failed"):
+            manager.deploy()
+        deploy_task.refresh_from_db()
+        assert not deploy_task.indepentent_dataid
+
+        deploy.side_effect = None
+        manager.deploy()
+        deploy_task.refresh_from_db()
+        assert deploy_task.indepentent_dataid is enabled
+        assert deploy.call_args.kwargs["use_custom_report"] is enabled
+        if enabled:
+            assert deploy.call_args.kwargs["data_id"] == 42
+        else:
+            access.assert_not_called()
+
     @patch.object(TaskManager, "_handle_create_subscriptions")
     @patch.object(TaskManager, "_get_existing_subscriptions")
     @patch(

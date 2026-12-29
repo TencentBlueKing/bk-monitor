@@ -1,7 +1,7 @@
 """按基线清单选择来源并逐项迁移；不根据历史成功结果跳过 apply。"""
 
 from metadata import models
-from metadata.service.upgrade_v4 import builtin, events, metrics, plugins, uptimecheck
+from metadata.service.upgrade_v4 import builtin, events, metrics, plugins
 from metadata.service.upgrade_v4.common import changed, require_single_tenant, set_option
 from metadata.service.upgrade_v4.inventory import primary_scene
 from metadata.service.upgrade_v4.legacy import LEGACY_COMPONENT_ETLS, disable_legacy_component
@@ -98,10 +98,8 @@ def migrate_item(item, vm_name, *, include_legacy=False):
     elif "plugin" in scenes:
         result = plugins.migrate_plugins([data_id], vm_cluster_name=vm_name, **quiet)
     elif "uptimecheck" in scenes:
-        task_ids = [c["task_id"] for c in item["consumers"] if c["scene"] == "uptimecheck" and c["enabled"]]
-        if not task_ids:
-            return {"skipped": "未关联运行中拨测任务，不创建新任务", "table_ids": [], "spaces": []}
-        result = uptimecheck.migrate_uptimechecks(task_ids, vm_cluster_name=vm_name, **quiet)
+        # 存量任务继续使用当前 DataID，升级不修改任务或重下发采集配置。
+        return metrics.migrate_metric(data_id, vm_cluster_name=vm_name)
     elif "custom-format" in scenes:
         result = metrics.migrate_custom_formats([t["table_id"] for t in item["tables"] if t["enabled"]], **quiet)
     elif "apm" in scenes and item["etl_config"] == "bk_flat_batch":

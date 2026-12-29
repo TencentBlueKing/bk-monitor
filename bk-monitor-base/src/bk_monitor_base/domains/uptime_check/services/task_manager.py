@@ -15,6 +15,7 @@ from django.db.models import Q
 from django.utils.translation import gettext as _
 from packaging.version import InvalidVersion, Version
 
+from bk_monitor_base.config import get_config
 from bk_monitor_base.domains.space.cache import bk_biz_id_to_bk_tenant_id
 from bk_monitor_base.domains.uptime_check.collector import UptimeCheckCollector
 from bk_monitor_base.domains.uptime_check.constants import (
@@ -414,7 +415,7 @@ class TaskManager:
 
             # 数据接入(获取或创建DataID)
             use_custom, data_id = self.data_access_service.get_or_create_data_id(
-                independent=self.task.indepentent_dataid
+                independent=self.task.indepentent_dataid or get_config().metadata.enable_uptimecheck_bkdata
             )
 
             # 更新任务状态
@@ -430,6 +431,11 @@ class TaskManager:
                 self._deploy_by_policy(data_id=data_id, use_custom_report=use_custom)
             else:
                 self._deploy_by_subscription(data_id=data_id, use_custom_report=use_custom)
+
+            # 存量任务仅在重新下发成功后切换，失败时仍按原共享 DataID 查询。
+            if use_custom and not self.task.indepentent_dataid:
+                self.task.indepentent_dataid = True
+                self.task.save(update_fields=["indepentent_dataid"])
 
             # 执行部署成功回调钩子(如:追加指标缓存)
             if self.on_deploy_success:

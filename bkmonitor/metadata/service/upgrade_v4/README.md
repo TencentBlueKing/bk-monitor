@@ -11,8 +11,8 @@
 | 命令 | 行为和报告 |
 | --- | --- |
 | `preflight` | 检查基础环境，注册 Kafka 和 ES，缺默认 VM 时先选用已有 vm_default，仍缺失则执行 sync_cluster_config 并重新检查，列出其他已就绪 VM。写入 `preflight.json`，首次通过后保存基线到 `inventory.json`。会修改存储配置，纯检查使用 `check` |
-| `apply` | `--all` 或按场景、业务、DataID 选择，重读实时配置，排除项不参与迁移，范围内有阻塞项时整批停止。批量迁移、切换运行中的拨测、同步指标、按批去重刷新路由，写入 `migrate.json`。使用 `--preview` 仅写 `preview.json` |
-| `results` | 根据实际目标编号和表批量检查组件、输入和输出，写入 `verify.json`。仅显式 `--finalize` 且整批成功时交接有输出的非拨测来源，不重复逐个查询组件 |
+| `apply` | `--all` 或按场景、业务、DataID 选择，重读实时配置，排除项不参与迁移，范围内有阻塞项时整批停止。批量迁移、按原 DataID 迁移拨测、同步指标、按批去重刷新路由，写入 `migrate.json`。使用 `--preview` 仅写 `preview.json` |
+| `results` | 根据实际目标编号和表批量检查组件、输入和输出，写入 `verify.json`。仅显式 `--finalize` 且整批成功时交接有输出的原地迁移来源，不重复逐个查询组件 |
 
 `apply` 只给指标分配 VM。按 `--vm-for-data-id`、`--vm-for-biz`、`--vm-for-scene`、`--vm-cluster-name`、环境默认 VM 的顺序选取。重试需保留相同的范围和分配参数。每次实际迁移会更新本目录的 `migrate.json`，每次验收会更新 `verify.json`。大批次可通过 `--route-refresh` 分开刷新表与空间。前置检查和结果检查支持 `--wait-timeout`、`--poll-interval`、`--workers` 及 `--window`。
 
@@ -55,7 +55,7 @@
 
 - 批量场景的 ID 参数 `None` 表示该场景范围内全部对象，`[]` 表示不执行；传列表表示局部执行。平台内置指标、集群注册、Transfer 收尾和拨测部署要求显式列表。
 - `migrate_*` 申请/更新 V4 组件，复用已保存身份，失败后可以用原参数重跑。不以本地已有记录作为远端申请成功的证明。
-- 不修改旧 DataID 的 Kafka/Topic，不重置采集订阅，不启用停用数据源/结果表。拨测新独立 DataID 是例外：通过原有申请接口创建，并保留共享旧 DataID。
+- 不修改旧 DataID 的 Kafka/Topic，不重置采集订阅，不启用停用数据源/结果表。批量迁移按原 DataID 建链，HTTP、TCP、UDP 复用共享拨测清洗配置，ICMP 使用标准时序。启用独立接入时，新建或重新下发任务使用业务和协议对应的独立 DataID。
 - 建链不会主动改变原数据源 `created_from`，也不会清理 Transfer；`finalize_transfer()` 是独立函数，必须由调用者在核查与消费交接后显式调用。已经是 BKDATA 的来源不会被改回 BKGSE。
 - 建链会下发 Databus，**并非无副作用的 dry-run**。沿用 Transfer 消费组时会与运行中的 Transfer 分摊消费，消费交接必须由调用者安排。此模块不实现双写、停流或自动回滚。
 - 批量返回 `results`（每项成功/失败/跳过）和 `routes`。一项失败继续处理其他项，失败项可能已有部分本地或远端变更；重跑原参数恢复。`success=True` 表示函数执行成功，不等于入库或连续性验收通过。
