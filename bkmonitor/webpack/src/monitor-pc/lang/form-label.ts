@@ -168,6 +168,8 @@ export default {
   图表数量: 'Charts',
   面积图: 'Area Chart',
   线性图: 'Line Chart',
+  柱状图: 'Bar Chart',
+  折线图: 'Line Chart',
   查看大图: 'Enlarge',
   图表预览: 'Chart Preview',
 

@@ -43,6 +43,8 @@ import BaseEchart from '../monitor-base-echart';
 import TimeSeries from '../time-series/time-series';
 import DetailsSide, { EDataType } from './components/details-side';
 
+import type { TimeSeriesType } from '../../typings/time-series';
+
 import './apm-time-series.scss';
 
 export const COLOR_LIST_BAR = ['#4051A3', ...COLOR_LIST];
@@ -77,6 +79,8 @@ export default class ApmTimeSeries extends TimeSeries {
   chartId = random(8);
   /* 是否显示鼠标提示 */
   showMouseTips = false;
+  /* 请求数图表本地切换类型，空则跟随面板配置 */
+  chartType: null | TimeSeriesType = null;
 
   get apmMetric(): EDataType {
     return (this.panel.options?.apm_time_series?.metric || '') as EDataType;
@@ -110,6 +114,22 @@ export default class ApmTimeSeries extends TimeSeries {
   /* 禁用框选 */
   get disableZoom() {
     return !!this.panel.options?.apm_time_series?.disableZoom;
+  }
+
+  /* 仅请求数且展示「查看详情」的图表提供柱状/折线切换 */
+  get showChartTypeSwitch() {
+    return this.apmMetric === EDataType.requestCount && this.enableContextmenu;
+  }
+
+  get currentChartType(): TimeSeriesType {
+    return this.chartType || this.panel.options?.time_series?.type || 'line';
+  }
+
+  get chartColorList() {
+    if (this.showChartTypeSwitch || this.currentChartType === 'bar') {
+      return COLOR_LIST_BAR;
+    }
+    return COLOR_LIST;
   }
 
   tooltipsContentLastItem(params) {
@@ -239,160 +259,11 @@ export default class ApmTimeSeries extends TimeSeries {
       await Promise.all(promiseList).catch(() => false);
       this.metrics = metrics || [];
       if (series.length && series?.some(s => !!s?.datapoints?.length)) {
-        const { maxSeriesCount, maxXInterval } = getSeriesMaxInterval(series);
         series = series.toSorted((a, b) => b.name?.localeCompare?.(a?.name));
         /* 派出图表数据包含的维度*/
         this.emitDimensions(series);
         this.series = Object.freeze(series) as any;
-        const xAxisSet = new Set<number>();
-        const seriesResult = series.map(item => ({
-          ...item,
-          datapoints: item.datapoints.map(point => {
-            xAxisSet.add(point[1]);
-            return [JSON.parse(point[0])?.anomaly_score ?? point[0], point[1]];
-          }),
-        }));
-        const isBar = this.panel.options?.time_series?.type === 'bar';
-        let seriesList = this.handleTransformSeries(
-          seriesResult.map((item, index) => ({
-            name: item.name,
-            cursor: 'auto',
-            data: item.datapoints.reduce((pre: any, cur: any) => {
-              pre.push([...cur].reverse());
-              return pre;
-            }, []),
-            stack: item.stack || random(10),
-            unit: this.panel.options?.unit || item.unit,
-            markPoint: this.createMarkPointData(item, series),
-            markLine: this.createMarkLine(index),
-            markArea: this.createMarkArea(item, index),
-            z: 1,
-            traceData: item.trace_data ?? '',
-            yAxisIndex: item.yAxisIndex || 0,
-            chart_type: item.chart_type || undefined,
-          })) as any,
-          isBar ? COLOR_LIST_BAR : COLOR_LIST
-        );
-        seriesList = seriesList.map((item: any) => ({
-          ...item,
-          minBase: this.minBase,
-          data: item.data.map((set: any) => {
-            if (set?.length) {
-              return [set[0], set[1] !== null ? set[1] + this.minBase : null];
-            }
-            return {
-              ...set,
-              value: [set.value[0], set.value[1] !== null ? set.value[1] + this.minBase : null],
-            };
-          }),
-          type: item.chart_type || item.type,
-        }));
-        this.seriesList = Object.freeze(seriesList) as any;
-        // 1、echarts animation 配置会影响数量大时的图表性能 掉帧
-        // 2、echarts animation配置为false时 对于有孤立点不连续的图表无法放大 并且 hover的点放大效果会潇洒 (貌似echarts bug)
-        // 所以此处折中设置 在有孤立点情况下进行开启animation 连续的情况不开启
-        const hasShowSymbol = seriesList.some(item => item.showSymbol);
-        if (hasShowSymbol) {
-          for (const item of seriesList) {
-            item.data = item.data.map(set => {
-              if (set?.symbolSize) {
-                return {
-                  ...set,
-                  symbolSize: set.symbolSize > 6 ? 6 : 1,
-                  itemStyle: {
-                    borderWidth: set.symbolSize > 6 ? 6 : 1,
-                    enabled: true,
-                    shadowBlur: 0,
-                    opacity: 1,
-                  },
-                };
-              }
-              return set;
-            });
-          }
-        }
-        const formatterFunc = this.handleSetFormatterFunc(seriesList[0].data);
-        const { canScale, maxThreshold } = this.handleSetThresholds();
-
-        let chartBaseOptions = MONITOR_LINE_OPTIONS;
-        if (this.disableZoom) {
-          chartBaseOptions = deepmerge(MONITOR_LINE_OPTIONS, {
-            toolbox: {
-              feature: {
-                dataZoom: {
-                  show: false,
-                },
-              },
-            },
-          });
-        }
-        const echartOptions = deepmerge(
-          deepClone(chartBaseOptions),
-          this.panel.options?.time_series?.echart_option || {},
-          { arrayMerge: (_, newArr) => newArr }
-        );
-        const xInterval = getTimeSeriesXInterval(maxXInterval, this.width, maxSeriesCount);
-        const width = (this.$refs?.baseChart as any)?.clientWidth;
-        const splitNumber = Math.ceil(width / 100);
-        this.options = Object.freeze(
-          deepmerge(echartOptions, {
-            animation: hasShowSymbol,
-            color: isBar ? COLOR_LIST_BAR : COLOR_LIST,
-            animationThreshold: 1,
-            yAxis: [
-              {
-                axisLabel: {
-                  formatter: (v: any) => {
-                    const item = seriesList.find(item => item.yAxisIndex === 0);
-                    if (item.unit !== 'none') {
-                      const obj = getValueFormat(item.unit)(v, item.precision);
-                      return obj.text + (this.yAxisNeedUnitGetter ? obj.suffix : '');
-                    }
-                    return v;
-                  },
-                },
-                splitNumber: this.height < 120 ? 2 : 4,
-                minInterval: 1,
-                scale: this.height < 120 ? false : canScale,
-                max: v => Math.max(v.max + (Math.abs(v.max - v.min) || Math.abs(v.max) || 1) * 0.1, +maxThreshold),
-                min: 0,
-                position: 'left',
-              },
-              {
-                axisLabel: {
-                  formatter: (v: any) => {
-                    const item = seriesList.find(item => item.yAxisIndex === 1);
-                    if (item.unit !== 'none') {
-                      const obj = getValueFormat(item.unit)(v, item.precision);
-                      return obj.text + (this.yAxisNeedUnitGetter ? obj.suffix : '');
-                    }
-                    return v;
-                  },
-                },
-                position: 'right',
-                splitNumber: this.height < 120 ? 2 : 4,
-                minInterval: 1,
-                scale: this.height < 120 ? false : canScale,
-                max: v => Math.max(v.max + (Math.abs(v.max - v.min) || Math.abs(v.max) || 1) * 0.1, +maxThreshold),
-                min: 0,
-              },
-            ],
-            xAxis: {
-              axisLabel: {
-                formatter: formatterFunc || '{value}',
-              },
-              splitNumber,
-              ...xInterval,
-              ...(this.xAxisSplitNumber ? { splitNumber: this.xAxisSplitNumber } : {}),
-            },
-            series: seriesList,
-            tooltip: this.handleSetTooltip(),
-            customData: {
-              // customData 自定义的一些配置 用户后面echarts实例化后的配置
-              maxXInterval,
-            },
-          })
-        );
+        this.handleSetChartOptions(series);
         this.handleDrillDownOption(this.metrics);
         this.initialized = true;
         this.empty = false;
@@ -400,10 +271,6 @@ export default class ApmTimeSeries extends TimeSeries {
           setTimeout(this.handleSetLegendEvent, 300);
           this.hasSetEvent = true;
         }
-        setTimeout(() => {
-          this.handleResize();
-          this.setChartInstance();
-        }, 100);
       } else {
         this.initialized = this.metrics.length > 0;
         this.emptyText = window.i18n.t('暂无数据');
@@ -420,6 +287,177 @@ export default class ApmTimeSeries extends TimeSeries {
     }
     this.cancelTokens = [];
     this.handleLoadingChange(false);
+  }
+
+  /**
+   * @description 用已拉取的 series 重算图表配置，切换类型时复用，不重新请求
+   */
+  handleSetChartOptions(series) {
+    const { maxSeriesCount, maxXInterval } = getSeriesMaxInterval(series);
+    const xAxisSet = new Set<number>();
+    const seriesResult = series.map(item => ({
+      ...item,
+      datapoints: item.datapoints.map(point => {
+        xAxisSet.add(point[1]);
+        return [JSON.parse(point[0])?.anomaly_score ?? point[0], point[1]];
+      }),
+    }));
+    const isBar = this.currentChartType === 'bar';
+    const chartColorList = this.chartColorList;
+    let seriesList = this.handleTransformSeries(
+      seriesResult.map((item, index) => ({
+        name: item.name,
+        cursor: 'auto',
+        data: item.datapoints.reduce((pre: any, cur: any) => {
+          pre.push([...cur].reverse());
+          return pre;
+        }, []),
+        stack: this.showChartTypeSwitch && !isBar ? random(10) : item.stack || random(10),
+        unit: this.panel.options?.unit || item.unit,
+        markPoint: this.createMarkPointData(item, series),
+        markLine: this.createMarkLine(index),
+        markArea: this.createMarkArea(item, index),
+        z: 1,
+        traceData: item.trace_data ?? '',
+        yAxisIndex: item.yAxisIndex || 0,
+        chart_type: item.chart_type || undefined,
+      })) as any,
+      chartColorList
+    );
+    seriesList = seriesList.map((item: any) => ({
+      ...item,
+      minBase: this.minBase,
+      data: item.data.map((set: any) => {
+        if (set?.length) {
+          return [set[0], set[1] !== null ? set[1] + this.minBase : null];
+        }
+        return {
+          ...set,
+          value: [set.value[0], set.value[1] !== null ? set.value[1] + this.minBase : null],
+        };
+      }),
+      type: item.chart_type || (this.showChartTypeSwitch ? this.currentChartType : item.type),
+    }));
+    this.seriesList = Object.freeze(seriesList) as any;
+    // 1、echarts animation 配置会影响数量大时的图表性能 掉帧
+    // 2、echarts animation配置为false时 对于有孤立点不连续的图表无法放大 并且 hover的点放大效果会潇洒 (貌似echarts bug)
+    // 所以此处折中设置 在有孤立点情况下进行开启animation 连续的情况不开启
+    const hasShowSymbol = seriesList.some(item => item.showSymbol);
+    if (hasShowSymbol) {
+      for (const item of seriesList) {
+        item.data = item.data.map(set => {
+          if (set?.symbolSize) {
+            return {
+              ...set,
+              symbolSize: set.symbolSize > 6 ? 6 : 1,
+              itemStyle: {
+                borderWidth: set.symbolSize > 6 ? 6 : 1,
+                enabled: true,
+                shadowBlur: 0,
+                opacity: 1,
+              },
+            };
+          }
+          return set;
+        });
+      }
+    }
+    const formatterFunc = this.handleSetFormatterFunc(seriesList[0].data);
+    const { canScale, maxThreshold } = this.handleSetThresholds();
+
+    let chartBaseOptions = MONITOR_LINE_OPTIONS;
+    if (this.disableZoom) {
+      chartBaseOptions = deepmerge(MONITOR_LINE_OPTIONS, {
+        toolbox: {
+          feature: {
+            dataZoom: {
+              show: false,
+            },
+          },
+        },
+      });
+    }
+    const echartOptions = deepmerge(deepClone(chartBaseOptions), this.panel.options?.time_series?.echart_option || {}, {
+      arrayMerge: (_, newArr) => newArr,
+    });
+    const xInterval = getTimeSeriesXInterval(maxXInterval, this.width, maxSeriesCount);
+    const width = (this.$refs?.baseChart as any)?.clientWidth;
+    const splitNumber = Math.ceil(width / 100);
+    this.options = Object.freeze(
+      deepmerge(echartOptions, {
+        animation: hasShowSymbol,
+        color: chartColorList,
+        animationThreshold: 1,
+        yAxis: [
+          {
+            axisLabel: {
+              formatter: (v: any) => {
+                const item = seriesList.find(item => item.yAxisIndex === 0);
+                if (item.unit !== 'none') {
+                  const obj = getValueFormat(item.unit)(v, item.precision);
+                  return obj.text + (this.yAxisNeedUnitGetter ? obj.suffix : '');
+                }
+                return v;
+              },
+            },
+            splitNumber: this.height < 120 ? 2 : 4,
+            minInterval: 1,
+            scale: this.height < 120 ? false : canScale,
+            max: v => Math.max(v.max + (Math.abs(v.max - v.min) || Math.abs(v.max) || 1) * 0.1, +maxThreshold),
+            min: 0,
+            position: 'left',
+          },
+          {
+            axisLabel: {
+              formatter: (v: any) => {
+                const item = seriesList.find(item => item.yAxisIndex === 1);
+                if (item.unit !== 'none') {
+                  const obj = getValueFormat(item.unit)(v, item.precision);
+                  return obj.text + (this.yAxisNeedUnitGetter ? obj.suffix : '');
+                }
+                return v;
+              },
+            },
+            position: 'right',
+            splitNumber: this.height < 120 ? 2 : 4,
+            minInterval: 1,
+            scale: this.height < 120 ? false : canScale,
+            max: v => Math.max(v.max + (Math.abs(v.max - v.min) || Math.abs(v.max) || 1) * 0.1, +maxThreshold),
+            min: 0,
+          },
+        ],
+        xAxis: {
+          axisLabel: {
+            formatter: formatterFunc || '{value}',
+          },
+          splitNumber,
+          ...xInterval,
+          ...(this.xAxisSplitNumber ? { splitNumber: this.xAxisSplitNumber } : {}),
+        },
+        series: seriesList,
+        tooltip: this.handleSetTooltip(),
+        customData: {
+          // customData 自定义的一些配置 用户后面echarts实例化后的配置
+          maxXInterval,
+        },
+      })
+    );
+    setTimeout(() => {
+      this.handleResize();
+      this.setChartInstance();
+    }, 100);
+  }
+
+  handleChartTypeChange(type: TimeSeriesType, event?: MouseEvent) {
+    event?.stopPropagation();
+    event?.preventDefault();
+    if (this.currentChartType === type) {
+      return;
+    }
+    this.chartType = type;
+    if (this.series?.length) {
+      this.handleSetChartOptions(this.series);
+    }
   }
 
   /* 整个图的右键菜单 */
@@ -527,6 +565,46 @@ export default class ApmTimeSeries extends TimeSeries {
                   this.$t('右键更多操作'),
                 ]}
 
+                {this.showChartTypeSwitch && (
+                  <div class='chart-type-switch'>
+                    <span
+                      class={`chart-type-switch-item ${this.currentChartType === 'bar' ? 'is-active' : ''}`}
+                      v-bk-tooltips={{ content: this.$t('柱状图') }}
+                      onClick={(event: MouseEvent) => this.handleChartTypeChange('bar', event)}
+                    >
+                      <svg
+                        width='12'
+                        height='12'
+                        fill='none'
+                        viewBox='0 0 14 14'
+                      >
+                        <path
+                          d='M0.723389 13.5333H13.2534M1.56339 5.34333H3.89672V11.2H1.56339V5.34333ZM5.81006 3.03333H8.14339V11.2H5.81006V3.03333ZM10.0801 0.46666H12.4134V11.2H10.0801V0.46666Z'
+                          stroke='currentColor'
+                          stroke-width='0.933333'
+                        />
+                      </svg>
+                    </span>
+                    <span
+                      class={`chart-type-switch-item ${this.currentChartType === 'line' ? 'is-active' : ''}`}
+                      v-bk-tooltips={{ content: this.$t('折线图') }}
+                      onClick={(event: MouseEvent) => this.handleChartTypeChange('line', event)}
+                    >
+                      <svg
+                        width='12'
+                        height='12'
+                        fill='none'
+                        viewBox='0 0 14 14'
+                      >
+                        <path
+                          d='M0.956787 6.74333H2.61345L4.78345 1.61L6.51012 10.4767L8.77345 5.88L9.47345 8.86667H12.9501M0.956787 13.5333H12.9501'
+                          stroke='currentColor'
+                          stroke-width='0.933333'
+                        />
+                      </svg>
+                    </span>
+                  </div>
+                )}
                 <bk-button
                   size='small'
                   text
