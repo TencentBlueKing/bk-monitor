@@ -16,6 +16,7 @@ from bkmonitor.strategy.new_strategy import Strategy
 from core.drf_resource.exceptions import CustomException
 from core.drf_resource.tasks import run_perform_request
 from monitor_web.as_code.resources import (
+    ExportAllConfigFileResource,
     ExportConfigFileResource,
     ExportConfigResource,
     ImportConfigFileResource,
@@ -337,18 +338,8 @@ def test_duplicate_basenames_never_claim_flat_rule(order):
     }
 
 
-@pytest.mark.parametrize(
-    "archive, extra_name",
-    [(True, None), (False, None), (False, "example|sample"), (False, "example|sample-2"), (True, "example|sample-2")],
-)
-def test_export_after_preserving_edited_rule(archive, extra_name, mocker, monkeypatch, tmp_path):
-    import_rules(rules())
-    original = managed()
-    StrategyModel.objects.filter(pk=original.pk).update(bcs_rule_key=None, name="custom", is_enabled=False)
-    import_rules(rules())
-    platform = managed()
-    assert original.pk != platform.pk
-
+@pytest.fixture
+def export_context(mocker, monkeypatch, tmp_path):
     # 导出查询使用同一策略库的另一个别名，测试中共用连接才能读到尚未提交的导入结果。
     db = connections[router.db_for_write(StrategyModel)]
     monkeypatch.setattr(connections._connections, "old_monitor_backend", db, raising=False)
@@ -356,6 +347,69 @@ def test_export_after_preserving_edited_rule(archive, extra_name, mocker, monkey
     cmdb.get_topo_tree.return_value.convert_to_topo_link.return_value = {}
     cmdb.get_dynamic_query.return_value = {"children": []}
     cmdb.search_dynamic_group.return_value = []
+    mocker.patch("monitor_web.as_code.resources.export_recording_rules", return_value=[])
+    mocker.patch.object(ExportConfigResource, "export_dashboard", return_value=[])
+    export_dir = tmp_path / "export"
+    export_dir.mkdir()
+    mocker.patch("monitor_web.as_code.resources.tempfile").mkdtemp.return_value = str(export_dir)
+    mocker.patch("monitor_web.as_code.resources.default_storage").url.return_value = "/export"
+    mocker.patch("monitor_web.as_code.resources.send_frontend_report_event")
+    return export_dir / "configs.tar.gz"
+
+
+@pytest.mark.parametrize("platform", [False, True, pytest.param(None, id="legacy-task")])
+@pytest.mark.parametrize("archive", [False, True])
+def test_full_export_preserves_business_copy(export_context, mocker, platform, archive):
+    import_rules(rules())
+    StrategyModel.objects.filter(pk=managed().pk).update(bcs_rule_key=None, name="custom")
+    import_rules(rules())
+    expected = {"custom"} if platform is False else {"custom", managed().name}
+    request = mocker.patch("monitor_web.as_code.resources.get_request")
+    request.return_value.can_manage_bcs_rules = platform
+    exporter = ExportAllConfigFileResource() if archive else ExportConfigResource()
+    if platform is None:
+        vars(exporter).pop("exclude_managed", None)  # 模拟旧 Web 投递的实例
+    request.return_value = None  # 异步执行时没有 Web 请求
+    if archive:
+        exporter.request(bk_biz_id=BIZ, app="bcs")
+        with tarfile.open(export_context) as package:
+            names = {
+                yaml.safe_load(package.extractfile(member))["name"]
+                for member in package.getmembers()
+                if member.isfile() and member.name.startswith("configs/rule/")
+            }
+    else:
+        result = exporter.request(
+            bk_biz_id=BIZ,
+            recording_rule_ids=[],
+            notice_group_ids=[],
+            action_ids=[],
+            assign_group_ids=[],
+            dashboard_uids=[],
+        )
+        names = {yaml.safe_load(value)["name"] for value in result["rule"].values()}
+    assert names == expected
+
+
+def test_full_export_only_managed_rules(export_context):
+    import_rules(rules())
+    with pytest.raises(ValidationError, match="没有可导出的配置"):
+        ExportConfigFileResource().request(bk_biz_id=BIZ, app="bcs")
+    assert not export_context.exists()
+
+
+@pytest.mark.parametrize(
+    "archive, extra_name",
+    [(True, None), (False, None), (False, "example|sample"), (False, "example|sample-2"), (True, "example|sample-2")],
+)
+def test_export_after_preserving_edited_rule(archive, extra_name, export_context):
+    import_rules(rules())
+    original = managed()
+    StrategyModel.objects.filter(pk=original.pk).update(bcs_rule_key=None, name="custom", is_enabled=False)
+    import_rules(rules())
+    platform = managed()
+    assert original.pk != platform.pk
+
     params = {"bk_biz_id": BIZ, "rule_ids": [original.pk, platform.pk], "app": "bcs"}
     expected = {("custom", False), (platform.name, True)}
     if extra_name:
@@ -366,11 +420,8 @@ def test_export_after_preserving_edited_rule(archive, extra_name, mocker, monkey
         params.pop("app")
         expected.add((extra_name, True))
     if archive:
-        mocker.patch("monitor_web.as_code.resources.tempfile").mkdtemp.return_value = str(tmp_path)
-        mocker.patch("monitor_web.as_code.resources.default_storage").url.return_value = "/export"
-        mocker.patch("monitor_web.as_code.resources.send_frontend_report_event")
         ExportConfigFileResource().request(**params)
-        with tarfile.open(tmp_path / "configs.tar.gz") as package:
+        with tarfile.open(export_context) as package:
             files = {
                 member.name.removeprefix("configs/rule/"): yaml.safe_load(package.extractfile(member))
                 for member in package.getmembers()
