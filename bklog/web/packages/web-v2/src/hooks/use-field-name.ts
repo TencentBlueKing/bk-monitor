@@ -43,6 +43,10 @@ export const getFieldNameByField = (field, store) => {
   return field?.field_name;
 };
 
+// 表头通过悬浮提示区分同名字段，保留别名开关。
+export const getFieldHeaderName = (field, store) =>
+  store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] ? getFieldDisplayName(field) : field.field_name;
+
 export default ({ store }) => {
   const getFieldScope = () => store.state.indexFieldInfo.field_scope || store.state.indexId || 'default';
   const getIndexWithFallback = (

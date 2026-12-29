@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as Vue from 'vue';
+import { renderToString } from 'vue/server-renderer';
 import { loadScriptSetup } from './helpers/load-script-setup.mjs';
 import { loadTypeScript } from './helpers/load-typescript.mjs';
 import { OverlayRegistry, shouldHideOnOutsideClick } from '../src/shared/global/overlay/overlay-registry.js';
@@ -563,6 +564,39 @@ test('only repeated default aliases include the field name across the full field
   const sameName = buildDisplayFieldAliasMap([fields[0], { field_name: 'ip', field_alias: 'ip' }]);
   assert.equal(sameName.ip, 'ip');
   assert.equal(sameName.a, 'ip(a)');
+});
+
+test('resident filters keep duplicate titles short and expose each raw key on hover', async () => {
+  const rawFieldList = [
+    { field_name: 'a', field_alias: '同名' },
+    { field_name: 'b', field_alias: '同名' },
+    { field_name: 'c', field_alias: '默认', query_alias: '自定义' },
+    { field_name: 'd' },
+  ];
+  const saved = rawFieldList.map(({ field_name }) => ({ field_name, field_alias: '旧名称' }));
+  const component = loadScriptSetup(new URL('../search-bar/components/common-filter-select.vue', root), {
+    ...bindings,
+    useApplicationStore: () => ({ rawFieldList, displayFieldAliasMap: buildDisplayFieldAliasMap(rawFieldList) }),
+    getCommonFilterFieldsList: () => saved,
+    getCommonFilterAddition: () => saved.map(() => ({ operator: 'exists' })),
+    withoutValueConditionList: ['exists'],
+    useFieldEgges: () => ({}),
+  }, { inlineTemplate: true });
+  const app = Vue.createSSRApp(component);
+  const titles = [];
+  app.directive('log-tooltip', {
+    getSSRProps({ value }, vnode) {
+      titles.push([value, vnode.children[0].children]);
+      return {};
+    },
+  });
+  await renderToString(app);
+  assert.deepEqual(titles, [
+    ['a', '同名'],
+    ['b', '同名'],
+    ['c', '自定义'],
+    ['d', 'd'],
+  ]);
 });
 
 test('display aliases never become query aliases or field identifiers', () => {

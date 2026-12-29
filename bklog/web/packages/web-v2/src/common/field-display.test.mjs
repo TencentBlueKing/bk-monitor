@@ -28,7 +28,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { test } from 'node:test';
-import { parseComponent } from 'vue/compiler-sfc';
+import Vue from 'vue';
+import { compileTemplate, parseComponent } from 'vue/compiler-sfc';
 
 import { buildDisplayFieldAliasMap, getFieldDisplayName, getFieldLabel, getFieldMatch, matchesField } from './field-display.ts';
 
@@ -56,6 +57,56 @@ test('only repeated default aliases include the field name across the full field
   const sameName = buildDisplayFieldAliasMap([fields[0], { field_name: 'ip', field_alias: 'ip' }]);
   assert.equal(sameName.ip, 'ip');
   assert.equal(sameName.a, 'ip(a)');
+});
+
+test('resident filters keep duplicate titles short and expose each raw key on hover', () => {
+  const file = new URL('../views/retrieve-v2/search-bar/components/common-filter-select.vue', import.meta.url);
+  const rawFieldList = [
+    { field_name: 'a', field_alias: '同名' },
+    { field_name: 'b', field_alias: '同名' },
+    { field_name: 'c', field_alias: '默认', query_alias: '自定义' },
+    { field_name: 'd' },
+  ];
+  const saved = rawFieldList.map(({ field_name }) => ({ field_name, field_alias: '旧名称' }));
+  const { code, errors } = compileTemplate({
+    source: readScriptBlock(file, 'template'),
+    filename: file.pathname,
+    isProduction: true,
+  });
+  assert.deepEqual(errors, []);
+  const { outputText } = ts.transpileModule(readScriptBlock(file, 'scriptSetup'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  });
+  const modules = {
+    vue: Vue,
+    '@/common/field-display': { getFieldDisplayName },
+    '@/hooks/use-store': { default: () => ({ state: {}, getters: { rawFieldList } }) },
+    '@/hooks/use-locale': { default: () => ({}) },
+    '@/hooks/use-field-egges': { default: () => ({}) },
+    'vue-router/composables': { useRoute: () => ({}) },
+    '../../../../store/helper': {
+      getCommonFilterFieldsList: () => saved,
+      getCommonFilterAddition: () => saved.map(() => ({ operator: 'exists' })),
+    },
+    '../utils/const.common': { withoutValueConditionList: ['exists'] },
+  };
+  const setup = new Function(
+    'require',
+    'exports',
+    outputText + '\nreturn { filterFieldsList, currentNames, commonFilterAddition, isShowConditonValueSetting, focusIndex };',
+  );
+  const vm = new Vue({
+    setup: () => ({ ...setup(name => modules[name], {}), getFieldDisplayName }),
+    render: new Function(code + '\nreturn render;')(),
+  });
+  const rows = vm._render().children.find(node => node.data?.staticClass === 'filter-container').children;
+  const titles = rows.filter(row => row.key).map(row => {
+    const title = row.children[0];
+    const tip = title.data.directives.find(directive => directive.name === 'bk-tooltips');
+    return [tip.value.content, title.children[0].text.trim()];
+  });
+  assert.deepEqual(titles, [['a', '同名'], ['b', '同名'], ['c', '自定义'], ['d', 'd']]);
+  vm.$destroy();
 });
 
 test('display aliases never become query aliases or field identifiers', () => {
