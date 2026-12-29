@@ -2,6 +2,7 @@
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
  */
+import { buildDisplayFieldAliasMap } from '@/common/field-display';
 import { retrieveFieldCacheService, storeCacheService } from '@/storage';
 
 import { buildTableIdConditions, isSceneRetrieve } from '../helper.ts';
@@ -60,12 +61,9 @@ export const resolveFieldAliasMap = state =>
     return out;
   }, {});
 
-/** UI 展示专用：仅使用 query_alias，不影响既有 fieldAliasMap 业务语义 */
+/** UI 展示专用：优先使用查询别名，再回退到字段别名，不影响既有 fieldAliasMap 业务语义 */
 export const resolveDisplayFieldAliasMap = state =>
-  resolveRawFieldList(state).reduce((out, field) => {
-    out[field.field_name] = field.query_alias || field.field_name;
-    return out;
-  }, {});
+  buildDisplayFieldAliasMap(resolveRawFieldList(state));
 
 export const buildOriginAddition = state => {
   const { addition = [] } = state.indexItem;

@@ -10,9 +10,9 @@ const { toWorkerMessage } = loadTypeScript(new URL('../src/shared/lib/worker-mes
 });
 const root = new URL('../src/features/retrieval/workbench/result-comp/', import.meta.url);
 const fields = [
-  { field_name: 'log', field_type: 'text', query_alias: 'Message', es_doc_values: false },
+  { field_name: 'log', field_type: 'text', query_alias: 'Message', field_alias: '正文', es_doc_values: false },
   { field_name: 'level', field_type: 'keyword', es_doc_values: true },
-  { field_name: 'host', field_type: 'keyword', es_doc_values: true },
+  { field_name: 'host', field_alias: '节点', field_type: 'keyword', es_doc_values: true },
   { field_name: 'virtual', field_type: '__virtual__', es_doc_values: true },
   { field_name: 'flat', field_type: 'flattened', es_doc_values: true },
 ];
@@ -20,7 +20,10 @@ const store = {
   state: { storage: {}, globals: { fieldTypeMap: { keyword: { color: 'red', icon: 'test-icon' } } } },
   getters: { filteredFieldList: fields },
 };
+const fieldDisplay = loadTypeScript(new URL('../src/shared/lib/field-display.ts', import.meta.url));
+const { buildDisplayFieldAliasMap, getFieldDisplayName, getFieldLabel, getFieldMatch, matchesField } = fieldDisplay;
 const bindings = {
+  ...fieldDisplay,
   useStore: () => store,
   useLocale: () => ({ $t: (value) => value }),
   getRegExp: (value) => new RegExp(value, 'i'),
@@ -50,6 +53,9 @@ test('field draft initializes ordered metadata, searches aliases and supports ad
     ['level', 'log'],
   );
   assert.equal(model.shadowVisible.value[1].first_name, 'Message');
+  model.searchKeyword.value = '节点';
+  assert.equal(model.shadowTotal.value[0]?.first_name, '节点');
+  assert.equal(model.shadowTotal.value[0]?.query_alias, undefined);
   model.searchKeyword.value = 'host';
   assert.deepEqual(
     model.shadowTotal.value.map((field) => field.field_name),
@@ -538,4 +544,132 @@ test('context field settings retain the draft through failed saves and submit it
   } finally {
     scope.stop();
   }
+});
+
+test('only repeated default aliases include the field name across the full field list', () => {
+  const fields = [
+    { field_name: 'a', field_alias: 'ip' },
+    { field_name: 'obj.b', field_alias: 'ip' },
+    { field_name: 'c', field_alias: 'host' },
+    { field_name: 'd', field_alias: 'host', query_alias: 'custom' },
+    { field_name: 'e' },
+  ];
+  const names = buildDisplayFieldAliasMap(fields);
+  assert.deepEqual(fields.map(field => getFieldDisplayName(field, names)), ['ip(a)', 'ip(obj.b)', 'host', 'custom', 'e']);
+  assert.equal(getFieldLabel(fields[0]), 'ip(a)');
+  assert.equal(getFieldDisplayName(fields[0]), 'ip');
+  assert.equal(buildDisplayFieldAliasMap([fields[0]]).a, 'ip');
+
+  const sameName = buildDisplayFieldAliasMap([fields[0], { field_name: 'ip', field_alias: 'ip' }]);
+  assert.equal(sameName.ip, 'ip');
+  assert.equal(sameName.a, 'ip(a)');
+});
+
+test('display aliases never become query aliases or field identifiers', () => {
+  const field = Object.freeze({ field_name: 'sample.key', field_alias: '样例', query_alias: '' });
+  assert.equal(getFieldDisplayName(field), '样例');
+  assert.equal(getFieldLabel(field), '样例(sample.key)');
+  assert.equal(getFieldLabel({ field_name: 'raw', field_alias: null }), 'raw');
+  assert.equal(getFieldDisplayName({ ...field, query_alias: 'custom' }), 'custom');
+  assert.equal(getFieldLabel(field, { 'sample.key': '最新' }), '最新(sample.key)');
+  assert.equal(getFieldDisplayName({ ...field, query_alias: 'old' }, { 'sample.key': '样例' }), '样例');
+  assert.equal(field.query_alias, '');
+  assert.equal(field.field_name, 'sample.key');
+});
+
+test('field search matches all three names independently and ranks exact matches first', () => {
+  const field = { field_name: 'sample.key', field_alias: '样例', query_alias: 'Custom' };
+  for (const keyword of ['sample.key', '样例', 'custom']) {
+    const pattern = new RegExp(keyword, 'ig');
+    assert.equal(matchesField(field, pattern), true);
+    assert.equal(matchesField(field, pattern), true);
+    assert.deepEqual(getFieldMatch(field, keyword), { matchIndex: 0, matchType: 2 });
+  }
+  assert.deepEqual(getFieldMatch(field, '例'), { matchIndex: 1, matchType: 1 });
+  assert.equal(getFieldMatch(field, 'absent').matchIndex, -1);
+  assert.equal(matchesField(field, /Customsample/), false);
+  assert.equal(matchesField({ field_name: 'raw' }, /undefined/), false);
+});
+
+test('SQL field suggestions match Chinese aliases and insert the raw field name', () => {
+  const fields = [
+    { field_name: 'sample.key', field_alias: '样例', query_alias: '' },
+    { field_name: 'other', query_alias: 'Custom' },
+  ];
+  const props = { value: '', focusPosition: null };
+  const changes = [];
+  const storeRuntimeCacheService = { getFieldNameIndex: () => Object.fromEntries(fields.map(f => [f.field_name, f])) };
+  const component = loadScriptSetup(new URL('../search-bar/sql-mode/sql-query-options.vue', root), {
+    ...bindings,
+    useApplicationStore: () => ({ indexFieldInfo: {}, filteredFieldList: fields }),
+    useFieldNameHook: () => ({}),
+    useFieldEgges: () => ({ cancelPendingFieldEgges() {} }),
+    debounce: fn => fn,
+    excludesFields: [],
+    storeRuntimeCacheService,
+  });
+  const scope = Vue.effectScope();
+  const model = scope.run(() => component.setup(Vue.reactive(props), {
+    expose() {},
+    emit: (...args) => changes.push(args),
+  }));
+
+  for (const [value, expected] of [
+    ['样', ['sample.key']],
+    ['样例', ['sample.key']],
+    ['SAMPLE.k', ['sample.key']],
+    ['custom', ['other']],
+    ['other:样', []],
+    ['"样"', []],
+    ['other:1 AND 样', ['sample.key']],
+  ]) {
+    props.value = value;
+    model.calculateDropdown();
+    assert.deepEqual(model.fieldList.value, expected, value);
+  }
+  model.handleClickField(model.fieldList.value[0]);
+  assert.deepEqual(changes.at(-1).slice(0, 2), ['change', 'other:1 AND sample.key']);
+  scope.stop();
+});
+
+test('expand JSON disambiguates only duplicate visible aliases and preserves raw keys when disabled', () => {
+  const perfMeasure = (_, run) => run();
+  const getFieldNameByField = field => vm.showFieldAlias ? getFieldDisplayName(field, vm.names) : field.field_name;
+  const component = loadScriptSetup(new URL('../components/result-cell-element/expand-view.vue', root), {
+    perfMeasure,
+    getFieldNameByField,
+  });
+  const vm = {
+    ...component.data(),
+    showFieldAlias: true,
+    kvListData: [
+      { field_name: 'a', field_alias: '同名' },
+      { field_name: 'obj.b', query_alias: '同名' },
+      { field_name: 'obj', field_alias: '时间' },
+      { field_name: 'created', field_type: 'date', field_alias: '时间' },
+      { field_name: 'plain' },
+    ],
+    jsonList: { a: 1, obj: { b: 2 }, created: 3, plain: 4 },
+    shouldHideExpandableObjectParent: field => field.field_name === 'obj',
+    tableRowDeepView: (row, key) => key === 'obj.b' ? row.obj.b : row[key],
+  };
+  const render = () => component.computed.jsonShowData.call(vm);
+  assert.deepEqual(render(), { '同名(a)': 1, '同名(obj.b)': 2, 时间: 3, plain: 4 });
+  vm.showFieldAlias = false;
+  assert.deepEqual(render(), { a: 1, 'obj.b': 2, created: 3, plain: 4 });
+
+  vm.kvListData.push({ field_name: 'extra', field_alias: '同名(a)' });
+  vm.jsonList.extra = 5;
+  vm.showFieldAlias = true;
+  assert.deepEqual(render(), { '同名(a) #2': 1, '同名(obj.b)': 2, 时间: 3, plain: 4, '同名(a)': 5 });
+
+  vm.kvListData = [{ field_name: 'a', field_alias: 'ip' }, { field_name: 'ip(a)' }];
+  vm.names = buildDisplayFieldAliasMap([...vm.kvListData, { field_name: 'hidden', field_alias: 'ip' }]);
+  vm.jsonList = { a: 1, 'ip(a)': 2 };
+  component.watch.displayFieldAliasMap.call(vm);
+  assert.deepEqual(render(), { 'ip(a) #2': 1, 'ip(a)': 2 });
+
+  vm.names = buildDisplayFieldAliasMap(vm.kvListData);
+  component.watch.displayFieldAliasMap.call(vm);
+  assert.deepEqual(render(), { ip: 1, 'ip(a)': 2 });
 });

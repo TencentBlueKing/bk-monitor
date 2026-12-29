@@ -1,5 +1,6 @@
 <script setup lang="ts">
 
+import { getFieldDisplayName } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import type { ConsitionItem } from '@/app/state/store.type';
 import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
@@ -211,7 +212,7 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
           @blur.capture="handleRowBlur"
           @focus.capture="e => handleRowFocus(index, e)"
         >
-          {{ item?.query_alias || item?.field_name || '' }}
+          {{ getFieldDisplayName(item, store.displayFieldAliasMap) }}
         </div>
         <t-select
           v-model="commonFilterAddition[index].operator"

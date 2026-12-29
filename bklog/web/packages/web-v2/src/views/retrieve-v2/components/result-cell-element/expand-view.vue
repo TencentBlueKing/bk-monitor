@@ -159,6 +159,9 @@
       showFieldAlias() {
         return this.$store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS];
       },
+      displayFieldAliasMap() {
+        return this.showFieldAlias ? this.$store.getters.displayFieldAliasMap : null;
+      },
       // 性能优化：使用 Set 缓存 kvShowFieldsList，提升查找性能
       kvShowFieldsSet() {
         return new Set(this.kvShowFieldsList);
@@ -251,33 +254,37 @@
             const jsonList = this.jsonList;
             const computedResult = {};
 
-            // 性能优化：缓存字段名称，避免重复调用 getFieldNameByField
-            const fieldNameCache = new Map();
-            const getCachedFieldName = field => {
-              if (!fieldNameCache.has(field)) {
-                fieldNameCache.set(field, getFieldNameByField(field, this.$store));
-              }
-              return fieldNameCache.get(field);
-            };
+            // 仅统计实际展示的字段，避免隐藏的对象父节点造成误判。
+            const fieldNameCounts = new Map();
+            const visibleFields = [];
+            const store = this.$store;
+            for (const field of kvListData) {
+              const isDate = ['date', 'date_nanos'].includes(field.field_type);
+              if (!isDate && this.shouldHideExpandableObjectParent(field, jsonList)) continue;
 
-            // 性能优化：对于简单字段（没有嵌套的），直接访问，避免调用 parseTableRowData
-            // 这样可以显著减少函数调用开销
-            const totalFields = kvListData.length;
+              const name = getFieldNameByField(field, store);
+              fieldNameCounts.set(name, (fieldNameCounts.get(name) || 0) + 1);
+              visibleFields.push({ field, name, isDate });
+            }
 
-            for (let i = 0; i < totalFields; i++) {
-              const cur = kvListData[i];
-              const fieldName = getCachedFieldName(cur);
+            for (const { field: cur, name, isDate } of visibleFields) {
               const fieldKey = cur.field_name;
+              let fieldName = name;
+              if (fieldNameCounts.get(name) > 1 && name !== fieldKey) {
+                const label = name === `${cur.field_alias}(${fieldKey})` ? name : `${name}(${fieldKey})`;
+                fieldName = label;
+                let suffix = 2;
+                while (fieldNameCounts.has(fieldName)) {
+                  fieldName = `${label} #${suffix}`;
+                  suffix += 1;
+                }
+                fieldNameCounts.set(fieldName, 1);
+              }
 
               // 时间字段统一走 tableRowDeepView，保证与「时间格式化」开关一致
-              if (['date', 'date_nanos'].includes(cur.field_type)) {
+              if (isDate) {
                 computedResult[fieldName] =
                   this.tableRowDeepView(jsonList, fieldKey, cur.field_type, isFormatDate) ?? '';
-                continue;
-              }
-
-              // 可解析 Object 父字段隐藏（与 KV 一致）；flattened / 无子字段 Object 不隐藏
-              if (this.shouldHideExpandableObjectParent(cur, jsonList)) {
                 continue;
               }
 
@@ -330,6 +337,10 @@
       },
       // 别名显示开关变化时，重建 JSON KEY 展示缓存
       showFieldAlias() {
+        this.jsonShowDataCache = null;
+      },
+      // 其他字段的别名变化也可能改变当前 JSON 的键名。
+      displayFieldAliasMap() {
         this.jsonShowDataCache = null;
       },
       // 监听视图切换，清空 JSON 缓存（如果需要）
