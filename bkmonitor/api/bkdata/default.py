@@ -1220,27 +1220,6 @@ class ApplyDataLink(DataAccessAPIResource):
         config = serializers.ListField(default=list, label="资源描述")
 
 
-class ListUserNamespaces(UseSaaSAuthInfoMixin, BkDataAPIGWResource):
-    """使用 SaaS 应用凭证及指定用户名实时查询该用户可见的 BKBase 项目。"""
-
-    action = "/v4/tenants/{tenant}/namespaces"
-    method = "GET"
-    USE_IMPLICIT_USER_AUTH = False
-
-    class RequestSerializer(serializers.Serializer):
-        bk_tenant_id = serializers.CharField(label="租户ID")
-        bk_username = serializers.CharField(label="用户名")
-
-    def full_request_data(self, validated_request_data):
-        # 仅通过网关请求头传递身份，不使用 DataAccessAPIResource 的后台管理员身份。
-        self.bk_username = validated_request_data["bk_username"]
-        return {}
-
-    def get_request_url(self, validated_request_data):
-        tenant = self._get_tenant_id() if settings.ENABLE_MULTI_TENANT_MODE else "default"
-        return super().get_request_url({"tenant": tenant})
-
-
 class GetNamespace(DataAccessAPIResource):
     """查询 BKBase 项目所属业务。"""
 

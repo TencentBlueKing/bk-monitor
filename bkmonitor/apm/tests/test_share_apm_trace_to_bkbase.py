@@ -15,17 +15,13 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
-from api.bkdata.default import GetNamespace, _ResultTableNamespaces
 from apm.management.commands import share_apm_trace_to_bkbase as command
 from apm.models import TraceDataSource
-from core.errors.api import BKAPIError
-from core.errors.iam import APIPermissionDeniedError
 
 BIZ = 123
 APP = "test-trace-app"
 NAMESPACE = "test-project"
 DATA_ID = 456
-USERNAME = "test-user"
 
 
 def project(name=NAMESPACE, biz_id=BIZ, key="bk_biz_id"):
@@ -46,9 +42,10 @@ def dependencies(mocker, monkeypatch, settings):
     sources = mocker.patch.object(command.DataSource.objects, "filter")
     sources.return_value.first.return_value = source
     registrations = mocker.patch.object(command, "find_registered_bkdata_data_id_name", return_value="test-data-id")
-    namespaces = mocker.patch.object(command.api.bkdata, "list_user_namespaces", return_value=[project()])
-    mocker.patch.object(_ResultTableNamespaces, "request", side_effect=AssertionError("不能回退到系统项目列表"))
-    mocker.patch.object(GetNamespace, "request", side_effect=AssertionError("共享命令不应请求用户态项目详情"))
+    namespaces = mocker.patch.object(command, "list_bkbase_namespaces", return_value=[project()])
+    api = mocker.Mock()
+    monkeypatch.setattr(command, "api", api)
+    api.bkdata.get_namespace.return_value = project()
     spaces = mocker.Mock()
     monkeypatch.setattr(command, "SpaceApi", spaces)
     return SimpleNamespace(
@@ -58,26 +55,15 @@ def dependencies(mocker, monkeypatch, settings):
         source=source,
         registrations=registrations,
         namespaces=namespaces,
+        detail=api.bkdata.get_namespace,
         spaces=spaces,
     )
 
 
-def run(*extra_args, biz_id=BIZ, username=USERNAME):
+def run(*extra_args, biz_id=BIZ):
     out = StringIO()
-    args = ["--bk-biz-id", str(biz_id), "--app-name", APP]
-    if username is not None:
-        args.extend(["--bk-username", username])
-    call_command(command.Command(), *args, *extra_args, stdout=out)
+    call_command(command.Command(), "--bk-biz-id", str(biz_id), "--app-name", APP, *extra_args, stdout=out)
     return out.getvalue()
-
-
-@pytest.mark.parametrize("username", [None, "", "   "])
-def test_username_is_required_before_lookup(dependencies, username):
-    with pytest.raises(CommandError, match="--bk-username"):
-        run("--dry-run", username=username)
-    dependencies.apps.assert_not_called()
-    dependencies.namespaces.assert_not_called()
-    dependencies.source.apply_to_namespace.assert_not_called()
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -92,13 +78,13 @@ def test_direct_target_without_project_lookup(dependencies, settings, dry_run, m
         "--target-bk-biz-id=789",
         *(["--dry-run"] if dry_run else []),
         biz_id=-42,
-        username=None,
     )
 
     dependencies.apps.assert_called_once_with(bk_biz_id=-42, app_name=APP)
     dependencies.sources.assert_called_once_with(bk_tenant_id=tenant, bk_data_id=DATA_ID)
     dependencies.spaces.get_space_detail.assert_not_called()
     dependencies.namespaces.assert_not_called()
+    dependencies.detail.assert_not_called()
     assert "target_bk_biz_id=789, namespace=target-project" in output
     assert "未核验" in output
     if dry_run:
@@ -118,26 +104,14 @@ def test_direct_target_without_project_lookup(dependencies, settings, dry_run, m
         ("--namespace=target", "--target-bk-biz-id=0"),
         ("--namespace=target", "--target-bk-biz-id=-1"),
         ("--namespace=target", "--target-bk-biz-id=invalid"),
-        ("--namespace=target", "--target-bk-biz-id=789", "--bk-username", USERNAME),
     ],
 )
 def test_invalid_direct_target_does_not_fall_back_to_lookup(dependencies, args):
     with pytest.raises(CommandError):
-        run(*args, username=None)
+        run(*args)
     dependencies.apps.assert_not_called()
     dependencies.namespaces.assert_not_called()
-    dependencies.source.apply_to_namespace.assert_not_called()
-
-
-def test_preview_does_not_grant_another_user_access(dependencies):
-    dependencies.namespaces.side_effect = [[project()], []]
-    run("--namespace", NAMESPACE, "--dry-run", username=" first-user ")
-    with pytest.raises(CommandError, match="可选项目"):
-        run("--namespace", NAMESPACE, "--bk_username", "second-user", username=None)
-    assert [call.kwargs["bk_username"] for call in dependencies.namespaces.call_args_list] == [
-        "first-user",
-        "second-user",
-    ]
+    dependencies.detail.assert_not_called()
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
@@ -154,7 +128,8 @@ def test_uses_the_unique_project_of_the_business(dependencies):
     dependencies.apps.assert_called_once_with(bk_biz_id=BIZ, app_name=APP)
     dependencies.sources.assert_called_once_with(bk_tenant_id="system", bk_data_id=DATA_ID)
     dependencies.registrations.assert_called_once_with(dependencies.source, "bklog")
-    dependencies.namespaces.assert_called_once_with(bk_tenant_id="system", bk_username=USERNAME)
+    dependencies.namespaces.assert_called_once_with("system")
+    dependencies.detail.assert_called_once_with(bk_tenant_id="system", name=NAMESPACE)
     dependencies.source.apply_to_namespace.assert_called_once_with(target_namespace=NAMESPACE, bk_biz_id=BIZ)
 
 
@@ -174,7 +149,7 @@ def test_container_project_uses_its_related_business(dependencies, settings):
 
     dependencies.sources.assert_called_once_with(bk_tenant_id=tenant, bk_data_id=DATA_ID)
     dependencies.registrations.assert_called_with(dependencies.source, "bkmonitor")
-    dependencies.namespaces.assert_called_once_with(bk_tenant_id=tenant, bk_username=USERNAME)
+    dependencies.namespaces.assert_called_once_with(tenant)
     dependencies.source.apply_to_namespace.assert_called_once_with(target_namespace=NAMESPACE, bk_biz_id=BIZ)
 
 
@@ -225,6 +200,7 @@ def test_does_not_select_another_business(dependencies):
     dependencies.namespaces.return_value = [project(biz_id=999)]
     with pytest.raises(CommandError, match="可用.*--namespace"):
         run()
+    dependencies.detail.assert_not_called()
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
@@ -251,12 +227,13 @@ def test_migrated_trace_uses_metadata_version(dependencies, apm_config, dry_run)
 @pytest.mark.parametrize("key", ["bk_biz_id", "bkBizId"])
 def test_explicit_namespace_does_not_require_related_business(dependencies, dry_run, key):
     unlinked_space(dependencies)
-    dependencies.namespaces.return_value = [project(), project(name="dtlinker", biz_id="789", key=key)]
+    dependencies.detail.return_value = project(name="dtlinker", biz_id="789", key=key)
 
     output = run("--namespace", "dtlinker", *(["--dry-run"] if dry_run else []), biz_id=-4243055)
 
     dependencies.spaces.get_space_detail.assert_not_called()
-    dependencies.namespaces.assert_called_once_with(bk_tenant_id="system", bk_username=USERNAME)
+    dependencies.namespaces.assert_not_called()
+    dependencies.detail.assert_called_once_with(bk_tenant_id="system", name="dtlinker")
     assert "target_bk_biz_id=789" in output
     assert "namespace=dtlinker" in output
     if dry_run:
@@ -267,7 +244,8 @@ def test_explicit_namespace_does_not_require_related_business(dependencies, dry_
 
 
 def test_explicit_namespace_of_another_business_uses_the_project_business(dependencies):
-    dependencies.namespaces.return_value = [project(), project(name="other-business-project", biz_id=999)]
+    dependencies.namespaces.return_value = [project()]
+    dependencies.detail.return_value = project(name="other-business-project", biz_id=999)
 
     output = run("--namespace", "other-business-project")
 
@@ -298,54 +276,22 @@ def test_explicit_namespace_allows_space_with_multiple_related_businesses(depend
 def test_explicit_managed_or_empty_namespace_does_not_share(dependencies, namespace):
     with pytest.raises(CommandError, match="受管命名空间|有效的目标"):
         run("--namespace", namespace)
-    dependencies.namespaces.assert_not_called()
+    dependencies.detail.assert_not_called()
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
-@pytest.mark.parametrize("projects", [[], [project("other")], [project(f"{NAMESPACE}-suffix")]])
-def test_explicit_namespace_must_match_a_listed_project(dependencies, projects):
-    dependencies.namespaces.return_value = projects
-    with pytest.raises(CommandError, match="可选项目"):
+@pytest.mark.parametrize("detail", [None, {}, {"metadata": {"name": NAMESPACE}, "spec": {}}, project(biz_id="")])
+def test_explicit_namespace_without_project_or_business_does_not_share(dependencies, detail):
+    dependencies.detail.return_value = detail
+    with pytest.raises(CommandError, match="不存在或未配置所属业务"):
         run("--namespace", NAMESPACE)
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
-@pytest.mark.parametrize("biz_id", [None, "", 0, -1, "invalid", True, 1.5])
-def test_explicit_namespace_requires_a_valid_business(dependencies, biz_id):
-    dependencies.namespaces.return_value = [project(biz_id=biz_id)]
-    with pytest.raises(CommandError, match="所属业务"):
-        run("--namespace", NAMESPACE)
-    dependencies.source.apply_to_namespace.assert_not_called()
-
-
-def test_explicit_namespace_checks_tenant(dependencies, settings):
-    settings.ENABLE_MULTI_TENANT_MODE = True
-    entry = project()
-    entry["metadata"]["tenant"] = "another-tenant"
-    dependencies.namespaces.return_value = [entry]
-    with pytest.raises(CommandError, match="可选项目"):
-        run("--namespace", NAMESPACE)
-    dependencies.namespaces.assert_called_once_with(
-        bk_tenant_id=dependencies.application.bk_tenant_id, bk_username=USERNAME
-    )
-    dependencies.source.apply_to_namespace.assert_not_called()
-
-
-@pytest.mark.parametrize("args", [(), ("--namespace", NAMESPACE)])
-@pytest.mark.parametrize("error", [BKAPIError(result="namespace list unavailable"), APIPermissionDeniedError()])
-def test_namespace_query_failure_does_not_share(dependencies, args, error):
-    dependencies.namespaces.side_effect = error
+def test_explicit_namespace_query_failure_does_not_share(dependencies):
+    dependencies.detail.side_effect = ValueError("namespace not found")
     with pytest.raises(CommandError, match="查询目标 BKBase 项目失败"):
-        run(*args)
-    dependencies.namespaces.assert_called_once_with(bk_tenant_id="system", bk_username=USERNAME)
-    dependencies.source.apply_to_namespace.assert_not_called()
-
-
-@pytest.mark.parametrize("response", [None, {"error": "denied"}])
-def test_invalid_namespace_response_does_not_share(dependencies, response):
-    dependencies.namespaces.return_value = response
-    with pytest.raises(CommandError, match="用户项目列表格式异常"):
-        run("--namespace", NAMESPACE)
+        run("--namespace", "missing-project", "--dry-run")
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
@@ -354,7 +300,7 @@ def test_explicit_namespace_keeps_source_checks(dependencies, dry_run):
     dependencies.registrations.return_value = None
     with pytest.raises(CommandError, match="尚未.*登记"):
         run("--namespace", NAMESPACE, *(["--dry-run"] if dry_run else []))
-    dependencies.namespaces.assert_not_called()
+    dependencies.detail.assert_not_called()
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
@@ -366,21 +312,10 @@ def test_unlinked_space_without_namespace_asks_for_namespace(dependencies):
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
-@pytest.mark.parametrize("args", [(), ("--namespace", NAMESPACE)])
-def test_rechecks_projects_after_preview(dependencies, args):
-    dependencies.namespaces.side_effect = [[project()], []]
-    run(*args, "--dry-run")
-    with pytest.raises(CommandError, match="可用|可选项目"):
-        run(*args)
-    assert dependencies.namespaces.call_count == 2
-    dependencies.source.apply_to_namespace.assert_not_called()
-
-
-@pytest.mark.parametrize("args", [(), ("--namespace", NAMESPACE)])
-def test_rejects_conflicting_project_businesses(dependencies, args):
-    dependencies.namespaces.return_value = [project(), project(biz_id=999)]
-    with pytest.raises(CommandError, match="归属冲突"):
-        run(*args)
+def test_rechecks_project_before_sharing(dependencies):
+    dependencies.detail.return_value = project(biz_id=999)
+    with pytest.raises(CommandError, match="已不属于"):
+        run()
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
@@ -417,7 +352,7 @@ def test_unsupported_trace_does_not_share(dependencies, mode, error, direct):
 
     with pytest.raises(CommandError, match=error):
         if direct:
-            run("--namespace", NAMESPACE, "--target_bk_biz_id=789", username=None)
+            run("--namespace", NAMESPACE, "--target_bk_biz_id=789")
         else:
             run()
     dependencies.namespaces.assert_not_called()
