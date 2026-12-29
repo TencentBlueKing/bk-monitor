@@ -52,11 +52,24 @@ class TopoNodeFuller(Fuller):
                     dimensions["bk_target_service_instance_id"] = dimensions["bk_service_instance_id"]
                 break
 
+        biz_ids = {
+            item.strategy.bk_biz_id
+            for item in (getattr(record, "items", None) or [])
+            if getattr(item, "strategy", None) is not None and getattr(item.strategy, "bk_biz_id", None)
+        }
+        only_biz_id = next(iter(biz_ids)) if len(biz_ids) == 1 else None
+        cm_biz_id = HostManager.positive_cmdb_biz_id(only_biz_id)
+
         # 按主机ID补全维度
+        host = None
+        host_migrated = False
         bk_host_id = dimensions.get("bk_host_id")
         if bk_host_id:
-            host = HostManager.get_by_id(bk_host_id)
-            if host:
+            host = HostManager.get_by_id(bk_host_id, using_mem=True)
+            if host and cm_biz_id and getattr(host, "bk_biz_id", None) is not None and int(host.bk_biz_id) != cm_biz_id:
+                host = None
+                host_migrated = True
+            elif host:
                 dimensions["bk_target_ip"] = host.ip
                 dimensions["bk_target_cloud_id"] = str(host.bk_cloud_id)
 
@@ -73,15 +86,24 @@ class TopoNodeFuller(Fuller):
                 dimensions["bk_topo_node"] = bk_topo_node
                 return
 
-        # 主机补全维度
-        bk_target_ip = dimensions.get("bk_target_ip") or dimensions.get("ip")
-        if bk_target_ip is None:
+        if host_migrated:
             return
 
-        bk_target_cloud_id = dimensions.get("bk_target_cloud_id", "0") or dimensions.get("bk_cloud_id", "0")
-        host = HostManager.get(bk_target_ip, bk_target_cloud_id, using_mem=True)
-        if not host:
-            return
+        # 主机补全维度
+        if host is None:
+            bk_target_ip = dimensions.get("bk_target_ip") or dimensions.get("ip")
+            if bk_target_ip is None:
+                return
+
+            bk_target_cloud_id = dimensions.get("bk_target_cloud_id")
+            if bk_target_cloud_id in (None, ""):
+                bk_target_cloud_id = dimensions.get("bk_cloud_id")
+            if bk_target_cloud_id in (None, ""):
+                bk_target_cloud_id = "0"
+
+            host = HostManager.get(bk_target_ip, bk_target_cloud_id, using_mem=True, bk_biz_id=only_biz_id)
+            if not host:
+                return
 
         bk_topo_node = []
         if host.topo_link:

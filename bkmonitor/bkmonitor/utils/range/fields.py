@@ -15,6 +15,21 @@ from six.moves import map
 from bkmonitor.utils.common_utils import safe_float, to_host_id
 
 
+def _normalize_match_cloud_id(bk_cloud_id):
+    if not isinstance(bk_cloud_id, bool) and str(bk_cloud_id).strip() == "90000001":
+        return "-1"
+    return bk_cloud_id
+
+
+def _normalize_host_id_str(raw_str):
+    s = str(raw_str).strip()
+    if "|" in s:
+        ip_part, cloud_part = s.rsplit("|", 1)
+        if cloud_part.strip() == "90000001":
+            return f"{ip_part}|-1"
+    return s
+
+
 class DimensionField(object):
     def __init__(self, name, value):
         self.name = name
@@ -52,12 +67,12 @@ class DimensionField(object):
 class IpDimensionField(DimensionField):
     """
     The following formats need to be compatible
-    Format1: '1.1.1.1'
-    Format2: ['1.1.1.1', '2.2.2.2']
-    Format3: [{'ip': '1.1.1.1', 'bk_cloud_id': '1'},
-              {'ip': '2.2.2.2', 'bk_cloud_id': '2'}]
-    Format4: [{'ip': '1.1.1.1', 'bk_cloud_id': '1', 'bk_supplier_id': '0'},
-              {'ip': '2.2.2.2', 'bk_cloud_id': '2', 'bk_supplier_id': '0'}]
+    Format1: '127.0.0.1'
+    Format2: ['127.0.0.1', '127.0.0.2']
+    Format3: [{'ip': '127.0.0.1', 'bk_cloud_id': '1'},
+              {'ip': '127.0.0.2', 'bk_cloud_id': '2'}]
+    Format4: [{'ip': '127.0.0.1', 'bk_cloud_id': '1', 'bk_supplier_id': '0'},
+              {'ip': '127.0.0.2', 'bk_cloud_id': '2', 'bk_supplier_id': '0'}]
     """
 
     def get_value_from_data(self, data):
@@ -67,7 +82,7 @@ class IpDimensionField(DimensionField):
         if self.value and isinstance(self.value, (list, tuple)):
             first_value = self.value[0]
 
-        if isinstance(first_value, dict) and "bk_cloud_id" in first_value:
+        if isinstance(first_value, dict) and ("bk_cloud_id" in first_value or "plat_id" in first_value):
             bk_cloud_id = data.get("bk_cloud_id", data.get("plat_id", "0"))
             bk_supplier_id = data.get("bk_supplier_id", "0")
             return True, [{"ip": ip_value, "bk_cloud_id": bk_cloud_id, "bk_supplier_id": bk_supplier_id}]
@@ -82,9 +97,14 @@ class IpDimensionField(DimensionField):
         ret = []
         for v in val_list:
             if isinstance(v, dict):
-                v = to_host_id(v)
+                v_norm = dict(v)
+                if "bk_cloud_id" in v_norm and v_norm["bk_cloud_id"] is not None:
+                    v_norm["bk_cloud_id"] = _normalize_match_cloud_id(v_norm["bk_cloud_id"])
+                elif "plat_id" in v_norm and v_norm["plat_id"] is not None:
+                    v_norm["plat_id"] = _normalize_match_cloud_id(v_norm["plat_id"])
+                v = to_host_id(v_norm)
             else:
-                v = self.strip_str(v)
+                v = _normalize_host_id_str(v)
             ret.append(v)
 
         return ret
@@ -93,12 +113,12 @@ class IpDimensionField(DimensionField):
 class BkTargetIpDimensionField(DimensionField):
     """
     The following formats need to be compatible
-    Format1: '1.1.1.1'
-    Format2: ['1.1.1.1', '2.2.2.2']
-    Format3: [{'bk_target_ip': '1.1.1.1', 'bk_target_cloud_id': '1'},
-              {'bk_target_ip': '2.2.2.2', 'bk_target_cloud_id': '2'}]
-    Format4: [{'bk_target_ip': '1.1.1.1', 'bk_target_cloud_id': '1', 'bk_supplier_id': '0'},
-              {'bk_target_ip': '2.2.2.2', 'bk_target_cloud_id': '2', 'bk_supplier_id': '0'}]
+    Format1: '127.0.0.1'
+    Format2: ['127.0.0.1', '127.0.0.2']
+    Format3: [{'bk_target_ip': '127.0.0.1', 'bk_target_cloud_id': '1'},
+              {'bk_target_ip': '127.0.0.2', 'bk_target_cloud_id': '2'}]
+    Format4: [{'bk_target_ip': '127.0.0.1', 'bk_target_cloud_id': '1', 'bk_supplier_id': '0'},
+              {'bk_target_ip': '127.0.0.2', 'bk_target_cloud_id': '2', 'bk_supplier_id': '0'}]
     """
 
     def get_value_from_data(self, data):
@@ -126,12 +146,23 @@ class BkTargetIpDimensionField(DimensionField):
         ret = []
         for v in val_list:
             if isinstance(v, dict):
-                v = f"{v['bk_target_ip']}|{v.get('bk_target_cloud_id', '0')}"
+                cloud_id = _normalize_match_cloud_id(v.get("bk_target_cloud_id", "0"))
+                v = f"{v['bk_target_ip']}|{cloud_id}"
             else:
-                v = self.strip_str(v)
+                v = _normalize_host_id_str(v)
             ret.append(v)
 
         return ret
+
+
+class CloudIdDimensionField(DimensionField):
+    """兼容未分配管控区 90000001 与 -1 的单维度条件匹配（告警分派 / 维度屏蔽 / agg_condition）"""
+
+    def to_str_list(self):
+        val_list = self.value
+        if not isinstance(val_list, (list, tuple)):
+            val_list = [val_list]
+        return [self.strip_str(_normalize_match_cloud_id(v)) for v in val_list]
 
 
 class TopoSetDimensionField(DimensionField):

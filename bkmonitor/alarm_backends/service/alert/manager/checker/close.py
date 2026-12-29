@@ -28,6 +28,7 @@ from alarm_backends.core.control.record_parser import EventIDParser
 from alarm_backends.core.control.strategy import Strategy
 from alarm_backends.service.access.priority import PriorityChecker
 from alarm_backends.service.alert.manager.checker.base import BaseChecker
+from api.cmdb.default import UNASSIGNED_CLOUD_IDS, _canonical_host_ip
 from api.cmdb.define import TopoNode
 from bkmonitor.documents import AlertLog
 from bkmonitor.models import AlgorithmModel
@@ -284,22 +285,36 @@ class CloseStatusChecker(BaseChecker):
         return False
 
     def check_target_not_included(self, alert: Alert, latest_items):
-        need_check_items = []
-        for item in latest_items:
-            if item.target_condition_obj:
-                # 存在target, 才进行判断
-                need_check_items.append(item)
-
-        if not need_check_items:
+        conditions = [item.target_condition_obj for item in latest_items]
+        if not any(conditions):
             # 如果都没有设置target,直接忽略
             return False
 
         target_dimensions = {}
+        host = None
         if alert.top_event["target_type"] == EventTargetType.HOST:
             ip = target_dimensions["ip"] = alert.top_event["ip"]
             bk_cloud_id = target_dimensions["bk_cloud_id"] = alert.top_event["bk_cloud_id"]
+            bk_host_id = alert.top_event.get("bk_host_id")
 
-            host = HostManager.get(ip, bk_cloud_id)
+            if bk_host_id and str(bk_host_id) != "0":
+                host = HostManager.get_bound_host(bk_host_id, alert.bk_biz_id)
+            elif alert.bk_biz_id is not None and alert.bk_biz_id != "":
+                cloud = str(bk_cloud_id).strip()
+                if cloud in {str(c) for c in UNASSIGNED_CLOUD_IDS} and str(alert.bk_biz_id) != "0":
+                    # 旧告警没有主机 ID，归属和目标匹配都依赖同一地址索引。
+                    address = (_canonical_host_ip(ip), cloud)
+                    resolved = HostManager.resolve_unassigned_targets(alert.bk_biz_id, {address})
+                    if address in resolved and resolved[address] is None:
+                        return False
+                    host = resolved.get(address)
+                else:
+                    # 普通区同样依赖业务地址索引，尚未发布完成时不能认定主机已删除。
+                    host = HostManager.get(ip, bk_cloud_id, bk_biz_id=alert.bk_biz_id, on_pending=HostManager._PENDING)
+                    if host is HostManager._PENDING:
+                        return False
+            else:
+                host = HostManager.get(ip, bk_cloud_id)
 
             if not host:
                 # 如果主机在缓存中不存在，则直接恢复告警
@@ -312,6 +327,12 @@ class CloseStatusChecker(BaseChecker):
                 self.close(alert, _("CMDB 未查询到告警目标主机 ({}|{}) 的信息，主机可能已被删除，告警关闭").format(ip, bk_cloud_id))
                 return True
 
+            if getattr(host, "bk_host_id", None):
+                target_dimensions["bk_host_id"] = host.bk_host_id
+            if not target_dimensions.get("ip"):
+                target_dimensions["ip"] = getattr(host, "ip", "") or getattr(host, "bk_host_innerip_v6", "")
+            if getattr(host, "bk_cloud_id", None) is not None:
+                target_dimensions["bk_cloud_id"] = host.bk_cloud_id
             topo_link = list(host.topo_link.values())
 
         elif alert.top_event["target_type"] == EventTargetType.SERVICE:
@@ -342,8 +363,8 @@ class CloseStatusChecker(BaseChecker):
             return False
 
         target_dimensions["bk_topo_node"] = {node.id for nodes in topo_link for node in nodes}
-        for item in need_check_items:
-            if not item.target_condition_obj.is_match(target_dimensions):
+        for condition in conditions:
+            if condition and not condition.is_match(target_dimensions, closing_host=host):
                 logger.info(
                     "[close 处理结果] (closed) alert({}), strategy({}), 告警目标实例已不在监控目标范围内，告警关闭."
                     "当前TOPO: {}".format(

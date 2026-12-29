@@ -403,9 +403,9 @@ class GetHostProcessUptimeResource(Resource):
 class GetHostProcessListResource(Resource):
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(required=True, label="业务ID")
-        bk_host_id = serializers.IntegerField(required=False)
-        bk_target_ip = serializers.CharField(required=False)
-        bk_target_cloud_id = serializers.IntegerField(required=False)
+        bk_host_id = serializers.IntegerField(required=False, allow_null=True)
+        bk_target_ip = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+        bk_target_cloud_id = serializers.IntegerField(required=False, allow_null=True)
 
         def validate(self, attrs):
             if not attrs.get("bk_host_id") and (
@@ -415,14 +415,19 @@ class GetHostProcessListResource(Resource):
             return attrs
 
     def perform_request(self, params):
+        from api.cmdb.default import get_host_by_ip_compat, is_unassigned_cloud_id
+
         bk_biz_id = params["bk_biz_id"]
 
         if params.get("bk_host_id"):
             hosts = api.cmdb.get_host_by_id(bk_host_ids=[params["bk_host_id"]], bk_biz_id=bk_biz_id)
         else:
-            hosts = api.cmdb.get_host_by_ip(
-                bk_biz_id=bk_biz_id, ips=[{"ip": params["bk_target_ip"], "bk_cloud_id": params["bk_target_cloud_id"]}]
+            hosts = get_host_by_ip_compat(
+                bk_biz_id=bk_biz_id,
+                ips=[{"ip": params["bk_target_ip"], "bk_cloud_id": params["bk_target_cloud_id"]}],
             )
+            if is_unassigned_cloud_id(params.get("bk_target_cloud_id")) and len(hosts) > 1:
+                return []
 
         if not hosts:
             return []
@@ -463,22 +468,26 @@ class GetHostListResource(Resource):
 class GetHostInfoResource(Resource):
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(required=True, label="业务ID")
-        bk_host_id = serializers.IntegerField(required=False)
-        ip = serializers.CharField(required=False)
-        bk_cloud_id = serializers.IntegerField(required=False)
+        bk_host_id = serializers.IntegerField(required=False, allow_null=True)
+        ip = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+        bk_cloud_id = serializers.IntegerField(required=False, allow_null=True)
 
-    def validate(self, params):
-        if not (params.get("bk_host_id") or (params.get("ip") and params.get("bk_cloud_id"))):
-            raise ValidationError(_("bk_host_id和ip/bk_cloud_id必须有一个"))
-        return params
+        def validate(self, params):
+            if not (params.get("bk_host_id") or (params.get("ip") and params.get("bk_cloud_id") is not None)):
+                raise ValidationError(_("bk_host_id和ip/bk_cloud_id必须有一个"))
+            return params
 
     def perform_request(self, params):
+        from api.cmdb.default import get_host_by_ip_compat, is_unassigned_cloud_id
+
         if params.get("bk_host_id"):
             hosts = api.cmdb.get_host_by_id(bk_biz_id=params["bk_biz_id"], bk_host_ids=[params["bk_host_id"]])
         else:
-            hosts = api.cmdb.get_host_by_ip(
+            hosts = get_host_by_ip_compat(
                 bk_biz_id=params["bk_biz_id"], ips=[{"ip": params["ip"], "bk_cloud_id": params["bk_cloud_id"]}]
             )
+            if is_unassigned_cloud_id(params.get("bk_cloud_id")) and len(hosts) > 1:
+                return None
         if not hosts:
             return None
 

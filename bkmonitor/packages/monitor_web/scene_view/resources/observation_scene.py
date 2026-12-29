@@ -506,17 +506,26 @@ class GetPluginTargetTopo(Resource):
                         api.cmdb.get_host_by_topo_node(bk_biz_id=params["bk_biz_id"], topo_nodes=topo_dict)
                     )
             else:
+                from api.cmdb.default import get_host_by_ip_compat
+
                 bk_host_ids = []
                 ips = []
                 for target_node in target_nodes:
-                    if "bk_host_id" in target_node:
+                    node_ip = target_node.get("ip") or target_node.get("bk_target_ip")
+                    if target_node.get("bk_host_id"):
                         bk_host_ids.append(target_node["bk_host_id"])
-                    else:
-                        ips.append(target_node)
+                    elif node_ip:
+                        ip_entry = {"ip": node_ip}
+                        raw_cloud = target_node.get("bk_cloud_id")
+                        if raw_cloud is None:
+                            raw_cloud = target_node.get("bk_target_cloud_id")
+                        if raw_cloud is not None:
+                            ip_entry["bk_cloud_id"] = raw_cloud
+                        ips.append(ip_entry)
 
                 if ips:
-                    instances.update(api.cmdb.get_host_by_ip(bk_biz_id=params["bk_biz_id"], ips=target_nodes))
-                else:
+                    instances.update(get_host_by_ip_compat(bk_biz_id=params["bk_biz_id"], ips=ips))
+                if bk_host_ids:
                     instances.update(api.cmdb.get_host_by_id(bk_biz_id=params["bk_biz_id"], bk_host_ids=bk_host_ids))
 
         # 将实例按模块分组

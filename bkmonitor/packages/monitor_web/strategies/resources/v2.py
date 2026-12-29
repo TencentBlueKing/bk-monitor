@@ -124,11 +124,30 @@ class GetStrategyListV2Resource(Resource):
         items = ItemModel.objects.filter(strategy_id__in=strategy_ids)
 
         # 查询主机和拓扑树信息，构造拓扑链
-        hosts: List[Host] = api.cmdb.get_host_by_ip(bk_biz_id=bk_biz_id, ips=ips)
+        from api.cmdb.default import (
+            LEGACY_UNASSIGNED_CLOUD_ID,
+            UNASSIGNED_CLOUD_ID,
+            _canonical_host_ip,
+            get_host_by_ip_compat,
+            get_unassigned_host_ids,
+            host_inner_addresses,
+        )
+
+        def _norm_cloud_id(raw_cloud_id):
+            if raw_cloud_id in (None, "") or isinstance(raw_cloud_id, bool):
+                return 0
+            try:
+                cloud_int = int(raw_cloud_id)
+            except (TypeError, ValueError):
+                return None
+            return cloud_int
+
+        hosts: List[Host] = get_host_by_ip_compat(bk_biz_id=bk_biz_id, ips=ips)
         topo_tree: TopoTree = api.cmdb.get_topo_tree(bk_biz_id=bk_biz_id)
         topo_link = topo_tree.convert_to_topo_link()
 
-        ips = set()
+        matched_ips = set()
+        matched_host_ids = set()
         topo_nodes: typing.Set[Tuple[str, int]] = set()
         bk_module_ids = set()
         bk_set_ids = set()
@@ -137,11 +156,31 @@ class GetStrategyListV2Resource(Resource):
         for host in hosts:
             bk_module_ids.update(host.bk_module_ids)
             bk_set_ids.update(host.bk_set_ids)
-            ips.add((host.ip, host.bk_cloud_id))
+            norm_cloud = _norm_cloud_id(host.bk_cloud_id)
+            if norm_cloud is not None:
+                matched_ips.update((_canonical_host_ip(addr), norm_cloud) for addr in host_inner_addresses(host))
+            if getattr(host, "bk_host_id", None):
+                matched_host_ids.add(int(host.bk_host_id))
 
             for bk_module_id in host.bk_module_ids:
                 for topo_node in topo_link.get(f"module|{bk_module_id}", []):
                     topo_nodes.add((topo_node.bk_obj_id, topo_node.bk_inst_id))
+
+        # 配置按原区优先匹配。补查的同址主机仅用于判定唯一性，不能扩展用户查询的拓扑或 ID。
+        clouds = (LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID)
+        unassigned = {(ip, cloud) for ip, cloud in matched_ips if cloud in clouds}
+        if unassigned:
+            matched_ips.difference_update(unassigned)
+            addresses = sorted({ip for ip, _ in unassigned})
+            candidates = get_unassigned_host_ids(bk_biz_id, addresses)
+            for ip in addresses:
+                current = candidates[(ip, UNASSIGNED_CLOUD_ID)]
+                legacy = candidates[(ip, LEGACY_UNASSIGNED_CLOUD_ID)]
+                if len(current) == 1 and current & matched_host_ids:
+                    matched_ips.add((ip, UNASSIGNED_CLOUD_ID))
+                selected = legacy or current
+                if len(selected) == 1 and selected & matched_host_ids:
+                    matched_ips.add((ip, LEGACY_UNASSIGNED_CLOUD_ID))
 
         # 根据主机集群ID查询集群模板
         if bk_set_ids:
@@ -165,14 +204,22 @@ class GetStrategyListV2Resource(Resource):
             target = item.target[0][0]
             # 通过节点或主机集合是否有交集判断该策略是否监控这些IP
             if target["field"] in ["ip", "bk_target_ip"]:
-                target_ips = {
-                    (
-                        host.get("bk_target_ip") or host["ip"],
-                        int(host.get("bk_target_cloud_id") or host.get("bk_cloud_id", 0)),
-                    )
-                    for host in target["value"]
-                }
-                if target_ips & ips:
+                target_ips = set()
+                target_host_ids = set()
+                for host in target["value"]:
+                    if host.get("bk_host_id") and str(host["bk_host_id"]) != "0":
+                        target_host_ids.add(int(host["bk_host_id"]))
+                        continue
+                    host_ip = host.get("bk_target_ip") or host.get("ip")
+                    if not host_ip:
+                        continue
+                    raw_cloud_id = host.get("bk_target_cloud_id")
+                    if raw_cloud_id in (None, ""):
+                        raw_cloud_id = host.get("bk_cloud_id")
+                    norm_cloud = _norm_cloud_id(raw_cloud_id)
+                    if norm_cloud is not None:
+                        target_ips.add((_canonical_host_ip(host_ip), norm_cloud))
+                if (target_ips & matched_ips) or (target_host_ids & matched_host_ids):
                     ip_strategy_ids.add(item.strategy_id)
             else:
                 nodes = {(node["bk_obj_id"], node["bk_inst_id"]) for node in target["value"]}

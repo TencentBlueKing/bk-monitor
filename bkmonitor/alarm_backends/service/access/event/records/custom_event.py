@@ -14,6 +14,7 @@ import logging
 from itertools import chain
 
 import arrow
+from django.utils.functional import cached_property
 from django.utils.translation import ugettext as _
 
 from alarm_backends.core.cache.cmdb import HostManager
@@ -90,15 +91,38 @@ class GseCustomStrEventRecord(EventRecord):
         ip = alarm["_server_"]
         return bk_cloud_id, company_id, ip
 
+    @cached_property
+    def agent_host(self):
+        # 纯 IPv6 的 GSE 事件在解析管控区时就需要查 Agent，整条事件沿用同一份结果。
+        agent_id = self.raw_data.get("_agent_id_") or getattr(self, "source_agent_id", None)
+        return HostManager.get_by_agent_id(agent_id)
+
     def full(self):
+        from api.cmdb.default import is_unassigned_cloud_id
+
         alarm = self.raw_data
-        bk_cloud_id, company_id, ip = self.get_plat_info(alarm)
         try:
-            host_obj = HostManager.get(ip, bk_cloud_id, using_mem=True)
-        except Exception as e:
-            logger.exception(
-                "{}, get host error, bk_cloud_id({}), " "ip({}), except({})".format(self.NAME, bk_cloud_id, ip, e)
+            bk_cloud_id, company_id, ip = self.get_plat_info(alarm)
+            agent_id = alarm.get("_agent_id_") or getattr(self, "source_agent_id", None)
+            real_agent = agent_id and ":" not in str(agent_id)
+            unassigned = is_unassigned_cloud_id(bk_cloud_id) or (
+                real_agent and is_unassigned_cloud_id(alarm.get("_cloudid_"))
             )
+            # 无 IP 心跳可能已通过 Agent 补出普通管控区，不能再按全局 IP 重新选择主机。
+            by_agent = real_agent and (unassigned or not alarm.get("_host_"))
+            host_obj = self.agent_host if by_agent else None
+            if host_obj:
+                if getattr(host_obj, "bk_agent_id", None) not in (None, "", agent_id):
+                    return []
+            elif unassigned:
+                host_obj = HostManager.get_global_unique(ip, bk_cloud_id, using_mem=True, allow_legacy=not real_agent)
+                # 旧 Agent 删除后，地址可能已被其他主机复用。仅允许同一 Agent 补查。
+                if real_agent and getattr(host_obj, "bk_agent_id", None) != agent_id:
+                    return []
+            elif ip:
+                host_obj = HostManager.get(ip, bk_cloud_id, using_mem=True)
+        except Exception as e:
+            logger.exception("%s get host error: %s", self.NAME, e)
             return []
 
         if not host_obj:
@@ -112,7 +136,7 @@ class GseCustomStrEventRecord(EventRecord):
         # 判断agent版本，增加agent_version维度
         if "_agent_id_" in alarm:
             agent_id = alarm["_agent_id_"]
-            if agent_id and ":" not in agent_id:
+            if agent_id and ":" not in str(agent_id):
                 dimensions["agent_version"] = "v2"
             else:
                 dimensions["agent_version"] = "v1"
@@ -120,6 +144,9 @@ class GseCustomStrEventRecord(EventRecord):
         try:
             dimensions["bk_target_ip"] = host_obj.bk_host_innerip
             dimensions["bk_target_cloud_id"] = host_obj.bk_cloud_id
+            # 未分配区和仅靠 Agent 定位的无 IPv4 主机都需要在计算检测键前区分主机。
+            if unassigned or (by_agent and not host_obj.bk_host_innerip):
+                dimensions["bk_host_id"] = host_obj.bk_host_id
             if host_obj.topo_link:
                 dimensions["bk_topo_node"] = sorted({node.id for node in chain(*list(host_obj.topo_link.values()))})
         except Exception as e:
@@ -139,7 +166,10 @@ class GseCustomStrEventRecord(EventRecord):
             new_alarm.update(alarm)
             new_alarm["strategy"] = strategy_obj
 
-            new_record_list.append(self.__class__(new_alarm, self.strategies))
+            record = self.__class__(new_alarm, self.strategies)
+            if unassigned or by_agent:
+                record.resolved_host = host_obj
+            new_record_list.append(record)
         return new_record_list
 
     def flat(self):
@@ -157,7 +187,10 @@ class GseCustomStrEventRecord(EventRecord):
                 "_title_": v,
                 "_extra_": {"value": v},
             }
-            event_records.append(self.__class__(new_alarm, self.strategies))
+            record = self.__class__(new_alarm, self.strategies)
+            # 字符事件原来没有 agent_version 维度。仅传递解析主机所需的身份，避免改变聚合键。
+            record.source_agent_id = self.raw_data.get("_agent_id_")
+            event_records.append(record)
         return event_records
 
     ######################
@@ -175,6 +208,12 @@ class GseCustomStrEventRecord(EventRecord):
         # 将过滤维度添加到dimensions中，方便后续问题排查
         dimensions.update(self.filter_dimensions)
         return dimensions
+
+    def clean_dimension_fields(self):
+        fields = super().clean_dimension_fields()
+        if "bk_host_id" in self.dimensions:
+            fields.append("bk_host_id")
+        return fields
 
     def clean_value(self):
         return self.raw_data["_title_"]

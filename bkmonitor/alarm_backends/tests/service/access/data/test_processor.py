@@ -8,14 +8,15 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
+import base64
 import copy
+import gzip
 import json
 import time
 from collections import defaultdict
 
 import mock
 import pytest
-from django.conf import settings
 
 from alarm_backends.core.cache import key
 from alarm_backends.service.access.data import AccessBatchDataProcess, AccessDataProcess
@@ -92,7 +93,7 @@ class TestAccessDataProcess(object):
     )
     @mock.patch("alarm_backends.core.control.item.Item.query_record", return_value=query_record)
     @mock.patch("alarm_backends.service.access.tasks.run_access_batch_data")
-    def test_pull_batch(self, mock_batch, mock_records, mock_strategy_group, mock_strategy):
+    def test_pull_batch(self, mock_batch, mock_records, mock_strategy_group, mock_strategy, settings):
         strategy_group_key = "123456789"
         acc_data = AccessDataProcess(strategy_group_key)
         settings.ACCESS_DATA_BATCH_PROCESS_THRESHOLD = 2
@@ -103,19 +104,16 @@ class TestAccessDataProcess(object):
         data_key = key.ACCESS_BATCH_DATA_KEY.get_key(
             strategy_group_key=strategy_group_key, sub_task_id=f"{acc_data.batch_timestamp}.2"
         )
-        result = c.lrange(data_key, 0, -1)
-        assert len(result) == 2
-        assert (
-            result[0]
-            == '{"bk_target_ip":"127.0.0.3","load5":null,"bk_target_cloud_id":"0","_time_":1569246420,"_result_":null}'
-        )
+        # 分批写入的是压缩后的 JSON，消费端还兼容旧版 Redis 列表。
+        points = json.loads(gzip.decompress(base64.b64decode(c.get(data_key))))
+        assert points == [RAW_DATA_ZERO, RAW_DATA_NONE]
         assert len(acc_data.record_list) == 1
         assert mock_batch.delay.call_count == 1
 
         p = AccessBatchDataProcess(strategy_group_key=strategy_group_key, sub_task_id=f"{acc_data.batch_timestamp}.2")
         p.filters = []
         p.process()
-        assert len(p.record_list) == 1
+        assert [record.raw_data for record in p.record_list] == [RAW_DATA_ZERO]
 
         result = c.lrange(
             key.ACCESS_BATCH_DATA_RESULT_KEY.get_key(
@@ -125,6 +123,7 @@ class TestAccessDataProcess(object):
             -1,
         )
         assert len(result) == 1
+        assert json.loads(result[0])["result"] is True
 
     @mock.patch(
         "alarm_backends.core.cache.strategy.StrategyCacheManager.get_strategy_by_id", return_value=STRATEGY_CONFIG_V3

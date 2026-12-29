@@ -32,6 +32,33 @@ def refresh_ping_server_2_node_man():
     refresh_ping_conf("bk-collector")
 
 
+def _stop_unassigned_ping_subscriptions(plugin_name):
+    """按订阅行粒度逐条停用未分配管控区 (-1 / 90000001) 下可能残留的 PingServer 订阅。"""
+    from api.cmdb.default import UNASSIGNED_CLOUD_IDS
+
+    stale_qs = PingServerSubscriptionConfig.objects.filter(
+        plugin_name=plugin_name, bk_cloud_id__in=list(UNASSIGNED_CLOUD_IDS)
+    )
+    for row in stale_qs:
+        cfg = dict(row.config) if isinstance(row.config, dict) else {}
+        if cfg.get("status") == "STOP":
+            continue
+        try:
+            if getattr(row, "subscription_id", None):
+                api.node_man.switch_subscription(subscription_id=row.subscription_id, action="disable")
+                api.node_man.run_subscription(subscription_id=row.subscription_id, actions={plugin_name: "STOP"})
+            cfg["status"] = "STOP"
+            row.config = cfg
+            row.save(update_fields=["config"])
+        except Exception:  # noqa
+            logger.exception(
+                "停用未分配管控区(%s)残留 PingServer(%s) 订阅(%s)失败",
+                row.bk_cloud_id,
+                plugin_name,
+                getattr(row, "subscription_id", None),
+            )
+
+
 def refresh_ping_conf(plugin_name="bkmonitorproxy"):
     """
     刷新Ping Server的ip列表配置
@@ -41,9 +68,15 @@ def refresh_ping_conf(plugin_name="bkmonitorproxy"):
     3. 根据Hash环，将同一云区域下的ip分配到不同的Proxy
     4. 通过节点管理订阅任务将分配好的ip下发到机器
     """
+    from api.cmdb.default import is_unassigned_cloud_id
+
+    _stop_unassigned_ping_subscriptions(plugin_name)
+
     if not settings.ENABLE_PING_ALARM:
         cloud_areas = api.cmdb.search_cloud_area()
         for cloud_area in cloud_areas:
+            if is_unassigned_cloud_id(cloud_area["bk_cloud_id"]):
+                continue
             PingServerSubscriptionConfig.create_subscription(cloud_area["bk_cloud_id"], {}, [], plugin_name)
         return
 
@@ -61,7 +94,7 @@ def refresh_ping_conf(plugin_name="bkmonitorproxy"):
     cloud_to_hosts = defaultdict(list)
     for h in all_hosts:
         ip = h.bk_host_innerip_v6 if is_ipv6_biz(h.bk_biz_id) else h.bk_host_innerip
-        if h.ignore_monitoring or not ip or h.bk_host_id in exists_host_ids:
+        if h.ignore_monitoring or not ip or h.bk_host_id in exists_host_ids or is_unassigned_cloud_id(h.bk_cloud_id):
             continue
         cloud_to_hosts[h.bk_cloud_id].append(
             {"ip": ip, "bk_cloud_id": h.bk_cloud_id, "bk_biz_id": h.bk_biz_id, "bk_host_id": h.bk_host_id}
@@ -74,7 +107,10 @@ def refresh_ping_conf(plugin_name="bkmonitorproxy"):
     for bk_cloud_id, target_ips in cloud_to_hosts.items():
         if int(bk_cloud_id) == 0:
             bk_host_ids = []
-            hosts = api.cmdb.get_host_without_biz(ips=settings.CUSTOM_REPORT_DEFAULT_PROXY_IP)["hosts"]
+            hosts = api.cmdb.get_host_without_biz(ips=settings.CUSTOM_REPORT_DEFAULT_PROXY_IP, bk_cloud_ids=[0])[
+                "hosts"
+            ]
+            hosts = [host for host in hosts if host.bk_cloud_id == 0]
             proxies = [{"bk_host_id": host.bk_host_id} for host in hosts]
             bk_host_ids.extend([host["bk_host_id"] for host in hosts])
             target_hosts = [

@@ -8,7 +8,6 @@ Unless required by applicable law or agreed to in writing, software distributed 
 an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 """
-import copy
 import logging
 from collections import defaultdict
 from typing import Dict, List
@@ -193,9 +192,9 @@ class GetHostInstanceByIpResource(CacheResource):
 
     class RequestSerializer(serializers.Serializer):
         class IpSlz(serializers.Serializer):
-            ip = serializers.CharField(required=False, label="主机IP")
-            bk_cloud_id = serializers.IntegerField(required=False, label="云区域ID")
-            bk_host_id = serializers.IntegerField(required=False, label="主机ID")
+            ip = serializers.CharField(required=False, allow_blank=True, label="主机IP")
+            bk_cloud_id = serializers.IntegerField(required=False, allow_null=True, label="云区域ID")
+            bk_host_id = serializers.IntegerField(required=False, allow_null=True, label="主机ID")
 
             def validate(self, attrs):
                 if not attrs.get("ip") and not attrs.get("bk_host_id"):
@@ -207,16 +206,30 @@ class GetHostInstanceByIpResource(CacheResource):
         with_external_ips = serializers.BooleanField(required=False, default=False)
 
     def perform_request(self, data):
+        from api.cmdb.default import (
+            _canonical_host_ip,
+            get_host_by_ip_compat,
+            host_inner_addresses,
+        )
+
         ip_list = data["ip_list"]
         if not ip_list:
             return []
 
-        if ip_list[0].get("bk_host_id"):
-            host_list = api.cmdb.get_host_by_id(
-                bk_biz_id=data["bk_biz_id"], bk_host_ids=[ip["bk_host_id"] for ip in ip_list]
-            )
-        else:
-            host_list = api.cmdb.get_host_by_ip(ips=ip_list, bk_biz_id=data["bk_biz_id"], search_outer_ip=True)
+        host_ids = [item["bk_host_id"] for item in ip_list if item.get("bk_host_id")]
+        ip_queries = [item for item in ip_list if not item.get("bk_host_id") and item.get("ip")]
+        host_list = []
+        seen_host_ids = set()
+        if host_ids:
+            for host in api.cmdb.get_host_by_id(bk_biz_id=data["bk_biz_id"], bk_host_ids=host_ids):
+                if host.bk_host_id not in seen_host_ids:
+                    seen_host_ids.add(host.bk_host_id)
+                    host_list.append(host)
+        if ip_queries:
+            for host in get_host_by_ip_compat(ips=ip_queries, bk_biz_id=data["bk_biz_id"], search_outer_ip=True):
+                if host.bk_host_id not in seen_host_ids:
+                    seen_host_ids.add(host.bk_host_id)
+                    host_list.append(host)
 
         # 组合不同业务主机的agent状态
         agent_status_dict = resource.cc.get_agent_status(data["bk_biz_id"], host_list)
@@ -227,15 +240,45 @@ class GetHostInstanceByIpResource(CacheResource):
             2: "not_exist",  # Agent未安装
         }
 
-        all_ips = {ip["ip"] for ip in ip_list if "ip" in ip}
-        internal_ips = []
-        outer_ips = []
+        requested_ips = {item["ip"].strip() for item in ip_list if (item.get("ip") or "").strip()}
+        addresses = {}
+        by_address = defaultdict(set)
+        for host in host_list:
+            inner = [_canonical_host_ip(addr) for addr in host_inner_addresses(host)]
+            outer = [
+                _canonical_host_ip(addr)
+                for field in (host.bk_host_outerip, getattr(host, "bk_host_outerip_v6", ""))
+                for addr in (field or "").split(",")
+                if addr.strip()
+            ]
+            addresses[host.bk_host_id] = inner, outer
+            for addr in inner + outer:
+                by_address[(addr, host.bk_cloud_id)].add(host.bk_host_id)
+                by_address[(addr, None)].add(host.bk_host_id)
+
+        # 以请求指定的 ID 或管控区限制命中范围，不能借用同批其他主机的网卡。
+        matched = defaultdict(list)
+        for query in ip_list:
+            raw = (query.get("ip") or "").strip()
+            if not raw:
+                continue
+            addr = _canonical_host_ip(raw)
+            cloud = query.get("bk_cloud_id")
+            if query.get("bk_host_id"):
+                ids = [query["bk_host_id"]]
+            else:
+                ids = by_address.get((addr, cloud), ())
+                if not ids and cloud == 90000001:
+                    fallback = by_address.get((addr, -1), ())
+                    if len(fallback) == 1:
+                        ids = fallback
+            for host_id in ids:
+                matched[(host_id, addr)].append(raw)
+        matched_addresses = set()
         result = []
 
         # 处理CMDB存在的IP
         for host in host_list:
-            is_innerip = False
-            is_outerip = False
             agent_status = agent_status_dict.get(host.bk_host_id, -1)
             item = {
                 "bk_host_id": host.bk_host_id,
@@ -246,27 +289,21 @@ class GetHostInstanceByIpResource(CacheResource):
                 "bk_os_type": settings.OS_TYPE_NAME_DICT.get(int(host.bk_os_type)) if host.bk_os_type else "",
                 "bk_supplier_id": getattr(host, "bk_supplier_account", None) or settings.BK_SUPPLIER_ACCOUNT or "0",
                 "is_external_ip": False,
-                "is_innerip": is_innerip,
-                "is_outerip": is_outerip,
             }
-            if host.bk_host_innerip in all_ips:
-                first_item = copy.deepcopy(item)
-                first_item["is_innerip"] = True
-                first_item["ip"] = host.bk_host_innerip
-                internal_ips.append(host.bk_host_innerip)
-                result.append(first_item)
-            elif host.bk_host_outerip in all_ips:
-                second_item = copy.deepcopy(item)
-                second_item["is_outerip"] = True
-                second_item["ip"] = host.bk_host_outerip
-                outer_ips.append(host.bk_host_outerip)
-                result.append(second_item)
+            inner, outer = addresses[host.bk_host_id]
+            matched_inner = [raw for addr in inner for raw in matched.get((host.bk_host_id, addr), ())]
+            matched_outer = [raw for addr in outer for raw in matched.get((host.bk_host_id, addr), ())]
+            matched_addresses.update(matched_inner)
+            matched_addresses.update(matched_outer)
+            item["is_innerip"] = bool(matched_inner or not matched_outer)
+            item["is_outerip"] = not item["is_innerip"]
+            if matched_inner or matched_outer:
+                item["ip"] = (matched_inner or matched_outer)[0]
             else:
-                item["is_innerip"] = True
-                item["ip"] = host.bk_host_innerip
-                result.append(item)
-        # 处理不存在于CMDB的IP
-        external_ips = list(all_ips - set(internal_ips) - set(outer_ips))
+                item["ip"] = host.bk_host_innerip or getattr(host, "bk_host_innerip_v6", "")
+            result.append(item)
+        # 同一主机只回显一次，已命中的其他网卡也不能再标成外部 IP。
+        external_ips = requested_ips - matched_addresses
         for ip in external_ips:
             if data["with_external_ips"]:
                 result.append(

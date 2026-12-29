@@ -1158,32 +1158,14 @@ class AccessRealTimeDataProcess(BaseAccessDataProcess):
                     except Exception as e:
                         logger.warning("%s loads alarm(%s) failed", record.topic, record.value, e)
 
-                record_list = []
-                for r in records:
-                    # 补充维度：比如：业务、集群、模块等信息
-                    self.full(r)
-
-                    new_r_list = r.full()
-                    if not new_r_list:
-                        continue
-
-                    record_list.extend(new_r_list)
-
-                output = []
-                for r in record_list:
-                    # 过滤数据
-                    if self.filter(r) or r.filter(r):
-                        continue
-
-                    # 格式化数据
-                    r.clean()
-
-                    output.append(r)
-
-                self.push(output)
+                self.record_list = records
+                self.handle()
+                self.push(self.record_list)
             except Exception as e:
                 logger.exception(e)
                 logger.error(f"real_time handler exception: {e}")
+            finally:
+                self.record_list = []
 
             if once:
                 break

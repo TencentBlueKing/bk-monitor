@@ -338,8 +338,34 @@ class CmdbUtil(object):
                     hosts += api.cmdb.get_host_by_topo_node(bk_biz_id=bk_biz_id, topo_nodes=topo_nodes)
 
                 # 处理纯ip的情况
-                elif field == "ip":
-                    hosts += api.cmdb.get_host_by_ip(bk_biz_id=bk_biz_id, ips=values)
+                elif field in ("ip", "bk_target_ip"):
+                    from api.cmdb.default import get_host_by_ip_compat
+
+                    host_ids = []
+                    ip_targets = []
+                    for item in values:
+                        if item.get("bk_host_id"):
+                            host_ids.append(int(item["bk_host_id"]))
+                        else:
+                            ip_val = item.get("ip") or item.get("bk_target_ip")
+                            if ip_val:
+                                cloud_val = item.get("bk_cloud_id")
+                                if cloud_val is None:
+                                    cloud_val = item.get("bk_target_cloud_id")
+                                query_item = {"ip": ip_val}
+                                if cloud_val is not None:
+                                    query_item["bk_cloud_id"] = cloud_val
+                                ip_targets.append(query_item)
+                    queried_hosts = []
+                    if host_ids:
+                        queried_hosts.extend(api.cmdb.get_host_by_id(bk_biz_id=bk_biz_id, bk_host_ids=host_ids))
+                    if ip_targets:
+                        queried_hosts.extend(get_host_by_ip_compat(bk_biz_id=bk_biz_id, ips=ip_targets))
+                    seen_ids = {h.bk_host_id for h in hosts if getattr(h, "bk_host_id", None)}
+                    for h in queried_hosts:
+                        if h.bk_host_id not in seen_ids:
+                            seen_ids.add(h.bk_host_id)
+                            hosts.append(h)
 
                 # 处理服务模板的情况
                 elif field == "host_service_template":

@@ -65,9 +65,10 @@ def get_host_dict_by_biz(bk_biz_id, fields):
 
 
 def _host_from_raw(record, bk_biz_id):
-    host = record["host"]
-
-    host["bk_host_innerip"] = split_inner_host(host["bk_host_innerip"])
+    host = dict(record["host"])
+    # 主地址继续用于展示，索引和拨测需要保留其他网卡。
+    host["inner_addresses"] = _split_host_addresses(host.get("bk_host_innerip"), host.get("bk_host_innerip_v6"))
+    host["bk_host_innerip"] = split_inner_host(host.get("bk_host_innerip"))
     host["bk_host_innerip_v6"] = split_inner_host(host.get("bk_host_innerip_v6", ""))
     if not host["bk_host_innerip"] and not host["bk_host_innerip_v6"]:
         return None
@@ -274,11 +275,144 @@ class GetHostByTopoNode(CacheResource):
         return [Host(host) for host in hosts]
 
 
+LEGACY_UNASSIGNED_CLOUD_ID = 90000001
+UNASSIGNED_CLOUD_ID = -1
+UNASSIGNED_CLOUD_IDS = (LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID)
+
+
+def is_unassigned_cloud_id(bk_cloud_id):
+    if isinstance(bk_cloud_id, bool):
+        return False
+    try:
+        cloud_id = int(bk_cloud_id)
+    except (TypeError, ValueError):
+        return False
+    return cloud_id < 0 or cloud_id == LEGACY_UNASSIGNED_CLOUD_ID
+
+
+def _canonical_host_ip(ip):
+    ip_str = str(ip or "").strip()
+    if not ip_str:
+        return ""
+    if is_v6(ip_str):
+        try:
+            return exploded_ip(ip_str)
+        except Exception:
+            return ip_str.lower()
+    return ip_str
+
+
+def _split_host_addresses(*fields):
+    return [addr.strip() for field in fields for addr in _split_member_list(field) if addr.strip()]
+
+
+def host_inner_addresses(host):
+    """兼容已有缓存以及没有经过 _host_from_raw 的主机对象。"""
+    addresses = getattr(host, "inner_addresses", None)
+    if addresses:
+        return list(addresses)
+    return _split_host_addresses(
+        getattr(host, "bk_host_innerip", None) or getattr(host, "ip", ""), getattr(host, "bk_host_innerip_v6", "")
+    )
+
+
+def get_unassigned_host_ids(bk_biz_id, addresses):
+    """批量核验业务下两个未分配区的实际候选，保留原区及同址冲突。"""
+    addresses = {_canonical_host_ip(ip) for ip in addresses}
+    addresses.discard("")
+    targets = [{"ip": ip, "bk_cloud_id": cloud} for ip in sorted(addresses) for cloud in UNASSIGNED_CLOUD_IDS]
+    candidates = defaultdict(set)
+    if targets:
+        for host in api.cmdb.get_host_by_ip(bk_biz_id=bk_biz_id, ips=targets):
+            if int(host.bk_biz_id) != int(bk_biz_id):
+                continue
+            for addr in host_inner_addresses(host):
+                ip = _canonical_host_ip(addr)
+                if ip in addresses:
+                    candidates[(ip, int(host.bk_cloud_id))].add(int(host.bk_host_id))
+    return candidates
+
+
+def get_host_by_ip_compat(bk_biz_id, ips, search_outer_ip=False, fields=None):
+    """
+    存量配置按 IP 查询主机的受控兼容辅助函数：
+    先按原始参数精确查询；仅对显式指定旧未分配管控区 90000001 且在当前业务未命中的 IP，
+    在同一 bk_biz_id 下受控回退查询新未分配管控区 -1。
+    """
+    if not ips:
+        return []
+    req_kwargs = {"bk_biz_id": bk_biz_id, "ips": ips, "search_outer_ip": search_outer_ip}
+    if fields is not None:
+        req_kwargs["fields"] = fields
+    hosts = api.cmdb.get_host_by_ip(**req_kwargs)
+
+    hit_legacy_ips = set()
+    for host in hosts:
+        if host.bk_cloud_id != LEGACY_UNASSIGNED_CLOUD_ID:
+            continue
+        addr_fields = host_inner_addresses(host)
+        if search_outer_ip:
+            addr_fields.extend([host.bk_host_outerip, getattr(host, "bk_host_outerip_v6", "")])
+        for raw in addr_fields:
+            for part in str(raw or "").split(","):
+                canon = _canonical_host_ip(part)
+                if canon:
+                    hit_legacy_ips.add(canon)
+
+    fallback_ips = []
+    seen_fallback = set()
+    for item in ips:
+        cloud_id = item.get("bk_cloud_id")
+        raw_ip = str(item.get("ip") or "").strip()
+        canon_ip = _canonical_host_ip(raw_ip)
+        try:
+            is_legacy = (
+                cloud_id is not None and not isinstance(cloud_id, bool) and int(cloud_id) == LEGACY_UNASSIGNED_CLOUD_ID
+            )
+        except (TypeError, ValueError):
+            is_legacy = False
+        if is_legacy and canon_ip and canon_ip not in hit_legacy_ips and canon_ip not in seen_fallback:
+            seen_fallback.add(canon_ip)
+            fallback_ips.append({"ip": raw_ip, "bk_cloud_id": UNASSIGNED_CLOUD_ID})
+
+    if not fallback_ips:
+        return hosts
+
+    fallback_kwargs = {"bk_biz_id": bk_biz_id, "ips": fallback_ips, "search_outer_ip": search_outer_ip}
+    if fields is not None:
+        fallback_kwargs["fields"] = fields
+    fallback_hosts = api.cmdb.get_host_by_ip(**fallback_kwargs)
+
+    # 同业务 -1 回退必须按单查询 IP 唯一命中（多候选歧义时不自动绑定）
+    fallback_by_ip = defaultdict(dict)
+    for host in fallback_hosts:
+        addr_fields = host_inner_addresses(host)
+        if search_outer_ip:
+            addr_fields.extend([host.bk_host_outerip, getattr(host, "bk_host_outerip_v6", "")])
+        for raw in addr_fields:
+            for part in str(raw or "").split(","):
+                canon = _canonical_host_ip(part)
+                if canon in seen_fallback:
+                    fallback_by_ip[canon][host.bk_host_id] = host
+
+    seen_host_ids = {host.bk_host_id for host in hosts}
+    unique_fallback_hosts = []
+    for item in fallback_ips:
+        canon = _canonical_host_ip(item["ip"])
+        candidates = fallback_by_ip.get(canon, {})
+        if len(candidates) == 1:
+            only_host = next(iter(candidates.values()))
+            if only_host.bk_host_id not in seen_host_ids:
+                seen_host_ids.add(only_host.bk_host_id)
+                unique_fallback_hosts.append(only_host)
+    return hosts + unique_fallback_hosts
+
+
 class GetHostByIP(CacheResource):
     class RequestSerializer(HostRequestSerializer):
         class HostSerializer(serializers.Serializer):
             ip = serializers.CharField()
-            bk_cloud_id = serializers.IntegerField(required=False)
+            bk_cloud_id = serializers.IntegerField(required=False, allow_null=True)
 
         ips = HostSerializer(many=True)
         bk_biz_id = serializers.IntegerField(label="业务ID")
@@ -288,7 +422,7 @@ class GetHostByIP(CacheResource):
     def process_params(params):
         cloud_dict = defaultdict(list)
         for host in params["ips"]:
-            cloud_dict[host.get("bk_cloud_id", -1)].append(host["ip"])
+            cloud_dict[host.get("bk_cloud_id")].append(host["ip"])
 
         # 添加主机搜索条件
         conditions = []
@@ -297,41 +431,21 @@ class GetHostByIP(CacheResource):
             ipv4_ips = []
             for ip in ips:
                 if is_v6(ip):
-                    ipv6_ips.append(ip)
+                    ipv6_ips.append(_canonical_host_ip(ip))
                 else:
                     ipv4_ips.append(ip)
 
-            ipv4_condition = {
-                "condition": "AND",
-                "rules": [{"field": "bk_host_innerip", "operator": "in", "value": ipv4_ips}],
-            }
-            ipv6_condition = {
-                "condition": "AND",
-                "rules": [{"field": "bk_host_innerip_v6", "operator": "in", "value": ipv6_ips}],
-            }
-            if bk_cloud_id != -1:
-                ipv4_condition["rules"].append({"field": "bk_cloud_id", "operator": "equal", "value": bk_cloud_id})
-                ipv6_condition["rules"].append({"field": "bk_cloud_id", "operator": "equal", "value": bk_cloud_id})
-
-            if params.get("search_outer_ip", False):
-                if ipv4_ips:
-                    conditions.append(
-                        {
-                            "condition": "AND",
-                            "rules": [{"field": "bk_host_outerip", "operator": "in", "value": ipv4_ips}],
-                        }
-                    )
-                if ipv6_ips:
-                    conditions.append(
-                        {
-                            "condition": "AND",
-                            "rules": [{"field": "bk_host_outerip_v6", "operator": "in", "value": ipv6_ips}],
-                        }
-                    )
-            if ipv4_ips:
-                conditions.append(ipv4_condition)
-            if ipv6_ips:
-                conditions.append(ipv6_condition)
+            # 未分配管控区 -1 也是精确条件，内外网的每个 OR 分支都要保留它。
+            fields = [("bk_host_innerip", ipv4_ips), ("bk_host_innerip_v6", ipv6_ips)]
+            if params.get("search_outer_ip"):
+                fields.extend([("bk_host_outerip", ipv4_ips), ("bk_host_outerip_v6", ipv6_ips)])
+            for field, addresses in fields:
+                if not addresses:
+                    continue
+                rules = [{"field": field, "operator": "in", "value": addresses}]
+                if bk_cloud_id is not None:
+                    rules.append({"field": "bk_cloud_id", "operator": "equal", "value": bk_cloud_id})
+                conditions.append({"condition": "AND", "rules": rules})
 
         if len(conditions) == 1:
             conditions = conditions[0]

@@ -57,9 +57,33 @@ class UptimeCheckNode(base_UptimeCheckNode):
             old_format = True
 
         except ValueError:
-            # 适配新格式 bk_cloud_id:ip
-            bk_cloud_id, ip = node_id.rsplit(":", 1)
-            nodes = list(cls.objects.filter(bk_biz_id=bk_biz_id, plat_id=bk_cloud_id, ip=ip).values())
+            from api.cmdb.default import LEGACY_UNASSIGNED_CLOUD_ID, UNASSIGNED_CLOUD_ID
+            from bkmonitor.utils.ip import compressed_ip, exploded_ip, is_v6
+
+            # 适配新格式 bk_cloud_id:ip（使用 split(":", 1) 兼容 IPv6 地址中的冒号）
+            raw_node_id = node_id
+            if ":" in str(node_id):
+                bk_cloud_id, ip = str(node_id).split(":", 1)
+                try:
+                    cloud_int = int(bk_cloud_id)
+                except (TypeError, ValueError):
+                    cloud_int = None
+                if cloud_int is not None and ip:
+                    ip_variants = list({ip, exploded_ip(ip), compressed_ip(ip)}) if is_v6(ip) else [ip]
+                    allowed_q = cls.objects.filter(ip__in=ip_variants)
+                    own_q = allowed_q.filter(bk_biz_id=bk_biz_id)
+                    nodes = list(own_q.filter(plat_id=cloud_int).values())
+                    if not nodes and cloud_int == UNASSIGNED_CLOUD_ID:
+                        nodes = list(own_q.filter(plat_id=LEGACY_UNASSIGNED_CLOUD_ID).values())
+                    elif not nodes and cloud_int == LEGACY_UNASSIGNED_CLOUD_ID:
+                        nodes = list(own_q.filter(plat_id=UNASSIGNED_CLOUD_ID).values())
+                    if not nodes:
+                        common_q = allowed_q.filter(is_common=True)
+                        nodes = list(common_q.filter(plat_id=cloud_int).values())
+                        if not nodes and cloud_int == UNASSIGNED_CLOUD_ID:
+                            nodes = list(common_q.filter(plat_id=LEGACY_UNASSIGNED_CLOUD_ID).values())
+                        elif not nodes and cloud_int == LEGACY_UNASSIGNED_CLOUD_ID:
+                            nodes = list(common_q.filter(plat_id=UNASSIGNED_CLOUD_ID).values())
 
         finally:
             for node in nodes:
@@ -67,7 +91,9 @@ class UptimeCheckNode(base_UptimeCheckNode):
                     node["name"] = node["name"] + _("bkmonitorbeat(版本低于{}, 请升级)").format(
                         settings.BKMONITORBEAT_SUPPORT_NEW_NODE_ID_VERSION
                     )
-                node["id"] = f"{node['plat_id']}:{node['ip']}"
+                    node["id"] = f"{node['plat_id']}:{node['ip']}"
+                else:
+                    node["id"] = raw_node_id
             return nodes
 
 

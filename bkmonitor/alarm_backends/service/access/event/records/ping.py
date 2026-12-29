@@ -26,15 +26,21 @@ class PingFilter(Filter):
     def filter(
         self, event_record  # type: GSEBaseAlarmEventRecord
     ):
+        from api.cmdb.default import is_unassigned_cloud_id
+
         ping_server = event_record.raw_data.get("_server_")
         agent_ip = event_record.raw_data.get("_host_")
         bk_cloud_id = event_record.raw_data.get("_cloudid_")
-        host_app = HostManager.get(ping_server, bk_cloud_id, using_mem=True)
-        agent_app = HostManager.get(agent_ip, bk_cloud_id, using_mem=True)
+        if is_unassigned_cloud_id(bk_cloud_id):
+            host_app = HostManager.get_global_unique(ping_server, bk_cloud_id, using_mem=True)
+            agent_app = HostManager.get_global_unique(agent_ip, bk_cloud_id, using_mem=True)
+        else:
+            host_app = HostManager.get(ping_server, bk_cloud_id, using_mem=True)
+            agent_app = HostManager.get(agent_ip, bk_cloud_id, using_mem=True)
         if host_app and agent_app:
             # 直连区域直接告警
             # 非直连区域需要判断pa和agent所属业务是否相同
-            if int(bk_cloud_id) <= 1 or host_app.bk_biz_id == agent_app.bk_biz_id:
+            if int(bk_cloud_id) in (0, 1) or host_app.bk_biz_id == agent_app.bk_biz_id:
                 return False
         else:
             # TODO: should be save these error info

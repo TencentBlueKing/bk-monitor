@@ -342,15 +342,22 @@ class CustomReportSubscription(models.Model):
             proxy_biz_ids = {proxy["bk_biz_id"] for proxy in proxies}
             proxy_hosts = []
             for proxy_biz_id in proxy_biz_ids:
+                from api.cmdb.default import is_unassigned_cloud_id
+
+                proxy_ips = [
+                    {
+                        "ip": proxy.get("inner_ip", "") or proxy.get("inner_ipv6", ""),
+                        "bk_cloud_id": proxy["bk_cloud_id"],
+                    }
+                    for proxy in proxies
+                    if proxy["bk_biz_id"] == proxy_biz_id
+                    and int(proxy["bk_cloud_id"]) > 0
+                    and not is_unassigned_cloud_id(proxy["bk_cloud_id"])
+                ]
+                if not proxy_ips:
+                    continue
                 current_proxy_hosts = api.cmdb.get_host_by_ip(
-                    ips=[
-                        {
-                            "ip": proxy.get("inner_ip", "") or proxy.get("inner_ipv6", ""),
-                            "bk_cloud_id": proxy["bk_cloud_id"],
-                        }
-                        for proxy in proxies
-                        if proxy["bk_biz_id"] == proxy_biz_id
-                    ],
+                    ips=proxy_ips,
                     bk_biz_id=proxy_biz_id,
                 )
                 proxy_hosts.extend(current_proxy_hosts)
@@ -469,10 +476,12 @@ class LogSubscriptionConfig(models.Model):
             for proxy_ip in settings.CUSTOM_REPORT_DEFAULT_PROXY_IP
         ]
 
+        from api.cmdb.default import is_unassigned_cloud_id
+
         cloud_infos = api.cmdb.search_cloud_area()
         for cloud_info in cloud_infos:
             bk_cloud_id = cloud_info.get("bk_cloud_id", -1)
-            if int(bk_cloud_id) == 0:
+            if int(bk_cloud_id) == 0 or is_unassigned_cloud_id(bk_cloud_id):
                 continue
 
             proxy_list = api.node_man.get_proxies(bk_cloud_id=bk_cloud_id)

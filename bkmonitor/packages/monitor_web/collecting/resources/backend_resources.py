@@ -28,7 +28,7 @@ from bkmonitor.data_source import BkMonitorLogDataSource
 from bkmonitor.models import MetricListCache, QueryConfigModel, StrategyModel
 from bkmonitor.utils import shortuuid
 from bkmonitor.utils.cipher import RSACipher
-from bkmonitor.utils.common_utils import logger
+from bkmonitor.utils.common_utils import chunks, logger
 from bkmonitor.utils.local import local
 from bkmonitor.utils.request import get_request
 from bkmonitor.utils.thread_backend import ThreadPool
@@ -2956,13 +2956,29 @@ class CheckPluginVersionResource(Resource):
 
     def get_host_ids(self, validated_request_data):
         hosts = []
+        direct_host_ids = []
         if validated_request_data["target_node_type"] == TargetNodeType.INSTANCE:
-            hosts = api.cmdb.get_host_by_ip(
-                {
-                    "bk_biz_id": validated_request_data["bk_biz_id"],
-                    "ips": validated_request_data["target_nodes"],
-                }
-            )
+            from api.cmdb.default import get_host_by_ip_compat
+
+            ip_targets = []
+            for node in validated_request_data["target_nodes"]:
+                if node.get("bk_host_id"):
+                    direct_host_ids.append(int(node["bk_host_id"]))
+                else:
+                    ip_val = node.get("ip") or node.get("bk_target_ip")
+                    if ip_val:
+                        cloud_val = node.get("bk_cloud_id")
+                        if cloud_val is None:
+                            cloud_val = node.get("bk_target_cloud_id")
+                        query_item = {"ip": ip_val}
+                        if cloud_val is not None:
+                            query_item["bk_cloud_id"] = cloud_val
+                        ip_targets.append(query_item)
+            if ip_targets:
+                hosts = get_host_by_ip_compat(
+                    bk_biz_id=validated_request_data["bk_biz_id"],
+                    ips=ip_targets,
+                )
         elif validated_request_data["target_node_type"] == TargetNodeType.TOPO:
             topo_dict = defaultdict(list)
             for topo_node in validated_request_data["target_nodes"]:
@@ -2983,8 +2999,21 @@ class CheckPluginVersionResource(Resource):
                 template_ids=template_ids,
             )
 
-        bk_host_ids = [h.bk_host_id for h in hosts]
-        return bk_host_ids[:500]
+        bk_host_ids = []
+        seen_ids = set()
+        for hid in direct_host_ids + [h.bk_host_id for h in hosts]:
+            if hid not in seen_ids:
+                seen_ids.add(hid)
+                bk_host_ids.append(hid)
+        return bk_host_ids
+
+    @staticmethod
+    def _iter_host_plugins(bk_host_ids, bk_biz_id):
+        # 500 是单次查询上限，所有分批结果都要参与校验。
+        for batch in chunks(bk_host_ids, 500):
+            yield from api.node_man.plugin_search(
+                {"page": 1, "pagesize": len(batch), "conditions": [], "bk_host_id": batch, "bk_biz_id": [bk_biz_id]}
+            )["list"]
 
     def perform_request(self, validated_request_data):
         invalid_host = defaultdict(list)
@@ -2996,9 +3025,16 @@ class CheckPluginVersionResource(Resource):
             return {"result": True, "invalid_host": {}}
         target_nodes = validated_request_data["target_nodes"]
         if target_nodes:
-            if target_nodes[0].get("bk_host_id"):
-                bk_host_ids = [node["bk_host_id"] for node in target_nodes]
-            elif target_nodes[0].get("ip"):
+            # 节点管理使用后台账号，先按业务校验请求直接传入的主机 ID。
+            biz_id = validated_request_data["bk_biz_id"]
+            direct = list(dict.fromkeys(int(n["bk_host_id"]) for n in target_nodes if n.get("bk_host_id")))
+            for batch in chunks(direct, 500):
+                hosts = api.cmdb.get_host_by_id(bk_biz_id=biz_id, bk_host_ids=batch)
+                if set(batch) != {h.bk_host_id for h in hosts if int(h.bk_biz_id) == int(biz_id)}:
+                    raise CustomException(_("当前业务下未找到指定主机"))
+            if all(node.get("bk_host_id") for node in target_nodes):
+                bk_host_ids = direct
+            else:
                 bk_host_ids = self.get_host_ids(validated_request_data)
         # 无法获取对应目标，跳过版本校验
         if not bk_host_ids:
@@ -3007,10 +3043,7 @@ class CheckPluginVersionResource(Resource):
             if validated_request_data["collect_type"] != collect_type:
                 continue
             # 动态进程采集依赖bkmonitorbeat-v2.10.0/v0.33.0
-            all_plugin = api.node_man.plugin_search(
-                {"page": 1, "pagesize": len(bk_host_ids), "conditions": [], "bk_host_id": bk_host_ids}
-            )["list"]
-            for plugin in all_plugin:
+            for plugin in self._iter_host_plugins(bk_host_ids, biz_id):
                 for plugin_name, version in check_plugins.items():
                     beat_plugin = list(filter(lambda x: x["name"] == plugin_name, plugin["plugin_status"]))
                     if beat_plugin:
