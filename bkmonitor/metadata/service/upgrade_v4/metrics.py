@@ -2,6 +2,7 @@
 
 from metadata import models
 from metadata.models.data_link.utils import compose_transfer_consumer_group
+from metadata.models.space.constants import UPTIMECHECK_V4_ETL_CONFIGS
 from metadata.models.vm.utils import create_bkbase_data_link
 from metadata.service.upgrade_v4.common import changed, register_source, require_single_tenant, run_batch, set_option
 
@@ -12,8 +13,9 @@ def migrate_metric(data_id, *, vm_cluster_name, bk_tenant_id="system", bcs_clust
     source = models.DataSource.objects.get(bk_tenant_id=bk_tenant_id, bk_data_id=data_id)
     if not source.is_enable:
         return {"data_id": data_id, "skipped": "数据源已停用", "table_ids": [], "spaces": []}
-    if source.etl_config not in {"bk_standard_v2_time_series", "bk_exporter", "bk_standard"}:
-        raise ValueError(f"DataID {data_id} 不是标准时序或采集插件，请使用对应场景入口")
+    shared_uptime = source.etl_config in UPTIMECHECK_V4_ETL_CONFIGS
+    if not shared_uptime and source.etl_config not in {"bk_standard_v2_time_series", "bk_exporter", "bk_standard"}:
+        raise ValueError(f"DataID {data_id} 不是标准时序、共享拨测或采集插件，请使用对应场景入口")
     table_ids = list(
         models.DataSourceResultTable.get_primary_relations(bk_tenant_id=bk_tenant_id, bk_data_id=data_id).values_list(
             "table_id", flat=True
@@ -42,10 +44,12 @@ def migrate_metric(data_id, *, vm_cluster_name, bk_tenant_id="system", bcs_clust
         from bkmonitor.utils.tenant import get_tenant_default_biz_id
 
         bk_biz_id = get_tenant_default_biz_id(bk_tenant_id)
-    register_source(source, bk_biz_id)
+    if not shared_uptime:
+        register_source(source, bk_biz_id)
     create_bkbase_data_link(
         bk_biz_id=bk_biz_id,
         data_source=source,
+        data_link_strategy=models.DataLink.UPTIMECHECK_TIME_SERIES if shared_uptime else None,
         monitor_table_id=table.table_id,
         storage_cluster_name=cluster.cluster_name,
         consumer_group=compose_transfer_consumer_group(source),

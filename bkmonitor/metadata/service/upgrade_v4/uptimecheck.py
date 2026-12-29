@@ -1,4 +1,4 @@
-"""拨测分业务/协议准备链路，任务切换与部署另行显式调用。"""
+"""拨测按当前来源建链，独立接入准备和任务切换另行显式调用。"""
 
 from copy import deepcopy
 
@@ -25,8 +25,24 @@ def _tasks(task_ids, bk_biz_ids):
     return tasks
 
 
+def prepare_uptimechecks(task_ids=None, *, vm_cluster_name, bk_biz_ids=None, **route_options):
+    """排障与批量升级共用盘点和迁移逻辑，任务筛选只限定当前来源。"""
+    from metadata.service.upgrade_v4.inventory import inventory
+    from metadata.service.upgrade_v4.migration import migrate_items
+
+    report = inventory(scene="uptimecheck")
+    items = report["items"]
+    if task_ids is not None or bk_biz_ids is not None:
+        selected = set(_tasks(task_ids, bk_biz_ids).values_list("pk", flat=True))
+        items = [item for item in items if any(c.get("task_id") in selected for c in item["consumers"])]
+        missing = [c["task_id"] for c in report["tasks_without_source"] if c["task_id"] in selected]
+        if missing:
+            raise ValueError(f"拨测任务缺少当前数据源: {missing}")
+    return migrate_items(items, vm_cluster_name=vm_cluster_name)
+
+
 def migrate_uptimechecks(task_ids=None, *, vm_cluster_name, bk_biz_ids=None, **route_options):
-    """仅准备数据链路，不切换任务标志或重新部署；同业务同协议仅处理一次。"""
+    """显式切换前准备独立来源，不用于原地迁移；同业务同协议仅处理一次。"""
     from monitor_web.commons.data_access import UptimecheckDataAccessor
 
     tasks = {}

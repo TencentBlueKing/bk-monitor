@@ -35,7 +35,6 @@ from typing import Any, TypedDict
 from django.db import router, transaction
 from django.db.models import Prefetch, Q
 
-from bk_monitor_base.config import get_config
 from bk_monitor_base.domains.space.cache import bk_biz_id_to_bk_tenant_id
 from bk_monitor_base.domains.uptime_check.models import (
     UptimeCheckGroupModel,
@@ -46,7 +45,7 @@ from bk_monitor_base.domains.uptime_check.models import (
 )
 from bk_monitor_base.domains.uptime_check.services.config_generator import ConfigGeneratorService
 from bk_monitor_base.domains.uptime_check.services.deploy_policy import UptimeCheckDeployPolicy, created_policy_bindings
-from bk_monitor_base.domains.uptime_check.services.task_manager import TaskManager
+from bk_monitor_base.domains.uptime_check.services.task_manager import TaskManager, independent_dataid_enabled
 from bk_monitor_base.infras.third_party_api.nodeman.api import batch_get_subscription_task_result
 
 from .constants import CollectStatus
@@ -378,7 +377,7 @@ def save_task(
         task.node_ids = node_ids
     if group_ids is not None:
         task.group_ids = group_ids
-    if get_config().metadata.enable_uptimecheck_bkdata:
+    if independent_dataid_enabled():
         task.independent_dataid = True
     _check_bk_biz_id_tenant_id(task.bk_biz_id, task.bk_tenant_id)
     task_model = UptimeCheckTaskModel.create_or_update_from_define(task, operator)
