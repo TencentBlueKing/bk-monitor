@@ -32,7 +32,7 @@ import { analysisLabels, NotificationResult } from './action-result';
 import GovernanceCard from './governance-card';
 import { governanceKey, useGovernance } from './hooks/use-governance';
 import { matchTime } from './presentation';
-import { RuleConfiguration } from './rule-history';
+import RuleConfiguration from './rule-configuration';
 import { useAlarmCenterStore } from '@/store/modules/alarm-center';
 
 import type { AlarmDetail } from '@/pages/alarm-center/typings/detail';

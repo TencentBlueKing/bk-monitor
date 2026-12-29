@@ -28,10 +28,11 @@ import { type PropType, defineAsyncComponent, defineComponent, KeepAlive, shallo
 import { Exception, Tab } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import DetailLoading, { DetailLoadStatus } from '../../detail-loading';
+import { DetailLoadStatus } from '../../detail-loading';
 import AlarmRecords from './alarm-records';
 import DimensionAnalysis from './dimension-analysis';
 import AlarmCharts from './echarts/alarm-charts';
+import GovernanceSkeleton from './governance/governance-skeleton';
 import { ALARM_CENTER_VIEW_TAB_MAP } from '@/pages/alarm-center/utils/constant';
 
 import type { AlarmDetail } from '../../../typings/detail';
@@ -60,17 +61,20 @@ export default defineComponent({
   setup(_props, { emit }) {
     const { t } = useI18n();
     const activeTab = shallowRef<string>(ALARM_CENTER_VIEW_TAB_MAP.DIMENSION);
-    const loadGovernance = () => defineAsyncComponent({
-      loader: () => import('./governance/governance'),
-      loadingComponent: () => <DetailLoading variant='list' />,
-      errorComponent: () => (
-        <DetailLoadStatus
-          error
-          message={t('告警治理加载失败')}
-          onRetry={() => { governance.value = loadGovernance(); }}
-        />
-      ),
-    });
+    const loadGovernance = () =>
+      defineAsyncComponent({
+        loader: () => import('./governance/governance'),
+        loadingComponent: () => <GovernanceSkeleton />,
+        errorComponent: () => (
+          <DetailLoadStatus
+            message={t('告警治理加载失败')}
+            error
+            onRetry={() => {
+              governance.value = loadGovernance();
+            }}
+          />
+        ),
+      });
     const governance = shallowRef(loadGovernance());
     const handleTabChange = (v: string) => {
       activeTab.value = v;

@@ -25,12 +25,60 @@
  */
 import { isEqual } from 'lodash';
 
-import { readRule, writeRule } from '@/pages/alarm-governance/transform';
+import { normalizeIds, readRule, writeRule } from '@/pages/alarm-governance/transform';
+import { modes } from '@/pages/alarm-governance/utils/rules';
 
 import type { MatchedRule, RuleSnapshot } from '@/pages/alarm-center/typings/governance';
-import type { ActionDTO, DispatchDTO, Rule, RuleGroup, SavedRuleDTO } from '@/pages/alarm-governance/typings';
+import type {
+  ActionDTO,
+  Condition,
+  DispatchDTO,
+  Mode,
+  NoiseScope,
+  Rule,
+  RuleGroup,
+  RuleTag,
+  SavedRuleDTO,
+  Upgrade,
+} from '@/pages/alarm-governance/typings';
 
 export type Comparison = 'changed' | 'unchanged' | 'unknown';
+
+export interface RuleDiff {
+  conditions: RuleDiffValue<Condition[]>;
+  enabled: RuleDiffValue<boolean>;
+  groupName: RuleDiffValue<string>;
+  modes: RuleDiffValue<Mode[]>;
+  nowRule: Rule;
+  priority: RuleDiffValue<number>;
+  thenRule?: Rule;
+  ai: {
+    active: boolean;
+    alertChatIds: RuleDiffValue<string[]>;
+    incidentChatIds: RuleDiffValue<string[]>;
+    legacyTeams: RuleDiffValue<number[]>;
+  };
+  dispatch: {
+    active: boolean;
+    notice: RuleDiffValue<boolean>;
+    process: RuleDiffValue<{ enabled: boolean; id: number }>;
+    severity: RuleDiffValue<number>;
+    tags: RuleDiffValue<RuleTag[]>;
+    teams: RuleDiffValue<number[]>;
+    upgrade: RuleDiffValue<Upgrade>;
+  };
+  noise: {
+    active: boolean;
+    remark: RuleDiffValue<string>;
+    scopes: RuleDiffValue<NoiseScope[]>;
+  };
+}
+
+export interface RuleDiffValue<T> {
+  after?: T;
+  before?: T;
+  changed: boolean;
+}
 
 export function compareRule(
   snapshot: RuleSnapshot | undefined,
@@ -116,4 +164,128 @@ function snapshotConditions(snapshot: RuleSnapshot) {
   return Array.isArray(conditions) && conditions.every(item => item?.field && Array.isArray(item.value))
     ? conditions
     : undefined;
+}
+
+const same = <T>(then: T | undefined, now: T | undefined, comparable: boolean): RuleDiffValue<T> => ({
+  after: now,
+  before: then,
+  changed: comparable && !isEqual(then, now),
+});
+
+const ruleModes = (rule: Rule): Mode[] => modes.filter(mode => !!rule[mode]);
+
+const normalizedTags = (tags: RuleTag[]): RuleTag[] => tags.map(({ key, value }) => ({ key, value }));
+
+const dispatchTeams = (rule?: Rule) => (rule?.dispatch ? rule.teams : undefined);
+const dispatchProcess = (rule?: Rule) => (rule?.dispatch ? rule.process : undefined);
+const dispatchNotice = (rule?: Rule) => (rule?.dispatch && rule.notice ? rule.notice.enabled : undefined);
+const dispatchUpgrade = (rule?: Rule) =>
+  rule?.dispatch && rule.notice?.enabled && rule.notice.upgrade?.enabled ? rule.notice.upgrade : undefined;
+
+/** 结构化对比匹配时快照与当前配置，供详情差异弹窗逐项高亮。 */
+export function diffRule(
+  snapshot: RuleSnapshot | undefined,
+  current: Rule,
+  hit: MatchedRule,
+  group: RuleGroup
+): RuleDiff {
+  const thenRule = snapshot ? readSnapshot(snapshot, hit.rule_id) : undefined;
+  const validActions =
+    !!snapshot && Array.isArray(snapshot.actions) && snapshot.actions.every(action => !!action?.action_type);
+  const validTeams = !!snapshot && Array.isArray(snapshot.user_groups);
+  const validTags = !!snapshot && Array.isArray(snapshot.additional_tags);
+  const validSeverity = !!snapshot && snapshot.alert_severity != null;
+  const validEnabled = !!snapshot && snapshot.is_enabled != null;
+  const validConditions = !!snapshot && (snapshotConditions(snapshot)?.length ?? 0) > 0;
+
+  const thenName = snapshot?.group_name || hit.group_name || undefined;
+  const thenPriority = hit.priority != null ? hit.priority : undefined;
+  const thenModes = thenRule && validActions ? ruleModes(thenRule) : undefined;
+  const nowModes = ruleModes(current);
+
+  const thenAI = thenRule && validActions ? thenRule.ai : undefined;
+  const nowAI = current.ai;
+  const thenAlert = thenAI && !thenAI.legacy ? normalizeIds(thenAI.alertChatIds) : undefined;
+  const nowAlert = nowAI && !nowAI.legacy ? normalizeIds(nowAI.alertChatIds) : undefined;
+  const thenIncident = thenAI && !thenAI.legacy ? normalizeIds(thenAI.incidentChatIds) : undefined;
+  const nowIncident = nowAI && !nowAI.legacy ? normalizeIds(nowAI.incidentChatIds) : undefined;
+  const thenLegacy = thenAI?.legacy ? (thenAI.legacy.user_groups ?? thenRule?.teams ?? []) : undefined;
+  const nowLegacy = nowAI?.legacy ? (nowAI.legacy.user_groups ?? current.teams) : undefined;
+
+  const thenNoise = thenRule && validActions ? thenRule.noise : undefined;
+  const nowNoise = current.noise;
+
+  return {
+    nowRule: current,
+    thenRule,
+    groupName: {
+      before: thenName,
+      after: group.name,
+      changed: !!thenName && thenName !== group.name,
+    },
+    priority: {
+      before: thenPriority,
+      after: group.priority,
+      changed: thenPriority != null && thenPriority !== group.priority,
+    },
+    enabled: same(thenRule && validEnabled ? thenRule.enabled : undefined, current.enabled, !!thenRule && validEnabled),
+    conditions: same(
+      thenRule && validConditions ? thenRule.conditions : undefined,
+      current.conditions,
+      !!thenRule && validConditions
+    ),
+    modes: same(thenModes, nowModes, !!thenRule && validActions),
+    dispatch: {
+      active: !!(thenModes?.includes('dispatch') || current.dispatch),
+      teams: same(
+        thenRule && validTeams ? dispatchTeams(thenRule) : undefined,
+        dispatchTeams(current),
+        !!thenRule && validTeams
+      ),
+      process: same(
+        thenRule && validActions ? dispatchProcess(thenRule) : undefined,
+        dispatchProcess(current),
+        !!thenRule && validActions
+      ),
+      notice: same(
+        thenRule && validActions ? dispatchNotice(thenRule) : undefined,
+        dispatchNotice(current),
+        !!thenRule && validActions
+      ),
+      upgrade: same(
+        thenRule && validActions ? dispatchUpgrade(thenRule) : undefined,
+        dispatchUpgrade(current),
+        !!thenRule && validActions
+      ),
+      severity: same(
+        thenRule && validSeverity ? thenRule.severity : undefined,
+        current.severity,
+        !!thenRule && validSeverity
+      ),
+      tags: same(
+        thenRule && validTags ? normalizedTags(thenRule.tags) : undefined,
+        normalizedTags(current.tags),
+        !!thenRule && validTags
+      ),
+    },
+    ai: {
+      active: !!(thenAI || nowAI),
+      alertChatIds: same(thenAlert ?? [], nowAlert ?? [], !!thenRule && validActions),
+      incidentChatIds: same(thenIncident ?? [], nowIncident ?? [], !!thenRule && validActions),
+      legacyTeams: same(thenLegacy, nowLegacy, !!thenRule && validActions),
+    },
+    noise: {
+      active: !!(thenNoise || nowNoise),
+      scopes: same(
+        thenNoise ? thenNoise.scopes : undefined,
+        nowNoise ? nowNoise.scopes : undefined,
+        !!thenRule && validActions
+      ),
+      remark: {
+        before: thenNoise?.remark,
+        after: nowNoise?.remark,
+        changed: !!thenRule && validActions && (thenNoise?.remark ?? '').trim() !== (nowNoise?.remark ?? '').trim(),
+      },
+    },
+  };
 }

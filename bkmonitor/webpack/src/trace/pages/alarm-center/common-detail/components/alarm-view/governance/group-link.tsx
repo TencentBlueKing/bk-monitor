@@ -35,55 +35,42 @@ import PriorityBadge from '@/pages/alarm-governance/components/priority-badge';
 import type { RuleGroupResult } from './model';
 
 import './group-link.scss';
-import './shared.scss';
 
 export default defineComponent({
   name: 'GovernanceGroupLink',
   props: {
     group: { type: Object as PropType<RuleGroupResult>, required: true },
-    expanded: Boolean,
     multiline: Boolean,
   },
-  emits: { select: () => true, open: () => true },
+  emits: { open: () => true },
   setup() {
     const { t } = useI18n();
-    const { access, current } = useDetailGovernance();
-    return { t, access, current };
+    const { access } = useDetailGovernance();
+    return { t, access };
   },
   render() {
     const { group, t } = this;
     const name = groupTitle(group, t);
-    const result = group.rows.length === 1 && this.current.get(group.rows[0].hit.rule_id);
-    // 多条历史规则可能已经分属不同组，需要从具体规则定位到当前所属组。
-    const showLink =
-      this.access?.view &&
-      group.rows.length === 1 &&
-      (!result || result.state === 'loading' || result.state === 'ready');
+    // 命中记录自带规则组 ID，无需再从规则反查归属；分享态和无查看权限时不提供入口。
+    const canOpen = !!this.access?.view && Number.isSafeInteger(group.id) && group.id > 0;
     return (
       <span class={['adg-group', { 'is-multiline': this.multiline }]}>
         {group.priority != null && <PriorityBadge value={group.priority} />}
-        <button
-          class='adg-button adg-group-name'
-          aria-expanded={this.expanded}
-          title={t('查看规则组 {name} 的详情', { name })}
-          type='button'
-          onClick={() => this.$emit('select')}
-        >
-          {name}
-        </button>
-        {showLink && (
-          <button
-            class='adg-button adg-open'
-            aria-label={t('打开当前规则组 {name}', { name })}
-            disabled={!!result && result.state === 'loading'}
-            type='button'
+        {canOpen ? (
+          <span
+            class='adg-group-link'
+            title={t('跳转至告警治理查看')}
             onClick={() => this.$emit('open')}
           >
+            <span class='adg-group-name'>{name}</span>
             <img
+              class='adg-open'
               alt=''
               src={openIcon}
             />
-          </button>
+          </span>
+        ) : (
+          <span class='adg-group-name'>{name}</span>
         )}
       </span>
     );

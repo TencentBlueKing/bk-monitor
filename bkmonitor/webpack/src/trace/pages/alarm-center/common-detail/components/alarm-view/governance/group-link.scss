@@ -4,22 +4,20 @@
   align-items: center;
   min-width: 0;
 
-  .adg-group-name {
+  .adg-group-link {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
     min-width: 0;
-    font-size: 13px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-
-    &:hover,
-    &[aria-expanded='true'] {
-      color: #3974ff;
-    }
+    cursor: pointer;
   }
 
-  &:not(.is-multiline) {
-    font-weight: 500;
-    color: #232529;
+  .adg-group-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 13px;
+    white-space: nowrap;
   }
 
   &.is-multiline .adg-group-name {
@@ -27,9 +25,17 @@
     white-space: normal;
   }
 
+  .adg-group-link:hover .adg-group-name {
+    color: #3974ff;
+  }
+
+  &:not(.is-multiline) {
+    font-weight: 500;
+    color: #232529;
+  }
+
   .adg-open {
-    display: inline-flex;
+    display: block;
     flex: none;
-    align-items: center;
   }
 }

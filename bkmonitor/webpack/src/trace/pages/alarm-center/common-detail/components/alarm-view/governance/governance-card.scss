@@ -59,9 +59,81 @@
     margin-top: 12px;
   }
 
-  .adg-rule-name {
+  .adg-rule-heading {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+    margin-bottom: 12px;
+
+    h5 {
+      margin-bottom: 0;
+    }
+  }
+
+  .adg-rule-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    align-items: center;
     margin-bottom: 4px;
+  }
+
+  .adg-rule-name {
+    margin-bottom: 0;
     color: #3974ff;
+  }
+
+  .adg-diff-status {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+    font-size: 12px;
+    line-height: 20px;
+  }
+
+  .adg-diff-loading .adg-diff-spin {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+
+    .bk-loading-indicator {
+      transform: scale(0.75);
+    }
+  }
+
+  .adg-diff-alert {
+    color: #e58d05;
+
+    .adg-diff-alert-icon {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      font-size: 14px;
+      line-height: 14px;
+    }
+
+    &.adg-diff-invalid {
+      color: #e54040;
+    }
+  }
+
+  .adg-diff-alert-text {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .adg-diff-link {
+    color: #3974ff;
+    cursor: pointer;
   }
 }
 

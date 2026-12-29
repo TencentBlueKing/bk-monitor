@@ -38,7 +38,7 @@ import './shared.scss';
 
 export default defineComponent({
   name: 'GovernanceConditions',
-  props: { rule: Object as PropType<Rule> },
+  props: { rule: Object as PropType<Pick<Rule, 'conditions'>> },
   setup() {
     const { t } = useI18n();
     const { names } = useDetailGovernance();
