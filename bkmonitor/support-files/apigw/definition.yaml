@@ -5,11 +5,11 @@ spec_version: 2
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: 0.0.33
+  version: 0.0.34
   # 版本标题
-  title: "主动 Profiling 新增外部用户态接口"
+  title: "主动 Profiling 外部接口支持执行 ID、就绪标志与计划管理"
   # 版本描述
-  comment: "新增 /user/apm/active_profiling/ 下的 start、query_result、export_result，支持个人 access_token，按当前用户校验业务访问权限。"
+  comment: "/app/apm/active_profiling/ 与 /user/apm/active_profiling/ 新增 get_config、create_plan、list_plans、update_plan、switch_plan、delete_plan、list_executions；查询与导出支持只传 execution_id，返回结果链接 report_url，查询返回 ready、terminal 与 suggestion。"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:

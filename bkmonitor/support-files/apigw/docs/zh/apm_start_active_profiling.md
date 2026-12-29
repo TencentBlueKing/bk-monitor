@@ -6,6 +6,8 @@
 
 **后续查询与导出必须原样带上返回的 `task_id`**：同一业务可能在同一毫秒下发多次立即执行（如多条流水线并发触发），只按 `scheduled_at` 定位可能查到另一次执行的状态或结果。
 
+推荐只保存 `execution_id`：它就是这次执行的 `task_id`，查询与导出传 `bk_biz_id` 和 `execution_id` 即可定位，不用再传 `schedule_type`、`scheduled_at`、`task_id`。`report_url` 是监控页面上这次采集的结果链接，下发后就能打开，查看时要登录并有该业务的「业务访问」权限；采集数据超过 Profiling 数据保留期后，页面会提示结果已过期。
+
 #### 操作人与权限
 
 请求头 `X-Bkapi-Authorization` 可以带 `bk_username` 作为操作人：
@@ -98,9 +100,11 @@ config 字段：
 
 | 字段               | 类型         | 描述                                         |
 |------------------|------------|--------------------------------------------|
+| execution_id     | int        | 执行 ID，后续查询与导出只传它和 `bk_biz_id` 即可。下发时已同步写入执行记录，正常情况下必有值；只有监控后台滚动升级期间可能为 null，此时采集已下发，不要重新下发，改用 `schedule_type` 与 `scheduled_at` 查询 |
+| report_url       | str        | 监控页面上这次采集的结果链接，列出全部目标主机                   |
 | schedule_type    | str        | 执行方式，固定为 `immediate`                       |
-| scheduled_at     | int        | 执行定位键，即计划执行时间(毫秒)，后续查询与导出须原样传入             |
-| task_id          | int        | 本次立即执行的 ID（即任务历史中的执行 ID），后续查询与导出必须原样传入，用于区分同一毫秒的多次执行。正常情况下必有值；后台升级期间可能为 null，此时采集已下发，不要重新下发，只能按 `scheduled_at` 查询 |
+| scheduled_at     | int        | 计划执行时间(毫秒)；不用 `execution_id` 定位时，后续查询与导出须原样传入 |
+| task_id          | int        | 与 `execution_id` 相同；不用 `execution_id` 定位时，后续查询与导出必须原样传入，用于区分同一毫秒的多次执行 |
 | name             | str        | 任务名称                                       |
 | collection_type  | str        | 采集类型                                       |
 | collector_config | dict       | 实际生效的采集参数                                  |
@@ -114,6 +118,8 @@ config 字段：
   "code": 200,
   "message": "OK",
   "data": {
+    "execution_id": 31,
+    "report_url": "https://bkmonitor.example.com/?bizId=2#/trace/profiling-explore?profiling=...",
     "schedule_type": "immediate",
     "scheduled_at": 1700000000000,
     "task_id": 31,

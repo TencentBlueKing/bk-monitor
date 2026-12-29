@@ -1,9 +1,11 @@
 """主动 Profiling 外部接口测试（应用态与用户态）：不经过 MCP 用户与权限校验，页面接口、CMDB 与制品库全部替换为桩。"""
 
+import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import unquote
 
 import pytest
 import yaml
@@ -21,6 +23,7 @@ from kernel_api.mcp_read_routes import is_user_gateway_route
 from kernel_api.middlewares import authentication
 from kernel_api.resource import apm as facade
 from kernel_api.resource import apm_active_profiling as app_api
+from kernel_api.resource import apm_active_profiling_plan as plan_api
 
 BASE = Path(__file__).resolve().parents[2]
 APIGW = BASE / "support-files" / "apigw"
@@ -103,6 +106,22 @@ EXECUTIONS = [
 ]
 
 
+# 业务 2 的计划，已停用
+PLAN = {
+    "task_id": PLAN_ID,
+    "name": "baseline",
+    "task_status": "disabled",
+    "deployment_status": "success",
+    "collection_method": "perf",
+    "collection_type": "native_cpu",
+    "target_config": {"node_type": "INSTANCE", "nodes": [{"bk_host_id": 1}]},
+    "process_selector": {"type": "command", "config": {"match_pattern": "demo", "enable_dynamic_collection": True}},
+    "schedule": {"type": "cron", "timezone": "Asia/Shanghai", "cron_expression": "0 2 * * *"},
+    "collector_config": {"duration_sec": 30, "frequency_hz": 99, "stack_unwind": "fp"},
+    "resource_guard_config": {"auto_stop_on_resource_pressure": True, "max_disk_usage": 1024, "min_mem_level": 100},
+}
+
+
 def _backend_detail(bk_biz_id, scheduled_at, task_id=None, schedule_type=None, **_kwargs):
     """按后台 get_execution 的规则过滤：不带 task_id 时只找立即执行，带 task_id 时按 task_id，
     传入执行方式时再按执行方式过滤；按执行方式的过滤在后台的真实逻辑见 apm 侧的撞号用例"""
@@ -119,7 +138,12 @@ def _backend_detail(bk_biz_id, scheduled_at, task_id=None, schedule_type=None, *
 def web(monkeypatch):
     """页面主动采集 Resource 与后台执行详情的桩，返回值按名称配置；任务历史与页面执行详情不应再被调用"""
     calls = {}
-    returns = {"SubmitTaskResource": {"task_id": TASK_ID}, "BackendExecutionDetail": _backend_detail}
+    returns = {
+        "SubmitTaskResource": {"task_id": TASK_ID},
+        "BackendExecutionDetail": _backend_detail,
+        "QueryResultDataTypesResource": {"data_types": []},
+        "ListTasksResource": {"columns": [], "data": [PLAN], "page": 1, "page_size": 100, "total": 1},
+    }
 
     def stub(name):
         def request(_self, request_data=None, **kwargs):
@@ -137,10 +161,31 @@ def web(monkeypatch):
         "QueryResultsResource",
         "QueryResultDataTypesResource",
         "ExportResultsResource",
+        "ActiveProfilingMetaConfigResource",
+        "ListTasksResource",
+        "EditTaskResource",
+        "SwitchTaskResource",
+        "DeleteTaskResource",
     ):
         monkeypatch.setattr(getattr(WEB, name), "request", stub(name))
     monkeypatch.setattr(app_api.QueryActiveProfilingExecutionDetailResource, "request", stub("BackendExecutionDetail"))
+    monkeypatch.setattr(app_api, "ActiveProfilingExecution", SimpleNamespace(objects=_ExecutionTable()))
     return SimpleNamespace(calls=calls, returns=returns)
+
+
+class _ExecutionTable:
+    """执行表的桩：只支持等值过滤后取第一行，业务 2、租户 system 下是 EXECUTIONS 这几行"""
+
+    def __init__(self, rows=None):
+        self.rows = rows or [
+            {"bk_tenant_id": "system", "bk_biz_id": 2, "scheduled_at": SCHEDULED_AT, **row} for row in EXECUTIONS
+        ]
+
+    def filter(self, **conditions):
+        return _ExecutionTable([row for row in self.rows if conditions.items() <= row.items()] or [None])
+
+    def first(self):
+        return self.rows[0] and SimpleNamespace(**self.rows[0])
 
 
 @pytest.fixture
@@ -277,6 +322,13 @@ UNAUTHORIZED_REQUESTS = [
             "ip": "127.0.0.1",
         },
     ),
+    ("get_config", {"bk_biz_id": 3}),
+    ("create_plan", {**START_ARGS, "bk_biz_id": 3, "name": "baseline", "schedule": PLAN["schedule"]}),
+    ("list_plans", {"bk_biz_id": 3}),
+    ("update_plan", {"bk_biz_id": 3, "task_id": PLAN_ID, "name": "renamed"}),
+    ("switch_plan", {"bk_biz_id": 3, "task_id": PLAN_ID, "enabled": True}),
+    ("delete_plan", {"bk_biz_id": 3, "task_id": PLAN_ID}),
+    ("list_executions", {"bk_biz_id": 3, "start_time": SCHEDULED_AT, "end_time": SCHEDULED_AT}),
 ]
 
 
@@ -428,7 +480,7 @@ def test_operator_declared_to_the_gateway_reaches_the_permission_check(
 # -------------------- 用户态接口 -------------------- #
 
 
-@pytest.mark.parametrize("endpoint", ["start", "query_result", "export_result"])
+@pytest.mark.parametrize("endpoint", [endpoint for endpoint, __ in UNAUTHORIZED_REQUESTS])
 @pytest.mark.parametrize(
     "user",
     [
@@ -634,6 +686,190 @@ def test_query_succeeded_host_without_samples_returns_empty_items(web):
     assert "QueryResultsResource" not in web.calls
 
 
+# -------------------- 按执行 ID 定位 -------------------- #
+
+
+@pytest.mark.parametrize(
+    ("execution_id", "backend_key"),
+    [
+        # 同一毫秒的两次立即执行各自定位
+        (TASK_ID, {}),
+        (OTHER_TASK_ID, {"task_id": OTHER_TASK_ID}),
+        # 计划执行的执行 ID 是执行行 id，换成计划 ID 去查
+        (40, {"schedule_type": "cron", "task_id": PLAN_ID}),
+    ],
+)
+def test_query_by_execution_id_only(web, execution_id, backend_key):
+    result = app_api.QueryActiveProfilingAppResource().request(bk_biz_id=2, execution_id=execution_id)
+
+    assert web.calls["BackendExecutionDetail"] == [_backend_key(**backend_key)]
+    assert result["execution_id"] == execution_id
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"execution_id": 99},
+        {"bk_biz_id": 9},
+        # 同时传了其他定位字段但不是同一次执行，不能悄悄按其中一个查
+        {"task_id": OTHER_TASK_ID},
+        {"schedule_type": "cron"},
+        {"scheduled_at": SCHEDULED_AT + 1},
+    ],
+)
+def test_query_by_execution_id_rejects_missing_or_mismatched_execution(web, overrides):
+    with pytest.raises(ValidationError, match="执行记录不存在"):
+        app_api.QueryActiveProfilingAppResource().request(**{"bk_biz_id": 2, "execution_id": TASK_ID, **overrides})
+    assert "BackendExecutionDetail" not in web.calls
+
+
+def test_query_by_execution_id_of_execution_reported_without_task_id(web):
+    """早期的立即执行没有上报 task_id，执行行里是 0，不能拿 0 去匹配样本标签"""
+    row = {"id": 5, "task_id": 0, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
+    app_api.ActiveProfilingExecution.objects.rows = [{"bk_tenant_id": "system", "bk_biz_id": 2, **row}]
+    app_api.QueryActiveProfilingAppResource().request(bk_biz_id=2, execution_id=5)
+    assert web.calls["BackendExecutionDetail"] == [_backend_key(task_id=None)]
+
+
+@pytest.mark.parametrize(
+    ("key", "field"),
+    [
+        ({}, "schedule_type"),
+        ({"schedule_type": "immediate"}, "scheduled_at"),
+        ({"scheduled_at": SCHEDULED_AT}, "schedule_type"),
+    ],
+)
+def test_query_requires_execution_id_or_the_full_key(web, key, field):
+    with pytest.raises(CustomException, match=field):
+        app_api.QueryActiveProfilingAppResource().request(bk_biz_id=2, **key)
+
+
+# -------------------- 结果链接 -------------------- #
+
+
+def _link_state(url):
+    """拆出链接的业务与页面状态；前端按 collection.result 定位这次执行"""
+    site, profiling = url.split("#/trace/profiling-explore?profiling=")
+    state = json.loads(unquote(profiling))
+    assert (state["view"], state["collection"]["tab"]) == ({"tab": "collection"}, "results")
+    return site, state["collection"]["result"]
+
+
+@pytest.fixture
+def monitor_host(settings):
+    settings.BK_MONITOR_HOST = "https://monitor.example.com/o/bk_monitorv3/"
+    return settings.BK_MONITOR_HOST
+
+
+def test_start_returns_execution_id_and_report_url(web, cmdb, monitor_host):
+    result = app_api.StartActiveProfilingAppResource().request(**START_ARGS)
+
+    assert result["execution_id"] == result["task_id"] == TASK_ID
+    assert _link_state(result["report_url"]) == (
+        f"{monitor_host}?bizId=2",
+        {"schedule_type": "immediate", "scheduled_at": result["scheduled_at"], "scope": "execution"},
+    )
+
+
+def test_query_report_url_opens_the_requested_host(web, monitor_host):
+    key = {"schedule_type": "immediate", "scheduled_at": SCHEDULED_AT}
+    result = app_api.QueryActiveProfilingAppResource().request(**EXECUTION_KEY)
+    assert _link_state(result["report_url"])[1] == {**key, "scope": "execution"}
+
+    result = app_api.QueryActiveProfilingAppResource().request(**EXECUTION_KEY, ip="127.0.0.1")
+    assert _link_state(result["report_url"])[1] == {**key, "scope": "host", "bk_host_id": 1}
+
+
+def test_planned_execution_report_url_carries_the_plan_id(web, monitor_host):
+    # 前端恢复计划执行的链接时必须有计划 ID，否则整个定位条件被丢弃
+    result = app_api.QueryActiveProfilingAppResource().request(bk_biz_id=2, execution_id=40)
+    assert _link_state(result["report_url"])[1] == {
+        "schedule_type": "cron",
+        "scheduled_at": SCHEDULED_AT,
+        "task_id": PLAN_ID,
+        "scope": "execution",
+    }
+
+
+# -------------------- 就绪与终止标志 -------------------- #
+
+
+@pytest.fixture
+def seconds_after_finish(monkeypatch):
+    """把当前时间固定在采集结束后若干秒"""
+
+    def _set(seconds):
+        monkeypatch.setattr(app_api.time, "time", lambda: FINISHED_AT / 1000 + seconds)
+
+    return _set
+
+
+@pytest.mark.parametrize(
+    ("status", "data_types", "seconds", "ready", "terminal"),
+    [
+        ("running", [], 0, False, False),
+        ("parsing", [], 10, False, False),
+        # 成功但数据还没入库：继续等；超过 5 分钟仍没有就不再等
+        ("succeed", [], 60, False, False),
+        ("succeed", [], 301, False, True),
+        ("succeed", [{"key": "cpu/nanoseconds"}], 40, True, True),
+        ("partial_succeed", [{"key": "cpu/nanoseconds"}], 40, True, True),
+        ("failed", [], 1, False, True),
+        ("timeout", [], 1, False, True),
+        ("cancelled", [], 1, False, True),
+        ("unknown", [], 1, False, True),
+        ("outdate", [], 1, False, True),
+    ],
+)
+def test_query_tells_whether_to_keep_waiting(web, seconds_after_finish, status, data_types, seconds, ready, terminal):
+    seconds_after_finish(seconds)
+    web.returns["BackendExecutionDetail"] = _detail(_host(status=status))
+    web.returns["QueryResultDataTypesResource"] = {"data_types": data_types}
+    result = app_api.QueryActiveProfilingAppResource().request(**EXECUTION_KEY)
+
+    host = result["hosts"][0]
+    assert (host["ready"], host["terminal"]) == (ready, terminal)
+    assert (result["ready"], result["terminal"]) == (ready, terminal)
+
+
+def test_execution_is_terminal_only_when_every_host_is(web, seconds_after_finish):
+    """按主机各自查数据：一台已入库、一台失败、一台还没入库时继续等；等到后整次执行不用再等，但不算全部就绪"""
+    seconds_after_finish(60)
+    hosts = [_host(bk_host_id=1), _host(bk_host_id=2, status="failed"), _host(bk_host_id=3)]
+    web.returns["BackendExecutionDetail"] = lambda **_kwargs: _detail(*[dict(host) for host in hosts])
+    stored = {1}
+    web.returns["QueryResultDataTypesResource"] = lambda bk_host_id, **_kwargs: {
+        "data_types": [{"key": "cpu/nanoseconds"}] if bk_host_id in stored else []
+    }
+
+    result = app_api.QueryActiveProfilingAppResource().request(**EXECUTION_KEY)
+    assert [host["ready"] for host in result["hosts"]] == [True, False, False]
+    assert (result["ready"], result["terminal"]) == (False, False)
+
+    stored.add(3)
+    result = app_api.QueryActiveProfilingAppResource().request(**EXECUTION_KEY)
+    assert [host["ready"] for host in result["hosts"]] == [True, False, True]
+    assert (result["ready"], result["terminal"]) == (False, True)
+    # 失败的主机没有数据可查，样本按 task_id 标签精确匹配
+    assert {call["bk_host_id"] for call in web.calls["QueryResultDataTypesResource"]} == {1, 3}
+    assert {call["task_id"] for call in web.calls["QueryResultDataTypesResource"]} == {TASK_ID}
+
+
+def test_query_suggests_collector_config_for_empty_profile(web):
+    message = (
+        "empty profile: target processes used 130ms of CPU during the 10s sampling window; "
+        "at 99hz a sample needs 10.1ms of CPU from one thread on one CPU"
+    )
+    web.returns["BackendExecutionDetail"] = _detail(
+        _host(bk_host_id=1, status="failed", error_type="empty_profile", message=message),
+        _host(bk_host_id=2, status="failed", error_type="process_not_found", message="no process"),
+    )
+    hosts = app_api.QueryActiveProfilingAppResource().request(**EXECUTION_KEY)["hosts"]
+
+    assert hosts[0]["suggestion"]["collector_config"] == {"frequency_hz": 999, "duration_sec": 10}
+    assert "suggestion" not in hosts[1]
+
+
 @pytest.mark.parametrize("host", [{"ip": "127.0.0.3"}, {"bk_host_id": 9}])
 def test_query_rejects_host_outside_execution(web, host):
     with pytest.raises(ValidationError) as error:
@@ -659,6 +895,18 @@ def test_export_filters_samples_by_task_id(web, storage):
     assert result["host"]["bk_host_id"] == 1
 
 
+def test_export_by_execution_id_returns_the_host_link(web, storage, monitor_host):
+    web.returns.update(
+        QueryResultDataTypesResource={"data_types": [{"key": "cpu/nanoseconds"}]},
+        ExportResultsResource=SimpleNamespace(content=b"gzip-pprof"),
+    )
+    result = app_api.ExportActiveProfilingAppResource().request(bk_biz_id=2, execution_id=40, bk_host_id=1)
+
+    assert web.calls["ExportResultsResource"][0]["task_id"] == PLAN_ID
+    link = _link_state(result["report_url"])[1]
+    assert (link["scope"], link["bk_host_id"], link["task_id"]) == ("host", 1, PLAN_ID)
+
+
 @pytest.mark.parametrize(
     ("host", "message"),
     [
@@ -680,6 +928,147 @@ def test_export_requires_a_host(web, storage):
     with pytest.raises(CustomException, match="bk_host_id 与 ip 至少传一个"):
         app_api.ExportActiveProfilingAppResource().request(**EXECUTION_KEY)
     assert "BackendExecutionDetail" not in web.calls
+
+
+# -------------------- 计划、执行列表与配置 -------------------- #
+
+CREATE_ARGS = {**START_ARGS, "name": "nightly", "schedule": {"type": "cron", "cron_expression": "0 2 * * *"}}
+
+
+def test_create_plan_returns_the_plan_id_from_backend(web, cmdb):
+    web.returns["SubmitTaskResource"] = {"task_id": 8}
+    result = plan_api.CreateActiveProfilingPlanAppResource().request(**CREATE_ARGS)
+
+    (payload,) = web.calls["SubmitTaskResource"]
+    assert payload["bk_biz_id"] == 2
+    assert payload["schedule"]["cron_expression"] == "0 2 * * *"
+    assert payload["target_config"] == {"node_type": "INSTANCE", "nodes": [{"bk_host_id": 1}]}
+    # 未传的采集参数用页面默认值
+    assert payload["collector_config"] == {"duration_sec": 10, "frequency_hz": 99, "stack_unwind": "fp"}
+    assert (result["task_id"], result["name"]) == (8, "nightly")
+    assert result["hosts"] == [{"bk_host_id": 1, "ip": "127.0.0.1"}]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"name": PLAN["name"]}, "已被计划 7 使用"),
+        ({"ips": ["127.0.0.3"]}, "127.0.0.3"),
+        ({"schedule": {"type": "cron", "cron_expression": "每天"}}, "cron_expression"),
+    ],
+)
+def test_create_plan_reports_bad_requests_before_submit(web, cmdb, overrides, message):
+    with pytest.raises(ValidationError, match=message):
+        plan_api.CreateActiveProfilingPlanAppResource().request(**{**CREATE_ARGS, **overrides})
+    assert "SubmitTaskResource" not in web.calls
+
+
+def test_plan_page_checks_are_reported_as_bad_requests(web, cmdb):
+    """页面 Resource 用 ValueError 报的业务错误（如主机要先手动升级 bkmonitorbeat）按 400 返回原因"""
+
+    def reject(**_kwargs):
+        raise ValueError("以下主机需要手动升级")
+
+    web.returns["SubmitTaskResource"] = reject
+    with pytest.raises(ValidationError, match="手动升级"):
+        plan_api.CreateActiveProfilingPlanAppResource().request(**CREATE_ARGS)
+
+
+def test_list_plans_drops_page_columns(web):
+    result = plan_api.ListActiveProfilingPlansAppResource().request(bk_biz_id=2)
+    assert result["data"] == [PLAN]
+    assert "columns" not in result
+    assert web.calls["ListTasksResource"] == [{"bk_biz_id": 2, "page": 1, "page_size": 20}]
+
+
+def test_update_plan_keeps_fields_not_passed(web):
+    plan_api.UpdateActiveProfilingPlanAppResource().request(
+        bk_biz_id=2, task_id=PLAN_ID, collector_config={"frequency_hz": 199}
+    )
+    (payload,) = web.calls["EditTaskResource"]
+    assert payload["collector_config"] == {"duration_sec": 30, "frequency_hz": 199, "stack_unwind": "fp"}
+    assert {field: payload[field] for field in ("name", "schedule", "target_config")} == {
+        field: PLAN[field] for field in ("name", "schedule", "target_config")
+    }
+
+
+def test_switch_plan(web):
+    result = plan_api.SwitchActiveProfilingPlanAppResource().request(bk_biz_id=2, task_id=PLAN_ID, enabled=True)
+    assert result == {"task_id": PLAN_ID, "enabled": True}
+    assert web.calls["SwitchTaskResource"] == [{"bk_biz_id": 2, "task_id": PLAN_ID, "enabled": True}]
+
+
+def test_delete_plan_requires_disabling_first(web):
+    web.returns["ListTasksResource"] = {"data": [{**PLAN, "task_status": "enabled"}], "total": 1}
+    with pytest.raises(ValidationError, match="请先停用"):
+        plan_api.DeleteActiveProfilingPlanAppResource().request(bk_biz_id=2, task_id=PLAN_ID)
+    assert "DeleteTaskResource" not in web.calls
+
+    web.returns["ListTasksResource"] = {"data": [PLAN], "total": 1}
+    result = plan_api.DeleteActiveProfilingPlanAppResource().request(bk_biz_id=2, task_id=PLAN_ID)
+    assert result == {"task_id": PLAN_ID, "deleted": True}
+    assert web.calls["DeleteTaskResource"] == [{"bk_biz_id": 2, "task_id": PLAN_ID}]
+
+
+@pytest.mark.parametrize(
+    ("resource", "params", "page_resource"),
+    [
+        ("UpdateActiveProfilingPlanAppResource", {"name": "renamed"}, "EditTaskResource"),
+        ("SwitchActiveProfilingPlanAppResource", {"enabled": True}, "SwitchTaskResource"),
+        ("DeleteActiveProfilingPlanAppResource", {}, "DeleteTaskResource"),
+    ],
+)
+def test_plan_of_another_business_is_rejected(web, resource, params, page_resource):
+    # 列表只返回业务 2 自己的计划，计划 9 不在其中
+    with pytest.raises(ValidationError, match="计划 9 不属于业务 2"):
+        getattr(plan_api, resource)().request(bk_biz_id=2, task_id=9, **params)
+    assert page_resource not in web.calls
+
+
+def test_list_executions_of_a_plan_returns_execution_ids(web):
+    web.returns["ListExecutionsResource"] = {
+        "task_columns": [],
+        "data": [{"id": 40, "task_id": PLAN_ID}, {"id": None, "task_id": PLAN_ID}],
+        "total": None,
+    }
+    # 秒与毫秒都接受，统一换成毫秒；不受 MCP 查询 24 小时跨度的限制
+    result = plan_api.ListActiveProfilingExecutionsAppResource().request(
+        bk_biz_id=2, task_id=PLAN_ID, start_time=1_800_000_000, end_time=SCHEDULED_AT + 7 * 86400 * 1000
+    )
+    assert web.calls["ListExecutionsResource"] == [
+        {
+            "bk_biz_id": 2,
+            "start_time": SCHEDULED_AT,
+            "end_time": SCHEDULED_AT + 7 * 86400 * 1000,
+            "offset": 0,
+            "limit": 20,
+            "filters": {"task_id": PLAN_ID},
+        }
+    ]
+    assert [row["execution_id"] for row in result["data"]] == [40, None]
+    assert (result["total"], "task_columns" in result) == (None, False)
+
+
+def test_list_executions_without_plan_lists_the_whole_business(web):
+    web.returns["ListExecutionsResource"] = {"data": [], "total": 0}
+    plan_api.ListActiveProfilingExecutionsAppResource().request(
+        bk_biz_id=2, start_time=SCHEDULED_AT, end_time=SCHEDULED_AT
+    )
+    assert "filters" not in web.calls["ListExecutionsResource"][0]
+    with pytest.raises(CustomException, match="start_time 不能大于 end_time"):
+        plan_api.ListActiveProfilingExecutionsAppResource().request(
+            bk_biz_id=2, start_time=SCHEDULED_AT + 1, end_time=SCHEDULED_AT
+        )
+
+
+def test_config_and_plan_list_work_before_the_business_is_enabled(web, disabled_businesses):
+    """未开通时要能读到开通状态与已有计划，其余接口都先提示开通"""
+    disabled_businesses.add(2)
+    web.returns["ActiveProfilingMetaConfigResource"] = {"enabled": False}
+    assert plan_api.GetActiveProfilingConfigAppResource().request(bk_biz_id=2) == {"enabled": False}
+    assert plan_api.ListActiveProfilingPlansAppResource().request(bk_biz_id=2)["data"] == [PLAN]
+    with pytest.raises(ValidationError, match="未开通"):
+        plan_api.SwitchActiveProfilingPlanAppResource().request(bk_biz_id=2, task_id=PLAN_ID, enabled=True)
 
 
 # -------------------- 路由与网关定义 -------------------- #
@@ -718,7 +1107,16 @@ def test_external_gateway_resources_route_to_viewset(directory, viewset_name, mo
         f"/api/v4/{module}/start/": app_api.StartActiveProfilingAppResource,
         f"/api/v4/{module}/query_result/": app_api.QueryActiveProfilingAppResource,
         f"/api/v4/{module}/export_result/": app_api.ExportActiveProfilingAppResource,
+        f"/api/v4/{module}/get_config/": plan_api.GetActiveProfilingConfigAppResource,
+        f"/api/v4/{module}/create_plan/": plan_api.CreateActiveProfilingPlanAppResource,
+        f"/api/v4/{module}/list_plans/": plan_api.ListActiveProfilingPlansAppResource,
+        f"/api/v4/{module}/update_plan/": plan_api.UpdateActiveProfilingPlanAppResource,
+        f"/api/v4/{module}/switch_plan/": plan_api.SwitchActiveProfilingPlanAppResource,
+        f"/api/v4/{module}/delete_plan/": plan_api.DeleteActiveProfilingPlanAppResource,
+        f"/api/v4/{module}/list_executions/": plan_api.ListActiveProfilingExecutionsAppResource,
     }
+    # 每个接口都有越权用例，新增接口漏掉业务权限校验时会失败
+    assert {route.endpoint for route in viewset.resource_routes} == {endpoint for endpoint, __ in UNAUTHORIZED_REQUESTS}
     # 用户态路由必须登记，中间件才会强制要求网关验证过的用户
     assert {is_user_gateway_route(path) for path in routes} == {directory == "user"}
 
@@ -739,7 +1137,19 @@ def test_external_gateway_resources_route_to_viewset(directory, viewset_name, mo
 
 
 @pytest.mark.parametrize(
-    "operation", ["start_active_profiling", "query_active_profiling_result", "export_active_profiling_result"]
+    "operation",
+    [
+        "start_active_profiling",
+        "query_active_profiling_result",
+        "export_active_profiling_result",
+        "get_active_profiling_config",
+        "create_active_profiling_plan",
+        "list_active_profiling_plans",
+        "update_active_profiling_plan",
+        "switch_active_profiling_plan",
+        "delete_active_profiling_plan",
+        "list_active_profiling_executions",
+    ],
 )
 def test_user_api_docs_share_parameters_and_responses_with_the_app_docs(operation):
     """两套接口共用实现，文档只有功能与认证说明不同，参数和返回部分一起修改"""

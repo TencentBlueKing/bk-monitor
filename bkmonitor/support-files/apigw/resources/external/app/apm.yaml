@@ -287,3 +287,129 @@ paths:
           userVerifiedRequired: false
           resourcePermissionRequired: true
         descriptionEn: "export the pprof file of one host in an active profiling execution"
+  /app/apm/active_profiling/get_config/:
+    post:
+      operationId: apm_get_active_profiling_config
+      description: 查询业务是否已开通主动 Profiling，以及采集参数的默认值与可选值
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/get_config/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "get the default parameters and options of active profiling"
+  /app/apm/active_profiling/create_plan/:
+    post:
+      operationId: apm_create_active_profiling_plan
+      description: 创建主动 Profiling 的指定时间或周期计划，返回计划 ID
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/create_plan/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "create a scheduled or periodic active profiling plan"
+  /app/apm/active_profiling/list_plans/:
+    post:
+      operationId: apm_list_active_profiling_plans
+      description: 查询主动 Profiling 计划列表，含采集配置与部署状态
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/list_plans/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "list active profiling plans"
+  /app/apm/active_profiling/update_plan/:
+    post:
+      operationId: apm_update_active_profiling_plan
+      description: 修改主动 Profiling 计划并重新下发，未传的字段保持不变
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/update_plan/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "update an active profiling plan"
+  /app/apm/active_profiling/switch_plan/:
+    post:
+      operationId: apm_switch_active_profiling_plan
+      description: 启用或停用主动 Profiling 计划
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/switch_plan/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "enable or disable an active profiling plan"
+  /app/apm/active_profiling/delete_plan/:
+    post:
+      operationId: apm_delete_active_profiling_plan
+      description: 删除已停用的主动 Profiling 计划
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/delete_plan/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "delete a disabled active profiling plan"
+  /app/apm/active_profiling/list_executions/:
+    post:
+      operationId: apm_list_active_profiling_executions
+      description: 查询主动 Profiling 的执行列表，可按计划筛选，返回每次执行的执行 ID
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/apm_active_profiling/list_executions/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+          resourcePermissionRequired: true
+        descriptionEn: "list active profiling executions, optionally of one plan"

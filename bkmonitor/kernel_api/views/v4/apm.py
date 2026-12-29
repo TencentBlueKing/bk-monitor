@@ -38,6 +38,15 @@ from kernel_api.resource.apm_active_profiling import (
     QueryActiveProfilingAppResource,
     StartActiveProfilingAppResource,
 )
+from kernel_api.resource.apm_active_profiling_plan import (
+    CreateActiveProfilingPlanAppResource,
+    DeleteActiveProfilingPlanAppResource,
+    GetActiveProfilingConfigAppResource,
+    ListActiveProfilingExecutionsAppResource,
+    ListActiveProfilingPlansAppResource,
+    SwitchActiveProfilingPlanAppResource,
+    UpdateActiveProfilingPlanAppResource,
+)
 
 
 class ApmProfileQueryWebViewSet(ProfileQueryViewSet):
@@ -129,6 +138,13 @@ class ApmActiveProfilingViewSet(ResourceViewSet):
         ResourceRoute("POST", StartActiveProfilingAppResource, endpoint="start"),
         ResourceRoute("POST", QueryActiveProfilingAppResource, endpoint="query_result"),
         ResourceRoute("POST", ExportActiveProfilingAppResource, endpoint="export_result"),
+        ResourceRoute("POST", GetActiveProfilingConfigAppResource, endpoint="get_config"),
+        ResourceRoute("POST", CreateActiveProfilingPlanAppResource, endpoint="create_plan"),
+        ResourceRoute("POST", ListActiveProfilingPlansAppResource, endpoint="list_plans"),
+        ResourceRoute("POST", UpdateActiveProfilingPlanAppResource, endpoint="update_plan"),
+        ResourceRoute("POST", SwitchActiveProfilingPlanAppResource, endpoint="switch_plan"),
+        ResourceRoute("POST", DeleteActiveProfilingPlanAppResource, endpoint="delete_plan"),
+        ResourceRoute("POST", ListActiveProfilingExecutionsAppResource, endpoint="list_executions"),
     ]
 
 
