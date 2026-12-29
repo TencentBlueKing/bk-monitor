@@ -5,6 +5,29 @@ const test = require('node:test');
 const ts = require('typescript');
 const vue = require('../src/trace/node_modules/vue');
 
+// TSX 经 vue.h 转译，字符串标签不会像构建期 @vue/babel-plugin-jsx 那样解析全局组件，这里补齐 i18n-t。
+const I18nT = {
+  inheritAttrs: false,
+  props: { keypath: { type: String, required: true }, tag: { type: String, default: 'span' } },
+  setup(props, { slots }) {
+    return () => {
+      const parts = [];
+      let last = 0;
+      for (const match of props.keypath.matchAll(/\{(\w+)\}/g)) {
+        parts.push(props.keypath.slice(last, match.index), slots[match[1]]?.() ?? match[0]);
+        last = match.index + match[0].length;
+      }
+      parts.push(props.keypath.slice(last));
+      return vue.h(props.tag, parts.flat().filter(part => part !== ''));
+    };
+  },
+};
+const jsx = new Proxy(vue, {
+  get: (target, key) => (key === 'h'
+    ? (type, ...rest) => target.h(type === 'i18n-t' ? I18nT : type, ...rest)
+    : target[key]),
+});
+
 const trace = path.resolve(__dirname, '../src/trace');
 const root = path.join(trace, 'pages/alarm-center/common-detail/components/alarm-view/governance');
 
@@ -58,7 +81,7 @@ function loader(mocks = {}) {
     assert.deepEqual(diagnostics, []);
     const exports = {};
     cache.set(file, exports);
-    new Function('require', 'exports', 'vue', 'window', outputText)(id => load(id, path.dirname(file)), exports, vue, mocks.window);
+    new Function('require', 'exports', 'vue', 'window', outputText)(id => load(id, path.dirname(file)), exports, jsx, mocks.window);
     return exports;
   }
   return load;
@@ -440,11 +463,13 @@ test('治理视图展示全部匹配组、独立组时间、方向、压制原�
   const html = await render(detail(info, {
     status: 'matched', evaluated_at: 1797206402, notification: { source: 'suppressed', user_groups: [], follow_groups: [] },
   }));
-  for (const text of ['已命中', '告警分派已拦截', '普通通知已被降噪拦截', '另有：1 未生效规则组',
+  const text = html.replace(/<[^>]+>/g, '');
+  for (const value of ['已命中', '告警分派已拦截', '普通通知已被降噪拦截', '另有：1 未生效规则组',
     'group 7', 'group 8', 'group 9', 'chat-i', 'chat-shared', '不执行告警分派', 'drill', 'tags.team',
     '08:00:00 UTC+08:00', '08:00:01 UTC+08:00', '08:00:02 UTC+08:00']) {
-    assert.ok(html.includes(text), text);
+    assert.ok(text.includes(value), value);
   }
+  assert.match(html, /<span class="adg-count">1<\/span>/);
   assert.doesNotMatch(html, /inactive-chat|不执行 AI 分析|已送达/);
   const incomplete = await render(detail({ ...info, history_complete: false }));
   assert.match(incomplete, /部分规则历史不可用/);

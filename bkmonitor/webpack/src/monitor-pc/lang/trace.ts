@@ -613,6 +613,7 @@ export default {
   前往: 'Go to',
   /** 告警详情的「AI 诊断」入口 */
   'AI 诊断': 'AI Diagnosis',
+  '在恢复检测周期内无数据上报，告警已失效': 'No data reported during the recovery detection period. The alert has expired.',
   异常程度: 'Anomaly score',
   'Trace ID': 'Trace ID',
   'Pattern:': 'Pattern:',
