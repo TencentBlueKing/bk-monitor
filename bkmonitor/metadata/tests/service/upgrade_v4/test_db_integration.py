@@ -879,7 +879,6 @@ def test_phases_real_storage_plan_apply_verify_and_finalize(phase_io, records, t
     first, one = create()
     second, two = create(702, "synthetic_second")
     create(703, "synthetic_old", etl="bk_component_mysql")
-    create(704, "synthetic_special", etl="synthetic_unsupported")
     overview = run_phase("preflight", tmp_path, "--wait-timeout", "0")
     assert default.cluster_name in overview and other.cluster_name in overview
     assert not models.DataLink.objects.exists()
@@ -900,7 +899,7 @@ def test_phases_real_storage_plan_apply_verify_and_finalize(phase_io, records, t
     run_phase("apply", tmp_path, *options, "--preview")
     preview = json.loads((tmp_path / "preview.json").read_text())
     assert preview["vm_by_data_id"] == {"701": other.cluster_name, "702": default.cluster_name}
-    assert "704" in preview["blocked"]
+    assert not preview["blocked"]
     assert not models.DataLink.objects.exists()
     assert not (tmp_path / "migrate.json").exists()
 
@@ -963,6 +962,9 @@ def test_phases_no_output_or_query_failure_cannot_finalize(phase_io, records, tm
     api.unify_query.query_data.side_effect = RuntimeError("synthetic query failure")
     with pytest.raises(CommandError):
         run_phase("results", tmp_path, "--wait-timeout", "0", "--finalize")
+    advice = json.loads((tmp_path / "verify.json").read_text())["next_step"]
+    assert "重试 results" in advice and "先处理未完成的迁移" not in advice
+    assert "--finalize" in advice
     models.DataSource.delete_consul_config.assert_not_called()
 
 
@@ -1019,3 +1021,158 @@ def test_phases_storage_failure_stops_before_migration(phase_io, records, tmp_pa
         run_phase("apply", tmp_path, "--all")
     assert not models.DataLink.objects.exists()
     assert not (tmp_path / "migrate.json").exists()
+
+
+def test_preflight_syncs_once_and_excludes_builtin_events(phase_io, records, tmp_path, mocker, settings):
+    create, vm = records
+    create()
+    create(702, "synthetic_external", etl="bk_fta_event")
+    create(703, "synthetic_builtin")
+    settings.GSE_CUSTOM_EVENT_DATAID = 703
+    vm.is_default_cluster = False
+    vm.save()
+
+    def sync(*args, **kwargs):
+        vm.is_default_cluster = True
+        vm.save()
+
+    command = mocker.patch.object(prerequisites, "call_command", side_effect=sync)
+    for _ in range(2):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    command.assert_called_once_with("sync_cluster_config", bk_tenant_id="system")
+    run_phase("apply", tmp_path, "--all")
+    for name in ("preflight.md", "migrate.md"):
+        text = (tmp_path / name).read_text()
+        assert "701" in text and "702" not in text and "703" not in text
+    assert "可以继续迁移" in (tmp_path / "preflight.md").read_text()
+    plan = json.loads((tmp_path / "migrate.json").read_text())
+    assert not plan["blocked"]
+    assert plan["summary"]["跳过"] == len(plan["skipped"]) == 0
+    assert 'upgrade_v4 results "$D"' in (tmp_path / "migrate.md").read_text()
+
+
+@pytest.mark.parametrize("failure", [None, ValueError("synthetic failure")])
+def test_preflight_sync_failure_explains_next_step(phase_io, records, tmp_path, mocker, failure):
+    vm = records[1]
+    vm.is_default_cluster = False
+    vm.save()
+    mocker.patch.object(prerequisites, "call_command", side_effect=failure)
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    text = (tmp_path / "preflight.md").read_text()
+    assert "BKBase VM 初始化" in text and "暂不执行迁移" in text
+    assert "upgrade_v4 apply" not in text
+    assert not (tmp_path / "inventory.json").exists()
+
+
+def test_existing_input_issue_passes_without_cleanup(phase_io, records, tmp_path, mocker):
+    records[0]()
+    mocker.patch.object(verification, "tail_partitions", side_effect=ValueError("Kafka topic 元数据不可用"))
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    run_phase("apply", tmp_path, "--all")
+    api.unify_query.query_data.return_value = {"series": []}
+    run_phase("results", tmp_path, "--wait-timeout", "0", "--finalize")
+    report = (tmp_path / "verify.md").read_text()
+    assert "验收通过" in report and "Kafka topic 元数据不可用" in report and "保留旧链路" in report
+    models.DataSource.delete_consul_config.assert_not_called()
+
+
+def test_blocked_preflight_exits_nonzero_and_can_retry_in_place(phase_io, records, tmp_path):
+    create, _ = records
+    create()
+    source, _ = create(704, "synthetic_special", etl="synthetic_unsupported")
+    command = Command(stdout=StringIO(), stderr=StringIO())
+    argv = ["manage.py", "upgrade_v4", "--skip-checks", "preflight", str(tmp_path), "--wait-timeout", "0"]
+    with pytest.raises(SystemExit) as exc:
+        command.run_from_argv(argv)
+    assert exc.value.code == 1
+    report = json.loads((tmp_path / "preflight.json").read_text())
+    assert not report["success"] and "迁移入口" in report["blocked"]["704"][0]
+    assert "preflight" in report["next_step"]
+    text = (tmp_path / "preflight.md").read_text()
+    assert "704" in text and "synthetic_special" in text and "迁移入口" in text and "upgrade_v4 apply" not in text
+    with pytest.raises(CommandError, match="preflight"):
+        run_phase("apply", tmp_path, "--all")
+    source.etl_config = "bk_standard_v2_time_series"
+    source.save(update_fields=["etl_config"])
+    command.run_from_argv(argv)
+    assert json.loads((tmp_path / "preflight.json").read_text())["success"]
+    assert json.loads((tmp_path / "inventory.json").read_text())["summary"]["states"]["pending"] == 2
+
+
+@pytest.mark.parametrize("args", [[], ["--preview"]])
+@pytest.mark.parametrize("vm_args", [[], ["--vm-for-data-id", "702", "synthetic_vm"]])
+def test_apply_stops_if_source_becomes_blocked(phase_io, records, tmp_path, args, vm_args, mocker):
+    create, _ = records
+    create()
+    source, _ = create(702, "synthetic_second")
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    source.etl_config = "synthetic_unsupported"
+    source.save(update_fields=["etl_config"])
+    snapshot = (tmp_path / "inventory.json").read_bytes()
+    choices = mocker.patch("metadata.service.upgrade_v4.workflow.vm_choices")
+    with pytest.raises(CommandError):
+        run_phase("apply", tmp_path, "--all", *args, *vm_args)
+    choices.assert_not_called()
+    mocker.stop(choices)
+    path = tmp_path / ("preview.json" if args else "migrate.json")
+    report = json.loads(path.read_text())
+    assert not report["success"] and "702" in report["blocked"]
+    assert report["vm_by_data_id"] == {}
+    assert "preflight" in report["next_step"]
+    assert "upgrade_v4 preflight" in path.with_suffix(".md").read_text()
+    assert not models.DataLink.objects.exists()
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    assert (tmp_path / "inventory.json").read_bytes() == snapshot
+
+
+@pytest.mark.parametrize("probe", ["tail_partitions", "output_status"])
+def test_preflight_reports_unexpected_probe_errors(phase_io, records, tmp_path, mocker, probe):
+    records[0]()
+    if probe == "tail_partitions":
+        mocker.patch.object(verification, probe, side_effect=RuntimeError("synthetic timeout"))
+    else:
+        mocker.patch.object(verification, probe, return_value={"state": "error", "error": "synthetic timeout"})
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    report = json.loads((tmp_path / "preflight.json").read_text())
+    assert "synthetic timeout" in report["blocked"]["701"][0]
+
+
+def test_preflight_rejects_future_input(phase_io, records, tmp_path, mocker):
+    records[0]()
+    mocker.patch.object(verification, "kafka_status", return_value={"state": "future_time"})
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    assert "上报时区" in (tmp_path / "preflight.md").read_text()
+
+
+def test_preflight_rechecks_live_states_and_fills_only_skipped_samples(phase_io, records, tmp_path, mocker):
+    create, _ = records
+    create()
+    create(702, "synthetic_second")
+    path = tmp_path / "inventory.json"
+    models.DataSource.objects.filter(bk_data_id=702).update(is_enable=False)
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    original = json.loads(path.read_text())["baseline"]["results"]
+    assert original[1]["skipped"] == "skipped"
+
+    models.DataSource.objects.filter(bk_data_id=701).update(is_enable=False)
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    text = (tmp_path / "preflight.md").read_text()
+    assert "暂无可迁移来源" in text and "需单独处理的来源" not in text
+    assert text.count("| 跳过 |") == 2 and "| 待迁移 |" not in text
+
+    models.DataSource.objects.filter(bk_data_id=702).update(is_enable=True)
+    mocker.patch.object(verification, "tail_partitions", side_effect=ValueError("Kafka topic 元数据不可用"))
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    text = (tmp_path / "preflight.md").read_text()
+    assert "| 702 | synthetic_second | 待迁移 |" in text and text.count("| 跳过 |") == 1
+    samples = json.loads(path.read_text())["baseline"]["results"]
+    assert samples[0] == original[0]
+    assert samples[1]["data_id"] == 702 and samples[1]["kafka"]["state"] == "error"
+    run_phase("apply", tmp_path, "--all")
+    api.unify_query.query_data.return_value = {"series": []}
+    run_phase("results", tmp_path, "--wait-timeout", "0")
+    assert json.loads((tmp_path / "verify.json").read_text())["summary"]["existing_input_issue"] == 1
