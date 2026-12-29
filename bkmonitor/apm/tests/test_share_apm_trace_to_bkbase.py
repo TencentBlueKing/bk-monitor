@@ -80,6 +80,55 @@ def test_username_is_required_before_lookup(dependencies, username):
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("multi_tenant", [False, True])
+def test_direct_target_without_project_lookup(dependencies, settings, dry_run, multi_tenant):
+    settings.ENABLE_MULTI_TENANT_MODE = multi_tenant
+    tenant = dependencies.application.bk_tenant_id if multi_tenant else "system"
+    dependencies.source.bk_tenant_id = tenant
+    output = run(
+        "--namespace",
+        " target-project ",
+        "--target-bk-biz-id=789",
+        *(["--dry-run"] if dry_run else []),
+        biz_id=-42,
+        username=None,
+    )
+
+    dependencies.apps.assert_called_once_with(bk_biz_id=-42, app_name=APP)
+    dependencies.sources.assert_called_once_with(bk_tenant_id=tenant, bk_data_id=DATA_ID)
+    dependencies.spaces.get_space_detail.assert_not_called()
+    dependencies.namespaces.assert_not_called()
+    assert "target_bk_biz_id=789, namespace=target-project" in output
+    assert "未核验" in output
+    if dry_run:
+        dependencies.source.apply_to_namespace.assert_not_called()
+    else:
+        dependencies.source.apply_to_namespace.assert_called_once_with(target_namespace="target-project", bk_biz_id=789)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--target-bk-biz-id=789",),
+        ("--namespace=  ", "--target-bk-biz-id=789"),
+        ("--namespace=bklog", "--target-bk-biz-id=789"),
+        ("--namespace= bkmonitor ", "--target-bk-biz-id=789"),
+        ("--namespace=" + "a" * 65, "--target-bk-biz-id=789"),
+        ("--namespace=target", "--target-bk-biz-id=0"),
+        ("--namespace=target", "--target-bk-biz-id=-1"),
+        ("--namespace=target", "--target-bk-biz-id=invalid"),
+        ("--namespace=target", "--target-bk-biz-id=789", "--bk-username", USERNAME),
+    ],
+)
+def test_invalid_direct_target_does_not_fall_back_to_lookup(dependencies, args):
+    with pytest.raises(CommandError):
+        run(*args, username=None)
+    dependencies.apps.assert_not_called()
+    dependencies.namespaces.assert_not_called()
+    dependencies.source.apply_to_namespace.assert_not_called()
+
+
 def test_preview_does_not_grant_another_user_access(dependencies):
     dependencies.namespaces.side_effect = [[project()], []]
     run("--namespace", NAMESPACE, "--dry-run", username=" first-user ")
@@ -350,11 +399,12 @@ def test_application_must_exist_in_requested_space(dependencies):
     dependencies.source.apply_to_namespace.assert_not_called()
 
 
+@pytest.mark.parametrize("direct", [False, True])
 @pytest.mark.parametrize(
     "mode, error",
     [("shared", "共享 Trace"), ("missing", "不存在 Trace Data ID"), ("v3", "V4"), ("unregistered", "尚未.*登记")],
 )
-def test_unsupported_trace_does_not_share(dependencies, mode, error):
+def test_unsupported_trace_does_not_share(dependencies, mode, error, direct):
     trace = dependencies.application.trace_datasource
     if mode == "shared":
         trace.shared_datasource_id = 1
@@ -366,7 +416,10 @@ def test_unsupported_trace_does_not_share(dependencies, mode, error):
         dependencies.registrations.return_value = None
 
     with pytest.raises(CommandError, match=error):
-        run()
+        if direct:
+            run("--namespace", NAMESPACE, "--target_bk_biz_id=789", username=None)
+        else:
+            run()
     dependencies.namespaces.assert_not_called()
     dependencies.source.apply_to_namespace.assert_not_called()
 
