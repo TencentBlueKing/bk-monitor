@@ -38,6 +38,7 @@ import GroupConfig from './views/group-config';
 import RuleList from './views/rule-list';
 import EmptyStatus from '@/components/empty-status/empty-status';
 import NavBar from '@/components/nav-bar/nav-bar';
+import { useLatch } from '@/hooks/use-latch';
 import { useAppReadonlyInject } from '@/pages/provider';
 import { useAppStore } from '@/store/modules/app';
 
@@ -59,6 +60,8 @@ export default defineComponent({
     const store = useGovernanceStore();
     /** 编辑流程 hook，管理面板、错误与提交状态 */
     const flow = useWorkflow();
+    /** 单行规则编辑器首次打开后保持挂载，关闭时只隐藏抽屉 */
+    const editorOpened = useLatch(() => !!flow.editor.value);
     /** 是否处于规则组配置页（新建或编辑） */
     const config = computed(() => route.name !== 'alarm-governance');
     /** 编辑态的规则组 ID，新建时为 undefined */
@@ -102,11 +105,18 @@ export default defineComponent({
       () => route.path,
       () => flow.reset()
     );
+    /**
+     * 清空编辑流程中的错误提示
+     * @description 关闭错误横幅或编辑器内容变更时调用，仅重置错误文案
+     */
+    function clear() {
+      flow.error.value = '';
+    }
     onBeforeUnmount(store.stop);
-    return { t, config, id, store, flow, start };
+    return { t, config, id, store, flow, start, clear, editorOpened };
   },
   render() {
-    const { store, flow, t, config, id } = this;
+    const { store, flow, t, config, id, clear, editorOpened } = this;
     /** 当前打开的单行规则编辑器状态，未打开时为 undefined */
     const editor = flow.editor.value;
     /** 当前打开的批量编辑状态，未打开时为 undefined */
@@ -119,13 +129,6 @@ export default defineComponent({
     const description = t(
       '处理方式按优先级生效，最终被标记为噪声的告警将不会执行任何动作（包括：告警通知、处理套餐、告警分派、AI 分析、故障分析等）'
     );
-    /**
-     * 清空编辑流程中的错误提示
-     * @description 关闭错误横幅或编辑器内容变更时调用，仅重置错误文案
-     */
-    const clear = () => {
-      flow.error.value = '';
-    };
     /**
      * 选择并渲染当前主体内容
      * @description 依次处理数据源错误、无权限、列表页、加载中与配置页分支
@@ -263,14 +266,15 @@ export default defineComponent({
           </div>
         )}
         {page()}
-        {editor && (
+        {editorOpened && (
           <RuleEditor
-            actionsOnly={!!editor.apply}
+            actionsOnly={!!editor?.apply}
             busy={flow.busy.value}
-            fieldErrors={flow.fieldErrors.value?.rows.get(editor.row.key)}
-            initial={editor.row}
+            fieldErrors={editor ? flow.fieldErrors.value?.rows.get(editor.row.key) : undefined}
+            initial={editor?.row}
+            isShow={!!editor}
             requestError={flow.error.value}
-            showErrors={editor.showErrors}
+            showErrors={editor?.showErrors}
             onCancel={flow.closePanels}
             onEdit={clear}
             onSave={flow.saveEditor}

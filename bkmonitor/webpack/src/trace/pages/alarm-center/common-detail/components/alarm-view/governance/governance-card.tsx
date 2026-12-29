@@ -1,7 +1,40 @@
-import { type PropType, computed, defineComponent, onDeactivated, onScopeDispose, shallowRef, useTemplateRef } from 'vue';
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2017-2025 Tencent.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
+import {
+  type PropType,
+  computed,
+  defineComponent,
+  onDeactivated,
+  onScopeDispose,
+  shallowRef,
+  useTemplateRef,
+} from 'vue';
 
 import { useI18n } from 'vue-i18n';
-import { Tippy, type TippyComponent } from 'vue-tippy';
+import { type TippyComponent, Tippy } from 'vue-tippy';
 
 import ActionResult from './action-result';
 import infoIcon from './assets/info.svg';
@@ -13,8 +46,8 @@ import { effectLabels, governanceUrl, groupTitle, matchTime, ruleReasons } from 
 import RuleHistory from './rule-history';
 import { modeNames } from '@/pages/alarm-governance/utils/rules';
 
-import './shared.scss';
 import './governance-card.scss';
+import './shared.scss';
 
 export default defineComponent({
   name: 'AlarmGovernanceCard',
@@ -49,7 +82,9 @@ export default defineComponent({
       ++revision;
       hide();
     });
-    onScopeDispose(() => { ++revision; });
+    onScopeDispose(() => {
+      ++revision;
+    });
     return { t, model, active, selected, hide, select, open };
   },
   render() {
@@ -58,33 +93,49 @@ export default defineComponent({
     const title = t(modeNames[mode]);
     const groupLink = (group: RuleGroupResult, multiline = false) => (
       <GroupLink
+        expanded={selected?.id === group.id}
         group={group}
         multiline={multiline}
-        expanded={selected?.id === group.id}
-        onSelect={() => this.select(group)}
         onOpen={() => this.open(group)}
+        onSelect={() => this.select(group)}
       />
     );
     const allGroups = () => (
       <Tippy
         ref='popover'
-        interactive
         appendTo={() => document.body}
+        contentTag='div'
+        maxWidth={380}
         placement='top'
         theme='light adg-popover'
         trigger='mouseenter focusin click'
-        maxWidth={380}
-        contentTag='div'
         zIndex={9999}
+        interactive
       >
         {{
           default: () => (
-            <button type='button' class='adg-button adg-more' onKeydown={event => event.key === 'Escape' && this.hide()}>
-              {inactiveCount ? t('另有：{count} 未生效规则组', { count: inactiveCount }) : t('匹配规则组')}
+            <button
+              class='adg-button adg-more'
+              type='button'
+              onKeydown={event => event.key === 'Escape' && this.hide()}
+            >
+              {inactiveCount ? (
+                <i18n-t
+                  keypath='另有：{count} 未生效规则组'
+                  tag='span'
+                >
+                  {{ count: () => <span class='adg-count'>{inactiveCount}</span> }}
+                </i18n-t>
+              ) : (
+                t('匹配规则组')
+              )}
             </button>
           ),
           content: () => (
-            <div class='adg-popover-content' onKeydown={event => event.key === 'Escape' && this.hide()}>
+            <div
+              class='adg-popover-content'
+              onKeydown={event => event.key === 'Escape' && this.hide()}
+            >
               <strong>{t('匹配规则组')}</strong>
               <ul>
                 {groups.map(group => (
@@ -99,27 +150,48 @@ export default defineComponent({
         }}
       </Tippy>
     );
-    const activeRows = active.flatMap(group => group.rows.filter(row => isEffective(row.state)).map(row => ({ row, group })));
+    const activeRows = active.flatMap(group =>
+      group.rows.filter(row => isEffective(row.state)).map(row => ({ row, group }))
+    );
     const fallback = groups.length === 1 ? groups[0] : undefined;
     const inactive = !card.showDetails && groups.length && groups.every(group => group.state === 'inactive');
     const reasons = groups.flatMap(group => group.rows.flatMap(row => ruleReasons(row, t)));
-    const commonReason = reasons.length && reasons.every(reason => reason.message === reasons[0].message)
-      ? reasons[0].message : undefined;
-    const summary = mode === 'ai' && model.analysis === 'blocked' ? t('已被降噪拦截')
-      : mode === 'dispatch' && model.scopes?.includes('dispatch') ? t('告警分派已拦截')
-      : inactive ? commonReason || t('查看未生效原因') : t('部分规则历史不可用');
+    const commonReason =
+      reasons.length && reasons.every(reason => reason.message === reasons[0].message) ? reasons[0].message : undefined;
+    const summary =
+      mode === 'ai' && model.analysis === 'blocked'
+        ? t('已被降噪拦截')
+        : mode === 'dispatch' && model.scopes?.includes('dispatch')
+          ? t('告警分派已拦截')
+          : inactive
+            ? commonReason || t('查看未生效原因')
+            : t('部分规则历史不可用');
     return (
-      <section class='adg-card adg-surface' aria-label={title}>
+      <section
+        class='adg-card adg-surface'
+        aria-label={title}
+      >
         {(active.length ? active : [fallback]).map((group, index) => {
           const state = active.length ? group.state : inactive ? 'inactive' : 'unknown';
           const time = matchTime(group?.matchedAt, this.timezone);
           return (
-            <div class='adg-header' key={group?.id ?? mode}>
+            <div
+              key={group?.id ?? mode}
+              class='adg-header'
+            >
               <div class='adg-header-main'>
                 <span class={['adg-effect', state]}>{t(effectLabels[state])}</span>
                 <strong class='adg-heading'>{title}:</strong>
-                {active.length ? groupLink(group) : (
-                  <span class='adg-reason'><img alt='' src={infoIcon} />{summary}</span>
+                {active.length ? (
+                  groupLink(group)
+                ) : (
+                  <span class='adg-reason'>
+                    <img
+                      alt=''
+                      src={infoIcon}
+                    />
+                    {summary}
+                  </span>
                 )}
               </div>
               <span class='adg-time'>{time ? t('匹配时间：{time}', { time }) : group && t('组匹配时间未知')}</span>
@@ -137,9 +209,16 @@ export default defineComponent({
               <h5 class='adg-heading'>{t('匹配规则')}</h5>
               {!activeRows.length && <span class='adg-muted'>{t('当时配置不可用')}</span>}
               {activeRows.map(({ row, group }) => (
-                <div class='adg-rule' key={row.hit.rule_id}>
+                <div
+                  key={row.hit.rule_id}
+                  class='adg-rule'
+                >
                   {activeRows.length > 1 && (
-                    <button type='button' class='adg-button adg-rule-name' onClick={() => this.select(group)}>
+                    <button
+                      class='adg-button adg-rule-name'
+                      type='button'
+                      onClick={() => this.select(group)}
+                    >
                       {groupTitle(group, t)} · {t('规则 #{id}', { id: row.hit.rule_id })}
                     </button>
                   )}
@@ -149,7 +228,13 @@ export default defineComponent({
             </div>
           </div>
         )}
-        {selected && <RuleHistory group={selected} timezone={this.timezone} onClose={() => this.select()} />}
+        {selected && (
+          <RuleHistory
+            group={selected}
+            timezone={this.timezone}
+            onClose={() => this.select()}
+          />
+        )}
       </section>
     );
   },

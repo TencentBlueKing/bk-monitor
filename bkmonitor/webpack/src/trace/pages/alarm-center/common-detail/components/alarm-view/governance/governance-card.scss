@@ -19,6 +19,7 @@
 
     .adg-header-main {
       display: flex;
+
       // 时间与下方的匹配规则列对齐，不随右侧未生效组入口的显隐而移动。
       flex: 0 1 51.3%;
       gap: 6px;
@@ -47,6 +48,10 @@
     .adg-more {
       margin-left: auto;
       color: #3974ff;
+
+      .adg-count {
+        font-weight: 700;
+      }
     }
   }
 
