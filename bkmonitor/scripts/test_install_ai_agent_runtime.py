@@ -9,10 +9,10 @@ from . import install_ai_agent_runtime as runtime
 @pytest.mark.parametrize(
     "version,has_ui,has_whale,expected",
     [
-        ("0.8.4", True, True, 1),
-        ("0.8.5", False, True, 1),
-        ("0.8.5", True, False, 1),
-        ("0.8.5", True, True, 0),
+        ("0.8.6", True, True, 1),
+        ("0.8.7", False, True, 1),
+        ("0.8.7", True, False, 1),
+        ("0.8.7", True, True, 0),
     ],
 )
 def test_required_runtime_checks_generative_ui_and_whale(monkeypatch, version, has_ui, has_whale, expected):
@@ -26,7 +26,14 @@ def test_required_runtime_checks_generative_ui_and_whale(monkeypatch, version, h
         "hermes_core.whale": SimpleNamespace(
             sanitize_agent_info=object,
             fork_chat_session=object,
+            batch_delete_chat_sessions=object,
             upload_pv_files=object,
+            list_pv_files=object,
+            preview_pv_file=object,
+            ShareSnapshotStore=object,
+            WhaleStreamHub=object,
+            InterruptStateStore=object,
+            FlowTaskBindingStore=object,
             SteerMailbox=object,
             resolve_turn_model_settings=object,
             resolve_llm_transport_target=object,

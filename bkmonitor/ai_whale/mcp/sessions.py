@@ -429,6 +429,8 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
             return all(
                 args.get(field) is None or isinstance(args.get(field), str) for field in ("component", "card_type")
             )
+        if name in {"ask_user", "save_session_artifact", "aidev_knowledge_query"}:
+            return True
         return False
 
     def _check(turn_tools, raw_artifacts):
@@ -446,7 +448,14 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
                     has_query = True
                     continue
                 return False
-            if name in {"lookup_tool", "lookup_tool_schema", "lookup_component"}:
+            if name in {
+                "lookup_tool",
+                "lookup_tool_schema",
+                "lookup_component",
+                "ask_user",
+                "save_session_artifact",
+                "aidev_knowledge_query",
+            }:
                 if not check_discovery(name, args):
                     return False
                 has_discovery = True

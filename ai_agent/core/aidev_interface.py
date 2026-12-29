@@ -55,16 +55,26 @@ class AIDevInterface:
             from hermes_core.whale import sanitize_agent_info
 
             from ai_agent.services import agui_api
-            from ai_agent.services.whale_capabilities import WHALE_CAPABILITIES, configured_direct_default_model
+            from ai_agent.services.whale_capabilities import (
+                WHALE_CAPABILITIES,
+                configured_direct_default_model,
+                monitor_chat_group_config,
+            )
+            from ai_agent.utils import get_request_username
 
             hermes_agui = agui_api.enabled() and getattr(settings, "AI_AGENT_BACKEND", "aidev") == "hermes"
             capabilities = WHALE_CAPABILITIES if hermes_agui else ("session_fork",)
+            try:
+                req_user = get_request_username()
+            except Exception:
+                req_user = ""
             return sanitize_agent_info(
                 res,
                 capabilities=capabilities,
                 strip_saas_url=True,
                 support_upload=getattr(settings, "AI_WHALE_SUPPORT_UPLOAD", None),
                 default_llm_code=configured_direct_default_model() if hermes_agui else "",
+                chat_group=monitor_chat_group_config(req_user) if hermes_agui else None,
             )
         except ImportError:
             try:
@@ -447,6 +457,8 @@ class AIDevInterface:
         allow_manual_alert_submission=False,
         model=None,
         reasoning_effort=...,
+        opening_agui_events=None,
+        resumed_prompt=None,
     ):
         """发起流式/非流式会话"""
         backend = getattr(settings, "AI_AGENT_BACKEND", "aidev")
@@ -460,6 +472,10 @@ class AIDevInterface:
                 extra_completion_kwargs["requested_model"] = model
             if reasoning_effort is not ...:
                 extra_completion_kwargs["requested_reasoning_effort"] = reasoning_effort
+            if opening_agui_events is not None:
+                extra_completion_kwargs["opening_agui_events"] = opening_agui_events
+            if resumed_prompt is not None:
+                extra_completion_kwargs["resumed_prompt"] = resumed_prompt
             return create_chat_completion(
                 self,
                 session_code=session_code,

@@ -44,6 +44,7 @@ _HIDDEN_ROLES = frozenset(
         "template-hidden",
         "placeholder",
         "loading",
+        "interrupt",
     }
 )
 _TRACE_FOOTER_RE = re.compile(
@@ -209,6 +210,7 @@ def project_session_turns(
     # Group sequentially into turns keyed by turn_id (or synthetic index for legacy turns without turn_id).
     turns_order: list[str] = []
     grouped: dict[str, list[dict[str, Any]]] = {}
+    ordered_with_hidden_user: dict[str, list[dict[str, Any]]] = {}
     synthetic_idx = 0
     current_synthetic = ""
 
@@ -216,9 +218,13 @@ def project_session_turns(
         if not isinstance(row, dict):
             continue
         role = str(row.get("role") or "")
+        tid = _record_turn_id(row)
+        if role == "hidden-user" and tid:
+            if not turn_id_filter or tid == turn_id_filter:
+                ordered_with_hidden_user.setdefault(tid, []).append(row)
+            continue
         if role in _HIDDEN_ROLES:
             continue
-        tid = _record_turn_id(row)
         if not tid:
             if role == "user" or not current_synthetic:
                 synthetic_idx += 1
@@ -230,6 +236,7 @@ def project_session_turns(
             turns_order.append(tid)
             grouped[tid] = []
         grouped[tid].append(row)
+        ordered_with_hidden_user.setdefault(tid, []).append(row)
 
     selected_ids = turns_order[-max(1, limit) :]
     projected_turns: list[dict[str, Any]] = []
@@ -477,8 +484,8 @@ def project_session_turns(
                     verified.add_query(name, args)
                 for artifact in [*authorized_artifacts, *inherited]:
                     verified.add({k: artifact[k] for k in ("publication_id", "turn_id", "assistant_message_id")})
-                for row in rows:
-                    if row.get("role") in {"user", "assistant", "ai", "tool"}:
+                for row in ordered_with_hidden_user.get(tid, rows):
+                    if row.get("role") in {"user", "hidden-user", "assistant", "ai", "tool"}:
                         # Hermes prefers top-level protocol fields. Use exactly the fields checked above.
                         if row.get("role") in {"assistant", "ai"}:
                             row = {**row, "tool_calls": _record_tool_calls(row)}

@@ -289,13 +289,21 @@ class ChatRun:
 
     @classmethod
     def stop(cls, session_code, username, *, interface=None):
+        try:
+            from ai_agent.services.whale_capabilities import get_stream_hub, stream_scope_key
+
+            hub_stopped = get_stream_hub().request_cancel(
+                stream_scope_key(username=username, session_code=session_code)
+            )
+        except Exception:
+            hub_stopped = False
         key = cls.session_key(session_code, username)
         stopped_pending_turn = None
         stopping_owner = None
         with cache_mutex(f"{key}:transition"):
             run_id = cache.get(key)
             if not run_id:
-                return False
+                return bool(hub_stopped)
             if str(run_id).startswith("web-stopping:"):
                 return True
             pending = str(run_id).split(":", 2)[-1] if str(run_id).startswith("web-uncertain:") else str(run_id)
@@ -374,12 +382,26 @@ _CARD_CLAIM = re.compile(
 )
 
 
-def _events(session_code, chunks, history, run, on_error, *, generative_ui_collector=None):
+def _events(
+    session_code,
+    chunks,
+    history,
+    run,
+    on_error,
+    *,
+    generative_ui_collector=None,
+    artifact_collector=None,
+    opening_events=None,
+    captured_steer_key=None,
+    captured_interrupt_key=None,
+    stream_run_handle=None,
+):
     message_id = uuid4().hex
     if generative_ui_collector is not None:
         history.evidence_store = generative_ui_collector.evidence_store
     text_started = False
     completed = False
+    hitl_interrupt_record = None
     direct_answer = None
     followup_answer = None
     failed_tool = False
@@ -438,16 +460,22 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
         events_out.append(emit({"type": "TEXT_MESSAGE_CONTENT", "messageId": message_id, "delta": tail}))
         return events_out
 
+    def _is_cancelled() -> bool:
+        return run.cancelled() or bool(stream_run_handle is not None and stream_run_handle.is_cancelled())
+
     try:
         yield encode_event({"type": "RUN_STARTED", "threadId": session_code, "runId": run.run_id})
-        failed = run.cancelled()
+        for open_ev in opening_events or ():
+            if isinstance(open_ev, dict):
+                yield encode_event(open_ev)
+        failed = _is_cancelled()
         for chunk in () if failed else chunks:
-            if run.cancelled():
+            if _is_cancelled():
                 failed = True
                 break
             text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
             if text.startswith(":"):
-                yield encode_event({"type": "RAW"})
+                yield encode_event({"type": "RAW", "event": {"type": "heartbeat"}})
                 continue
             if not text.startswith("data:"):
                 continue
@@ -458,6 +486,18 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
             kind = payload.get("event")
             if kind == "error":
                 failed = True
+                break
+            if kind == "interrupt" and isinstance(payload.get("record"), dict):
+                from hermes_core.whale import InterruptRecord
+
+                for frame in flush_filtered_text() or ():
+                    yield frame
+                if text_started:
+                    yield emit({"type": "TEXT_MESSAGE_END", "messageId": message_id})
+                    message_id, text_started = uuid4().hex, False
+                hitl_interrupt_record = InterruptRecord.from_dict(payload["record"])
+                hitl_interrupt_record.turn_id = str(getattr(history, "turn_id", "") or hitl_interrupt_record.turn_id)
+                completed = True
                 break
             if kind == "steer":
                 from hermes_core.whale import build_agui_user_steer_events
@@ -577,7 +617,24 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                     for frame in flush_filtered_text() or ():
                         # Best-effort buffer flush into history before finalization.
                         _ = frame
-                interrupted = closing or failed or not completed or bool(history.tools) or run.cancelled()
+                if (
+                    hitl_interrupt_record is None
+                    and not closing
+                    and not failed
+                    and artifact_collector is not None
+                    and artifact_collector.items()
+                ):
+                    history.set_artifacts(artifact_collector.manifest())
+                interrupted = (
+                    closing
+                    or failed
+                    or not completed
+                    or (hitl_interrupt_record is None and bool(history.tools))
+                    or _is_cancelled()
+                )
+                if hitl_interrupt_record is not None and not interrupted:
+                    # Drop any sibling uncompleted tool calls captured before interrupt suspension.
+                    history.tools.clear()
                 if (
                     not interrupted
                     and not history.failed
@@ -601,6 +658,30 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                         if history.alert_queries:
                             followup_answer = "".join(history.text[1])
                 history.finish(interrupted=interrupted, publication_message_id=message_id)
+                if hitl_interrupt_record is not None and not interrupted and not history.failed:
+                    try:
+                        from hermes_core.whale import build_persisted_interrupt_session_content
+
+                        from ai_agent.services.whale_capabilities import get_interrupt_store, interrupt_scope_key
+
+                        int_payload = build_persisted_interrupt_session_content(
+                            hitl_interrupt_record,
+                            session_code=session_code,
+                        )
+                        int_payload["property"]["turn_id"] = str(getattr(history, "turn_id", "") or "")
+                        resp = history.api.create_chat_session_content(
+                            json=int_payload,
+                            headers={"X-BKAIDEV-USER": history.username},
+                        )
+                        if isinstance(resp, dict) and isinstance(resp.get("data"), dict) and resp["data"].get("id"):
+                            hitl_interrupt_record.content_id = resp["data"]["id"]
+                        eff_int_key = captured_interrupt_key or interrupt_scope_key(
+                            username=history.username,
+                            session_code=session_code,
+                        )
+                        get_interrupt_store().save(eff_int_key, hitl_interrupt_record)
+                    except Exception as error:
+                        logger.warning("AG-UI interrupt record persistence warning: %s", type(error).__name__)
                 if (
                     not interrupted
                     and not history.failed
@@ -630,10 +711,10 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                     if getattr(history, "username", None) and session_code:
                         from ai_agent.services.whale_capabilities import get_steer_mailbox, steer_scope_key
 
-                        get_steer_mailbox().close_run(
-                            steer_scope_key(username=history.username, session_code=session_code),
-                            run.run_id,
+                        eff_steer_key = captured_steer_key or steer_scope_key(
+                            username=history.username, session_code=session_code
                         )
+                        get_steer_mailbox().close_run(eff_steer_key, run.run_id)
                 except Exception:
                     pass
                 run.close()
@@ -692,12 +773,46 @@ def _events(session_code, chunks, history, run, on_error, *, generative_ui_colle
                         "value": {"threadId": session_code, "messageId": message_id, "questions": questions},
                     }
                 )
+        if hitl_interrupt_record is not None:
+            from hermes_core.whale import build_agui_interrupt_events
+
+            for int_ev in build_agui_interrupt_events(
+                thread_id=session_code,
+                run_id=run.run_id,
+                record=hitl_interrupt_record,
+            ):
+                yield encode_event(int_ev)
+            yield "data: [DONE]\n\n"
+            return
+
+        if artifact_collector is not None and artifact_collector.items():
+            from hermes_core.whale import build_agui_artifacts_generated_event
+
+            yield encode_event(
+                build_agui_artifacts_generated_event(
+                    run_id=run.run_id,
+                    artifacts=artifact_collector.items(),
+                )
+            )
         yield encode_event(
             {"type": "RUN_FINISHED", "threadId": session_code, "runId": run.run_id, "outcome": {"type": "success"}}
         )
 
 
-def stream_events(session_code, chunks, history, run, on_error, *, generative_ui_collector=None):
+def stream_events(
+    session_code,
+    chunks,
+    history,
+    run,
+    on_error,
+    *,
+    generative_ui_collector=None,
+    artifact_collector=None,
+    opening_events=None,
+    captured_steer_key=None,
+    captured_interrupt_key=None,
+    stream_run_handle=None,
+):
     import contextvars
 
     from ai_agent.services.hermes_executor import iterate_in_context
@@ -709,7 +824,19 @@ def stream_events(session_code, chunks, history, run, on_error, *, generative_ui
             run.close()
 
     return iterate_in_context(
-        _events(session_code, chunks, history, run, on_error, generative_ui_collector=generative_ui_collector),
+        _events(
+            session_code,
+            chunks,
+            history,
+            run,
+            on_error,
+            generative_ui_collector=generative_ui_collector,
+            artifact_collector=artifact_collector,
+            opening_events=opening_events,
+            captured_steer_key=captured_steer_key,
+            captured_interrupt_key=captured_interrupt_key,
+            stream_run_handle=stream_run_handle,
+        ),
         contextvars.copy_context(),
         close_unstarted,
     )

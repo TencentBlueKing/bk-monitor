@@ -34,6 +34,19 @@ class SessionContentSerializer(serializers.Serializer):
         prop = attrs.get("property", {})
         if prop.get("fork_info") is not None:
             raise serializers.ValidationError({"property": "分支来源仅允许平台写入"})
+        try:
+            from hermes_core.whale import WhaleInterruptPermissionError, validate_client_session_content_write
+
+            validate_client_session_content_write(role=attrs.get("role"), property_data=prop)
+        except ImportError:
+            if str(attrs.get("role") or "").strip().lower() == "interrupt":
+                raise serializers.ValidationError({"role": "客户端无权直接写入 role=interrupt"}) from None
+            builtin_chk = prop.get("builtin_property") if isinstance(prop, dict) else None
+            if isinstance(builtin_chk, dict) and builtin_chk.get("type") in {"ask_user_question", "tool_approval"}:
+                raise serializers.ValidationError({"property": "客户端无权直接写入系统中断属性"}) from None
+        except WhaleInterruptPermissionError as exc:
+            field_name = "role" if str(attrs.get("role") or "").strip().lower() == "interrupt" else "property"
+            raise serializers.ValidationError({field_name: str(exc)}) from None
         if isinstance(prop, dict) and isinstance(prop.get("extra"), dict):
             # Only the server can attest to a final answer or bind evidence to it.
             prop["extra"].pop("generative_ui_publications", None)

@@ -313,6 +313,8 @@ class HermesChatExecutor:
         resource_selection=None,
         steer_scope_key=None,
         steer_run_id=None,
+        interrupt_controller=None,
+        resumed_prompt=None,
     ):
         self.interface = interface
         self.session_code = session_code
@@ -332,6 +334,8 @@ class HermesChatExecutor:
         self.resource_selection = resource_selection
         self.steer_scope_key = steer_scope_key
         self.steer_run_id = steer_run_id
+        self.interrupt_controller = interrupt_controller
+        self.resumed_prompt = resumed_prompt
         self._has_attachments = False
         self.on_error = None
         self.agui_history = None
@@ -345,6 +349,10 @@ class HermesChatExecutor:
         prompt, history, message = convert_session_context(
             self.context, session_code=self.session_code, username=self.username, bk_biz_id=self.bk_biz_id
         )
+        if self.resumed_prompt:
+            if isinstance(message, str) and message.strip() and message.strip() != self.resumed_prompt.strip():
+                history = [*history, {"role": "user", "content": message}]
+            message = self.resumed_prompt
         message, _ = split_followup_input(message)
 
         direct_key = str(getattr(settings, "AI_AGENT_HERMES_LLM_API_KEY", "") or "").strip()
@@ -441,6 +449,8 @@ class HermesChatExecutor:
             tools=self.extra_tools,
             telemetry=build_telemetry(config, self.agent_code, self.username, channel=transport.channel),
         )
+        if self.interrupt_controller is not None:
+            self.interrupt_controller._on_interrupt = agent.interrupt
         return agent, static_prompt, history, message
 
     def execute_invoke(self):
@@ -617,6 +627,13 @@ class HermesChatExecutor:
                     if finish_reason:
                         done_payload["finish_reason"] = finish_reason
                     yield _sse("done", **done_payload)
+            if self.interrupt_controller is not None and self.interrupt_controller.has_interrupt:
+                rec = self.interrupt_controller.record
+                if rec is not None:
+                    completed = True
+                    if turn_span is not None:
+                        turn_span.set_attribute("bk.turn.outcome", "interrupt")
+                    yield _sse("interrupt", record=rec.to_dict())
             if not completed:
                 raise RuntimeError("SDK 流缺少完成事件")
         except GeneratorExit:
@@ -756,6 +773,8 @@ def create_chat_completion(
     allow_manual_alert_submission=False,
     requested_model=None,
     requested_reasoning_effort=_DEFAULT_REASONING_EFFORT,
+    opening_agui_events=None,
+    resumed_prompt=None,
 ):
     from aidev_agent.services.agent import AgentInstanceFactory
 
@@ -773,6 +792,8 @@ def create_chat_completion(
     if alert_reader := getattr(agui_history, "alert_reader", None):
         build_inline_observability_tools = partial(build_inline_observability_tools, alert_reader=alert_reader)
     collector = None
+    artifact_collector = None
+    interrupt_controller = None
     genui_tools = []
     plain_turn = False
     suggested_alert_id = None
@@ -789,7 +810,9 @@ def create_chat_completion(
             turn_id=getattr(agui_history, "turn_id", ""),
             tenant_id=user_context.tenant_id if user_context else "",
         )
-        plain_turn = not (switch_agent_by_scene or agui_history.followup_context or agui_history.has_input_context)
+        plain_turn = not (
+            switch_agent_by_scene or agui_history.followup_context or agui_history.has_input_context or resumed_prompt
+        )
         if plain_turn and user_context and user_context.username == username:
             suggested_alert_id = resolve_suggested_alert(agui_history, collector)
             if suggested_alert_id:
@@ -975,13 +998,59 @@ def create_chat_completion(
                 followup_context=effective_followup,
             )
         extra_tools = [*inline_obs_tools, *mounted_genui_tools]
+        pinned_system_tools = [tool.name for tool in mounted_genui_tools]
+        if agui_history is not None and execute_kwargs.get("stream", False):
+            try:
+                from hermes_core.whale import (
+                    SessionArtifactCollector,
+                    TurnInterruptController,
+                    build_ask_user_tool,
+                    build_save_artifact_tool,
+                    wrap_tool_with_interrupt_guard,
+                )
+
+                from ai_agent.services.whale_capabilities import (
+                    attachment_scope_key,
+                    build_monitor_file_download_url,
+                    get_attachment_store,
+                )
+
+                if getattr(settings, "AI_WHALE_ARTIFACTS_ENABLED", True):
+                    artifact_collector = SessionArtifactCollector(
+                        get_attachment_store(),
+                        scope_key=attachment_scope_key(
+                            username=username,
+                            session_code=session_code,
+                            bk_biz_id=bk_biz_id,
+                        ),
+                    )
+                    art_tool = build_save_artifact_tool(
+                        artifact_collector,
+                        download_url_builder=lambda stored: build_monitor_file_download_url(
+                            session_code, stored.path, bk_biz_id=bk_biz_id
+                        ),
+                    )
+                    extra_tools.append(art_tool)
+                    pinned_system_tools.append(art_tool.name)
+
+                if getattr(settings, "AI_WHALE_ASK_USER_ENABLED", True):
+                    interrupt_controller = TurnInterruptController(
+                        turn_id=str(getattr(agui_history, "turn_id", "") or "")
+                    )
+                    extra_tools = [wrap_tool_with_interrupt_guard(t, interrupt_controller) for t in extra_tools]
+                    ask_tool = build_ask_user_tool(interrupt_controller)
+                    extra_tools.append(ask_tool)
+                    pinned_system_tools.append(ask_tool.name)
+            except ImportError:
+                pass
+
         resource_selection, extra_tools, doc_schema_guidance = prepare_monitor_doc_schema_runtime(
             interface,
             agent_code=prepared["agent_code"],
             username=username,
             session_records=prepared["session_context_data"],
             host_tools=extra_tools,
-            pinned_tool_names=[tool.name for tool in mounted_genui_tools],
+            pinned_tool_names=pinned_system_tools,
         )
         extra_system_prompt = build_runtime_system_prompt(
             bk_biz_id=bk_biz_id,
@@ -1058,6 +1127,8 @@ def create_chat_completion(
             resource_selection=resource_selection,
             steer_scope_key=active_steer_key,
             steer_run_id=active_steer_run_id,
+            interrupt_controller=interrupt_controller,
+            resumed_prompt=resumed_prompt,
         )
     if not execute_kwargs.get("stream", False):
         return executor.execute_invoke()
@@ -1071,10 +1142,20 @@ def create_chat_completion(
     executor.agui_history = agui_history
     steer_opened = False
     try:
+        from ai_agent.services.whale_capabilities import (
+            current_request_tenant_id,
+            get_stream_hub,
+            interrupt_scope_key,
+            stream_scope_key,
+        )
+
+        captured_tenant = current_request_tenant_id()
+        captured_int_key = interrupt_scope_key(username=username, session_code=session_code, tenant_id=captured_tenant)
+        captured_stream_key = stream_scope_key(username=username, session_code=session_code, tenant_id=captured_tenant)
         if direct_events:
-            stream = iterate_in_context(executor._direct_stream(direct_events), contextvars.copy_context())
+            raw_stream = iterate_in_context(executor._direct_stream(direct_events), contextvars.copy_context())
         else:
-            stream = executor.execute_stream()
+            raw_stream = executor.execute_stream()
             if executor.steer_scope_key and executor.steer_run_id:
                 get_steer_mailbox().open_run(executor.steer_scope_key, executor.steer_run_id)
                 steer_opened = True
@@ -1085,14 +1166,41 @@ def create_chat_completion(
                 if not tracker.error_occurred:
                     tracker.on_streaming_error(error)
 
-            stream = stream_events(
-                session_code,
-                stream,
-                agui_history,
-                agui_run,
-                on_agui_error,
-                generative_ui_collector=collector,
-            )
+            if getattr(settings, "AI_WHALE_STREAM_ATTACH_ENABLED", True) and agui_run is not None:
+                stream = get_stream_hub().start_producer(
+                    captured_stream_key,
+                    lambda handle: stream_events(
+                        session_code,
+                        raw_stream,
+                        agui_history,
+                        agui_run,
+                        on_agui_error,
+                        generative_ui_collector=collector,
+                        artifact_collector=artifact_collector,
+                        opening_events=opening_agui_events,
+                        captured_steer_key=executor.steer_scope_key,
+                        captured_interrupt_key=captured_int_key,
+                        stream_run_handle=handle,
+                    ),
+                    run_id=agui_run.run_id,
+                    on_thread_enter=close_old_connections,
+                    on_thread_exit=close_old_connections,
+                )
+            else:
+                stream = stream_events(
+                    session_code,
+                    raw_stream,
+                    agui_history,
+                    agui_run,
+                    on_agui_error,
+                    generative_ui_collector=collector,
+                    artifact_collector=artifact_collector,
+                    opening_events=opening_agui_events,
+                    captured_steer_key=executor.steer_scope_key,
+                    captured_interrupt_key=captured_int_key,
+                )
+        else:
+            stream = raw_stream
         return EnhancedStreamingResponseWrapper(stream, tracker).as_streaming_response()
     except BaseException:
         if steer_opened and executor.steer_scope_key and executor.steer_run_id:
