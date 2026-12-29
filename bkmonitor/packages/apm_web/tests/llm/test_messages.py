@@ -226,8 +226,7 @@ def test_process_only_requires_trace_id_in_addition_to_application():
 
 
 @pytest.fixture
-def query(settings, request):
-    settings.LLM_BIZ_LIST = [2]
+def query(request):
     product = getattr(request, "param", "aidev")
     topology = SimpleNamespace(
         service_names=["demo"], get_system=lambda _: {"is_support_llm": True, "product": product}
@@ -362,11 +361,20 @@ def test_process_excludes_tool_from_another_trace(query):
     assert data == {"messages": []}
 
 
-def test_disabled_application_never_queries_spans(settings, query):
-    settings.LLM_BIZ_LIST = []
-    data = ListSessionMessagesResource().request({**REQUEST, "mode": "process", "trace_id": "trace"})
-    assert data == {"messages": []}
-    query.query_by_group_ids.assert_not_called()
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({"mode": "session", "session_id": "s"}, {"messages": [], "links": []}),
+        ({"mode": "process", "trace_id": "trace"}, {"messages": []}),
+    ],
+)
+def test_application_without_llm_services_skips_span_queries(params, expected):
+    with (
+        patch("apm_web.llm.resources.EntitySet", return_value=DEFAULT),
+        patch("apm_web.llm.resources.get_query") as get_query,
+    ):
+        assert ListSessionMessagesResource().request({**REQUEST, **params}) == expected
+    get_query.assert_not_called()
 
 
 def test_legacy_empty_output_fetches_only_latest_model_output(query):

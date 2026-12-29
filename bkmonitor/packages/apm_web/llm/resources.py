@@ -13,7 +13,6 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from django.conf import settings
 from django.db.models import Q
 from opentelemetry.semconv.resource import ResourceAttributes
 from opentelemetry.trace import StatusCode
@@ -525,8 +524,6 @@ class ListSessionMessagesResource(Resource):
         params = validated_request_data
         mode, biz_id, app_name = params["mode"], params["bk_biz_id"], params["app_name"]
         empty = {"messages": [], "links": []} if mode == "session" else {"messages": []}
-        if not (0 in settings.LLM_BIZ_LIST or biz_id in settings.LLM_BIZ_LIST):
-            return empty
         entity_set = EntitySet(bk_biz_id=biz_id, app_name=app_name)
         products = {resolve_product(entity_set, name) for name in entity_set.service_names} - {""}
         if not products:
@@ -740,8 +737,6 @@ class ListFlowsResource(Resource):
         bk_biz_id: int = validated_request_data["bk_biz_id"]
         app_name: str = validated_request_data["app_name"]
         empty_result: dict[str, Any] = {"traces": []}
-        if not (0 in settings.LLM_BIZ_LIST or bk_biz_id in settings.LLM_BIZ_LIST):
-            return empty_result
         entity_set = EntitySet(bk_biz_id=bk_biz_id, app_name=app_name)
         if not any(resolve_product(entity_set, service_name) for service_name in entity_set.service_names):
             return empty_result

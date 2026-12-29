@@ -15,16 +15,14 @@ import pytest
 from apm_web.constants import TopoNodeKind
 from apm_web.handlers.service_handler import ServiceHandler
 from monitor_web.models.scene_view import SceneViewOrderModel
-from monitor_web.scene_view.builtin import apm
 from monitor_web.scene_view.builtin.apm import ApmBuiltinProcessor
 
 
 class TestApmBuiltinProcessor:
     @pytest.mark.parametrize(
-        ("llm_biz_list", "is_support_llm", "expected_ids"),
+        ("is_support_llm", "expected_ids"),
         [
             (
-                [2],
                 True,
                 [
                     "service-default-overview",
@@ -33,21 +31,10 @@ class TestApmBuiltinProcessor:
                     "service-llm_session",
                 ],
             ),
-            ([2], False, ["service-default-overview", "service-default-trace"]),
-            ([3], True, ["service-default-overview", "service-default-trace"]),
-            (
-                [0],
-                True,
-                [
-                    "service-default-overview",
-                    "service-default-trace",
-                    "service-llm_overview",
-                    "service-llm_session",
-                ],
-            ),
+            (False, ["service-default-overview", "service-default-trace"]),
         ],
     )
-    def test_list_view_list_filters_llm_tabs(self, monkeypatch, llm_biz_list, is_support_llm, expected_ids):
+    def test_list_view_list_filters_llm_tabs(self, monkeypatch, is_support_llm, expected_ids):
         node = {
             "topo_key": "service-a",
             "extra_data": {"kind": TopoNodeKind.SERVICE, "category": "default"},
@@ -60,7 +47,6 @@ class TestApmBuiltinProcessor:
         ]
 
         monkeypatch.setattr(ServiceHandler, "get_node", lambda *_args, **_kwargs: node)
-        monkeypatch.setattr(apm, "settings", SimpleNamespace(LLM_BIZ_LIST=llm_biz_list))
         monkeypatch.setattr(ServiceHandler, "get_system", lambda _node: {"is_support_llm": is_support_llm})
 
         result = ApmBuiltinProcessor.list_view_list(
@@ -88,7 +74,6 @@ class TestApmBuiltinProcessor:
         ]
 
         monkeypatch.setattr(ServiceHandler, "get_node", lambda *_args, **_kwargs: node)
-        monkeypatch.setattr(apm, "settings", SimpleNamespace(LLM_BIZ_LIST=[2]))
 
         result = ApmBuiltinProcessor.list_view_list(
             "apm_service",
@@ -127,8 +112,8 @@ class TestApmBuiltinProcessor:
     @pytest.mark.parametrize(
         ("filename", "view_id", "name"),
         [
-            ("apm_service-service-llm_overview", "llm_overview", "LLM概览"),
-            ("apm_service-service-llm_session", "llm_session", "LLM会话"),
+            ("apm_service-service-llm_overview", "llm_overview", "LLM 概览"),
+            ("apm_service-service-llm_session", "llm_session", "LLM 会话"),
         ],
     )
     def test_llm_view_config_matches_contract(self, filename, view_id, name):

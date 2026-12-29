@@ -5,8 +5,6 @@ from __future__ import annotations
 from copy import deepcopy
 from unittest import TestCase, mock
 
-from django.test import override_settings
-
 from apm_web.llm.builders.detail import attach_llm_detail, prepare_llm_spans
 
 DETAIL_MODULE = "apm_web.llm.builders.detail"
@@ -40,7 +38,6 @@ def entity_set(*llm_service_names: str) -> mock.Mock:
 
 
 class TraceErrorClassificationTests(TestCase):
-    @override_settings(LLM_BIZ_LIST=[11])
     def error_cards(self, *operations: tuple[str, int]) -> list[dict]:
         from apm_web.trace.resources import TraceDetailResource
 
@@ -124,7 +121,6 @@ class TraceErrorClassificationTests(TestCase):
 
 
 class AttachLLMDetailTests(TestCase):
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_trace_topology_failure_is_not_retried_by_lazy_helpers(self):
         from apm_web.trace.resources import TraceDetailResource
 
@@ -147,7 +143,6 @@ class AttachLLMDetailTests(TestCase):
         self.assertEqual(len(result["trace_tree"]["spans"]), 1)
         self.assertNotIn("lazy", result["trace_tree"]["spans"][0])
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_span_endpoint_returns_repaired_json_and_estimated_usage_without_changing_origin(self):
         from apm_web.trace.resources import SpanDetailResource
 
@@ -178,7 +173,6 @@ class AttachLLMDetailTests(TestCase):
         self.assertEqual(result["origin_data"]["attributes"], original["attributes"])
         self.assertEqual(source, original)
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_trace_resource_is_lean_and_span_resource_returns_complete_content(self):
         import json
 
@@ -225,7 +219,6 @@ class AttachLLMDetailTests(TestCase):
             source["attributes"]["gen_ai.input.messages"],
         )
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_lazy_trace_removes_all_copies_of_content_and_span_detail_stays_complete(self):
         import json
 
@@ -253,7 +246,6 @@ class AttachLLMDetailTests(TestCase):
         )
         self.assertNotIn("lazy", complete["spans"][0])
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_langfuse_lazy_classification_does_not_parse_large_input(self):
         source = raw_span("1" * 16, "")
         source["attributes"] = {
@@ -267,7 +259,6 @@ class AttachLLMDetailTests(TestCase):
         self.assertEqual(result[0]["llm_detail"]["span_type"], "LLM")
         self.assertNotIn("langfuse.observation.input", result[0]["attributes"])
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_dynamic_product_trace_uses_same_compact_path(self):
         source = raw_span("1" * 16, "chat")
         source["attributes"]["gen_ai.prompts.0.content"] = "keep me"
@@ -278,7 +269,6 @@ class AttachLLMDetailTests(TestCase):
         self.assertEqual(result[0]["llm_detail"], {"span_type": "LLM"})
         self.assertNotIn("gen_ai.prompts.0.content", result[0]["attributes"])
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_partial_aidev_and_galileo_spans_use_normal_adapter_and_compact_details(self):
         for product, attributes in [
             ("aidev", {"llm.request.type": "chat", "llm.input": "large input"}),
@@ -296,7 +286,6 @@ class AttachLLMDetailTests(TestCase):
                 self.assertNotIn("lazy", result[0])
                 self.assertNotIn("large input", str(result[0]))
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_attaches_span_type_to_matching_waterfall_spans(self):
         tree = trace_tree("1" * 16, "2" * 16)
         spans = [raw_span("1" * 16, "invoke_agent"), raw_span("2" * 16, "execute_tool")]
@@ -306,7 +295,6 @@ class AttachLLMDetailTests(TestCase):
 
         self.assertEqual([span["llm_detail"]["span_type"] for span in tree["spans"]], ["AGENT", "TOOL"])
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_skips_unclassified_and_non_llm_spans(self):
         tree = trace_tree("1" * 16, "2" * 16)
         spans = [
@@ -322,21 +310,26 @@ class AttachLLMDetailTests(TestCase):
         self.assertNotIn("llm_detail", tree["spans"][0])
         self.assertNotIn("llm_detail", tree["spans"][1])
 
-    @override_settings(LLM_BIZ_LIST=[22])
-    def test_grayscale_gate_skips_topology_query(self):
+    def test_ordinary_application_skips_span_projection(self):
+        topology = mock.Mock(service_names=["web"])
+        topology.get_system.return_value = {}
+        spans = [raw_span("1" * 16, "chat", service_name="web")]
+        with mock.patch(f"{DETAIL_MODULE}.EntitySet", return_value=topology):
+            self.assertIs(prepare_llm_spans(11, "web-app", spans), spans)
+
+    def test_empty_spans_skip_topology_query(self):
         tree = trace_tree("1" * 16)
 
         with (
             mock.patch(f"{DETAIL_MODULE}.EntitySet") as entity_set_cls,
             mock.patch(f"{DETAIL_MODULE}.logger") as logger,
         ):
-            attach_llm_detail(11, "agent-app", tree, [raw_span("1" * 16, "invoke_agent")])
+            attach_llm_detail(11, "agent-app", tree, [])
 
         entity_set_cls.assert_not_called()
         logger.info.assert_not_called()
         self.assertNotIn("llm_detail", tree["spans"][0])
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_logs_biz_app_and_username(self):
         tree = trace_tree("1" * 16)
 
@@ -354,7 +347,6 @@ class AttachLLMDetailTests(TestCase):
             "alice",
         )
 
-    @override_settings(LLM_BIZ_LIST=[11])
     def test_topology_failure_does_not_break_detail(self):
         tree = trace_tree("1" * 16)
 

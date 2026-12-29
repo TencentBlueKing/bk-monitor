@@ -969,12 +969,8 @@ class ApmBuiltinProcessor(BuiltinProcessor):
             ignore_tabs = ["db", "instance", "profiling", "container"]
             res = [i for i in res if i.id.split("-")[-1] not in ignore_tabs]
 
-        if (
-            (0 in settings.LLM_BIZ_LIST or params["bk_biz_id"] in settings.LLM_BIZ_LIST)
-            and node
-            and node.get("extra_data", {}).get("kind") == TopoNodeKind.SERVICE
-        ):
-            system = ServiceHandler.get_system(node or {})
+        if node and node.get("extra_data", {}).get("kind") == TopoNodeKind.SERVICE:
+            system = ServiceHandler.get_system(node)
             if system.get("is_support_llm", False):
                 res.extend(i for i in views if i.id in cls.LLM_VIEW_IDS)
         return res
