@@ -9,6 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import json
+from uuid import uuid4
 
 import fakeredis
 import pytest
@@ -25,7 +26,10 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
     vm = next(config for config in BKBASE_V4_KIND_STORAGE_CONFIGS if config["cluster_type"] == ClusterInfo.TYPE_VM)
     mocker.patch("metadata.task.bkbase.BKBASE_V4_KIND_STORAGE_CONFIGS", [vm])
     mocker.patch("metadata.task.bkbase.api.bk_login.list_tenant", return_value=[{"id": "a"}, {"id": "b"}])
+    original = (uuid4().hex, uuid4().hex)
     spec = {
+        "user": original[0],
+        "password": original[1],
         "insertHost": "write.invalid",
         "insertPort": 8480,
         "selectHost": "read.invalid",
@@ -64,7 +68,15 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
         cluster = ClusterInfo.objects.get(bk_tenant_id=tenant, cluster_type=ClusterInfo.TYPE_VM, cluster_name="shared")
         return json.loads(client.get(f"{ClusterInfo.REDIS_PREFIX_KEY}:{cluster.pk}"))
 
+    def check_auth(expected_write):
+        published = storage("a")
+        cluster = ClusterInfo.objects.get(bk_tenant_id="a", cluster_type=ClusterInfo.TYPE_VM, cluster_name="shared")
+        assert (cluster.username, cluster.password) == expected_write
+        assert (published["username"], published["password"]) == (spec["user"], spec["password"])
+        assert set(cluster.default_settings) == {"retention_time", "bk_biz_id"}
+
     refresh()
+    check_auth(original)
     first = storage("a")
     assert first["address"] == "http://write.invalid:8480"
     assert first["vm_query"] == {
@@ -82,9 +94,20 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
     assert other["vm_query"]["bk_tenant_id"] == "b"
     assert other["vm_query"]["select_host"] == "other.invalid"
 
+    rotated = (uuid4().hex, uuid4().hex)
+    spec.update(user=rotated[0], password=rotated[1])
+    refresh()
+    check_auth(rotated if update else original)
+    assert storage("a")["vm_query"] == first["vm_query"]
+    assert storage("b") == other
+
+    changed = (uuid4().hex, uuid4().hex)
+    spec.update(user=changed[0], password=changed[1])
     spec.update(selectHost="new.invalid", selectPort=8482, bkBizId=2, insertPort=8483)
     del spec["historySelectHost"]
     refresh()
+    write_auth = changed if update else original
+    check_auth(write_auth)
     assert storage("a")["vm_query"] == {
         **first["vm_query"],
         "select_host": "new.invalid",
@@ -101,7 +124,13 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
     assert storage("b")["address"] == other["address"]
     assert storage("a")["vm_query"]["select_host"] == "new.invalid"
 
-    spec.update(insertHost="moved.invalid", selectPort=None)
+    spec.update(insertHost="moved.invalid", selectHost="moved-read.invalid", user=uuid4().hex, password=uuid4().hex)
+    refresh()
+    check_auth(write_auth)
+    assert storage("a")["vm_query"]["select_host"] == "moved-read.invalid"
+
+    spec.update(selectPort=None)
     refresh()
     assert "vm_query" not in storage("a")
     assert storage("a")["address"].startswith("http://write.invalid:")
+    assert (storage("a")["username"], storage("a")["password"]) == write_auth
