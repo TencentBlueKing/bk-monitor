@@ -33,20 +33,25 @@ def source(mocker):
 
 
 @pytest.fixture
-def log_api(mocker, monkeypatch, source):
-    mocker.patch.object(command, "bk_biz_id_to_bk_tenant_id", return_value="test-tenant")
-    mocker.patch.object(command, "bk_biz_id_to_space_uid", return_value="test-space")
-    api = mocker.Mock()
-    monkeypatch.setattr(command, "api", api)
-    log_api = api.log_search
-    log_api.data_bus_collectors.return_value = {
+def collector(source):
+    return {
+        "collector_config_id": source.collector_config_id,
         "bk_biz_id": source.bk_biz_id,
         "bk_data_id": source.bk_data_id,
         "index_set_id": source.index_set_id,
         "collector_config_name": "test-collector",
         "custom_type": "otlp_log",
+        "tags": [],
     }
-    log_api.get_index_set.return_value = {"space_uid": "test-space", "tags": []}
+
+
+@pytest.fixture
+def log_api(mocker, monkeypatch, collector):
+    mocker.patch.object(command, "bk_biz_id_to_bk_tenant_id", return_value="test-tenant")
+    api = mocker.Mock()
+    monkeypatch.setattr(command, "api", api)
+    log_api = api.log_search
+    log_api.list_collectors.return_value = [collector]
     return log_api
 
 
@@ -56,27 +61,39 @@ def run(*args, biz_id=1, app_name="test-app"):
     return output.getvalue()
 
 
-def test_updates_only_report_tags_and_checks_result(log_api):
-    log_api.get_index_set.side_effect = [
-        {"space_uid": "test-space", "tags": []},
-        {"space_uid": "test-space", "tags": [{"name": "trpc"}]},
+def test_updates_only_report_tags_and_checks_result(mocker, settings, collector):
+    # 使用真实的日志 API 资源构造请求，覆盖采集项列表过滤参数和写后回读路径。
+    settings.BKLOGSEARCH_API_BASE_URL = "https://log.example.invalid"
+    mocker.patch.object(command, "bk_biz_id_to_bk_tenant_id", return_value="test-tenant")
+    mocker.patch("core.drf_resource.contrib.api.make_userinfo", return_value={})
+    request = mocker.patch("requests.Session.request")
+    request.return_value.json.side_effect = [
+        {"result": True, "code": 0, "data": [collector]},
+        {"result": True, "code": 0, "data": None},
+        {"result": True, "code": 0, "data": [dict(collector, tags=[{"name": "trpc"}])]},
     ]
     assert "已设置" in run()
     LogDataSource.objects.get.assert_called_once_with(bk_biz_id=1, app_name="test-app")
-    log_api.data_bus_collectors.assert_called_once_with(bk_tenant_id="test-tenant", collector_config_id=3)
-    log_api.update_custom_report.assert_called_once_with(
-        bk_tenant_id="test-tenant",
-        collector_config_id=3,
-        collector_config_name="test-collector",
-        preserve_base_fields=["category_id", "description", "is_display"],
-        tags=["trpc"],
-    )
-    assert log_api.get_index_set.call_count == 2
-    log_api.get_index_set.assert_called_with(bk_tenant_id="test-tenant", index_set_id=4)
+    before, update, after = request.call_args_list
+    for query in (before, after):
+        assert query.args == ("GET", "https://log.example.invalid/databus_list_collectors/")
+        assert query.kwargs["headers"]["X-Bk-Tenant-Id"] == "test-tenant"
+        params = query.kwargs["params"]
+        assert params["bk_biz_id"] == 1
+        assert params["bk_data_id"] == 2
+        assert params["collector_id_list"] == "3"
+        assert params["ignore_display_config"] is True
+    assert update.kwargs["method"] == "POST"
+    assert update.kwargs["url"].endswith("/3/databus_custom_update/")
+    assert update.kwargs["headers"]["X-Bk-Tenant-Id"] == "test-tenant"
+    assert update.kwargs["json"]["tags"] == ["trpc"]
+    assert update.kwargs["json"]["collector_config_name"] == "test-collector"
+    assert update.kwargs["json"]["preserve_base_fields"] == ["category_id", "description", "is_display"]
+    assert "storage_cluster_id" not in update.kwargs["json"]
 
 
-def test_existing_tags_require_explicit_replacement(log_api):
-    log_api.get_index_set.return_value["tags"] = [{"name": "other"}, {"name": "trpc"}]
+def test_existing_tags_require_explicit_replacement(log_api, collector):
+    collector["tags"] = [{"name": "other"}, {"name": "trpc"}]
     assert "other" in run("--dry-run")
     with pytest.raises(CommandError, match="--replace-report-tags"):
         run()
@@ -95,7 +112,7 @@ def test_requires_unique_source(log_api, error):
     LogDataSource.objects.get.side_effect = error
     with pytest.raises(CommandError, match="日志数据源"):
         run()
-    log_api.data_bus_collectors.assert_not_called()
+    log_api.list_collectors.assert_not_called()
 
 
 @pytest.mark.parametrize("field", ["collector_config_id", "index_set_id", "result_table_id", "bk_data_id"])
@@ -103,22 +120,30 @@ def test_requires_ready_source(source, log_api, field):
     setattr(source, field, None)
     with pytest.raises(CommandError, match="尚未就绪"):
         run()
-    log_api.data_bus_collectors.assert_not_called()
+    log_api.list_collectors.assert_not_called()
 
 
-@pytest.mark.parametrize("field", ["bk_biz_id", "bk_data_id", "index_set_id", "custom_type"])
-def test_rejects_mismatched_collector(log_api, field):
-    log_api.data_bus_collectors.return_value[field] = "different"
+@pytest.mark.parametrize("field", ["bk_biz_id", "bk_data_id", "collector_config_id", "index_set_id", "custom_type"])
+def test_rejects_mismatched_collector(log_api, collector, field):
+    collector[field] = "different"
     with pytest.raises(CommandError, match="不匹配"):
         run()
     log_api.update_custom_report.assert_not_called()
 
 
-def test_rejects_wrong_space(log_api):
-    log_api.get_index_set.return_value["space_uid"] = "other"
-    with pytest.raises(CommandError, match="不属于"):
+@pytest.mark.parametrize("count", [0, 2])
+def test_requires_unique_collector(log_api, count):
+    log_api.list_collectors.return_value *= count
+    with pytest.raises(CommandError, match="唯一匹配"):
         run()
     log_api.update_custom_report.assert_not_called()
+
+
+def test_rechecks_collector_binding_after_update(log_api, collector):
+    log_api.list_collectors.side_effect = [[collector], [dict(collector, index_set_id=5, tags=[{"name": "trpc"}])]]
+    with pytest.raises(CommandError, match="回读校验失败"):
+        run()
+    log_api.update_custom_report.assert_called_once()
 
 
 def test_update_error_is_reported(log_api):
@@ -144,11 +169,11 @@ def test_rejects_shared_source(source, log_api):
     source.shared_datasource_id = 5
     with pytest.raises(CommandError, match="共享"):
         run()
-    log_api.data_bus_collectors.assert_not_called()
+    log_api.list_collectors.assert_not_called()
 
 
-def test_missing_tags_does_not_allow_replacement(log_api):
-    log_api.get_index_set.return_value.pop("tags")
+def test_missing_tags_does_not_allow_replacement(log_api, collector):
+    collector.pop("tags")
     with pytest.raises(CommandError, match="未返回"):
         run("--replace-report-tags")
     log_api.update_custom_report.assert_not_called()
@@ -158,11 +183,11 @@ def test_rejects_missing_tenant(log_api):
     command.bk_biz_id_to_bk_tenant_id.return_value = ""
     with pytest.raises(CommandError, match="租户"):
         run()
-    log_api.data_bus_collectors.assert_not_called()
+    log_api.list_collectors.assert_not_called()
 
 
-def test_same_name_does_not_prove_tag_origin(log_api):
-    log_api.get_index_set.return_value["tags"] = [{"name": "trpc"}]
+def test_same_name_does_not_prove_tag_origin(log_api, collector):
+    collector["tags"] = [{"name": "trpc"}]
     log_api.update_custom_report.return_value = False
     with pytest.raises(CommandError, match="返回更新失败"):
         run()

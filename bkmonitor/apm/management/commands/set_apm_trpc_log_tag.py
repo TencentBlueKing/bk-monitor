@@ -11,7 +11,6 @@ specific language governing permissions and limitations under the License.
 from django.core.management import BaseCommand, CommandError
 
 from apm.models import LogDataSource
-from bkm_space.utils import bk_biz_id_to_space_uid
 from bkmonitor.utils.tenant import bk_biz_id_to_bk_tenant_id
 from core.drf_resource import api
 from core.errors.api import BKAPIError
@@ -34,14 +33,31 @@ def get_log_source(bk_biz_id: int, app_name: str) -> LogDataSource:
     return source
 
 
-def get_visible_tags(source: LogDataSource, tenant: str) -> set[str]:
-    index_set = api.log_search.get_index_set(bk_tenant_id=tenant, index_set_id=source.index_set_id)
-    space_uid = bk_biz_id_to_space_uid(source.bk_biz_id)
-    if not space_uid or index_set.get("space_uid") != space_uid:
-        raise CommandError("索引集不属于指定业务或空间")
-    if not isinstance(index_set.get("tags"), list):
-        raise CommandError("日志平台未返回索引集标签，无法核对")
-    return {tag["name"] for tag in index_set["tags"]}
+def get_collector(source: LogDataSource, tenant: str) -> tuple[str, set[str]]:
+    # 索引集详情接口只查未绑定采集项的索引集。采集项列表支持按 ID 过滤，并返回关联索引集的标签。
+    collectors = api.log_search.list_collectors(
+        bk_tenant_id=tenant,
+        bk_biz_id=source.bk_biz_id,
+        bk_data_id=source.bk_data_id,
+        collector_id_list=str(source.collector_config_id),
+        ignore_display_config=True,
+    )
+    if not isinstance(collectors, list) or len(collectors) != 1:
+        raise CommandError(f"未找到唯一匹配的日志采集项，collector_config_id={source.collector_config_id}")
+    collector = collectors[0]
+    if (
+        collector.get("custom_type") != "otlp_log"
+        or str(collector.get("collector_config_id")) != str(source.collector_config_id)
+        or str(collector.get("bk_biz_id")) != str(source.bk_biz_id)
+        or str(collector.get("bk_data_id")) != str(source.bk_data_id)
+        or str(collector.get("index_set_id")) != str(source.index_set_id)
+        or not collector.get("collector_config_name")
+    ):
+        raise CommandError("日志采集项与应用的 OTLP 日志数据源不匹配")
+    tags = collector.get("tags")
+    if not isinstance(tags, list) or any(not isinstance(tag, dict) or not tag.get("name") for tag in tags):
+        raise CommandError("日志平台未返回有效的索引集标签，无法核对")
+    return collector["collector_config_name"], {tag["name"] for tag in tags}
 
 
 class Command(BaseCommand):
@@ -70,20 +86,9 @@ class Command(BaseCommand):
             raise CommandError("业务缺少租户归属")
 
         try:
-            collector = api.log_search.data_bus_collectors(
-                bk_tenant_id=tenant, collector_config_id=source.collector_config_id
-            )
-            if (
-                collector.get("custom_type") != "otlp_log"
-                or str(collector.get("bk_biz_id")) != str(bk_biz_id)
-                or str(collector.get("bk_data_id")) != str(source.bk_data_id)
-                or str(collector.get("index_set_id")) != str(source.index_set_id)
-                or not collector.get("collector_config_name")
-            ):
-                raise CommandError("日志采集项与应用的 OTLP 日志数据源不匹配")
-            tags = get_visible_tags(source, tenant)
+            collector_name, tags = get_collector(source, tenant)
         except BKAPIError as exc:
-            raise CommandError(f"查询日志采集项或索引集失败：{exc}") from exc
+            raise CommandError(f"查询日志采集项失败：{exc}") from exc
 
         self.stdout.write(
             f"bk_biz_id={bk_biz_id} app_name={source.app_name} collector_config_id={source.collector_config_id} "
@@ -102,7 +107,7 @@ class Command(BaseCommand):
             updated = api.log_search.update_custom_report(
                 bk_tenant_id=tenant,
                 collector_config_id=source.collector_config_id,
-                collector_config_name=collector["collector_config_name"],
+                collector_config_name=collector_name,
                 preserve_base_fields=["category_id", "description", "is_display"],
                 tags=[TRPC_TAG],
             )
@@ -112,7 +117,7 @@ class Command(BaseCommand):
         if updated is False:
             raise CommandError("日志平台返回更新失败")
         try:
-            current_tags = get_visible_tags(source, tenant)
+            _, current_tags = get_collector(source, tenant)
         except (BKAPIError, CommandError) as exc:
             raise CommandError(f"已提交更新，但回读校验失败：{exc}") from exc
         if TRPC_TAG not in current_tags:
