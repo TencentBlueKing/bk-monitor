@@ -21,7 +21,7 @@ def list_clustering_configs(params):
     reject_identity_params(params)
     page = optional_positive_int(params.get("page"), "page", default=1)
     page_size = optional_positive_int(params.get("page_size"), "page_size", default=20, maximum=100)
-    qs = ClusteringConfig.objects.all()
+    qs = ClusteringConfig.objects.filter(is_group=False)
 
     exact_filters = {
         "config_id": "id",
@@ -90,7 +90,7 @@ def get_clustering_config_detail(params):
     if config_id in (None, ""):
         raise ValidationError("config_id is required")
     try:
-        config = ClusteringConfig.objects.get(id=int(config_id))
+        config = ClusteringConfig.objects.get(id=int(config_id), is_group=False)
     except (TypeError, ValueError):
         raise ValidationError("config_id must be an integer")
     except ClusteringConfig.DoesNotExist:

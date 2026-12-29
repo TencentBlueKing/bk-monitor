@@ -87,7 +87,7 @@ class ClusteringConfigHandler:
     @classmethod
     def list_all_configs(cls):
         configs = []
-        for config in ClusteringConfig.objects.all():
+        for config in ClusteringConfig.objects.filter(is_group=False):
             data = model_to_dict(config, exclude=CLUSTERING_CONFIG_EXCLUDE)
             data["placeholder_analysis_supported"] = config.placeholder_analysis_supported
             configs.append(data)

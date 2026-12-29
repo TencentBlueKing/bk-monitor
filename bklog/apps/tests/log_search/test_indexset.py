@@ -27,15 +27,18 @@ from unittest.mock import MagicMock, patch
 import arrow
 from blueapps.account.models import User
 from django.conf import settings
+from django.db import transaction
 from django.test import TestCase, override_settings
 from rest_framework.test import APIRequestFactory
 
 from apps.log_clustering.constants import StorageTypeEnum
+from apps.log_clustering.handlers.group import sync_group_clustering_routes
 from apps.log_clustering.models import ClusteringConfig
 from apps.log_databus.constants import DORIS_CLUSTER_TYPE, STORAGE_CLUSTER_TYPE
 from apps.log_databus.models import CollectorConfig, DataLinkConfig
 from apps.log_search.constants import IndexSetDataType, IndexSetType
 from apps.log_search.exceptions import IndexSetDorisQueryException
+from apps.log_search.handlers.index_group import IndexGroupHandler
 from apps.log_search.handlers.index_set import BaseIndexSetHandler, IndexSetHandler
 from apps.log_search.handlers.search.chart_handlers import ChartHandler
 from apps.log_search.handlers.search.mapping_handlers import MappingHandlers
@@ -1162,12 +1165,17 @@ class TestPlatformIndexHandler(TestCase):
             "platform_index_visibility": PLATFORM_VISIBILITY,
             "platform_index_filter": PLATFORM_FILTER,
         }
-        response = self.client.patch(
-            path=f"/api/v1/index_set/{index_set_id}/",
-            data=json.dumps(update_payload),
-            content_type="application/json",
-        )
+        with (
+            patch.object(LogIndexSet, "get_parent_index_set_ids", return_value=[1, 2]),
+            patch("apps.log_search.handlers.index_set.schedule_group_clustering_route_sync") as sync,
+        ):
+            response = self.client.patch(
+                path=f"/api/v1/index_set/{index_set_id}/",
+                data=json.dumps(update_payload),
+                content_type="application/json",
+            )
         self.assertEqual(response.status_code, SUCCESS_STATUS_CODE)
+        sync.assert_called_once_with([1, 2])
 
         index_set.refresh_from_db()
         self.assertFalse(index_set.is_platform_index)
@@ -3165,6 +3173,9 @@ class TestPlatformIndexListAndRouter(TestCase):
         cache_patcher = patch("apps.log_search.models.cache.get", return_value=None)
         cache_patcher.start()
         self.addCleanup(cache_patcher.stop)
+        group_sync = patch("apps.log_clustering.tasks.group.sync_group_routes.delay")
+        self.sync_group_routes = group_sync.start()
+        self.addCleanup(group_sync.stop)
         space_detail = MagicMock()
         space_detail.space_type_id = "bkcc"
         space_detail.extend = {}
@@ -3524,8 +3535,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_delete_index_set_rollback_does_not_clean_log_routers(self):
         """外层事务回滚时不应触发远端 Metadata 路由清理，避免恢复的索引集丢失路由。"""
-        from django.db import transaction
-
         index_set = self._index_set_with_rt(index_set_name="router_delete_rollback")
         index_set_id = index_set.index_set_id
 
@@ -3578,6 +3587,7 @@ class TestPlatformIndexListAndRouter(TestCase):
             scenario_id=Scenario.ES,
             is_group=True,
         )
+        self.sync_group_routes.side_effect = sync_group_clustering_routes
         space_type, space_id = self.OWNER_SPACE.split("__", 1)
 
         with (
@@ -3628,8 +3638,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_sync_router_mixed_group_cleans_only_empty_analysis(self):
         """混合索引组移除 Doris 子表后仅剩 ES 子表：保留默认路由并单独清理已为空的 _analysis 路由。"""
-        from apps.log_search.constants import IndexSetDataType
-
         es_only_child = self._index_set_with_rt(index_set_name="router_es_only_child")
         group = LogIndexSet.objects.create(
             index_set_name="router_mixed_group",
@@ -3678,9 +3686,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_delete_index_group_cleans_only_group_routers(self):
         """直接删除非空索引组：事务提交后只清理组路由，保留子索引集及其路由。"""
-        from apps.log_search.constants import IndexSetDataType
-        from apps.log_search.handlers.index_group import IndexGroupHandler
-
         child = self._index_set_with_rt(index_set_name="router_group_child")
         group = LogIndexSet.objects.create(
             index_set_name="router_direct_delete_group",
@@ -3696,6 +3701,7 @@ class TestPlatformIndexListAndRouter(TestCase):
             type=IndexSetDataType.INDEX_SET.value,
             apply_status=LogIndexSetData.Status.NORMAL,
         )
+        self.sync_group_routes.side_effect = sync_group_clustering_routes
         space_type, space_id = self.OWNER_SPACE.split("__", 1)
 
         with patch(
@@ -3742,8 +3748,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_delete_stopped_child_index_set_cleans_emptied_parent_group(self):
         """采集项先停用（is_active=False）再删除且为父组唯一成员：提交后应同时清理子索引集与父组路由。"""
-        from apps.log_search.constants import IndexSetDataType
-
         child = self._index_set_with_rt(index_set_name="router_stopped_sole_child", is_active=False)
         group = LogIndexSet.objects.create(
             index_set_name="router_emptied_parent_group",
@@ -3760,6 +3764,7 @@ class TestPlatformIndexListAndRouter(TestCase):
             apply_status=LogIndexSetData.Status.NORMAL,
         )
 
+        self.sync_group_routes.side_effect = sync_group_clustering_routes
         with patch(
             "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
         ) as mock_clean_router:
@@ -3791,8 +3796,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_delete_stopped_child_index_set_syncs_parent_group_with_remaining_member(self):
         """父组有 A、B 两成员，A 先停用再删除：提交后清理 A 路由，且父组仅同步剩余成员 B。"""
-        from apps.log_search.constants import IndexSetDataType
-
         child_a = self._index_set_with_rt(index_set_name="router_stopped_child_a", is_active=False)
         child_b = self._index_set_with_rt(index_set_name="router_remaining_child_b", is_active=True)
         group = LogIndexSet.objects.create(
@@ -3853,10 +3856,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_delete_child_from_multi_member_group_rollback_does_not_sync_parent(self):
         """父组含 A、B 时，事务内删除 A 后回滚：不下发只含 B 的批量更新，也不调用清理接口。"""
-        from django.db import transaction
-
-        from apps.log_search.constants import IndexSetDataType
-
         child_a = self._index_set_with_rt(index_set_name="router_rollback_child_a", is_active=True)
         child_b = self._index_set_with_rt(index_set_name="router_rollback_child_b", is_active=True)
         group = LogIndexSet.objects.create(
@@ -3902,11 +3901,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_remove_child_index_sets_rollback_does_not_sync_group(self):
         """索引组移除部分子成员后事务回滚，不应提前下发批量路由更新。"""
-        from django.db import transaction
-
-        from apps.log_search.constants import IndexSetDataType
-        from apps.log_search.handlers.index_group import IndexGroupHandler
-
         child_a = self._index_set_with_rt(index_set_name="router_rm_rollback_a", is_active=True)
         child_b = self._index_set_with_rt(index_set_name="router_rm_rollback_b", is_active=True)
         group = LogIndexSet.objects.create(
@@ -4001,9 +3995,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_update_parent_index_sets_removes_stopped_child_and_syncs_parent_group(self):
         """停用子索引集（is_active=False）经由 update_parent_index_sets 移出父组时，仍应在提交后重算父组路由。"""
-        from apps.log_search.constants import IndexSetDataType
-        from apps.log_search.handlers.index_set import IndexSetHandler
-
         child = self._index_set_with_rt(index_set_name="router_stopped_unbind_child", is_active=False)
         group = LogIndexSet.objects.create(
             index_set_name="router_stopped_unbind_group",
@@ -4020,6 +4011,7 @@ class TestPlatformIndexListAndRouter(TestCase):
             apply_status=LogIndexSetData.Status.NORMAL,
         )
 
+        self.sync_group_routes.side_effect = sync_group_clustering_routes
         with patch(
             "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
         ) as mock_clean_router:
@@ -4040,11 +4032,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_remove_child_from_platform_parent_group_rollback_does_not_sync(self):
         """平台级父索引组移除子成员后事务回滚，同样不应提前同步或清理父组路由。"""
-        from django.db import transaction
-
-        from apps.log_search.constants import IndexSetDataType
-        from apps.log_search.handlers.index_group import IndexGroupHandler
-
         child_a = self._index_set_with_rt(index_set_name="router_plat_rm_a", is_active=True)
         child_b = self._index_set_with_rt(index_set_name="router_plat_rm_b", is_active=True)
         platform_group = LogIndexSet.objects.create(
@@ -4130,10 +4117,6 @@ class TestPlatformIndexListAndRouter(TestCase):
 
     def test_delete_index_group_rollback_does_not_clean_router(self):
         """索引组删除外层事务回滚时，不应触发 Metadata 路由清理。"""
-        from django.db import transaction
-
-        from apps.log_search.handlers.index_group import IndexGroupHandler
-
         group = LogIndexSet.objects.create(
             index_set_name="router_delete_group_rollback",
             space_uid=self.OWNER_SPACE,

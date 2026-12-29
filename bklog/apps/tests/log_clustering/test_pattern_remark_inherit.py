@@ -476,6 +476,15 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
 
         self.assertEqual(result, {"strategy_id": None})
 
+    @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi")
+    def test_disable_missing_strategy_keeps_notice_group(self, monitor):
+        monitor.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
+        remark = build_remark(CURRENT_GROUPS, strategy_id=7, strategy_enabled=True, notice_group_id=11)
+        self.handler.save_pattern_strategy("", self.params(strategy_enabled=False))
+        remark.refresh_from_db()
+        self.assertEqual((remark.strategy_id, remark.strategy_enabled, remark.notice_group_id), (0, False, 11))
+        monitor.save_alarm_strategy_v3.assert_not_called()
+
     def test_enable_without_any_remark_raises_owners_not_exist(self):
         with self.assertRaises(ClusteringOwnersNotExistException):
             self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))

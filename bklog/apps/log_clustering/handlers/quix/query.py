@@ -33,6 +33,7 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.api import TransferApi, UnifyQueryApi
 from apps.api.constants import CACHE_TIME_FIVE_MINUTES
 from apps.log_clustering.constants import (
+    DEFAULT_TIME_FIELD,
     QUIX_SIGNATURE_FIELD,
     SIGNATURE_FIELD,
     ClusteringOperationStatusEnum,
@@ -56,6 +57,7 @@ from apps.utils.time_handler import generate_time_range
 
 logger = logging.getLogger(__name__)
 PATTERN_LOOKUP_GRACE = timedelta(hours=1)
+GROUP_LOOKUP_BATCH_SIZE = 100
 
 
 def get_query_runtime(index_set_id):
@@ -111,7 +113,11 @@ def signature_condition(field):
     return field in (SIGNATURE_FIELD, QUIX_SIGNATURE_FIELD) or field.startswith("__dist_")
 
 
-def result_query(index_set_id, config, params):
+def has_signature_filter(addition):
+    return any(signature_condition(item.get("field", "")) for item in addition)
+
+
+def result_query(index_set_id, config, params, *, allow_partial_results=False):
     threshold = config["distance_threshold"]
     params = deepcopy(params)
     params["addition"] = params.get("addition") or []
@@ -122,10 +128,16 @@ def result_query(index_set_id, config, params):
                 raise ValidationError("签名过滤条件与生效的聚类档位不一致")
         if signature_condition(field):
             condition["field"] = SIGNATURE_FIELD
-    return ClusteredLogQuery({**params, "index_set_ids": [index_set_id]})
+    return ClusteredLogQuery({**params, "index_set_ids": [index_set_id]}, allow_partial_results=allow_partial_results)
 
 
 class ClusteredLogQuery(UnifyQueryPatternHandler):
+    def _query_time_field(self, index_set_id):
+        # 组聚类路由只包含自采表，普通组的首个成员可能使用其他时间字段。
+        if self.index_set["index_set_obj"].is_group:
+            return DEFAULT_TIME_FIELD
+        return super()._query_time_field(index_set_id)
+
     def init_base_dict(self):
         query = super().init_base_dict()
         query["query_list"][0]["table_id"] = BaseIndexSetHandler.get_data_label(
@@ -147,6 +159,8 @@ class ClusteredLogQuery(UnifyQueryPatternHandler):
 
 
 class QuixPatternHandler(PatternHandler):
+    strict_query = True
+
     def __init__(self, runtime, query):
         super().__init__(runtime.index_set_id, query)
         self.runtime = runtime
@@ -165,30 +179,8 @@ class QuixPatternHandler(PatternHandler):
         return rows
 
     def _fill_origin_logs(self, rows):
-        # 同组内按签名折叠，避免每个 Pattern 都发一次原文请求。
-        groups = defaultdict(list)
-        for row in rows:
-            groups[tuple(row["group"])].append(row)
         config = self.runtime.active_config
-        for group, group_rows in groups.items():
-            for batch in self._chunk_values(group_rows, 500):
-                addition = [
-                    {"field": key, "operator": "is", "value": [value]} for key, value in zip(self._group_by, group)
-                ]
-                addition.append(
-                    {"field": SIGNATURE_FIELD, "operator": "is one of", "value": [r["signature"] for r in batch]}
-                )
-                params = {**self._query, "addition": self._query.get("addition", []) + addition}
-                query = result_query(self._index_set_id, config, params)
-                request = {**query.base_dict, "limit": len(batch)}
-                request["query_list"][0]["collapse"] = {"field": SIGNATURE_FIELD}
-                hits = query._deal_query_result(query.query_ts_raw(request))["origin_log_list"]
-                samples = {}
-                for hit in hits:
-                    key = hit.get(QUIX_SIGNATURE_FIELD) or hit.get(SIGNATURE_FIELD)
-                    samples[key] = get_field_value(hit, config["input_mapping"]["log"])
-                for row in batch:
-                    row["origin_log"] = samples.get(row["signature"], "")
+        fill_origin_logs(self, rows, config, lambda hit: get_field_value(hit, config["input_mapping"]["log"]))
 
     def _get_pattern_aggs_result(self, index_set_id, query):
         query = self._limit_to_current_access(query)
@@ -232,13 +224,6 @@ class QuixPatternHandler(PatternHandler):
         limited["time_range"] = "customized"
         return limited
 
-    def _run_multi_execute(self, multi_execute_func):
-        results = multi_execute_func.run(return_exception=True)
-        for result in results.values():
-            if isinstance(result, Exception):
-                raise result
-        return results
-
     def _pattern_storage_policy(self) -> tuple[int, int]:
         tenant = self.runtime.bk_tenant_id
         table_id = clustering_table_id(self.runtime, "pattern")
@@ -280,13 +265,7 @@ class QuixPatternHandler(PatternHandler):
                     "读取聚类模板保留期失败，沿用页面窗口 index_set_id=%s", self._index_set_id, exc_info=True
                 )
 
-        page_start, _ = generate_time_range(
-            "customized",
-            self._query["start_time"],
-            self._query["end_time"],
-            get_local_param("time_zone", settings.TIME_ZONE),
-        )
-        return page_start.shift(days=-1)
+        return default_pattern_lookup_start(self._query)
 
     def _signature_patterns(self, signatures):
         if not signatures:
@@ -300,50 +279,96 @@ class QuixPatternHandler(PatternHandler):
         cutoff = self._reaccess_cutoff()
         if cutoff is not None and lookup_start < arrow.get(cutoff):
             lookup_start = arrow.get(cutoff)
-        start = str(int(lookup_start.timestamp() * 1000))
-        records = {}
-        for batch in self._chunk_values(signatures, 500):
-            while batch:
-                # 模板覆盖写会移动文档时间。每批刷新上界，覆盖查询期间更新的模板。
-                end = str(int((timezone.now() + PATTERN_LOOKUP_GRACE).timestamp() * 1000))
-                fields = [
-                    {"field_name": "index_set_id", "op": "eq", "value": [str(self._index_set_id)]},
-                    {"field_name": "signature", "op": "eq", "value": batch},
-                ]
-                result = UnifyQueryApi.query_ts_raw(
-                    {
-                        "bk_biz_id": self._query["bk_biz_id"],
-                        "start_time": start,
-                        "end_time": end,
-                        "limit": len(batch),
-                        "order_by": ["-dtEventTimeStamp"],
-                        "metric_merge": "a",
-                        "query_list": [
-                            {
-                                "table_id": label,
-                                "data_source": settings.UNIFY_QUERY_DATA_SOURCE,
-                                "field_name": "signature",
-                                "reference_name": "a",
-                                "conditions": {"field_list": fields, "condition_list": ["and"]},
-                                "keep_columns": ["signature", "pattern", "dtEventTimeStamp"],
-                                "collapse": {"field": "signature"},
-                            }
-                        ],
-                    },
-                    bk_tenant_id=self.runtime.bk_tenant_id,
-                )
-                hits = result["list"]
-                for hit in hits:
-                    # 跨集群可能分别折叠后返回同一签名，保留时间最新的一条。
-                    key = hit["signature"]
-                    if key not in records or int(hit.get("dtEventTimeStamp") or 0) > int(
-                        records[key].get("dtEventTimeStamp") or 0
-                    ):
-                        records[key] = {**hit, "pattern": to_placeholder_pattern(hit.get("pattern"))}
-                found = {row["signature"] for row in hits}
-                missing = [signature for signature in batch if signature not in found]
-                # 跨历史集群的重复签名可能占满总条数，只补查被截断的签名。
-                if len(hits) < len(batch) or len(missing) == len(batch):
-                    break
-                batch = missing
-        return list(records.values())
+        return lookup_patterns(
+            signatures,
+            label,
+            lookup_start,
+            [str(self._index_set_id)],
+            self._query["bk_biz_id"],
+            self.runtime.bk_tenant_id,
+        )
+
+
+def default_pattern_lookup_start(query):
+    page_start, _ = generate_time_range(
+        "customized", query["start_time"], query["end_time"], get_local_param("time_zone", settings.TIME_ZONE)
+    )
+    return page_start.shift(days=-1)
+
+
+def lookup_patterns(
+    signatures, label, lookup_start, child_ids, bk_biz_id, tenant_id, *, batch_size=500, retry_missing=True
+):
+    start_ms = int(lookup_start.timestamp() * 1000)
+    records = {}
+    for batch in PatternHandler._chunk_values(signatures, batch_size):
+        while batch:
+            # 模板覆盖写会移动文档时间，每批刷新上界以覆盖后续更新。
+            end = int((timezone.now() + PATTERN_LOOKUP_GRACE).timestamp() * 1000)
+            fields = [
+                {"field_name": "index_set_id", "op": "eq", "value": child_ids},
+                {"field_name": "signature", "op": "eq", "value": batch},
+            ]
+            result = UnifyQueryApi.query_ts_raw(
+                {
+                    "bk_biz_id": bk_biz_id,
+                    "start_time": str(start_ms),
+                    "end_time": str(end),
+                    "limit": len(batch),
+                    "order_by": ["-dtEventTimeStamp"],
+                    "metric_merge": "a",
+                    "query_list": [
+                        {
+                            "table_id": label,
+                            "data_source": settings.UNIFY_QUERY_DATA_SOURCE,
+                            "field_name": "signature",
+                            "reference_name": "a",
+                            "conditions": {"field_list": fields, "condition_list": ["and"]},
+                            "keep_columns": ["signature", "pattern", "dtEventTimeStamp"],
+                            "collapse": {"field": "signature"},
+                        }
+                    ],
+                },
+                bk_tenant_id=tenant_id,
+            )
+            hits = result["list"]
+            for hit in hits:
+                # 跨集群可能分别折叠后返回同一签名，保留时间最新的一条。
+                key = hit["signature"]
+                if key not in records or int(hit.get("dtEventTimeStamp") or 0) > int(
+                    records[key].get("dtEventTimeStamp") or 0
+                ):
+                    records[key] = {**hit, "pattern": to_placeholder_pattern(hit.get("pattern"))}
+            if not retry_missing or len(hits) < len(batch):
+                break
+            missing = [signature for signature in batch if signature not in records]
+            if len(missing) == len(batch):
+                break
+            batch = missing
+    return list(records.values())
+
+
+def fill_origin_logs(handler, rows, config, extract, *, batch_size=500):
+    # 同组内按签名折叠，避免每个 Pattern 都发一次原文请求。
+    groups = defaultdict(list)
+    for row in rows:
+        groups[tuple(row["group"])].append(row)
+    for group, group_rows in groups.items():
+        filters = handler._query.get("addition", []) + [
+            {"field": key, "operator": "is", "value": [value]} for key, value in zip(handler._group_by, group)
+        ]
+        for batch in handler._chunk_values(group_rows, batch_size):
+            signatures = [row["signature"] for row in batch]
+            condition = {"field": SIGNATURE_FIELD, "operator": "is one of", "value": signatures}
+            params = {**handler._query, "addition": [*filters, condition]}
+            query = result_query(handler._index_set_id, config, params)
+            request = {**query.base_dict, "limit": len(batch)}
+            request["query_list"][0]["collapse"] = {"field": SIGNATURE_FIELD}
+            hits = query._deal_query_result(query.query_ts_raw(request))["origin_log_list"]
+            samples = {}
+            for hit in hits:
+                key = hit.get(QUIX_SIGNATURE_FIELD) or hit.get(SIGNATURE_FIELD)
+                if key not in samples and (sample := extract(hit)):
+                    samples[key] = sample
+            for row in batch:
+                row["origin_log"] = samples.get(row["signature"], "")

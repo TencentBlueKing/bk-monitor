@@ -31,8 +31,9 @@ from apps.generic import APIViewSet
 from apps.iam import ActionEnum, ResourceEnum
 from apps.iam.handlers.drf import InstanceActionPermission
 from apps.log_clustering.constants import CLUSTERING_CONFIG_DEFAULT
-from apps.log_clustering.exceptions import ClusteringClosedException
+from apps.log_clustering.exceptions import ClusteringClosedException, ClusteringGroupOperationNotSupportedException
 from apps.log_clustering.handlers.clustering_config import ClusteringConfigHandler
+from apps.log_clustering.handlers.group import GroupClusteringContext
 from apps.log_clustering.handlers.quix.query import ClusteringPreviewQuery, apply_query_scope
 from apps.log_clustering.serializers import (
     ClusteringConfigSerializer,
@@ -68,6 +69,14 @@ class ClusteringConfigViewSet(APIViewSet):
             return []
         # 其余按 index_set_id 定位的动作，统一校验日志检索权限
         return [InstanceActionPermission([ActionEnum.SEARCH_LOG], ResourceEnum.INDICES)]
+
+    @staticmethod
+    def _is_group(index_set_id):
+        return LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).exists()
+
+    def _reject_group(self, index_set_id):
+        if self._is_group(index_set_id):
+            raise ClusteringGroupOperationNotSupportedException()
 
     @list_route(methods=["GET"], url_path="list_configs")
     def list_configs(self, request, *args, **kwargs):
@@ -124,10 +133,13 @@ class ClusteringConfigViewSet(APIViewSet):
             ]
         }
         """
+        if group := LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first():
+            return Response(GroupClusteringContext(group).config_payload())
         return Response(ClusteringConfigHandler(index_set_id=index_set_id).retrieve())
 
     @detail_route(methods=["GET"], url_path="start")
     def start(self, request, *args, index_set_id=None, **kwargs):
+        self._reject_group(index_set_id)
         return Response(ClusteringConfigHandler(index_set_id=index_set_id).online_start())
 
     @list_route(methods=["GET"], url_path="pipeline/state")
@@ -199,6 +211,7 @@ class ClusteringConfigViewSet(APIViewSet):
             "result":true
         }
         """
+        self._reject_group(index_set_id)
         params = self.params_valid(ClusteringConfigSerializer)
         return Response(ClusteringConfigHandler().create(index_set_id=index_set_id, params=params))
 
@@ -253,6 +266,7 @@ class ClusteringConfigViewSet(APIViewSet):
             "result":true
         }
         """
+        self._reject_group(index_set_id)
         params = self.params_valid(ClusteringConfigSerializer)
         return Response(ClusteringConfigHandler(index_set_id=index_set_id).synchronous_update(params=params))
 
@@ -270,6 +284,7 @@ class ClusteringConfigViewSet(APIViewSet):
             "result": true
         }
         """
+        self._reject_group(index_set_id)
         return Response({"operation_id": ClusteringConfigHandler(index_set_id=index_set_id).close()})
 
     @detail_route(methods=["GET"], url_path="access/close/preview")
@@ -291,6 +306,7 @@ class ClusteringConfigViewSet(APIViewSet):
             "result": true
         }
         """
+        self._reject_group(index_set_id)
         return Response(ClusteringConfigHandler(index_set_id=index_set_id).close_preview())
 
     @detail_route(methods=["POST"], url_path="access/reopen")
@@ -307,11 +323,13 @@ class ClusteringConfigViewSet(APIViewSet):
             "result": true
         }
         """
+        self._reject_group(index_set_id)
         return Response({"operation_id": ClusteringConfigHandler(index_set_id=index_set_id).reopen()})
 
     @detail_route(methods=["POST"], url_path="access/preview")
     def preview_access(self, request, index_set_id=None):
         """首次开启前，在有检索权限的源索引集查询最近的样例和趋势。"""
+        self._reject_group(index_set_id)
         data = self.params_valid(DateHistogramSerializer)
         params = {
             "index_set_ids": [index_set_id],
@@ -331,6 +349,7 @@ class ClusteringConfigViewSet(APIViewSet):
 
     @detail_route(methods=["POST"], url_path=r"access/retry/(?P<operation_id>[0-9a-f]+)")
     def retry_access(self, request, index_set_id, operation_id):
+        self._reject_group(index_set_id)
         return Response({"operation_id": ClusteringConfigHandler(index_set_id=index_set_id).retry(operation_id)})
 
     @detail_route(methods=["GET"], url_path="access/status")
@@ -360,6 +379,8 @@ class ClusteringConfigViewSet(APIViewSet):
         """
         task_id = request.query_params.get("task_id")
         include_update = request.query_params.get("include_update")
+        if group := LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first():
+            return Response(GroupClusteringContext(group).config_payload())
         return Response(
             ClusteringConfigHandler(index_set_id=index_set_id).get_access_status(
                 task_id=task_id, include_update=include_update
@@ -442,6 +463,7 @@ class ClusteringConfigViewSet(APIViewSet):
         @apiGroup log_clustering
         @apiDescription 按索引集反查采集项后抽样清洗前原始日志，供调试面板填充日志源
         """
+        self._reject_group(index_set_id)
         return Response(ClusteringConfigHandler(index_set_id=index_set_id).sample_log())
 
     @list_route(methods=["POST"], url_path="check_regexp")
