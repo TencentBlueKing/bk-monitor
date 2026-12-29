@@ -40,7 +40,7 @@ import { createRouteConfig } from '../router/router-config';
 import appStoreModule from '../store/modules/app';
 import authorityStore from '../store/modules/authority';
 
-import type { ISpaceItem } from '../typings';
+import type { IDocLinkData, ISpaceItem } from '../typings';
 
 import './app.scss';
 
@@ -59,6 +59,7 @@ export default class App extends tsc<object> {
   private needMenu = !window.__POWERED_BY_BK_WEWEB__;
 
   @ProvideReactive('readonly') readonly: boolean = window.__BK_WEWEB_DATA__?.readonly ?? globalUrlFeatureMap.READONLY;
+  @ProvideReactive('docUrlMap') docUrlMap: Record<string, IDocLinkData> = {};
   get navRouteList() {
     return this.$store.getters.navRouteList;
   }
@@ -114,6 +115,8 @@ export default class App extends tsc<object> {
   async getDocsLinkMapping() {
     const data = await getLinkMapping().catch(() => {});
     window.docUrlMap = data;
+    // 已打开的页面也需要在映射返回后显示可用的文档入口。
+    this.docUrlMap = data ?? {};
   }
   // 设置是否需要menu
   handleSetNeedMenu() {

@@ -23,10 +23,11 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { Component, Prop, Watch } from 'vue-property-decorator';
+import { Component, InjectReactive, Prop, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import type { ILlmSessionDetail, LlmStatus } from '../typings';
+import type { IDocLinkData } from '@/typings';
 import type { LlmSessionHandle } from 'trace/components/llm-session/mount-options';
 
 import './llm-session-slider.scss';
@@ -40,12 +41,24 @@ interface SliderEvents {
 @Component
 export default class LlmSessionSlider extends tsc<{ detail: ILlmSessionDetail | null }, SliderEvents> {
   @Prop({ type: Object, default: null }) readonly detail: ILlmSessionDetail | null;
+  @InjectReactive('docUrlMap') readonly docUrlMap: Record<string, IDocLinkData>;
 
   private instance: LlmSessionHandle | null = null;
   private generation = 0;
   loading = false;
   failed = false;
   status: '' | LlmStatus = '';
+
+  get skillsDocsUrl() {
+    const value = this.docUrlMap?.apm_skills_docs?.value;
+    if (typeof value !== 'string' || !value.trim()) return '';
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : '';
+    } catch {
+      return '';
+    }
+  }
 
   beforeDestroy() {
     this.dispose();
@@ -94,6 +107,7 @@ export default class LlmSessionSlider extends tsc<{ detail: ILlmSessionDetail | 
 
   render() {
     const id = this.detail?.sessionId;
+    const skillsLabel = this.$t('官方 skills');
     return (
       <bk-sideslider
         width='60%'
@@ -119,6 +133,20 @@ export default class LlmSessionSlider extends tsc<{ detail: ILlmSessionDetail | 
             <span class={['session-status', `is-${this.status}`]}>
               {this.status === 'success' ? this.$t('已完成') : this.$t('失败')}
             </span>
+          )}
+          {this.skillsDocsUrl && (
+            <bk-link
+              class='session-skills-link'
+              aria-label={skillsLabel}
+              href={this.skillsDocsUrl}
+              icon='icon-monitor icon-fenxiang'
+              iconPlacement='right'
+              rel='noopener noreferrer'
+              target='_blank'
+              theme='primary'
+            >
+              {skillsLabel}
+            </bk-link>
           )}
         </div>
         <div

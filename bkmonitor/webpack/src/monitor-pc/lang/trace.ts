@@ -603,6 +603,7 @@ export default {
   '会话 ID': 'Session ID',
   '会话 ID：{id}': 'Session ID: {id}',
   会话详情: 'Session details',
+  '官方 skills': 'Official skills',
   已完成: 'Completed',
   '已完成，耗时 {time}': 'Completed in {time}',
   '失败，耗时 {time}': 'Failed after {time}',
