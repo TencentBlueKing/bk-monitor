@@ -1,0 +1,107 @@
+"""
+Tencent is pleased to support the open source community by making 蓝鲸智云 - 监控平台 (BlueKing - Monitor) available.
+Copyright (C) 2017-2025 Tencent. All rights reserved.
+Licensed under the MIT License (the "License"); you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://opensource.org/licenses/MIT
+Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on
+an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+"""
+
+import json
+
+import fakeredis
+import pytest
+
+from metadata.models import ClusterInfo
+from metadata.task.bkbase import sync_all_bkbase_cluster_info
+from metadata.task.constants import BKBASE_V4_KIND_STORAGE_CONFIGS
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("update", [False, True])
+def test_vm_storage_refresh_and_removal(mocker, settings, update):
+    settings.SYNC_BKBASE_CLUSTER_INFO_UPDATE = update
+    vm = next(config for config in BKBASE_V4_KIND_STORAGE_CONFIGS if config["cluster_type"] == ClusterInfo.TYPE_VM)
+    mocker.patch("metadata.task.bkbase.BKBASE_V4_KIND_STORAGE_CONFIGS", [vm])
+    mocker.patch("metadata.task.bkbase.api.bk_login.list_tenant", return_value=[{"id": "a"}, {"id": "b"}])
+    spec = {
+        "insertHost": "write.invalid",
+        "insertPort": 8480,
+        "selectHost": "read.invalid",
+        "commonSelectHost": "common.invalid",
+        "historySelectHost": "history.invalid",
+        "strategySelectHost": "strategy.invalid",
+        "selectPort": 8481,
+        "bkBizId": 1,
+    }
+    metadata = {"name": "shared", "namespace": vm["namespace"]}
+    resources = {
+        "a": [{"metadata": metadata, "spec": spec}],
+        "b": [
+            {
+                "metadata": metadata,
+                "spec": {
+                    "insertHost": "write.invalid",
+                    "insertPort": 8480,
+                    "selectHost": "other.invalid",
+                    "selectPort": 8481,
+                },
+            }
+        ],
+    }
+    mocker.patch(
+        "metadata.task.bkbase.api.bkdata.list_data_link", side_effect=lambda **kw: resources[kw["bk_tenant_id"]]
+    )
+    client = fakeredis.FakeRedis()
+    mocker.patch("metadata.models.storage.RedisTools", return_value=mocker.Mock(client=client))
+
+    def refresh():
+        sync_all_bkbase_cluster_info.__wrapped__()
+        ClusterInfo.refresh_redis_storage_config()
+
+    def storage(tenant):
+        cluster = ClusterInfo.objects.get(bk_tenant_id=tenant, cluster_type=ClusterInfo.TYPE_VM, cluster_name="shared")
+        return json.loads(client.get(f"{ClusterInfo.REDIS_PREFIX_KEY}:{cluster.pk}"))
+
+    refresh()
+    first = storage("a")
+    assert first["address"] == "http://write.invalid:8480"
+    assert first["vm_query"] == {
+        "bk_tenant_id": "a",
+        "storage_name": "shared",
+        "bk_biz_id": 1,
+        "select_host": "read.invalid",
+        "common_select_host": "common.invalid",
+        "history_select_host": "history.invalid",
+        "strategy_select_host": "strategy.invalid",
+        "select_port": 8481,
+    }
+    other = storage("b")
+    assert other["vm_query"]["bk_biz_id"] is None
+    assert other["vm_query"]["bk_tenant_id"] == "b"
+    assert other["vm_query"]["select_host"] == "other.invalid"
+
+    spec.update(selectHost="new.invalid", selectPort=8482, bkBizId=2, insertPort=8483)
+    del spec["historySelectHost"]
+    refresh()
+    assert storage("a")["vm_query"] == {
+        **first["vm_query"],
+        "select_host": "new.invalid",
+        "history_select_host": "",
+        "select_port": 8482,
+        "bk_biz_id": 2,
+    }
+    assert storage("a")["address"] == ("http://write.invalid:8483" if update else first["address"])
+
+    assert storage("b") == other
+    resources["b"].clear()
+    refresh()
+    assert "vm_query" not in storage("b")
+    assert storage("b")["address"] == other["address"]
+    assert storage("a")["vm_query"]["select_host"] == "new.invalid"
+
+    spec.update(insertHost="moved.invalid", selectPort=None)
+    refresh()
+    assert "vm_query" not in storage("a")
+    assert storage("a")["address"].startswith("http://write.invalid:")

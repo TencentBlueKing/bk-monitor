@@ -997,6 +997,12 @@ class ClusterInfo(models.Model):
                 "password": storage.password,
                 "type": storage.cluster_type,
             }
+            if storage.cluster_type == cls.TYPE_VM and (storage.default_settings or {}).get("vm_query"):
+                value["vm_query"] = {
+                    **storage.default_settings["vm_query"],
+                    "bk_tenant_id": storage.bk_tenant_id,
+                    "storage_name": storage.cluster_name,
+                }
             # SET 不设 TTL，同时清除旧 Key 可能存在的过期时间。
             redis_client.set(f"{cls.REDIS_PREFIX_KEY}:{cluster_id}", json.dumps(value))
 

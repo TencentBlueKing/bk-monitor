@@ -323,8 +323,11 @@ def sync_all_bkbase_cluster_info():
             clusters = api.bkdata.list_data_link(
                 bk_tenant_id=tenant["id"], namespace=storage_config["namespace"], kind=storage_config["kind"]
             )
+            names = set()
             for cluster_data in clusters:
                 try:
+                    if storage_config["cluster_type"] == ClusterInfo.TYPE_VM:
+                        names.add(cluster_data["metadata"]["name"])
                     sync_bkbase_cluster_info(
                         bk_tenant_id=tenant["id"],
                         cluster_data=cluster_data,
@@ -336,6 +339,15 @@ def sync_all_bkbase_cluster_info():
                     logger.error(
                         f"sync_bkbase_cluster_info: failed to sync {storage_config['cluster_type']} cluster info, error->[{e}]"
                     )
+            if storage_config["cluster_type"] == ClusterInfo.TYPE_VM:
+                # 仅撤销已移除 VMStorage 的直查入口，保留集群及写入配置。
+                removed = ClusterInfo.objects.filter(
+                    bk_tenant_id=tenant["id"], cluster_type=ClusterInfo.TYPE_VM
+                ).exclude(cluster_name__in=names)
+                for cluster in removed:
+                    if (cluster.default_settings or {}).pop("vm_query", None) is not None:
+                        cluster.save(update_fields=["default_settings"])
+
     cost_time = time.time() - start_time
     metrics.METADATA_CRON_TASK_STATUS_TOTAL.labels(
         task_name="sync_all_bkbase_cluster_info", status=TASK_FINISHED_SUCCESS, process_target=None
@@ -465,6 +477,14 @@ def sync_bkbase_cluster_info(
         default_settings["retention_time"] = (cluster_spec.get("expiresMs") or DEFAULT_VM_EXPIRES_MS) // 1000
         # 记录集群所属业务ID，只有业务独立集群才会有对应字段，默认为None
         default_settings["bk_biz_id"] = bk_biz_id
+        # ClusterConfig.origin_config 只在创建时记录，查询入口必须取本次 VMStorage。
+        select_port = cluster_spec.get(field_mappings["select_port"])
+        hosts = {
+            key: cluster_spec.get(field_mappings[key]) or ""
+            for key in ("select_host", "common_select_host", "history_select_host", "strategy_select_host")
+        }
+        if select_port and any(hosts.values()):
+            default_settings["vm_query"] = {**hosts, "bk_biz_id": bk_biz_id, "select_port": int(select_port)}
     elif cluster_type == models.ClusterInfo.TYPE_DORIS:
         # 记录集群所属业务ID，只有业务独立集群才会有对应字段，默认为None
         default_settings = {
@@ -508,13 +528,27 @@ def sync_bkbase_cluster_info(
             bk_tenant_id=bk_tenant_id, cluster_type=cluster_type, cluster_name=cluster_name
         ).first()
         if cluster:
-            if cluster_type == models.ClusterInfo.TYPE_DORIS:
-                need_update_fields["default_settings"] = {**(cluster.default_settings or {}), **default_settings}
-            # 如果域名发生变化，为了防止出现问题，不进行更新并记录日志
-            if cluster.domain_name != domain_name:
+            domain_changed = cluster.domain_name != domain_name
+            if domain_changed:
                 logger.warning(
                     f"sync_bkbase_cluster_info: domain_name changed for {cluster_type} cluster: {cluster_name}, from {cluster.domain_name} to {domain_name}"
                 )
+
+            if cluster_type == ClusterInfo.TYPE_VM:
+                merged = dict(cluster.default_settings or {})
+                merged.pop("vm_query", None)
+                # 写入配置禁止更新时，仍独立刷新或撤销查询入口。
+                if not update or domain_changed:
+                    if "vm_query" in default_settings:
+                        merged["vm_query"] = default_settings["vm_query"]
+                    if merged != (cluster.default_settings or {}):
+                        cluster.default_settings = merged
+                        cluster.save(update_fields=["default_settings"])
+                    return
+                need_update_fields["default_settings"] = {**merged, **default_settings}
+            elif cluster_type == models.ClusterInfo.TYPE_DORIS:
+                need_update_fields["default_settings"] = {**(cluster.default_settings or {}), **default_settings}
+            if domain_changed:
                 return
 
             # 更新集群信息
