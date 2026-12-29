@@ -1,3 +1,28 @@
+/*
+ * Tencent is pleased to support the open source community by making
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
+ *
+ * Copyright (C) 2017-2025 Tencent.  All rights reserved.
+ *
+ * 蓝鲸智云PaaS平台 (BlueKing PaaS) is licensed under the MIT License.
+ *
+ * License for 蓝鲸智云PaaS平台 (BlueKing PaaS):
+ *
+ * ---------------------------------------------------
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+ * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+ * the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+ * THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+ * IN THE SOFTWARE.
+ */
 import dayjs from 'dayjs';
 
 import type { Effect, RuleGroupResult, RuleRow } from './model';
@@ -19,17 +44,17 @@ const reasonKeys = {
 };
 
 export const effectLabels: Record<Effect, string> = {
-  active: '生效', inactive: '未生效', partial: '部分生效', unknown: '状态未知',
+  active: '生效',
+  inactive: '未生效',
+  partial: '部分生效',
+  unknown: '状态未知',
 };
 
 export const groupTitle = (group: RuleGroupResult, t: Translate) => group.name || t('规则组 #{id}', { id: group.id });
 
-export function ruleReasons(row: RuleRow, t: Translate) {
-  return row.reasons.map(({ action, reason }) => {
-    const name = action === 'ai' ? 'AI 分析' : action === 'dispatch' ? '告警分派' : actionLabels[action];
-    const message = Object.hasOwn(reasonKeys, reason) ? t(reasonKeys[reason]) : reason;
-    return { name: t(name), message };
-  });
+export function governanceUrl(bizId: number, path = '') {
+  const prefix = globalThis.window?.__POWERED_BY_BK_WEWEB__ || location.hash.startsWith('#/trace/') ? '/trace' : '';
+  return `${location.origin}${location.pathname}?bizId=${bizId}#${prefix}/alarm-governance${path}`;
 }
 
 export function matchTime(seconds: number | undefined, timezone: string) {
@@ -38,7 +63,10 @@ export function matchTime(seconds: number | undefined, timezone: string) {
   return date.isValid() ? date.tz(timezone).format('YYYY-MM-DD HH:mm:ss [UTC]Z') : '';
 }
 
-export function governanceUrl(bizId: number, path = '') {
-  const prefix = globalThis.window?.__POWERED_BY_BK_WEWEB__ || location.hash.startsWith('#/trace/') ? '/trace' : '';
-  return `${location.origin}${location.pathname}?bizId=${bizId}#${prefix}/alarm-governance${path}`;
+export function ruleReasons(row: RuleRow, t: Translate) {
+  return row.reasons.map(({ action, reason }) => {
+    const name = action === 'ai' ? 'AI 分析' : action === 'dispatch' ? '告警分派' : actionLabels[action];
+    const message = Object.hasOwn(reasonKeys, reason) ? t(reasonKeys[reason]) : reason;
+    return { name: t(name), message };
+  });
 }
