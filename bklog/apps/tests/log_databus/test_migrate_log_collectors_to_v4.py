@@ -105,6 +105,41 @@ class MigrateLogCollectorsToV4Tests(SimpleTestCase):
         migration.get_scope("system", None, None)
         queryset.filter.assert_called_once_with(etl_processor=migration.ETLProcessorChoices.TRANSFER.value)
 
+    @override_settings(BK_APP_TENANT_ID="system")
+    def test_tenant_used_for_business_scope_and_migration(self):
+        scoped = self.configs.all.return_value.filter.return_value
+        scoped.filter.return_value.values_list.return_value = [1]
+        for multi, tenant, expected in (
+            (False, "default", "system"),
+            (False, "system", "system"),
+            (True, "default", "default"),
+        ):
+            with (
+                self.subTest(multi=multi, tenant=tenant),
+                override_settings(ENABLE_MULTI_TENANT_MODE=multi),
+                patch.object(migration.Space, "get_tenant_id", return_value=expected),
+                patch.object(migration, "migrate_one", return_value=("WOULD_MIGRATE", "")) as migrate,
+            ):
+                call_command(
+                    "migrate_log_collectors_to_v4",
+                    "--bk_tenant_id",
+                    tenant,
+                    "--bk_biz_id",
+                    "101",
+                    "--collector_config_ids",
+                    "1",
+                    stdout=StringIO(),
+                )
+                migrate.assert_called_once_with(1, expected, 101, False, {})
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=True, BK_APP_TENANT_ID="system")
+    def test_default_tenant_cannot_access_system_business(self):
+        with (
+            patch.object(migration.Space, "get_tenant_id", return_value="system"),
+            self.assertRaisesMessage(CommandError, "指定业务不属于该租户"),
+        ):
+            call_command("migrate_log_collectors_to_v4", "--bk_tenant_id", "default", "--bk_biz_id", "101")
+
     def test_stopped_collector_prepares_v4_without_running_save_hooks(self):
         self.collector.is_active = False
         self.table["is_enable"] = False

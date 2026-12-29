@@ -10,6 +10,7 @@ from django.test import SimpleTestCase, override_settings
 from apps.log_databus.management.commands import repair_log_es_replicas as repair
 
 
+@patch.dict(repair.os.environ, {"BK_LOG_BUILTIN_COLLECT_CONFIG_PATH": "manifest"})
 @override_settings(BK_APP_TENANT_ID="sample", BLUEKING_BK_BIZ_ID=101, APP_CODE="unit")
 class RepairReplicaTests(SimpleTestCase):
     def mock(self, obj, name):
@@ -39,7 +40,12 @@ class RepairReplicaTests(SimpleTestCase):
         self.mock(repair, "get_request_for_collector")
         self.mock(repair, "temporary_request").return_value = nullcontext()
         self.mock(repair.transaction, "atomic").return_value = nullcontext()
-        self.mock(repair, "builtin_collectors").return_value = {self.item.bk_data_id: "sample"}
+        self.manifest = mock_open(
+            read_data=f"builtin_collect:\n  - dataId: {self.item.bk_data_id}\n    moduleName: sample\n"
+        )
+        manifest_patch = patch.object(repair, "open", self.manifest, create=True)
+        manifest_patch.start()
+        self.addCleanup(manifest_patch.stop)
         self.objects = self.mock(repair.CollectorConfig, "objects")
         self.objects.select_for_update.return_value = self.objects
         self.objects.get.return_value = self.item
@@ -487,8 +493,42 @@ class RepairReplicaTests(SimpleTestCase):
         self.read.assert_not_called()
         self.assert_no_writes()
 
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False, BK_APP_TENANT_ID="system")
+    def test_default_tenant_matches_builtin_and_request(self):
+        call_command("repair_log_es_replicas", "--bk_tenant_id", "default", "--all", "--builtin-only", stdout=self.out)
+        repair.get_scope.assert_called_once_with("system", None, None)
+        repair.get_request_for_collector.assert_called_once_with(self.item, "system")
+        self.assertIn("WOULD_REPAIR", self.out.getvalue())
+        self.assert_no_writes()
+
+    def test_missing_mount_allows_preview_and_explicit_repair(self):
+        self.manifest.side_effect = FileNotFoundError
+        preview = self.run_command("--all")
+        self.assertIn("builtin=False", preview)
+        self.assertIn("REVIEW", preview)
+        self.out = StringIO()
+        flags = ("--bk_biz_id", "101", "--collector_config_ids", "11", "--builtin-es-cluster-id", "17")
+        self.assertIn("WOULD_REPAIR", self.run_command(*flags))
+        self.assert_no_writes()
+        self.assertIn("REPAIRED", self.run_command(*flags, "--confirm"))
+        self.put.assert_called_once()
+
+    def test_missing_mount_disallows_builtin_only(self):
+        self.manifest.side_effect = FileNotFoundError
+        with self.assertRaisesMessage(CommandError, "--builtin-only"):
+            self.apply()
+        self.indices.assert_not_called()
+        self.assert_no_writes()
+
+    def test_unreadable_manifest_is_not_a_missing_mount(self):
+        self.manifest.side_effect = PermissionError
+        with self.assertRaisesMessage(CommandError, "无法读取内置采集清单"):
+            self.run_command("--all")
+        self.indices.assert_not_called()
+        self.assert_no_writes()
+
+    @patch.dict(repair.os.environ, {"BK_LOG_BUILTIN_COLLECT_CONFIG_PATH": ""})
     def test_no_manifest_disallows_batch(self):
-        repair.builtin_collectors.return_value = {}
         with self.assertRaises(CommandError):
             self.apply()
         self.assert_no_writes()

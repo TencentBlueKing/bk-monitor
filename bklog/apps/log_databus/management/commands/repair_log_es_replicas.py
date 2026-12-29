@@ -20,7 +20,11 @@ from apps.log_databus.constants import (
     ETLProcessorChoices,
 )
 from apps.log_databus.handlers.storage import IndexProbeError, StorageHandler
-from apps.log_databus.management.commands.migrate_log_collectors_to_v4 import get_request_for_collector, get_scope
+from apps.log_databus.management.commands.migrate_log_collectors_to_v4 import (
+    get_request_for_collector,
+    get_scope,
+    normalize_tenant_id,
+)
 from apps.log_databus.models import CollectorConfig
 from apps.log_databus.tasks.collector import modify_result_table_sync
 from apps.log_esquery.utils.es_client import get_es_client
@@ -48,6 +52,9 @@ def builtin_collectors():
             if BUILT_IN_MIN_DATAID <= data_id <= BUILT_IN_MAX_DATAID:
                 result[data_id] = entry["moduleName"].replace("-", "_")
         return result
+    except FileNotFoundError:
+        # 常驻容器可能继承了初始化任务的清单路径，但没有挂载该文件。
+        return {}
     except (OSError, KeyError, TypeError, AttributeError, ValueError, yaml.YAMLError):
         raise CommandError("无法读取内置采集清单，请检查 BK_LOG_BUILTIN_COLLECT_CONFIG_PATH") from None
 
@@ -275,7 +282,7 @@ class Command(BaseCommand):
         parser.add_argument("--confirm", action="store_true", help="确认接受零副本风险并执行修复，默认只预演")
 
     def handle(self, *args, **options):
-        tenant = options["bk_tenant_id"].strip()
+        options["bk_tenant_id"] = normalize_tenant_id(options["bk_tenant_id"])
         biz = options["bk_biz_id"]
         ids = options["collector_config_ids"]
         apply = options["confirm"]
@@ -283,10 +290,14 @@ class Command(BaseCommand):
             raise CommandError("请使用 --bk_biz_id 和有效的 --collector_config_ids")
         if apply and ((options["builtin_es_cluster_id"] or 0) <= 0 or not (ids or options["builtin_only"])):
             raise CommandError("正式执行须指定 --builtin-es-cluster-id，并使用 --builtin-only 或指定采集项 ID")
-        selected = get_scope(tenant, biz, ids)
+        selected = get_scope(options["bk_tenant_id"], biz, ids)
         manifest = builtin_collectors()
-        if options["builtin_only"] and not manifest:
-            raise CommandError("没有可核实的内置采集清单，无法执行 --builtin-only")
+        if not manifest:
+            if options["builtin_only"]:
+                raise CommandError(
+                    "无法执行 --builtin-only，请将 BK_LOG_BUILTIN_COLLECT_CONFIG_PATH 指向有效的内置采集清单"
+                )
+            self.stdout.write("未找到有效的内置采集清单，无法识别内置项。修复时请指定业务和采集项 ID。")
         self.stdout.write(f"mode={'APPLY' if apply else 'PREVIEW'} selected={len(selected)}")
         counts = Counter()
         level = logging.root.manager.disable
@@ -314,7 +325,7 @@ class Command(BaseCommand):
 
     def run_one(self, pk, options, manifest, clients, stack):
         apply = options["confirm"]
-        tenant = options["bk_tenant_id"].strip()
+        tenant = options["bk_tenant_id"]
         biz = options["bk_biz_id"]
         with transaction.atomic() if apply else nullcontext():
             query = CollectorConfig.objects

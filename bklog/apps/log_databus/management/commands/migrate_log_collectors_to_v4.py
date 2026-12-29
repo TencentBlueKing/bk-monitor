@@ -51,6 +51,14 @@ def check_es_index(table_id):
     return detail, replicas
 
 
+def normalize_tenant_id(bk_tenant_id: str) -> str:
+    """单租户升级参数使用 default，采集项和空间归属使用应用租户。"""
+    tenant = bk_tenant_id.strip()
+    if not settings.ENABLE_MULTI_TENANT_MODE and tenant == "default":
+        return settings.BK_APP_TENANT_ID
+    return tenant
+
+
 def get_scope(bk_tenant_id, bk_biz_id, collector_ids):
     if not bk_tenant_id or bk_biz_id == 0:
         raise CommandError("请提供有效的 --bk_tenant_id 和 --bk_biz_id")
@@ -281,7 +289,7 @@ class Command(BaseCommand):
             logging.disable(current_log_level)
 
     def run_migration(self, options):
-        bk_tenant_id = options["bk_tenant_id"].strip()
+        bk_tenant_id = normalize_tenant_id(options["bk_tenant_id"])
         bk_biz_id = options["bk_biz_id"]
         collector_ids = options["collector_config_ids"]
         if options["all"] and collector_ids:
