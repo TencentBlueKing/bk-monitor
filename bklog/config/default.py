@@ -1069,6 +1069,7 @@ ESQUERY_WHITE_LIST = [
     "bk-dbm",
     "bk_dbm",
     "bk-audit",
+    "bk_audit",
     "klc_saas",
     "paasv3cli",
     "bk_paas3",

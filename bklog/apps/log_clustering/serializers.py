@@ -165,28 +165,31 @@ class ClusteringDebugSerializer(serializers.Serializer):
     max_log_length = serializers.IntegerField(default=OnlineTaskTrainingArgs.MAX_LOG_LENGTH)
 
 
-class SetRemarkSerializer(serializers.Serializer):
+def _validate_remark_text(value):
+    if not value.strip():
+        raise serializers.ValidationError(_("备注不能全为空白。"))
+
+
+class _RemarkSerializer(serializers.Serializer):
+    # 旧前端允许省略业务 ID，内部 MCP 写入始终传入已授权业务。
+    bk_biz_id = serializers.IntegerField(required=False)
     signature = serializers.CharField()
-    remark = serializers.CharField()
     origin_pattern = serializers.CharField(allow_blank=True, allow_null=True)
     groups = serializers.DictField(default=dict)
 
 
-class UpdateRemarkSerializer(serializers.Serializer):
-    signature = serializers.CharField()
-    old_remark = serializers.CharField()
-    new_remark = serializers.CharField()
+class SetRemarkSerializer(_RemarkSerializer):
+    remark = serializers.CharField(trim_whitespace=False, validators=[_validate_remark_text])
+
+
+class UpdateRemarkSerializer(_RemarkSerializer):
+    old_remark = serializers.CharField(trim_whitespace=False, validators=[_validate_remark_text])
+    new_remark = serializers.CharField(trim_whitespace=False, validators=[_validate_remark_text])
     create_time = serializers.IntegerField()
-    origin_pattern = serializers.CharField(allow_blank=True, allow_null=True)
-    groups = serializers.DictField(default=dict)
 
 
-class DeleteRemarkSerializer(serializers.Serializer):
-    signature = serializers.CharField()
-    remark = serializers.CharField()
+class DeleteRemarkSerializer(SetRemarkSerializer):
     create_time = serializers.IntegerField()
-    origin_pattern = serializers.CharField(allow_blank=True, allow_null=True)
-    groups = serializers.DictField(default=dict)
 
 
 class SetOwnerSerializer(serializers.Serializer):

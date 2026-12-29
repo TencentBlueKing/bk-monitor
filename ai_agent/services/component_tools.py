@@ -252,6 +252,7 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                 "alert_conclusion_requires_evidence", "告警追问请使用 publish_alert_conclusion_card 核验后发布。"
             )
         context = query_context_from_evidence(entry) if entry else {}
+        receipt_extra = None
         try:
             trusted_evidence_card = False
             if entry and canonical in _OBSERVABILITY_CARDS:
@@ -272,6 +273,7 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                 data, _ = extract_observability_from_evidence(canonical, entry, **extra_kwargs)
                 if canonical == "log_records":
                     complete_log_trend(data, entry, collector, user)
+                    receipt_extra = {"match_count": data["result"]["matchCount"]}
                 props = {"data": data}
                 trusted_evidence_card = True
             if entry and canonical == "alert_trace" and entry["tool_name"] == "get_trace_detail":
@@ -321,7 +323,7 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
             return _err("storage_error", str(error))
         except ValueError as error:
             return _err(getattr(error, "code", "validation_error"), str(error))
-        return _ok_receipt(title=ref["title"], refs=[ref])
+        return _ok_receipt(title=ref["title"], refs=[ref], extra=receipt_extra)
 
     return [
         HermesTool(

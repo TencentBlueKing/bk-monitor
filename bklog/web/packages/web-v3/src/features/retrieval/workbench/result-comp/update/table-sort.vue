@@ -28,7 +28,7 @@
               :key="option.field_name"
               class="custom-option bklog-v3-popover-tag"
               :disabled="option.disabled"
-              :label="option.field_name"
+              :label="getFieldLabel(option)"
             >
               <div class="custom-option-item bklog-v3-popover-tag">
                 <span
@@ -40,11 +40,11 @@
                 >
                 </span>
                 <div
-                  v-if="option.query_alias"
+                  v-if="getFieldDisplayName(option) !== option.field_name"
                   v-log-overflow-tips="{ placement: 'right' }"
                   class="display-container rtl-text"
                 >
-                  <span class="field-alias">{{ option.query_alias || option.field_name }}</span>
+                  <span class="field-alias">{{ getFieldDisplayName(option) }}</span>
                   <span class="field-name">({{ option.field_name }})</span>
                 </div>
                 <div v-else v-log-overflow-tips="{ placement: 'right' }" class="display-container rtl-text">
@@ -92,6 +92,7 @@
 </template>
 <script setup lang="ts">
 
+import { getFieldDisplayName, getFieldLabel } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import { useGlobalsStore } from '@/app/state/domains/globals-store';
 

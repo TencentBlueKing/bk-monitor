@@ -37,7 +37,7 @@
               >
               </span>
               <div
-                v-bk-overflow-tips="{ content: `${item.query_alias || item.field_name}(${item.field_name})` }"
+                v-bk-overflow-tips="{ content: getFieldLabel(item) }"
                 class="display-container rtl-text"
                 :dir="textDir"
               >
@@ -102,7 +102,7 @@
                 >
                 </span>
                 <div
-                  v-bk-overflow-tips="{ content: `${item.query_alias || item.field_name}(${item.field_name})` }"
+                  v-bk-overflow-tips="{ content: getFieldLabel(item) }"
                   class="display-container rtl-text"
                   :dir="textDir"
                 >
@@ -126,6 +126,7 @@
   </div>
 </template>
 <script setup>
+  import { getFieldDisplayName, getFieldLabel, matchesField } from '@/common/field-display';
   import { ref, computed, watch, defineProps, defineExpose } from 'vue';
 
   import { getRegExp } from '@/common/util';
@@ -161,10 +162,10 @@
     const filterFn = field =>
       !shadowVisible.value.some(shadowField => shadowField.field_name === field.field_name) &&
       field.field_type !== '__virtual__' &&
-      (reg.test(field.field_name) || reg.test(field.query_alias ?? ''));
+      matchesField(field, reg);
     const mapFn = item =>
       Object.assign({}, item, {
-        first_name: item.query_alias || item.field_name,
+        first_name: getFieldDisplayName(item),
         last_name: item.field_name,
       });
 
@@ -242,7 +243,7 @@
       if (val.length) {
         const mapFn = item =>
           Object.assign({}, item, {
-            first_name: item.query_alias || item.field_name,
+            first_name: getFieldDisplayName(item),
             last_name: item.field_name,
           });
         shadowVisible.value = val

@@ -1172,7 +1172,7 @@ SCENE_SEARCH_DIMENSIONS = {
         },
         {
             "key": "resource.namespace",
-            "name": _("命名空间"),
+            "name": _("物理环境"),
             "required": False,
             "type": "string",
             "ops": ["eq", "ne"],
@@ -1180,7 +1180,7 @@ SCENE_SEARCH_DIMENSIONS = {
         },
         {
             "key": "resource.env",
-            "name": _("环境"),
+            "name": _("用户环境"),
             "required": False,
             "type": "string",
             "ops": ["eq", "ne"],
@@ -1204,7 +1204,7 @@ SCENE_SEARCH_DIMENSIONS = {
         },
         {
             "key": "resource.containerName",
-            "name": _("容器名称"),
+            "name": _("容器名"),
             "required": False,
             "type": "string",
             "ops": ["eq", "ne"],
@@ -1212,7 +1212,7 @@ SCENE_SEARCH_DIMENSIONS = {
         },
         {
             "key": "resource.instance",
-            "name": _("实例IP"),
+            "name": _("实例"),
             "required": False,
             "type": "string",
             "ops": ["eq", "ne"],

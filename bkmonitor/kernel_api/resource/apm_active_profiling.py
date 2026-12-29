@@ -9,11 +9,13 @@ specific language governing permissions and limitations under the License.
 """
 
 """
-主动 Profiling 外部应用态接口，供流水线等外部系统调用：发起采集 -> 轮询状态 -> 查看结果或导出 pprof。
+主动 Profiling 外部接口，供流水线等外部系统调用：发起采集 -> 轮询状态 -> 查看结果或导出 pprof。
+应用态（/app/）与用户态（/user/）共用这组 Resource，用户态请求由中间件保证带有网关验证过的用户。
 
 与 MCP 门面（kernel_api.resource.apm）的差异：
 - 应用态请求没有已验证的网关用户，不走 MCP 的用户、租户与 MCP 权限校验；与其他外部应用态接口一致，
   调用方由网关的应用权限审批与 app_code 的业务授权控制，网关请求按实际操作的业务再校验一次应用授权；
+- 用户态请求必有用户，应用态请求可以声明操作人，两种情况都按页面权限校验这个人能否访问实际操作的业务；
 - 写操作不需要 confirm；
 - 立即执行返回 task_id（执行行 id），查询与导出带上它精确定位，避免同一毫秒并发下发时定位到另一次执行；
   执行详情在本进程直接调用后台接口按业务、时间与 task_id 精确查找（含 ES 回退），不经过任务历史分页；
@@ -36,8 +38,10 @@ from apm.constants import ACTIVE_PROFILING_ERROR_TYPE_DISPATCH_FAILED, ACTIVE_PR
 from apm.resources import QueryActiveProfilingExecutionDetailResource
 from apm_web.profile.active_collection import resources as active_collection
 from apm_web.profile.active_collection.serializers import TaskSubmitRequestSerializer
+from bkmonitor.iam.drf import ViewBusinessPermission
 from bkmonitor.utils.request import get_request, get_request_tenant_id
 from core.drf_resource import Resource
+from kernel_api.mcp_read_routes import is_user_gateway_route
 from kernel_api.middlewares.authentication import AuthenticationMiddleware, is_match_api_token
 from kernel_api.resource.apm import (
     RESULT_DEFAULT_LIMIT,
@@ -62,9 +66,10 @@ PARSING_STATUS = "parsing"
 
 def ensure_app_can_access_business(bk_biz_id):
     """中间件按请求参数中最先出现的业务字段校验应用授权，Resource 按请求体的 bk_biz_id 执行；
-    与图片渲染接口一致，网关请求按实际操作的业务再校验一次应用授权；拒绝时用 DRF 的 PermissionDenied，对外返回 403"""
+    与图片渲染接口一致，网关请求按实际操作的业务再校验一次应用授权；拒绝时用 DRF 的 PermissionDenied，对外返回 403。
+    用户态请求只看用户本人的权限，与中间件一致，不校验应用授权"""
     request = get_request(peaceful=True)
-    if request and AuthenticationMiddleware.use_apigw_auth(request):
+    if request and AuthenticationMiddleware.use_apigw_auth(request) and not is_user_gateway_route(request.path_info):
         jwt_app = getattr(getattr(request, "jwt", None), "app", None) or {}
         app_code = jwt_app.get("app_code")
         if app_code:
@@ -74,8 +79,27 @@ def ensure_app_can_access_business(bk_biz_id):
                 raise PermissionDenied("You have no permission to access this business")
 
 
+def ensure_operator_can_access_business(bk_biz_id):
+    """用页面同一个权限类校验操作人能否访问该业务。
+    用户态请求的操作人是网关验证过的用户，中间件保证一定有；应用态请求的操作人由调用方应用在
+    X-Bkapi-Authorization 的 bk_username 声明、网关不验证，应用要取使用者改写不了的身份，没带时维持只校验应用授权"""
+    request = get_request(peaceful=True)
+    if not request or not AuthenticationMiddleware.use_apigw_auth(request):
+        return
+    # 没带操作人时中间件会把 request.user 换成后台用户，只能从 JWT 判断调用方有没有带
+    jwt_user = getattr(getattr(request, "jwt", None), "user", None) or {}
+    if not jwt_user.get("username"):
+        return
+    scoped_request = copy.copy(request)
+    scoped_request.biz_id = bk_biz_id
+    # API 角色默认跳过 IAM 校验，这里必须真实校验
+    scoped_request.skip_check = False
+    if not ViewBusinessPermission().has_permission(scoped_request, None):
+        raise PermissionDenied("You have no permission to access this business")
+
+
 class ActiveProfilingAppMixin:
-    """要求具体业务并按该业务校验应用授权；下发前确认业务已开通，查询与导出在取执行详情前检查开通状态"""
+    """要求具体业务，并按该业务校验应用授权与操作人权限；下发前确认业务已开通，查询与导出在取执行详情前检查开通状态"""
 
     requires_enabled = False
 
@@ -84,6 +108,7 @@ class ActiveProfilingAppMixin:
         if not bk_biz_id:
             raise ValidationError({"bk_biz_id": _("bk_biz_id 必须是具体业务")})
         ensure_app_can_access_business(bk_biz_id)
+        ensure_operator_can_access_business(bk_biz_id)
         if self.requires_enabled:
             ensure_active_profiling_enabled(bk_biz_id)
         return super().validate_request_data(request_data)

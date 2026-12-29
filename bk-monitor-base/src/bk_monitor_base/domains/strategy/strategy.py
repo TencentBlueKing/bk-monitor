@@ -1730,7 +1730,13 @@ class IssueConfig:
             raise ValidationError(detail=f"conditions.key={key} 不在可用维度集合中")
 
     def save(self, strategy_id: int, bk_biz_id: int) -> None:
-        """创建或更新 StrategyIssueConfigModel（软删除恢复 + upsert）。"""
+        """创建或更新 StrategyIssueConfigModel（软删除恢复 + upsert）。
+
+        issue_config 没有启停交互，is_enabled=False 按关闭处理，直接软删除已有记录。
+        """
+        if not self.is_enabled:
+            self.delete(strategy_id)
+            return
         defaults: dict[str, Any] = {
             "bk_biz_id": bk_biz_id,
             "is_enabled": self.is_enabled,
@@ -1873,9 +1879,14 @@ class Strategy(AbstractConfig):
         self.instance = instance
         # ISSUE_CONFIG_EMPTY（sentinel）= 字段未传，不操作已有配置
         # None = 显式传 null，删除已有配置
-        # dict = 显式传值，upsert 配置
+        # dict = 显式传值，upsert 配置；is_enabled=False 与删除等价，归一化为 None
         self._issue_config_in_request: bool = not isinstance(issue_config, _Empty)
-        self.issue_config: IssueConfig | None = IssueConfig(**issue_config) if isinstance(issue_config, dict) else None
+        if isinstance(issue_config, dict) and issue_config.get("is_enabled", True) is False:
+            self.issue_config = None
+        else:
+            self.issue_config: IssueConfig | None = (
+                IssueConfig(**issue_config) if isinstance(issue_config, dict) else None
+            )
 
         if isinstance(self.update_time, int | str):
             self.update_time = arrow.get(self.update_time).datetime
@@ -2000,10 +2011,10 @@ class Strategy(AbstractConfig):
     def save_issue_config(self) -> None:
         """持久化 issue_config。仅当 _issue_config_in_request=True 时由 save() 调用。
 
-        - issue_config 非 None：validate + upsert StrategyIssueConfigModel
-        - issue_config 为 None（显式传 null）：删除已有 StrategyIssueConfig（关闭 Issues 功能）
+        - issue_config 非 None 且 is_enabled=True：validate + upsert StrategyIssueConfigModel
+        - issue_config 为 None / is_enabled=False（显式传 null 或关闭）：删除已有 StrategyIssueConfig
         """
-        if self.issue_config is not None:
+        if self.issue_config is not None and self.issue_config.is_enabled:
             self.issue_config.validate(self)
             self.issue_config.save(self.id, self.bk_biz_id)
         else:
@@ -2607,7 +2618,10 @@ class Strategy(AbstractConfig):
             chunk_size = 500
             for i in range(0, len(strategy_ids), chunk_size):
                 chunk = strategy_ids[i : i + chunk_size]
-                for c in StrategyIssueConfigModel.objects.filter(strategy_id__in=chunk, is_deleted=False):
+                # is_enabled=False 是历史遗留的关闭记录，与删除等价，不返回给调用方
+                for c in StrategyIssueConfigModel.objects.filter(
+                    strategy_id__in=chunk, is_deleted=False, is_enabled=True
+                ):
                     issue_configs[c.strategy_id] = IssueConfig.from_model(c)
         except (ProgrammingError, OperationalError) as exc:
             if _is_table_not_exist_error(exc):

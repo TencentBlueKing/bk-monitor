@@ -68,7 +68,7 @@ paths:
   /mcp/search_logs/:
     post:
       operationId: search_logs
-      description: 'Execute log search by index set or scene. For target_type=index_set (default), provide index_set_id after list_index_sets and get_index_set_fields. For target_type=scene, provide table_id_conditions after list_log_scenes and get_scene_log_fields; structured conditions are not supported, so use query_string for filtering. Both modes support keep_columns, offset, and order_by. To drill down from search_log_clustering_pattern, use target_type=index_set and filter __dist_{pattern_level} by the returned signature. IMPORTANT: start_time/end_time are Unix timestamps calculated dynamically, and the query span must not exceed 1 day. 按索引集或场景执行日志查询。target_type=index_set（默认）时提供 index_set_id；target_type=scene 时提供 table_id_conditions，场景模式不支持结构化 conditions，请使用 query_string 过滤。两种模式均支持 keep_columns、offset 和 order_by。时间戳需动态计算，查询跨度不得超过一天。'
+      description: 'Execute log search by index set or scene. For target_type=index_set (default), provide index_set_id after list_index_sets and get_index_set_fields. For target_type=scene, provide table_id_conditions after list_log_scenes and get_scene_log_fields; structured conditions are not supported, so use query_string for filtering. Both modes support keep_columns, offset, and order_by. To drill down from search_log_clustering_pattern, use target_type=index_set and filter __dist_{pattern_level} by the returned signature. IMPORTANT: start_time/end_time are Unix timestamps calculated dynamically, and the query span must not exceed 1 day. For target_type=index_set only, set allow_partial_results=true to allow returning partial results when some shards fail; default false keeps strict failure. When enabled, returned logs and total may be incomplete; check status.code == "QUERY_RAW_PARTIAL" in the response to detect partial results, even when the returned list is empty. target_type=scene does not support allow_partial_results. 按索引集或场景执行日志查询。target_type=index_set（默认）时提供 index_set_id；target_type=scene 时提供 table_id_conditions，场景模式不支持结构化 conditions，请使用 query_string 过滤。两种模式均支持 keep_columns、offset 和 order_by。时间戳需动态计算，查询跨度不得超过一天。仅 target_type=index_set 支持 allow_partial_results=true 以允许部分分片失败时返回成功分片结果；默认 false 保持严格失败。开启后返回的日志明细和总数可能不完整，可通过响应中的 status.code == "QUERY_RAW_PARTIAL" 判断部分结果（返回列表为空时同样适用）；target_type=scene 不支持该参数。'
       tags:
       - log_mcp
       requestBody:
@@ -88,6 +88,10 @@ paths:
                   - scene
                   default: index_set
                   description: 'Search target type. index_set requires index_set_id; scene requires table_id_conditions. 检索目标类型：索引集模式需要 index_set_id，场景模式需要 table_id_conditions。'
+                allow_partial_results:
+                  type: boolean
+                  default: false
+                  description: 'Allow partial results when some shards fail. Only supported for target_type=index_set; default false keeps strict failure. When enabled, returned logs and total may be incomplete; check status.code == "QUERY_RAW_PARTIAL" in the response to detect partial results, even when the returned list is empty. target_type=scene does not support this parameter. 部分分片失败时允许返回成功分片的结果。仅 target_type=index_set 支持；默认 false 保持严格失败。开启后返回的日志明细和总数可能不完整，可通过响应中的 status.code == "QUERY_RAW_PARTIAL" 判断部分结果（返回列表为空时同样适用）。target_type=scene 不支持该参数。'
                 limit:
                   type: integer
                   minimum: 1
@@ -451,7 +455,7 @@ paths:
   /mcp/analyze_field/:
     post:
       operationId: analyze_field
-      description: Analyze field distribution and statistics by index set or scene. For target_type=index_set (default), provide index_set_id after list_index_sets and get_index_set_fields. For target_type=scene, provide table_id_conditions after list_log_scenes, list_scene_dimension_values and get_scene_log_fields; structured conditions are not supported, use query_string instead. Scene Top K follows the existing per-table candidate aggregation (2K+10 candidates per table, excluding empty values) and is approximate. Supports Top K (most frequent), time series, overall stats, and distribution analysis. Timestamps must be calculated dynamically. ⚠️ Query span must NOT exceed 1 day (86400s). If >1 day, split into batch queries (each ≤24h), then merge. 按索引集或场景分析字段分布和统计。target_type=index_set（默认）时提供 index_set_id；target_type=scene 时提供 table_id_conditions，场景模式不支持结构化 conditions，请使用 query_string 过滤。场景 Top K 沿用每表 2K+10 个候选（过滤空值）的近似聚合口径。支持Top K、时间序列、总体统计、分布分析。时间戳需动态计算。⚠️ 查询跨度不得超过1天(86400秒),超过需分批查询(每批≤24h)后合并。
+      description: Analyze field distribution and statistics by index set or scene. For target_type=index_set (default), provide index_set_id after list_index_sets and get_index_set_fields. For target_type=scene, provide table_id_conditions after list_log_scenes, list_scene_dimension_values and get_scene_log_fields; structured conditions are not supported, use query_string instead. Scene Top K follows the existing per-table candidate aggregation (2K+10 candidates per table, excluding empty values) and is approximate. Supports Top K (most frequent), time series, overall stats, and distribution analysis. Timestamps must be calculated dynamically. ⚠️ Query span must NOT exceed 1 day (86400s). If >1 day, split into batch queries (each ≤24h), then merge. For target_type=index_set only, set allow_partial_results=true to allow returning partial results when some shards fail; default false keeps strict failure. When enabled, aggregated statistics may be incomplete; check is_partial == true or status.code == "QUERY_TS_PARTIAL" in the response to detect partial results, even when the result is empty. target_type=scene does not support allow_partial_results. 按索引集或场景分析字段分布和统计。target_type=index_set（默认）时提供 index_set_id；target_type=scene 时提供 table_id_conditions，场景模式不支持结构化 conditions，请使用 query_string 过滤。场景 Top K 沿用每表 2K+10 个候选（过滤空值）的近似聚合口径。支持Top K、时间序列、总体统计、分布分析。时间戳需动态计算。⚠️ 查询跨度不得超过1天(86400秒),超过需分批查询(每批≤24h)后合并。仅 target_type=index_set 支持 allow_partial_results=true 以允许部分分片失败时返回成功分片结果；默认 false 保持严格失败。开启后聚合统计结果可能不完整，可通过响应中的 is_partial == true 或 status.code == "QUERY_TS_PARTIAL" 判断部分结果（结果为空时同样适用）；target_type=scene 不支持该参数。
       tags:
       - log_mcp
       requestBody:
@@ -472,6 +476,10 @@ paths:
                   - scene
                   default: index_set
                   description: 'Analysis target type. index_set requires index_set_id; scene requires table_id_conditions. 分析目标类型：索引集模式需要 index_set_id，场景模式需要 table_id_conditions。'
+                allow_partial_results:
+                  type: boolean
+                  default: false
+                  description: 'Allow partial results when some shards fail. Only supported for target_type=index_set; default false keeps strict failure. When enabled, aggregated statistics may be incomplete; check is_partial == true or status.code == "QUERY_TS_PARTIAL" in the response to detect partial results, even when the result is empty. target_type=scene does not support this parameter. 部分分片失败时允许返回成功分片的结果。仅 target_type=index_set 支持；默认 false 保持严格失败。开启后聚合统计结果可能不完整，可通过响应中的 is_partial == true 或 status.code == "QUERY_TS_PARTIAL" 判断部分结果（结果为空时同样适用）。target_type=scene 不支持该参数。'
                 step:
                   type: string
                   description: 'Time step interval for time series analysis. In scene mode, set group_by=true, order_by=time and a non-null limit to aggregate into time buckets. Format: "1m", "5m", "1h", etc. Default: "1h". 时间序列分析的时间步长间隔。场景模式需设置 group_by=true、order_by=time 和非空 limit，按此间隔分桶。格式: "1m"、"5m"、"1h" 等。默认值: "1h"。'
@@ -589,7 +597,7 @@ paths:
   /mcp/search_log_clustering_pattern/:
     post:
       operationId: search_log_clustering_pattern
-      description: 'Search log clustering patterns by sensitivity level (pattern_level: 01/03/05/07/09, higher=more fine-grained). Groups similar log messages into patterns to identify templates and anomalies. To inspect matching raw logs, call search_logs with an eq condition on __dist_{pattern_level} using the returned signature. Must use after list_index_sets to get index_set_id. Timestamps must be calculated dynamically. ⚠️ Time span ≤1 day (86400s). For >1 day, split into batch queries (each ≤24h) then merge. 按敏感度(01/03/05/07/09,数值越高越细粒度)查询日志聚类模式,识别日志模板和异常。查看模式对应的原始日志时,调用search_logs并使用返回的signature对__dist_{pattern_level}做eq过滤。必须在list_index_sets后使用获取index_set_id。时间戳需动态计算。⚠️ 查询跨度≤1天(86400秒),超过需分批查询(每批≤24h)后合并。'
+      description: 'Each row retains group and adds groups, mapping the unique group_by fields to their values ({} without grouping). Pass signature, origin_pattern and groups to set_log_clustering_remark, update_log_clustering_remark or delete_log_clustering_remark. 每行保留 group，新增按 group_by 唯一字段配对的 groups，无分组为 {}。写备注时沿用该行的 signature、origin_pattern 和 groups，修改或删除需取本人备注原文和 create_time。Search log clustering patterns by sensitivity level (pattern_level: 01/03/05/07/09, higher=more fine-grained). Groups similar log messages into patterns to identify templates and anomalies. To inspect matching raw logs, call search_logs with an eq condition on __dist_{pattern_level} using the returned signature. Must use after list_index_sets to get index_set_id. Timestamps must be calculated dynamically. ⚠️ Time span ≤1 day (86400s). For >1 day, split into batch queries (each ≤24h) then merge. 按敏感度(01/03/05/07/09,数值越高越细粒度)查询日志聚类模式,识别日志模板和异常。查看模式对应的原始日志时,调用search_logs并使用返回的signature对__dist_{pattern_level}做eq过滤。必须在list_index_sets后使用获取index_set_id。时间戳需动态计算。⚠️ 查询跨度≤1天(86400秒),超过需分批查询(每批≤24h)后合并。'
       tags:
       - log_mcp
       requestBody:
@@ -716,3 +724,256 @@ paths:
           appVerifiedRequired: false
           resourcePermissionRequired: true
           oauth2PersonalClientEnabled: true
+  /mcp/set_log_clustering_remark/:
+    post:
+      operationId: set_log_clustering_remark
+      description: >-
+        Add a remark. Call search_log_clustering_pattern first and reuse signature, origin_pattern and groups.
+        Both permission modes require an ordinary index set owned by this business. Platform and grouped index sets are unsupported.
+        Remarks are shared within the business and may be inherited by subgroups. Writing to an inherited
+        row creates an independent copy for that group. Only the author can edit or delete a remark.
+        Ask for explicit confirmation before passing confirm=true.
+        Each call appends a remark. After a timeout or connection failure, use search_log_clustering_pattern to check your own
+        remarks in the target group first. Do not retry automatically if the outcome is uncertain.
+        新增备注。先调用 search_log_clustering_pattern，沿用目标行的 signature、origin_pattern 和 groups。
+        两种权限模式均仅支持本业务普通索引集，不支持跨空间、平台级或分组索引集。
+        备注在业务内共享，子分组可继承上级备注，写入继承的备注会在当前分组创建独立副本。
+        仅作者可修改或删除，用户明确确认后才可传 confirm=true。
+        每次调用都会追加一条备注。超时或连接中断后先用 search_log_clustering_pattern 回读目标分组的本人备注，
+        无法确认结果时不要自动重试，以免重复新增。
+      tags:
+      - log_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - index_set_id
+              - signature
+              - origin_pattern
+              - groups
+              - remark
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Owning business ID. 索引集归属业务 ID。
+                index_set_id:
+                  type: integer
+                  minimum: 1
+                  description: Ordinary index set ID from list_index_sets. 从 list_index_sets 获取本业务普通索引集 ID。
+                signature:
+                  type: string
+                  minLength: 1
+                  description: Pattern signature from the selected row. 目标聚类行的签名。
+                origin_pattern:
+                  type: string
+                  nullable: true
+                  description: Original pattern from the same row, or null. 同一行的原始模式，可传 null。
+                groups:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Use groups from the selected row, or {} when ungrouped. 沿用目标行的分组映射，无分组传 {}。
+                remark:
+                  type: string
+                  minLength: 1
+                  description: New remark text. 新增备注内容。
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/log_search/set_log_clustering_remark/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: false
+  /mcp/update_log_clustering_remark/:
+    post:
+      operationId: update_log_clustering_remark
+      description: >-
+        Edit your own remark using its latest create_time and original text. Call search_log_clustering_pattern first and reuse signature, origin_pattern and groups.
+        Both permission modes require an ordinary index set owned by this business. Platform and grouped index sets are unsupported.
+        Remarks are shared within the business and may be inherited by subgroups. Writing to an inherited
+        row creates an independent copy for that group. Only the author can edit or delete a remark.
+        Ask for explicit confirmation before passing confirm=true.
+        After a timeout or connection failure, call search_log_clustering_pattern to check your own remarks in the target group.
+        Do not retry automatically if the outcome is uncertain.
+        用最新 create_time 和原文修改本人备注。先调用 search_log_clustering_pattern，沿用目标行的 signature、origin_pattern 和 groups。
+        两种权限模式均仅支持本业务普通索引集，不支持跨空间、平台级或分组索引集。
+        备注在业务内共享，子分组可继承上级备注，写入继承的备注会在当前分组创建独立副本。
+        仅作者可修改或删除，用户明确确认后才可传 confirm=true。
+        超时或连接中断后先用 search_log_clustering_pattern 回读目标分组的本人备注，无法确认结果时不要自动重试。
+      tags:
+      - log_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - index_set_id
+              - signature
+              - origin_pattern
+              - groups
+              - create_time
+              - old_remark
+              - new_remark
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Owning business ID. 索引集归属业务 ID。
+                index_set_id:
+                  type: integer
+                  minimum: 1
+                  description: Ordinary index set ID from list_index_sets. 从 list_index_sets 获取本业务普通索引集 ID。
+                signature:
+                  type: string
+                  minLength: 1
+                  description: Pattern signature from the selected row. 目标聚类行的签名。
+                origin_pattern:
+                  type: string
+                  nullable: true
+                  description: Original pattern from the same row, or null. 同一行的原始模式，可传 null。
+                groups:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Use groups from the selected row, or {} when ungrouped. 沿用目标行的分组映射，无分组传 {}。
+                create_time:
+                  type: integer
+                  minimum: 1
+                  description: Latest creation timestamp of your remark in milliseconds. 本人备注最新的毫秒时间戳。
+                old_remark:
+                  type: string
+                  minLength: 1
+                  description: Exact original text of your remark. 本人备注原文。
+                new_remark:
+                  type: string
+                  minLength: 1
+                  description: Replacement text. 修改后的备注内容。
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/log_search/update_log_clustering_remark/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: false
+  /mcp/delete_log_clustering_remark/:
+    post:
+      operationId: delete_log_clustering_remark
+      description: >-
+        Delete your own remark using its latest create_time and original text. Call search_log_clustering_pattern first and reuse signature, origin_pattern and groups.
+        Both permission modes require an ordinary index set owned by this business. Platform and grouped index sets are unsupported.
+        Remarks are shared within the business and may be inherited by subgroups. Writing to an inherited
+        row creates an independent copy for that group. Only the author can edit or delete a remark.
+        Ask for explicit confirmation before passing confirm=true.
+        After a timeout or connection failure, call search_log_clustering_pattern to check your own remarks in the target group.
+        Do not retry automatically if the outcome is uncertain.
+        用最新 create_time 和原文删除本人备注。先调用 search_log_clustering_pattern，沿用目标行的 signature、origin_pattern 和 groups。
+        两种权限模式均仅支持本业务普通索引集，不支持跨空间、平台级或分组索引集。
+        备注在业务内共享，子分组可继承上级备注，写入继承的备注会在当前分组创建独立副本。
+        仅作者可修改或删除，用户明确确认后才可传 confirm=true。
+        超时或连接中断后先用 search_log_clustering_pattern 回读目标分组的本人备注，无法确认结果时不要自动重试。
+      tags:
+      - log_mcp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - bk_biz_id
+              - index_set_id
+              - signature
+              - origin_pattern
+              - groups
+              - create_time
+              - remark
+              - confirm
+              properties:
+                bk_biz_id:
+                  type: string
+                  description: Owning business ID. 索引集归属业务 ID。
+                index_set_id:
+                  type: integer
+                  minimum: 1
+                  description: Ordinary index set ID from list_index_sets. 从 list_index_sets 获取本业务普通索引集 ID。
+                signature:
+                  type: string
+                  minLength: 1
+                  description: Pattern signature from the selected row. 目标聚类行的签名。
+                origin_pattern:
+                  type: string
+                  nullable: true
+                  description: Original pattern from the same row, or null. 同一行的原始模式，可传 null。
+                groups:
+                  type: object
+                  additionalProperties:
+                    type: string
+                  description: Use groups from the selected row, or {} when ungrouped. 沿用目标行的分组映射，无分组传 {}。
+                create_time:
+                  type: integer
+                  minimum: 1
+                  description: Latest creation timestamp of your remark in milliseconds. 本人备注最新的毫秒时间戳。
+                remark:
+                  type: string
+                  minLength: 1
+                  description: Exact original text of your remark. 待删除的本人备注原文。
+                confirm:
+                  type: boolean
+                  enum: [true]
+                  description: Must be true after explicit user confirmation. 用户明确确认后必须传 true。
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/log_search/delete_log_clustering_remark/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: false
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: false

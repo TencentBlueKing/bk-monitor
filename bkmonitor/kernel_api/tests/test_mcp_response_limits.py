@@ -193,7 +193,8 @@ def test_invalid_config_cannot_disable_limit(limits, value):
 
 def test_exact_json_limit_includes_ascii_escaping(limits):
     data = {"label": '中文\n"\u2028', "values": [1, 2]}
-    size = len(json.dumps(data, ensure_ascii=True).encode())
+    # Web 环境会替换 json.dumps 的默认分隔符，按校验器使用的标准编码器计算边界。
+    size = len(json.JSONEncoder(ensure_ascii=True).encode(data).encode())
     limits.check_json_size(data, size)
     with pytest.raises(ValidationError):
         limits.check_json_size(data, size - 1)
@@ -792,6 +793,27 @@ def test_uq_default_budget_observes_dynamic_settings_updates(all_uq, limits, dyn
     proxy.MCP_MAX_RESPONSE_BYTES = 500
     all_uq.transport.return_value = http_response(body)
     assert all_uq.call("query_raw", uq_params("query_raw")) == json.loads(body)
+
+
+@pytest.mark.parametrize("operation", ["query_raw", "query_reference"])
+def test_uq_operations_allow_partial_es_results_and_omit_by_default(all_uq, operation):
+    body = json.dumps({"list": [], "series": []}).encode()
+    all_uq.transport.return_value = http_response(body)
+    default_params = uq_params(operation)
+    original_params = copy.deepcopy(default_params)
+
+    assert all_uq.call(operation, default_params) == json.loads(body)
+    assert all_uq.transport.call_count == 1
+    default_body = all_uq.transport.call_args.kwargs["json"]
+    assert "allow_partial_es_results" not in default_body
+    assert default_params == original_params
+
+    all_uq.transport.return_value = http_response(body)
+    assert all_uq.call(operation, {**default_params, "allow_partial_es_results": True}) == json.loads(body)
+    assert all_uq.transport.call_count == 2
+    enabled_body = all_uq.transport.call_args.kwargs["json"]
+    assert enabled_body["allow_partial_es_results"] is True
+    assert {key: value for key, value in enabled_body.items() if key != "allow_partial_es_results"} == default_body
 
 
 def test_uq_rejects_unknown_operation_and_invalid_parameters_before_network(all_uq):

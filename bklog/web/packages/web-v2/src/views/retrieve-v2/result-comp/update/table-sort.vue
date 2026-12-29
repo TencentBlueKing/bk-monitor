@@ -31,7 +31,7 @@
               :key="option.field_name"
               class="custom-option bklog-v3-popover-tag"
               :disabled="option.disabled"
-              :name="option.field_name"
+              :name="getFieldLabel(option)"
             >
               <div class="custom-option-item bklog-v3-popover-tag">
                 <span
@@ -43,11 +43,11 @@
                 >
                 </span>
                 <div
-                  v-if="option.query_alias"
+                  v-if="getFieldDisplayName(option) !== option.field_name"
                   v-bk-overflow-tips="{ placement: 'right' }"
                   class="display-container rtl-text"
                 >
-                  <span class="field-alias">{{ option.query_alias || option.field_name }}</span>
+                  <span class="field-alias">{{ getFieldDisplayName(option) }}</span>
                   <span class="field-name">({{ option.field_name }})</span>
                 </div>
                 <div
@@ -96,6 +96,7 @@
   </div>
 </template>
 <script setup lang="ts">
+  import { getFieldDisplayName, getFieldLabel } from '@/common/field-display';
   import { computed, ref, defineExpose, watch } from 'vue';
   import useLocale from '@/hooks/use-locale';
   import useStore from '@/hooks/use-store';

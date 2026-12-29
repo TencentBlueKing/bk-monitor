@@ -177,6 +177,14 @@ return dropped
     # 实例维度
     instance_dimensions = {"bk_target_ip", "bk_target_service_instance_id", "bk_host_id"}
 
+    @staticmethod
+    def iter_aiops_sdk_query_configs(strategy: dict):
+        """遍历策略内所有启用 SDK 的查询配置。"""
+        for item in strategy.get("items", []):
+            for query_config in item.get("query_configs", []):
+                if (query_config.get("intelligent_detect") or {}).get("use_sdk"):
+                    yield query_config
+
     @classmethod
     def transform_template_to_topo_nodes(
         cls,
@@ -590,7 +598,14 @@ return dropped
                     return False
 
             # 智能异常检测算法，结果表是存在intelligent_detect中，需要用这个配置
-            if query_config.get("intelligent_detect") and not query_config["intelligent_detect"].get("use_sdk", False):
+            has_aiops_algorithm = any(
+                algorithm.get("type") in AlgorithmModel.AIOPS_ALGORITHMS for algorithm in item.get("algorithms", [])
+            )
+            if (
+                has_aiops_algorithm
+                and query_config.get("intelligent_detect")
+                and not query_config["intelligent_detect"].get("use_sdk", False)
+            ):
                 raw_query_config = query_config.copy()
                 raw_query_config.pop("intelligent_detect")
                 query_config["raw_query_config"] = raw_query_config
@@ -1367,15 +1382,12 @@ return dropped
         """
         刷新启用了aiops sdk模块的策略ID列表缓存
         """
-        aiops_sdk_strategy_ids = []
+        aiops_sdk_strategy_ids = set()
         for strategy in strategies:
-            for item in strategy["items"]:
-                query_config = item["query_configs"][0]
-                intelligent_detect = query_config.get("intelligent_detect") or {}
-                if intelligent_detect.get("use_sdk"):
-                    aiops_sdk_strategy_ids.append(strategy["id"])
+            if next(cls.iter_aiops_sdk_query_configs(strategy), None) is not None:
+                aiops_sdk_strategy_ids.add(strategy["id"])
 
-        cls.cache.set(cls.AIOPS_SDK_CACHE_KEY, json.dumps(aiops_sdk_strategy_ids), cls.CACHE_TIMEOUT)
+        cls.cache.set(cls.AIOPS_SDK_CACHE_KEY, json.dumps(list(aiops_sdk_strategy_ids)), cls.CACHE_TIMEOUT)
 
     @classmethod
     def refresh_gse_alarm_strategy_ids(cls, strategies: list[dict]):
@@ -1975,11 +1987,8 @@ return dropped
         def refresh_aiops_sdk_strategy_ids(_strategies):
             aiops_sdk_ids, none_aiops_sdk_ids = set(), set()
             for strategy in strategies:
-                for item in strategy["items"]:
-                    intelligent_detect = item["query_configs"][0].get("intelligent_detect") or {}
-                    if intelligent_detect.get("use_sdk"):
-                        aiops_sdk_ids.add(strategy["id"])
-                        break
+                if next(cls.iter_aiops_sdk_query_configs(strategy), None) is not None:
+                    aiops_sdk_ids.add(strategy["id"])
                 else:
                     none_aiops_sdk_ids.add(strategy["id"])
             old_aiops_sdk_ids = set(cls.get_aiops_sdk_strategy_ids())
@@ -2050,10 +2059,7 @@ return dropped
                 sync_aiops_strategy_signal("deleted", change_record["strategy_id"], changed_time)
             else:
                 # check strategy use aiops
-                intelligent_detect = change_record["content"]["items"][0]["query_configs"][0].get(
-                    "intelligent_detect", {}
-                )
-                if intelligent_detect and intelligent_detect.get("use_sdk", False):
+                if next(cls.iter_aiops_sdk_query_configs(change_record["content"]), None) is not None:
                     sync_aiops_strategy_signal("modify", change_record["strategy_id"], changed_time)
 
         cls.cache.set(cls.LAST_UPDATED_CACHE_KEY, int(start_time), cls.CACHE_TIMEOUT)

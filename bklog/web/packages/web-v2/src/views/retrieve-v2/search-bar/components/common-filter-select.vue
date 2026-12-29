@@ -1,4 +1,5 @@
 <script setup lang="ts">
+  import { getFieldDisplayName } from '@/common/field-display';
   import { computed, ref, watch } from 'vue';
 
   import { getOperatorKey } from '@/common/util';
@@ -198,7 +199,7 @@
           @blur.capture="handleRowBlur"
           @focus.capture="e => handleRowFocus(index, e)"
         >
-          {{ item?.query_alias || item?.field_name || '' }}
+          {{ getFieldDisplayName(item, store.getters.displayFieldAliasMap) }}
         </div>
         <bk-select
           v-model="commonFilterAddition[index].operator"

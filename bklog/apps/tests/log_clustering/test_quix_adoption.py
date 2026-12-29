@@ -45,7 +45,9 @@ class TestBKDataAdoption(TestCase):
         )
         self.adopt = BKDataAdoption(1, "tenant", "source", "task", "sample", "bus", "sink", "result", "patterns", 1, 2)
         self.handler = QuixClusteringHandler(self.index)
-        self.patch("apps.log_search.models.LogIndexSet.get_indexes", return_value=[{"result_table_id": "source"}])
+        self.get_indexes = self.patch(
+            "apps.log_search.models.LogIndexSet.get_indexes", return_value=[{"result_table_id": "source"}]
+        )
         self.patch("apps.log_search.models.Space.get_tenant_id", return_value="tenant")
         self.delay = self.patch("apps.log_clustering.tasks.quix.run_quix_clustering_operation.delay")
         self.fara = self.patch(MODULE + "bkdata.BkFaraApi")
@@ -53,6 +55,9 @@ class TestBKDataAdoption(TestCase):
         self.patch(MODULE + "operation.BkFaraApi", new=self.fara)
         self.patch(MODULE + "handler.BkFaraApi", new=self.fara)
         self.api = self.patch(MODULE + "bkdata.BkDataAccessApi")
+        self.patch(MODULE + "bkdata.get_online_clustering_config", return_value={"bk_username": "service"})
+        self.source_fields = self.patch(MODULE + "bkdata.BkDataMetaApi").result_tables.fields
+        self.source_fields.return_value = [{"field_name": name} for name in ("log", "message", "level")]
         self.transfer = self.patch(MODULE + "adoption.TransferApi")
         self.self_transfer = self.patch(MODULE + "operation.TransferApi")
         self.patch(MODULE + "adoption.SAMPLE_RETRY_DELAYS", new=())
@@ -453,6 +458,7 @@ class TestBKDataAdoption(TestCase):
         self.assertIsNone(QuixClusteringOperationRunner(op).run())
         self.config.refresh_from_db()
         self.assertEqual(self.config.min_members, 5)
+        self.source_fields.assert_not_called()
         self.api.apply_datalink.assert_not_called()
         self.assertFalse(self.self_transfer.mock_calls)
 
@@ -478,7 +484,6 @@ class TestBKDataAdoption(TestCase):
             clustered_rt="4_bklog_index_set_1_clustered",
             pattern_rt="4_bklog_index_set_1_pattern",
         )
-        self.patch(MODULE + "bkdata.get_online_clustering_config", return_value={"bk_username": "service"})
         self.source = {"rt.id": "source", "bk_biz_id": 4, "data.id": 3}
         self.patch(MODULE + "bkdata.BkDataDatabusApi").get_result_table.return_value = self.source
         self.fara.get_task.return_value.update(
@@ -520,6 +525,217 @@ class TestBKDataAdoption(TestCase):
         self.api.get_datalink_resource.side_effect = lambda params, **kwargs: deepcopy(
             self.resources[params["kind"], params["namespace"], params["name"]]
         )
+
+    def predefined_link(self):
+        self.clean_link()
+        self.adopt = replace(self.adopt, source_data_id=None, result_mode="append_clustered_only")
+        self.source.pop("data.id")
+        ref = {"kind": "ResultTable", "name": "derived", "namespace": "input", "tenant": "default"}
+        self.bus["spec"].update(sources=[ref], transforms=[{"kind": "PreDefinedLogic"}])
+        self.source_table = {
+            "kind": "ResultTable",
+            "metadata": {"name": "derived", "namespace": "input", "annotations": {"ResultTableId": "source"}},
+            "spec": {"bizId": 4},
+        }
+        self.resources["resulttables", "input", "derived"] = self.source_table
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_predefined_result_table_without_data_id_can_adopt_sync_and_rollback(self):
+        self.predefined_link()
+        runtime = self.activate()
+        self.assertNotIn("source_data_id", runtime.sink)
+        self.assertEqual(runtime.active_config["result_mode"], "append_clustered_only")
+        self.routes.clear()
+        DataFlowHandler.sync_clustered_route(1, raise_exception=True)
+        self.assertEqual(self.exported_route(), (self.adopt.clustered_rt, 1))
+        self.adopt.rollback()
+        self.assertEqual(self.exported_route(), ("old_result", 8))
+        self.api.apply_datalink.assert_not_called()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_explicit_result_mode_cannot_bypass_clean_link_data_id(self):
+        self.clean_link()
+        for params in (
+            {"result_mode": "append"},
+            {"result_mode": "append_clustered_only", "source_data_id": None},
+        ):
+            with self.subTest(params=params), self.assertRaises(QuixClusteringParamsInvalidException):
+                replace(self.adopt, **params).preview()
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_predefined_link_keeps_existing_data_id_checks_during_model_update(self):
+        self.predefined_link()
+        self.source["data.id"] = 3
+        self.adopt = replace(self.adopt, source_data_id=3, result_mode=None)
+        self.activate()
+        op = self.handler.update({"min_members": 5})
+        with patch.dict(self.source, {"data.id": 6}):
+            self.assertIsNone(QuixClusteringOperationRunner(op).run())
+        self.fara.update_task_parameters.assert_not_called()
+        self.handler.retry(op)
+        self.assertEqual(QuixClusteringOperationRunner(op).run(), POLL_INTERVAL_SECONDS)
+        self.fara.update_task_parameters.assert_called_once()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_predefined_link_uses_qualified_table_name_without_explicit_id(self):
+        self.predefined_link()
+        self.source_table["metadata"].pop("annotations")
+        self.adopt = replace(self.adopt, source_rt="4_derived")
+        self.get_indexes.return_value = [{"result_table_id": "4_derived"}]
+        self.assertEqual(self.activate().table_id, "4_derived")
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_predefined_link_accepts_equivalent_table_id_annotations(self):
+        self.predefined_link()
+        self.source_table["metadata"]["annotations"] = {"resultTableId": "source", "RESULT_TABLE_ID": "source"}
+        self.assertEqual(self.activate().table_id, "source")
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_predefined_link_rejects_conflicting_ids_even_when_default_name_matches(self):
+        self.predefined_link()
+        self.adopt = replace(self.adopt, source_rt="4_derived")
+        self.get_indexes.return_value = [{"result_table_id": "4_derived"}]
+        for annotations, spec in (
+            ({"resultTableId": "other"}, {}),
+            ({"ResultTableId": "4_derived", "result_table_id": "other"}, {}),
+            ({"resultTableId": "other"}, {"predefiendResultTableId": "4_derived"}),
+        ):
+            self.source_table["metadata"]["annotations"] = annotations
+            with self.subTest(annotations=annotations), patch.dict(self.source_table["spec"], spec):
+                with self.assertRaises(QuixClusteringParamsInvalidException):
+                    self.adopt.preview()
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_predefined_link_rejects_unrelated_source_and_task(self):
+        self.predefined_link()
+        revision = self.adopt.preview()["revision"]
+        for target, changes in (
+            (self.bus["spec"], {"transforms": [{"kind": "Clean"}]}),
+            (self.bus["spec"]["sources"][0], {"kind": "DataId"}),
+            (self.bus["spec"]["sources"][0], {"tenant": "other"}),
+            (self.source_table["metadata"], {"annotations": {"ResultTableId": "other"}}),
+            (self.source_table["spec"], {"predefinedResultTableId": "other"}),
+            (self.source_table["spec"], {"bizId": 5}),
+            (self.fara.get_task.return_value["runtime_key"], {"business_key": "2"}),
+            (self.sink["spec"], {"raw_sink": {}}),
+        ):
+            with self.subTest(changes=changes), patch.dict(target, changes):
+                with self.assertRaises(QuixClusteringParamsInvalidException):
+                    self.adopt.stage(revision)
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_multi_table_predefined_link_updates_only_bound_sink_and_model(self):
+        self.predefined_link()
+        self.get_indexes.return_value.insert(0, {"result_table_id": "other"})
+        runtime = self.activate()
+        self.source_fields.return_value = [{"field_name": "message"}]
+        op = self.handler.update({"min_members": 5, "clustering_fields": "message"})
+        self.assertEqual(self.source_fields.call_args.args[0]["result_table_id"], "source")
+        self.assertEqual(self.source_fields.call_args.kwargs["bk_tenant_id"], "tenant")
+        self.assertEqual(QuixClusteringOperationRunner(op).run(), POLL_INTERVAL_SECONDS)
+        request = self.fara.update_task_parameters.call_args.args[0]
+        self.assertEqual(request["task_id"], runtime.bkfara_task_id)
+        self.fara.get_task.return_value["control_version"] = 4
+        self.fara.get_task_parameters.return_value = {"control_version": 4, "training": request["training"]}
+        self.assertEqual(QuixClusteringOperationRunner(op).run(), POLL_INTERVAL_SECONDS)
+        (submitted,) = self.api.apply_datalink.call_args.args[0]["config"]
+        self.assertEqual(submitted["metadata"], self.sink["metadata"])
+        self.sink["spec"] = submitted["spec"]
+        self.assertIsNone(QuixClusteringOperationRunner(op).run())
+        runtime.refresh_from_db()
+        self.assertEqual(runtime.table_id, "source")
+        self.assertEqual(runtime.active_config["input_mapping"]["log"], "message")
+        self.assertEqual(runtime.active_config["result_mode"], "append_clustered_only")
+        self.api.apply_datalink.assert_called_once()
+        self.fara.update_task_parameters.assert_called_once()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_multi_table_rejects_fields_only_in_index_snapshot_before_scheduling(self):
+        self.predefined_link()
+        self.get_indexes.return_value.append({"result_table_id": "other"})
+        runtime = self.activate()
+        rules = [{"fields_name": "level", "op": "=", "value": ["A"]}]
+        for schema, params in (
+            (["log"], {"clustering_fields": "message", "min_members": 5}),
+            (["log"], {"filter_rules": rules}),
+            ([], {"clustering_fields": "message"}),
+        ):
+            self.source_fields.return_value = [{"field_name": name} for name in schema]
+            with self.subTest(schema=schema, params=params), self.assertRaises(QuixClusteringParamsInvalidException):
+                self.handler.update(params)
+        runtime.refresh_from_db()
+        self.assertFalse(runtime.pending_config)
+        self.assertFalse(LogClusteringOperation.objects.exists())
+        self.delay.assert_not_called()
+        self.fara.update_task_parameters.assert_not_called()
+        self.api.apply_datalink.assert_not_called()
+
+    def test_stale_snapshot_after_table_removal_cannot_authorize_model_and_input_update(self):
+        self.get_indexes.return_value.append({"result_table_id": "other"})
+        self.activate()
+        params = {"clustering_fields": "message", "min_members": 5}
+        op = self.handler.update(params)
+        self.get_indexes.return_value.pop()
+        self.source_fields.return_value = [{"field_name": "log"}]
+        self.assertIsNone(QuixClusteringOperationRunner(op).run())
+        self.assertEqual(LogClusteringOperation.objects.get().status, "failed")
+        self.fara.update_task_parameters.assert_not_called()
+        self.api.apply_datalink.assert_not_called()
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            self.handler.update(params)
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_multi_table_rechecks_fields_before_sink_write_and_retry(self):
+        self.clean_link()
+        self.get_indexes.return_value.append({"result_table_id": "other"})
+        self.activate()
+        self.source_fields.return_value = [{"field_name": "log"}, {"field_name": "level"}]
+        op = self.handler.update({"filter_rules": [{"fields_name": "level", "op": "=", "value": ["A"]}]})
+        self.source_fields.return_value = [{"field_name": "log"}]
+        self.assertIsNone(QuixClusteringOperationRunner(op).run())
+        self.assertEqual(LogClusteringOperation.objects.get().status, "failed")
+        self.api.apply_datalink.assert_not_called()
+        self.source_fields.return_value.append({"field_name": "level"})
+        self.handler.retry(op)
+        self.assertEqual(QuixClusteringOperationRunner(op).run(), POLL_INTERVAL_SECONDS)
+        self.api.apply_datalink.assert_called_once()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_multi_table_uses_bound_source_on_resync_and_rejects_removal(self):
+        self.clean_link()
+        other = {"result_table_id": "other"}
+        self.get_indexes.return_value.insert(0, other)
+        runtime = self.activate()
+        self.assertEqual(runtime.table_id, "source")
+        self.get_indexes.return_value.reverse()
+        self.routes.clear()
+        DataFlowHandler.sync_clustered_route(1, raise_exception=True)
+        self.assertEqual(self.exported_route(), (self.adopt.clustered_rt, 1))
+        self.transfer.bulk_create_or_update_log_router.reset_mock()
+        op = self.handler.update({"clustering_fields": "message"})
+        self.get_indexes.return_value = [other, {"result_table_id": "another"}]
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            DataFlowHandler.sync_clustered_route(1, raise_exception=True)
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
+        self.get_indexes.assert_called_with(has_applied=True)
+        self.assertIsNone(QuixClusteringOperationRunner(op).run())
+        self.assertEqual(LogClusteringOperation.objects.get().status, "failed")
+        self.api.apply_datalink.assert_not_called()
+
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False)
+    def test_multi_table_rejects_duplicate_binding_and_multiple_bus_inputs(self):
+        self.clean_link()
+        self.get_indexes.return_value.append({"result_table_id": "source"})
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            self.adopt.preview()
+        self.get_indexes.return_value[1] = {"result_table_id": "other"}
+        self.bus["spec"]["sources"].append({"kind": "DataId", "name": "other"})
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            self.adopt.preview()
+        self.transfer.bulk_create_or_update_log_router.assert_not_called()
 
     @override_settings(ENABLE_MULTI_TENANT_MODE=False)
     def test_clean_link_activation_and_rollback(self):

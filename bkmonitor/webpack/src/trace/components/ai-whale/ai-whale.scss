@@ -195,9 +195,21 @@
       flex: 1;
     }
 
-    .ai-chat-container-resize-layout > main > .ai-shortcut-render .shortcut-footer > button:disabled {
-      cursor: not-allowed;
-      opacity: 0.5;
+    // 快捷指令会替换普通输入区，沿用其左右留白和宽度上限，底部避开 18px 的窗口缩放热区。
+    .ai-chat-container-resize-layout > main > .ai-shortcut-render {
+      max-width: min(1000px, calc(100% - 32px));
+      margin: 0 auto 20px;
+
+      // 欢迎页的表单是绝对定位，清除默认偏移，避免与外边距叠加。
+      &.is-welcome-overlay {
+        inset: auto 0 0;
+        max-height: calc(100% - 40px);
+      }
+
+      .shortcut-footer > button:disabled {
+        cursor: not-allowed;
+        opacity: 0.5;
+      }
     }
 
     // 分隔线位置由 chat-x 管理。视口收窄时用剩余空间排主栏，避免缓存的侧栏宽度挤掉输入框。

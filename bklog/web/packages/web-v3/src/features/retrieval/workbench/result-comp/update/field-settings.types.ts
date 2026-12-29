@@ -2,6 +2,7 @@
 export interface FieldDefinition {
   field_name: string;
   field_type: string;
+  field_alias?: string | null;
   query_alias?: string;
   is_full_text?: boolean;
   es_doc_values?: boolean;

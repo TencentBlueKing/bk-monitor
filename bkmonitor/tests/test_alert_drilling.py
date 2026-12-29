@@ -14,7 +14,11 @@ from bkmonitor.utils.alert_drilling import (
     get_log_clustering_filter_dict,
     get_log_clustering_info,
 )
-from bkmonitor.utils.event_related_info import _clustering_conditions, get_clustering_log
+from bkmonitor.utils.event_related_info import (
+    _clustering_conditions,
+    get_alert_info_for_log_clustering_count,
+    get_clustering_log,
+)
 from monitor_adapter.home.alert_redirect import generate_log_search_url
 
 
@@ -97,6 +101,152 @@ def test_get_log_clustering_filter_dict_keeps_dist_field_for_legacy_strategy() -
     )
 
     assert get_log_clustering_filter_dict(alert, ClusteringType.NEW_CLASS) == {"__dist_09": ["abc"]}
+
+
+@pytest.mark.parametrize(
+    ("clustering_type", "label", "dimensions", "has_signature_route", "expected"),
+    [
+        (
+            ClusteringType.COUNT,
+            "LogClustering/Count/15",
+            {"sensitivity": "__dist_05", "signature": "abc", "service": "api"},
+            True,
+            {"signature": ["abc"]},
+        ),
+        (
+            ClusteringType.COUNT,
+            "LogClustering/Count/15",
+            {"__dist_05": "abc", "service": "api"},
+            True,
+            {"signature": ["abc"]},
+        ),
+        (
+            ClusteringType.COUNT,
+            "LogClustering/Count/15",
+            {"sensitivity": "__dist_05", "signature": "abc", "service": "api"},
+            False,
+            {"__dist_05": ["abc"]},
+        ),
+        (
+            ClusteringType.NEW_CLASS,
+            "LogClustering/NewClass/15",
+            {"sensitivity": "__dist_09", "signature": "abc", "service": "api"},
+            True,
+            {"signature": ["abc"]},
+        ),
+        (
+            ClusteringType.NEW_CLASS,
+            "LogClustering/NewClass/15",
+            {"sensitivity": "__dist_09", "signature": "abc", "service": "api"},
+            False,
+            {"__dist_09": ["abc"]},
+        ),
+    ],
+)
+def test_get_log_clustering_filter_dict_adapts_legacy_bkdata_strategy_to_signature_route(
+    clustering_type, label, dimensions, has_signature_route, expected, mocker
+) -> None:
+    query_config = {
+        "data_source_label": "bk_data",
+        "data_type_label": "time_series",
+        "agg_dimension": list(dimensions),
+        "agg_condition": [{"key": "sensitivity", "method": "eq", "value": ["__dist_05"]}],
+    }
+    alert = SimpleNamespace(
+        id="1",
+        strategy={"labels": [label], "items": [{"query_configs": [query_config]}]},
+        origin_alarm={"data": {"dimensions": dimensions}},
+        event=SimpleNamespace(bk_biz_id=2),
+    )
+    route_check = mocker.patch(
+        "bkmonitor.utils.alert_drilling.has_signature_clustered_route",
+        return_value=has_signature_route,
+    )
+
+    assert get_log_clustering_filter_dict(alert, clustering_type) == expected
+    route_check.assert_called_once_with("15")
+
+
+def test_get_log_clustering_filter_dict_adapts_new_class_query_dimensions_to_signature_route(mocker) -> None:
+    query_config = {
+        "data_source_label": "bk_data",
+        "data_type_label": "time_series",
+        "agg_dimension": ["sensitivity", "service"],
+        "agg_condition": [{"key": "sensitivity", "method": "eq", "value": ["__dist_09"]}],
+    }
+    alert = SimpleNamespace(
+        id="1",
+        strategy={"labels": ["LogClustering/NewClass/15"], "items": [{"query_configs": [query_config]}]},
+        origin_alarm={"data": {"dimensions": {"sensitivity": "__dist_09", "service": "api"}}},
+        event=SimpleNamespace(bk_biz_id=2),
+    )
+    mocker.patch("bkmonitor.utils.alert_drilling.has_signature_clustered_route", return_value=True)
+    mocker.patch(
+        "bkmonitor.utils.alert_drilling.load_data_source"
+    ).return_value.init_by_query_config.return_value = MagicMock()
+    uq = mocker.patch("bkmonitor.utils.alert_drilling.UnifyQuery")
+    uq.return_value.query_dimensions.return_value = ["abc", "def"]
+
+    assert get_log_clustering_filter_dict(alert, ClusteringType.NEW_CLASS, 0, 60) == {"signature": ["abc", "def"]}
+
+
+def test_get_alert_info_for_log_clustering_count_queries_signature_on_migrated_route(mocker) -> None:
+    dimensions = {"sensitivity": "__dist_05", "signature": "abc", "service": "api", "cluster": "b"}
+    query_config = {
+        "data_source_label": "bk_data",
+        "data_type_label": "time_series",
+        "agg_interval": 60,
+        "agg_dimension": ["sensitivity", "signature", "service", "cluster"],
+        "agg_condition": [{"key": "sensitivity", "method": "eq", "value": ["__dist_05"]}],
+    }
+    alert = SimpleNamespace(
+        id="1",
+        begin_time=3600,
+        latest_time=3660,
+        strategy={"labels": ["LogClustering/Count/15"], "items": [{"query_configs": [query_config]}]},
+        origin_alarm={"data": {"dimensions": dimensions}},
+        event=SimpleNamespace(bk_biz_id=2),
+    )
+    mocker.patch("bkmonitor.utils.alert_drilling.has_signature_clustered_route", return_value=True)
+    mocker.patch("bkmonitor.data_source.data_source.bk_biz_id_to_bk_tenant_id", return_value="default")
+    mocker.patch("bkmonitor.data_source.data_source.has_log_clustered_route", return_value=True)
+    uq = mocker.patch("bkmonitor.utils.event_related_info.UnifyQuery")
+    uq.return_value.query_log.return_value = (
+        [{"log": "hello", "signature": "abc", "__log_signature": "abc", "__log_cluster_publish_revision": 2}],
+        1,
+    )
+    search_pattern = MagicMock(
+        return_value=[{"group": ["api", "b"], "pattern": "hello #NUMBER#", "owners": ["owner"], "remark": []}]
+    )
+    mocker.patch(
+        "bkmonitor.utils.event_related_info.api",
+        SimpleNamespace(log_search=SimpleNamespace(search_pattern=search_pattern)),
+    )
+
+    content = get_alert_info_for_log_clustering_count(alert, "15")
+
+    source = uq.call_args.kwargs["data_sources"][0]
+    assert source._get_unify_query_table() == "bklog_index_set_15_clustered"
+    assert source._get_conditions() == {
+        "field_list": [
+            {"field_name": "signature", "op": "eq", "value": ["abc"]},
+            {"field_name": "service", "op": "eq", "value": ["api"]},
+            {"field_name": "cluster", "op": "eq", "value": ["b"]},
+        ],
+        "condition_list": ["and", "and"],
+    }
+    pattern_params = search_pattern.call_args.args[0]
+    assert "pattern_level" not in pattern_params
+    assert pattern_params["addition"] == [
+        {"field": "signature", "operator": "=", "value": "abc"},
+        {"field": "service", "operator": "=", "value": "api"},
+        {"field": "cluster", "operator": "=", "value": "b"},
+    ]
+    record = json.loads(content)
+    assert record["log"] == "hello"
+    assert record["pattern"] == "hello #NUMBER#"
+    assert record["owners"] == "owner"
+    assert not {"signature", "__log_signature", "__log_cluster_publish_revision"} & record.keys()
 
 
 def test_get_clustering_log_uses_signature_dimension_without_pattern_level() -> None:

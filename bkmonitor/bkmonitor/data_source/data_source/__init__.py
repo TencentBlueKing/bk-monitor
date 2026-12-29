@@ -3110,6 +3110,7 @@ class BkRumTimeSeriesDataSource(BkRumDataSource):
 
 
 LOG_CLUSTERING_SIGNATURE_FIELD = "signature"
+LOG_CLUSTERING_PHYSICAL_SIGNATURE_FIELD = "__log_signature"
 
 
 @lru_cache_with_ttl(ttl=60)
@@ -3122,6 +3123,33 @@ def has_log_clustered_route(index_set_id: str) -> bool:
         data_label=f"bklog_index_set_{index_set_id}_clustered",
         is_deleted=False,
         is_enable=True,
+    ).exists()
+
+
+@lru_cache_with_ttl(ttl=60)
+def has_signature_clustered_route(index_set_id: str) -> bool:
+    """索引集的聚类结果路由是否已切换为小型化签名字段（signature -> __log_signature）。
+
+    旧版 V2/V3 聚类路由将 signature 指向 __dist_05，仍以 __dist_* 存储签名；
+    小型化聚类路由将 signature 指向 __log_signature，表中不再存在 __dist_* 字段。
+    """
+    from metadata.models import ESFieldQueryAliasOption, ResultTable
+
+    table_ids = list(
+        ResultTable.objects.filter(
+            table_id__startswith=f"bklog_index_set_{index_set_id}_",
+            data_label=f"bklog_index_set_{index_set_id}_clustered",
+            is_deleted=False,
+            is_enable=True,
+        ).values_list("table_id", flat=True)
+    )
+    if not table_ids:
+        return False
+    return ESFieldQueryAliasOption.objects.filter(
+        table_id__in=table_ids,
+        query_alias=LOG_CLUSTERING_SIGNATURE_FIELD,
+        field_path=LOG_CLUSTERING_PHYSICAL_SIGNATURE_FIELD,
+        is_deleted=False,
     ).exists()
 
 
