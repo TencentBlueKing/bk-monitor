@@ -7,7 +7,7 @@
 
 执行线仅保留 `span_type` 为 `AGENT`、`LLM`、`TOOL` 的节点，节点字段与 `list_llm_spans` 返回的 Span 一致，`childs` 表示子节点。同级节点按开始时间排序，一个 Trace 可以有多棵树。中间 Span 未参与标准化或类型不受支持时，节点连接到最近的可展示祖先；找不到祖先时作为根节点返回。
 
-业务未开启 LLM 灰度、查询范围内不包含 LLM 服务，或按 Trace ID 查询得到的执行线为空时，仅返回 `{"traces": []}`。
+查询范围内不包含 LLM 服务，或按 Trace ID 查询得到的执行线为空时，仅返回 `{"traces": []}`。
 
 前端打开 Trace 详情时即按 Trace ID 请求 `list_flows`，仅在 `traces` 非空时展示「LLM 观测」Tab。前端使用 `include_input_output=false` 获取结构，再使用 `include_input_output=true`、`input_output_preview=true` 获取输入输出概要及 Token 矩阵；面板复用查询结果，切换 Tab 无需重复请求。
 

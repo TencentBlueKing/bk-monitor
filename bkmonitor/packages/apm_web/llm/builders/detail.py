@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from django.conf import settings
 from opentelemetry.semconv.resource import ResourceAttributes
 
 from constants.apm import OtlpKey
@@ -29,10 +28,12 @@ logger = logging.getLogger(__name__)
 
 
 def get_llm_entity_set(bk_biz_id: int, app_name: str) -> EntitySet | None:
-    if not (0 in settings.LLM_BIZ_LIST or bk_biz_id in settings.LLM_BIZ_LIST):
-        return None
     try:
-        return EntitySet(bk_biz_id=bk_biz_id, app_name=app_name)
+        entity_set = EntitySet(bk_biz_id=bk_biz_id, app_name=app_name)
+        # 普通应用跳过整条 Trace 的逐 Span 识别。
+        if not any(entity_set.get_system(name).get("is_support_llm") for name in entity_set.service_names):
+            return None
+        return entity_set
     except Exception:
         logger.exception("[LLM] 拓扑查询失败，跳过 LLM 详情: %s/%s", bk_biz_id, app_name)
         return None
@@ -81,9 +82,13 @@ def attach_llm_detail(
 ) -> None:
     """给瀑布列表的 Span 挂上标准 LLM Span。
 
-    未开灰度、非 LLM 服务、或识别不出语义层级的 Span 都不带 `llm_detail` 字段。
+    非 LLM 服务或无法识别语义层级的 Span 不带 `llm_detail` 字段。
     """
-    if not raw_spans or not (0 in settings.LLM_BIZ_LIST or bk_biz_id in settings.LLM_BIZ_LIST):
+    if not raw_spans:
+        return
+
+    entity_set = entity_set or get_llm_entity_set(bk_biz_id, app_name)
+    if entity_set is None:
         return
 
     logger.info(
@@ -92,9 +97,6 @@ def attach_llm_detail(
         app_name,
         get_request_username() or "",
     )
-    entity_set = entity_set or get_llm_entity_set(bk_biz_id, app_name)
-    if entity_set is None:
-        return
 
     if compact:
         details = {span[OtlpKey.SPAN_ID]: span["llm_detail"] for span in raw_spans if span.get("llm_detail")}
