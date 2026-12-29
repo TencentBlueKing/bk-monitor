@@ -251,7 +251,7 @@ def test_strict_serializers_and_renderer_preserve_artifact_spec():
         (WhaleListSpacesResource, {"page": 1, "page_size": 10}),
         (WhaleGetDutyBriefResource, {"bk_biz_id": -100, "lookback_hours": 12}),
         (WhaleGetAlertEvidenceResource, {"alert_id": "123456"}),
-        (WhaleListSessionsResource, {"page": 1, "include_spaces": True}),
+        (WhaleListSessionsResource, {"page": 1, "bk_biz_name": "Demo Space", "include_spaces": True}),
         (WhaleGetSessionResource, {"request_id": str(uuid.uuid4())}),
         (WhaleAskResource, {"message": "hello", "idempotency_key": "k-1", "bk_biz_id": 2}),
         (WhaleCancelRunResource, {"request_id": str(uuid.uuid4())}),
@@ -418,3 +418,46 @@ def test_whale_middleware_errors_include_typed_code_and_trace(patched_middleware
         assert body["code"] == response.status_code == code and not body["result"]
         assert body["data"]["error_code"] == error and body["trace_id"]
     assert limited["Retry-After"] == "7" and unavailable["Retry-After"] == "5"
+
+
+def test_list_sessions_resource_records_audit_biz_from_resolved_bk_biz_name(monkeypatch):
+    req = _make_request("/api/v4/ai_whale_mcp/whale_list_sessions/", body={"bk_biz_name": "Order Core"})
+    req.user = SimpleNamespace(username="user-a", tenant_id="system", is_authenticated=True)
+    monkeypatch.setattr("kernel_api.resource.ai_whale_mcp.get_request", lambda peaceful=False: req)
+    monkeypatch.setattr("ai_whale.mcp.identity.get_request", lambda peaceful=False: req)
+    monkeypatch.setattr(
+        "kernel_api.resource.ai_whale_mcp.list_whale_sessions",
+        lambda actor, **kwargs: {
+            "schema_version": "1.0",
+            "scope": {
+                "bk_biz_id": 300,
+                "space_uid": "bkcc__300",
+                "space_name": "Order Core",
+                "display_name": "Order Core",
+            },
+            "items": [],
+            "total": 0,
+            "page": kwargs["page"],
+            "page_size": kwargs["page_size"],
+            "has_more": False,
+        }
+        if kwargs["bk_biz_name"] == "Order Core"
+        else {"schema_version": "1.0", "status": "needs_business", "resolution": "ambiguous", "candidates": []},
+    )
+
+    res = WhaleListSessionsResource().perform_request(
+        {"bk_biz_id": None, "bk_biz_name": "Order Core", "page": 1, "page_size": 20, "include_spaces": False}
+    )
+    assert res["scope"]["bk_biz_id"] == 300
+    assert req.biz_id == 300
+
+    req_ambig = _make_request("/api/v4/ai_whale_mcp/whale_list_sessions/", body={"bk_biz_name": "Dup"})
+    req_ambig.user = req.user
+    req_ambig.biz_id = None
+    monkeypatch.setattr("kernel_api.resource.ai_whale_mcp.get_request", lambda peaceful=False: req_ambig)
+    monkeypatch.setattr("ai_whale.mcp.identity.get_request", lambda peaceful=False: req_ambig)
+    ambig = WhaleListSessionsResource().perform_request(
+        {"bk_biz_id": None, "bk_biz_name": "Dup", "page": 1, "page_size": 20, "include_spaces": False}
+    )
+    assert ambig["status"] == "needs_business"
+    assert req_ambig.biz_id is None

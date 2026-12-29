@@ -1299,6 +1299,9 @@ def test_ai_whale_mcp_apigw_contract(tmp_path):
                 {"type": "string", "pattern": "^-?[1-9][0-9]{0,18}$"},
                 {"type": "integer"},
             ]
+        if op in {"whale_get_duty_brief", "whale_get_alert_evidence", "whale_list_sessions", "whale_ask"}:
+            biz_name = schema["properties"]["bk_biz_name"]
+            assert biz_name["type"] == "string" and biz_name["maxLength"] == 128
         if op == "whale_get_session":
             assert schema["oneOf"] == [
                 {"required": ["request_id"]},

@@ -34,6 +34,7 @@ _HIDDEN_ROLES = frozenset(
         "system",
         "developer",
         "reasoning",
+        "info",
         "hidden",
         "hidden-role",
         "hidden-system",
