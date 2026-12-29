@@ -227,3 +227,64 @@ class TestDutyArrangeSlzResource(TestCase):
         assert cloned_config.aggregate_dimensions == ["bk_target_ip"]
         assert cloned_config.conditions == [{"key": "bk_target_ip", "method": "eq", "value": ["127.0.0.1"]}]
         assert cloned_config.alert_levels == [1, 2]
+
+    def test_save_issue_config_disabled_deletes_existing(self):
+        """页面没有启停交互：issue_config.is_enabled=False 与删除等价。"""
+        strategy = get_strategy_dict({"is_enabled": False})
+        strategy["issue_config"] = {
+            "is_enabled": True,
+            "aggregate_dimensions": ["bk_target_ip"],
+            "conditions": [{"key": "bk_target_ip", "method": "eq", "value": ["127.0.0.1"]}],
+            "alert_levels": [1, 2],
+        }
+        save_request = SaveStrategyV2Resource()
+        saved = save_request.perform_request(save_request.validate_request_data(strategy))
+        strategy_id = saved["id"]
+        assert StrategyIssueConfig.objects.filter(strategy_id=strategy_id).count() == 1
+
+        strategy["id"] = strategy_id
+        strategy["issue_config"]["is_enabled"] = False
+        saved = save_request.perform_request(save_request.validate_request_data(strategy))
+
+        assert saved["issue_config"] is None
+        assert StrategyIssueConfig.objects.filter(strategy_id=strategy_id).count() == 0
+
+    def test_save_enabled_issue_config_restores_soft_deleted_row(self):
+        """base 路径软删除后，Web 路径重新添加 Issue 配置应恢复同一行而不是撞唯一约束。"""
+        strategy = get_strategy_dict({"is_enabled": False})
+        strategy["issue_config"] = {
+            "is_enabled": True,
+            "aggregate_dimensions": ["bk_target_ip"],
+            "conditions": [],
+            "alert_levels": [1],
+        }
+        save_request = SaveStrategyV2Resource()
+        saved = save_request.perform_request(save_request.validate_request_data(strategy))
+        strategy_id = saved["id"]
+        StrategyIssueConfig.objects.filter(strategy_id=strategy_id).update(is_deleted=True, is_enabled=False)
+
+        strategy["id"] = strategy_id
+        strategy["issue_config"]["alert_levels"] = [2]
+        saved = save_request.perform_request(save_request.validate_request_data(strategy))
+
+        row = StrategyIssueConfig.origin_objects.get(strategy_id=strategy_id)
+        assert row.is_deleted is False
+        assert row.is_enabled is True
+        assert row.alert_levels == [2]
+        assert saved["issue_config"]["alert_levels"] == [2]
+
+    def test_legacy_disabled_issue_config_hidden(self):
+        """存量 is_enabled=False 记录按已删除处理，不再回显。"""
+        StrategyModel.objects.create(id=1, name="test", scenario="os", bk_biz_id=2)
+        StrategyIssueConfig.objects.create(
+            strategy_id=1,
+            bk_biz_id=2,
+            is_enabled=False,
+            aggregate_dimensions=[],
+            conditions=[],
+            alert_levels=[1, 2, 3],
+        )
+
+        strategy = Strategy.from_models([StrategyModel.objects.get(id=1)])[0]
+
+        assert strategy.issue_config is None

@@ -165,6 +165,14 @@ class ExportConfigResource(Resource):
     导出Code配置
     """
 
+    # 旧 Web 投递的异步任务没有导出范围，沿用旧版全量导出行为。
+    exclude_managed = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # worker 无法获取 Web 请求，投递前记录导出范围。
+        self.exclude_managed = getattr(get_request(peaceful=True), "can_manage_bcs_rules", False) is not True
+
     class RequestSerializer(BkBizIdSerializer):
         app = serializers.CharField(default=None, allow_blank=True, allow_null=True)
         action_ids = serializers.ListField(child=serializers.IntegerField(), allow_null=True, default=None)
@@ -246,6 +254,7 @@ class ExportConfigResource(Resource):
         with_id: bool = False,
         lock_filename: bool = False,
         flatten_folders: bool = False,
+        exclude_managed: bool = False,
     ) -> Iterable[tuple[str, str, str]]:
         """
         导出策略配置
@@ -261,6 +270,16 @@ class ExportConfigResource(Resource):
         if app is not None:
             filters.append({"key": "app", "operator": "eq", "values": [app]})
         strategy_configs = list_strategy(bk_biz_id=bk_biz_id, conditions=filters)["data"]
+        # 同一分组中可能保留业务手改的旧策略。仅在普通全量导出时按托管标识排除内置策略。
+        if rule_ids is None and exclude_managed and strategy_configs:
+            managed_ids = set(
+                StrategyModel.objects.filter(bk_biz_id=bk_biz_id, bcs_rule_key__isnull=False).values_list(
+                    "id", flat=True
+                )
+            )
+            strategy_configs = [config for config in strategy_configs if config["id"] not in managed_ids]
+        if not strategy_configs:
+            return
 
         # 查询关联拓扑信息
         topo_nodes = {}
@@ -677,6 +696,7 @@ class ExportConfigResource(Resource):
                     bk_biz_id=bk_biz_id,
                     app=params["app"],
                     rule_ids=params["rule_ids"],
+                    exclude_managed=self.exclude_managed,
                     with_id=params["with_id"],
                     lock_filename=params["lock_filename"],
                 )
@@ -764,6 +784,10 @@ class ExportConfigFileResource(ExportConfigResource):
                 with open(os.path.join(config_path, folder, name), "w+") as f:
                     f.write(file)
 
+        if not os.path.isdir(configs_path):
+            os.rmdir(temp_path)
+            raise serializers.ValidationError(_("没有可导出的配置"))
+
         tarfile_path = os.path.join(temp_path, "configs.tar.gz")
         with tarfile.open(tarfile_path, "w:gz") as tar:
             tar.add(configs_path, arcname=os.path.basename(configs_path))
@@ -829,6 +853,7 @@ class ExportConfigFileResource(ExportConfigResource):
             "rule": self.export_rules(
                 bk_biz_id=bk_biz_id,
                 rule_ids=rule_ids,
+                exclude_managed=self.exclude_managed,
                 app=app,
                 with_id=params["with_id"],
                 lock_filename=params["lock_filename"],

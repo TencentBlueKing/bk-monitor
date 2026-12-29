@@ -1128,6 +1128,7 @@ def decorate_trusted_card_data(
                 content = raw_val.get("content") if isinstance(raw_val, dict) else raw_val
                 if not isinstance(content, str) or not content.strip():
                     continue
+                raw_format = raw_val.get("format") if isinstance(raw_val, dict) else None
                 clean_label = str(field.get("label") or "").strip().rstrip("：:")
                 if clean_label == "受限证据":
                     if isinstance(raw_val, dict):
@@ -1173,6 +1174,8 @@ def decorate_trusted_card_data(
                 )
                 if interaction_url or can_chat:
                     wrapped_val: dict[str, Any] = {"content": content}
+                    if isinstance(raw_format, str) and raw_format in {"json", "markdown", "text"}:
+                        wrapped_val["format"] = raw_format
                     if interaction_url:
                         wrapped_val["interaction"] = {"type": "link", "target": interaction_url}
                     if can_chat:

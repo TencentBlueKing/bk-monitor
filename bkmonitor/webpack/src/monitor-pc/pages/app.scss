@@ -443,6 +443,11 @@
         overflow-y: hidden;
       }
 
+      &.home-page {
+        // 避免触控板滚动到边界时回弹，露出首页深色背景下的浅色底层。
+        overscroll-behavior-y: none;
+      }
+
       &.grafana-page {
         position: relative;
       }

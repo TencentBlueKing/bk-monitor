@@ -1,4 +1,4 @@
-"""主动 Profiling 外部应用态接口测试：应用态请求不经过 MCP 用户与权限校验，页面接口、CMDB 与制品库全部替换为桩。"""
+"""主动 Profiling 外部接口测试（应用态与用户态）：不经过 MCP 用户与权限校验，页面接口、CMDB 与制品库全部替换为桩。"""
 
 import time
 from pathlib import Path
@@ -11,10 +11,13 @@ from django.urls import include, path, resolve
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.test import APIRequestFactory
 
+from bkmonitor.iam.permission import Permission
 from core.drf_resource.exceptions import CustomException
 from core.drf_resource.routers import ResourceRouter
 from core.drf_resource.viewsets import ResourceViewSet
+from core.errors.iam import PermissionDeniedError
 from kernel_api.exceptions import api_exception_handler
+from kernel_api.mcp_read_routes import is_user_gateway_route
 from kernel_api.middlewares import authentication
 from kernel_api.resource import apm as facade
 from kernel_api.resource import apm_active_profiling as app_api
@@ -43,6 +46,7 @@ def app_request(monkeypatch):
             user={"verified": False},
         ),
         META={},
+        path_info="/api/v4/apm_active_profiling/start/",
         biz_id=None,
     )
     monkeypatch.setattr(facade, "get_request", lambda *args, **kwargs: request)
@@ -260,41 +264,242 @@ def test_gateway_app_without_business_scope_keeps_gateway_approval_only(web, cmd
     assert app_api.StartActiveProfilingAppResource().request(**{**START_ARGS, "bk_biz_id": 2})["task_id"] == TASK_ID
 
 
-@pytest.mark.parametrize(
-    ("endpoint", "payload"),
-    [
-        ("start", {**START_ARGS, "bk_biz_id": 3}),
-        ("query_result", {"bk_biz_id": 3, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_id": 31}),
-        (
-            "export_result",
-            {
-                "bk_biz_id": 3,
-                "schedule_type": "immediate",
-                "scheduled_at": SCHEDULED_AT,
-                "task_id": 31,
-                "ip": "127.0.0.1",
-            },
-        ),
-    ],
-)
-def test_routes_report_unauthorized_business_as_permission_error(
-    web, cmdb, gateway_app, monkeypatch, endpoint, payload
-):
-    """经真实路由与 API 角色的异常处理，越权返回权限错误（403），流水线不会当作服务端故障重试"""
+UNAUTHORIZED_REQUESTS = [
+    ("start", {**START_ARGS, "bk_biz_id": 3}),
+    ("query_result", {"bk_biz_id": 3, "schedule_type": "immediate", "scheduled_at": SCHEDULED_AT, "task_id": 31}),
+    (
+        "export_result",
+        {
+            "bk_biz_id": 3,
+            "schedule_type": "immediate",
+            "scheduled_at": SCHEDULED_AT,
+            "task_id": 31,
+            "ip": "127.0.0.1",
+        },
+    ),
+]
+
+
+@pytest.fixture
+def dispatch(monkeypatch):
+    """按请求路径经真实路由与 API 角色的异常处理调用外部接口"""
     from kernel_api.views.v4 import apm as apm_views
 
-    monkeypatch.setattr(
-        apm_views.ApmActiveProfilingViewSet, "get_exception_handler", lambda self: api_exception_handler
-    )
+    for viewset in (apm_views.ApmActiveProfilingViewSet, apm_views.UserApmActiveProfilingViewSet):
+        monkeypatch.setattr(viewset, "get_exception_handler", lambda self: api_exception_handler)
     router = ResourceRouter()
     router.register_module(apm_views)
-    backend_path = f"/api/v4/apm_active_profiling/{endpoint}/"
-    match = resolve(backend_path, urlconf=(path("api/v4/", include(router.urls)),))
-    response = match.func(APIRequestFactory().post(backend_path, payload, format="json"), **match.kwargs)
 
-    assert response.data["result"] is False
-    assert response.data["code"] == 403
+    def _dispatch(request):
+        match = resolve(request.path, urlconf=(path("api/v4/", include(router.urls)),))
+        return match.func(request, **match.kwargs).data
+
+    return _dispatch
+
+
+@pytest.fixture
+def post(dispatch):
+    """请求应用态接口"""
+
+    def _post(endpoint, payload):
+        return dispatch(APIRequestFactory().post(f"/api/v4/apm_active_profiling/{endpoint}/", payload, format="json"))
+
+    return _post
+
+
+@pytest.fixture
+def through_gateway(monkeypatch):
+    """网关请求经真实中间件处理，返回 (请求, 中间件的拒绝响应)；只替换验签与用户加载，身份由 JWT 声明决定"""
+    monkeypatch.setattr(authentication.AuthenticationMiddleware, "get_apigw_public_keys", staticmethod(dict))
+    monkeypatch.setattr(
+        authentication.auth,
+        "authenticate",
+        lambda username, bk_tenant_id: SimpleNamespace(
+            username=username, tenant_id=bk_tenant_id, is_authenticated=True, is_active=True
+        ),
+    )
+
+    def _send(backend_path, payload, *, user, app=None):
+        def validate(client):
+            client.is_valid = True
+            client.app = client.AttrDict(app or {})
+            client.user = client.AttrDict(user)
+            return True, ""
+
+        monkeypatch.setattr(authentication.BkJWTClient, "validate", validate)
+        request = APIRequestFactory().post(
+            backend_path,
+            payload,
+            format="json",
+            HTTP_X_BKAPI_FROM="apigw",
+            HTTP_X_BKAPI_JWT="signed-by-gateway",
+        )
+        request.biz_id = str(payload["bk_biz_id"])
+        middleware = authentication.AuthenticationMiddleware(lambda _request: None)
+        rejection = middleware.process_view(request, lambda _request: None)
+        monkeypatch.setattr(app_api, "get_request", lambda *args, **kwargs: request)
+        return request, rejection
+
+    return _send
+
+
+@pytest.mark.parametrize(("endpoint", "payload"), UNAUTHORIZED_REQUESTS)
+def test_routes_report_unauthorized_business_as_permission_error(web, cmdb, gateway_app, post, endpoint, payload):
+    """越权返回权限错误（403），流水线不会当作服务端故障重试"""
+    response = post(endpoint, payload)
+
+    assert response["result"] is False
+    assert response["code"] == 403
     assert web.calls == {}
+
+
+# -------------------- 带操作人时按页面权限校验 -------------------- #
+
+
+@pytest.fixture
+def operator_checks(gateway_app, monkeypatch):
+    """网关请求带未验证的操作人 alice，应用没有登记业务范围；权限中心只放行 alice 访问业务 2。
+    桩打在权限中心请求这一层，API 角色默认跳过 IAM 校验的开关仍然生效；返回每次鉴权的 (用户, 动作, 业务)"""
+    authentication.APP_CODE_TOKENS["system"] = {}
+    gateway_app.method = "POST"
+    gateway_app.jwt.user = {"verified": False, "username": "alice"}
+    gateway_app.user.username = "alice"
+    checks = []
+
+    def is_allowed(_self, request, **_kwargs):
+        checks.append((request.subject.id, request.action_id, request.resource.id))
+        return checks[-1] == ("alice", "view_business", "2")
+
+    monkeypatch.setattr(Permission, "_is_allowed_request", is_allowed)
+    monkeypatch.setattr(Permission, "_application_data", lambda *args, **kwargs: ({}, "https://iam.example.com/apply"))
+    return checks
+
+
+@pytest.mark.parametrize(("endpoint", "payload"), UNAUTHORIZED_REQUESTS)
+def test_operator_without_business_permission_is_rejected(web, cmdb, operator_checks, post, endpoint, payload):
+    response = post(endpoint, payload)
+
+    assert response["result"] is False
+    assert response["code"] == PermissionDeniedError.code
+    assert "业务访问" in response["message"]
+    assert operator_checks == [("alice", "view_business", "3")]
+    assert web.calls == {}
+
+
+def test_operator_is_checked_against_the_business_it_operates(web, cmdb, gateway_app, operator_checks):
+    # 中间件取到的业务与请求体不同时，按实际操作的业务校验；校验不改动原请求，后续调用不受影响
+    gateway_app.biz_id = "3"
+    assert app_api.StartActiveProfilingAppResource().request(**START_ARGS)["task_id"] == TASK_ID
+    assert operator_checks == [("alice", "view_business", "2")]
+    assert gateway_app.biz_id == "3"
+    assert not hasattr(gateway_app, "skip_check")
+
+
+def test_gateway_request_without_operator_only_checks_the_app(web, cmdb, gateway_app, operator_checks):
+    # 没带操作人时网关仍会下发空的 username，中间件换成后台用户，不能拿后台用户去校验
+    gateway_app.jwt.user = {"verified": False, "username": ""}
+    gateway_app.user.username = "backend"
+    assert app_api.StartActiveProfilingAppResource().request(**START_ARGS)["task_id"] == TASK_ID
+    assert operator_checks == []
+
+
+@pytest.mark.parametrize(("operator", "allowed"), [("alice", True), ("bob", False)])
+def test_operator_declared_to_the_gateway_reaches_the_permission_check(
+    web, cmdb, operator_checks, through_gateway, operator, allowed
+):
+    """经真实中间件：网关 JWT 里未验证的操作人成为 request.user，接口按这个人校验"""
+    _request, rejection = through_gateway(
+        "/api/v4/apm_active_profiling/start/",
+        START_ARGS,
+        user={"verified": False, "username": operator},
+        app={"verified": True, "app_code": "pipeline-app"},
+    )
+    assert rejection is None
+
+    if allowed:
+        assert app_api.StartActiveProfilingAppResource().request(**START_ARGS)["task_id"] == TASK_ID
+    else:
+        with pytest.raises(PermissionDeniedError):
+            app_api.StartActiveProfilingAppResource().request(**START_ARGS)
+        assert web.calls == {}
+    assert operator_checks == [(operator, "view_business", "2")]
+
+
+# -------------------- 用户态接口 -------------------- #
+
+
+@pytest.mark.parametrize("endpoint", ["start", "query_result", "export_result"])
+@pytest.mark.parametrize(
+    "user",
+    [
+        pytest.param({"verified": False, "username": "alice"}, id="declared_by_app"),
+        pytest.param({"verified": False, "username": ""}, id="app_only"),
+        pytest.param({}, id="no_user_claims"),
+    ],
+)
+def test_user_api_rejects_requests_without_a_verified_user(through_gateway, endpoint, user):
+    """已验证的应用不能代替用户，否则用户态接口会退回到只校验应用授权"""
+    _request, rejection = through_gateway(
+        f"/api/v4/user_apm_active_profiling/{endpoint}/",
+        {"bk_biz_id": 2},
+        user=user,
+        app={"verified": True, "app_code": "pipeline-app"},
+    )
+    assert rejection is not None
+    assert rejection.status_code == 403
+
+
+@pytest.fixture
+def user_post(through_gateway, dispatch):
+    """用 alice 的 token 请求用户态接口，默认没有应用身份"""
+
+    def _post(endpoint, payload, app=None):
+        request, rejection = through_gateway(
+            f"/api/v4/user_apm_active_profiling/{endpoint}/",
+            payload,
+            user={"verified": True, "username": "alice"},
+            app=app,
+        )
+        assert rejection is None
+        assert request.user.username == "alice"
+        return dispatch(request)
+
+    return _post
+
+
+@pytest.mark.parametrize(("endpoint", "payload"), UNAUTHORIZED_REQUESTS)
+def test_user_api_rejects_token_owner_without_business_permission(
+    web, cmdb, operator_checks, user_post, endpoint, payload
+):
+    response = user_post(endpoint, payload)
+
+    assert response["result"] is False
+    assert response["code"] == PermissionDeniedError.code
+    assert operator_checks == [("alice", "view_business", "3")]
+    assert web.calls == {}
+
+
+def test_user_api_starts_queries_and_exports_with_a_personal_token(web, cmdb, storage, operator_checks, user_post):
+    web.returns.update(
+        QueryResultDataTypesResource={"data_types": [{"key": "cpu/nanoseconds"}]},
+        QueryResultsResource=_table(),
+        ExportResultsResource=SimpleNamespace(content=b"gzip-pprof"),
+    )
+
+    assert user_post("start", START_ARGS)["task_id"] == TASK_ID
+    host = {**EXECUTION_KEY, "ip": "127.0.0.1"}
+    assert user_post("query_result", host)["result"]["data_types"] == ["cpu/nanoseconds"]
+    assert user_post("export_result", host)["download_url"].startswith("https://artifacts.example.com/")
+    assert operator_checks == [("alice", "view_business", "2")] * 3
+
+
+def test_user_api_ignores_the_business_scope_of_the_app(web, cmdb, operator_checks, user_post):
+    """用户的 token 也可能由某个应用签发，应用被限定的业务范围不影响用户本人的权限"""
+    authentication.APP_CODE_TOKENS["system"] = {"pipeline-app": ["biz#3"]}
+    response = user_post("start", START_ARGS, app={"verified": True, "app_code": "pipeline-app"})
+
+    assert response.get("task_id") == TASK_ID, response
+    assert operator_checks == [("alice", "view_business", "2")]
 
 
 # -------------------- 查询 -------------------- #
@@ -480,32 +685,67 @@ def test_export_requires_a_host(web, storage):
 # -------------------- 路由与网关定义 -------------------- #
 
 
-def test_external_gateway_resources_route_to_app_viewset():
-    from core.drf_resource.routers import ResourceRouter
-    from kernel_api.views.v4.apm import ApmActiveProfilingViewSet
+@pytest.mark.parametrize(
+    ("directory", "viewset_name", "module", "auth_config"),
+    [
+        (
+            "app",
+            "ApmActiveProfilingViewSet",
+            "apm_active_profiling",
+            {"appVerifiedRequired": True, "userVerifiedRequired": False, "resourcePermissionRequired": True},
+        ),
+        (
+            "user",
+            "UserApmActiveProfilingViewSet",
+            "user_apm_active_profiling",
+            {
+                "appVerifiedRequired": False,
+                "userVerifiedRequired": True,
+                "resourcePermissionRequired": True,
+                "oauth2PersonalClientEnabled": True,
+            },
+        ),
+    ],
+)
+def test_external_gateway_resources_route_to_viewset(directory, viewset_name, module, auth_config):
+    from kernel_api.views.v4 import apm as apm_views
 
-    assert issubclass(ApmActiveProfilingViewSet, ResourceViewSet)
-    prefix = ResourceRouter().get_default_basename(ApmActiveProfilingViewSet)
-    routes = {
-        f"/api/v4/{prefix}/{route.endpoint}/": route.resource_class
-        for route in ApmActiveProfilingViewSet.resource_routes
-    }
+    viewset = getattr(apm_views, viewset_name)
+    assert issubclass(viewset, ResourceViewSet)
+    assert ResourceRouter().get_default_basename(viewset) == module
+    routes = {f"/api/v4/{module}/{route.endpoint}/": route.resource_class for route in viewset.resource_routes}
     assert routes == {
-        "/api/v4/apm_active_profiling/start/": app_api.StartActiveProfilingAppResource,
-        "/api/v4/apm_active_profiling/query_result/": app_api.QueryActiveProfilingAppResource,
-        "/api/v4/apm_active_profiling/export_result/": app_api.ExportActiveProfilingAppResource,
+        f"/api/v4/{module}/start/": app_api.StartActiveProfilingAppResource,
+        f"/api/v4/{module}/query_result/": app_api.QueryActiveProfilingAppResource,
+        f"/api/v4/{module}/export_result/": app_api.ExportActiveProfilingAppResource,
     }
+    # 用户态路由必须登记，中间件才会强制要求网关验证过的用户
+    assert {is_user_gateway_route(path) for path in routes} == {directory == "user"}
 
-    paths = yaml.safe_load((APIGW / "resources" / "external" / "app" / "apm.yaml").read_text())["paths"]
+    paths = yaml.safe_load((APIGW / "resources" / "external" / directory / "apm.yaml").read_text())["paths"]
     resources = {
         path: method_data
         for path, path_data in paths.items()
-        if path.startswith("/app/apm/active_profiling/")
+        if path.startswith(f"/{directory}/apm/active_profiling/")
         for method_data in path_data.values()
     }
     assert {resource["x-bk-apigateway-resource"]["backend"]["path"] for resource in resources.values()} == set(routes)
-    for resource in resources.values():
+    for gateway_path, resource in resources.items():
         gateway = resource["x-bk-apigateway-resource"]
         assert gateway["backend"]["method"] == "post"
-        assert gateway["authConfig"]["userVerifiedRequired"] is False
+        assert gateway["backend"]["path"].rsplit("/", 2)[1] == gateway_path.rsplit("/", 2)[1]
+        assert gateway["authConfig"] == auth_config
         assert (APIGW / "docs" / "zh" / f"{resource['operationId']}.md").exists()
+
+
+@pytest.mark.parametrize(
+    "operation", ["start_active_profiling", "query_active_profiling_result", "export_active_profiling_result"]
+)
+def test_user_api_docs_share_parameters_and_responses_with_the_app_docs(operation):
+    """两套接口共用实现，文档只有功能与认证说明不同，参数和返回部分一起修改"""
+
+    def body(prefix):
+        text = (APIGW / "docs" / "zh" / f"{prefix}{operation}.md").read_text()
+        return text.split("### 请求参数\n", 1)[1].replace("user_apm_", "apm_")
+
+    assert body("user_apm_") == body("apm_")

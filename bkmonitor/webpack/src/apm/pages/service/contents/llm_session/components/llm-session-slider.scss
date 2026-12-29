@@ -1,0 +1,94 @@
+.llm-session-slider {
+  .bk-sideslider-wrapper {
+    max-width: 100vw;
+    box-shadow: 0 0 20px #00000029;
+  }
+
+  .bk-sideslider-header {
+    border-bottom: 1px solid #e9edf5;
+  }
+
+  .bk-sideslider-closer {
+    background-color: #3b6ef5;
+  }
+
+  .llm-session-slider-header {
+    display: flex;
+    align-items: center;
+    height: 52px;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 22px;
+    color: #4d4f56;
+    white-space: nowrap;
+
+    .session-title {
+      font-size: 16px;
+      color: #111214;
+    }
+
+    .session-id,
+    .session-status {
+      position: relative;
+      padding-left: 11px;
+      margin-left: 11px;
+
+      &::before {
+        position: absolute;
+        top: 4px;
+        left: 0;
+        width: 1px;
+        height: 14px;
+        content: '';
+        background: #e5e8f0;
+      }
+    }
+
+    .session-id {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .session-status {
+      flex-shrink: 0;
+      padding-left: 28px;
+      color: #4a5973;
+      background: url('./completed.svg') no-repeat 11px center;
+
+      &.is-error {
+        background: none;
+
+        &::after {
+          position: absolute;
+          top: 8px;
+          left: 11px;
+          box-sizing: border-box;
+          width: 7px;
+          height: 7px;
+          content: '';
+          border: 1px solid #ea3636;
+          border-radius: 50%;
+        }
+      }
+    }
+  }
+
+  .llm-session-slider-body {
+    height: calc(100vh - 52px);
+    overflow: hidden;
+  }
+
+  .llm-session-mount {
+    height: 100%;
+  }
+
+  .session-load-status {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: #63656e;
+  }
+}

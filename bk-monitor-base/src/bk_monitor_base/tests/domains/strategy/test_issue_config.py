@@ -722,10 +722,10 @@ class TestIssueConfigCRUDIntegration:
         finally:
             delete_strategy(bk_biz_id=self.BK_BIZ_ID, strategy_id=strategy_id, operator="pytest")
 
-    def test_get_strategy_returns_issue_config(
+    def test_save_disabled_issue_config_deletes_existing(
         self, mocker: MockerFixture, strategy_json_cases: list[_StrategyJsonCase]
     ) -> None:
-        """get_strategy 返回的 dict 中应包含 issue_config。"""
+        """页面没有启停交互：is_enabled=False 与删除等价，不再落库或回显。"""
         _setup_strategy_third_party_mocks(mocker)
 
         case = next(c for c in strategy_json_cases if c.case_id == "cpu_total_usage")
@@ -733,7 +733,7 @@ class TestIssueConfigCRUDIntegration:
         data["id"] = 0
         data["name"] = f"test_ic_get_{id(data)}"
         data["issue_config"] = {
-            "is_enabled": False,
+            "is_enabled": True,
             "aggregate_dimensions": [],
             "conditions": [],
             "alert_levels": [3],
@@ -743,13 +743,48 @@ class TestIssueConfigCRUDIntegration:
         strategy_id = result["id"]
 
         try:
+            assert StrategyIssueConfigModel.objects.filter(strategy_id=strategy_id, is_deleted=False).exists()
+
+            data["id"] = strategy_id
+            data["issue_config"]["is_enabled"] = False
+            save_strategy(bk_biz_id=self.BK_BIZ_ID, strategy_json=data, operator="pytest")
+
+            ic_model = StrategyIssueConfigModel.objects.get(strategy_id=strategy_id)
+            assert ic_model.is_deleted is True
+            assert ic_model.is_enabled is False
             strategy_dict = get_strategy(bk_biz_id=self.BK_BIZ_ID, strategy_id=strategy_id, apply_converters=False)
-            ic = strategy_dict["issue_config"]
-            assert ic is not None
-            assert ic["is_enabled"] is False
-            assert ic["alert_levels"] == [3]
-            assert ic["aggregate_dimensions"] == []
-            assert ic["conditions"] == []
+            assert strategy_dict["issue_config"] is None
+        finally:
+            delete_strategy(bk_biz_id=self.BK_BIZ_ID, strategy_id=strategy_id, operator="pytest")
+
+    def test_legacy_disabled_issue_config_not_returned(
+        self, mocker: MockerFixture, strategy_json_cases: list[_StrategyJsonCase]
+    ) -> None:
+        """存量 is_enabled=False 记录按已删除处理，get_strategy 不再回显。"""
+        _setup_strategy_third_party_mocks(mocker)
+
+        case = next(c for c in strategy_json_cases if c.case_id == "cpu_total_usage")
+        data = deepcopy(case.data)
+        data["id"] = 0
+        data["name"] = f"test_ic_legacy_{id(data)}"
+        data.pop("issue_config", None)
+
+        result = save_strategy(bk_biz_id=self.BK_BIZ_ID, strategy_json=data, operator="pytest")
+        strategy_id = result["id"]
+
+        try:
+            StrategyIssueConfigModel.objects.create(
+                strategy_id=strategy_id,
+                bk_biz_id=self.BK_BIZ_ID,
+                is_deleted=False,
+                is_enabled=False,
+                aggregate_dimensions=[],
+                conditions=[],
+                alert_levels=[1, 2, 3],
+            )
+
+            strategy_dict = get_strategy(bk_biz_id=self.BK_BIZ_ID, strategy_id=strategy_id, apply_converters=False)
+            assert strategy_dict["issue_config"] is None
         finally:
             delete_strategy(bk_biz_id=self.BK_BIZ_ID, strategy_id=strategy_id, operator="pytest")
 

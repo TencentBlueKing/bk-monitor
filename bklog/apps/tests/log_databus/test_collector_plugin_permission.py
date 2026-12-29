@@ -1,12 +1,13 @@
-# -*- coding: utf-8 -*-
 """
 Tencent is pleased to support the open source community by making BK-LOG 蓝鲸日志平台 available.
 Copyright (C) 2021 THL A29 Limited, a Tencent company.  All rights reserved.
 BK-LOG 蓝鲸日志平台 is licensed under the MIT License.
 """
+
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.conf import settings
 from django.test import TestCase
 from rest_framework.exceptions import PermissionDenied
 
@@ -18,7 +19,7 @@ from apps.log_databus.views.collector_plugin_views import (
 )
 
 
-class _QuerySet(object):
+class _QuerySet:
     def __init__(self, items=None):
         self.items = list(items or [])
 
@@ -294,3 +295,16 @@ class TestCollectorPluginViewSetQueryset(TestCase):
         )
         with self.assertRaises(PermissionDenied):
             view.check_object_permissions(view.request, public_plugin)
+
+    def test_bk_audit_app_codes_in_default_whitelist_skip_plugin_permissions(self):
+        for app_code in ("bk-audit", "bk_audit"):
+            self.assertIn(app_code, settings.ESQUERY_WHITE_LIST)
+            view = CollectorPluginViewSet()
+            view.action = "instances"
+            view.request = SimpleNamespace(
+                app=SimpleNamespace(bk_app_code=app_code),
+                user=SimpleNamespace(username="audit_user", is_superuser=False),
+                data={"bk_biz_id": 2},
+                query_params={},
+            )
+            self.assertEqual(view.get_permissions(), [])

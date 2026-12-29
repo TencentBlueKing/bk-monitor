@@ -785,8 +785,8 @@ def create_bkbase_data_link(
             data_link_strategy = DataLink.UPTIMECHECK_TIME_SERIES
 
     if data_link_strategy == DataLink.UPTIMECHECK_TIME_SERIES:
-        # created_from 表示选用 V4。旧拨测 DataId 仍需在 BKBase 按原 topic 登记为 log。
-        data_source.register_to_bkbase(bk_biz_id=bk_biz_id, namespace=namespace)
+        # 按原 topic 登记共享来源。升级阶段由验收后的 finalize 决定归属。
+        data_source.register_to_bkbase(bk_biz_id=bk_biz_id, namespace=namespace, update_created_from=False)
 
     logger.info(
         "create_bkbase_data_link:try to access bkbase,data_id->[%s],storage_cluster_name->[%s],data_link_strategy->["

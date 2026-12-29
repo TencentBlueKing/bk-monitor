@@ -259,14 +259,18 @@ def test_incident_report_projects_authorized_panels_in_order(fetch, incident, se
         validate_ui_spec(build_card_spec(card["card_type"], card["data"], block_id="test"))
     assert cards[0]["data"]["variant"] == "linked"
     assert [f["value"] for f in cards[0]["data"]["fields"]] == [
-        "合成结论",
-        "合成建议",
+        {"content": "合成结论", "format": "markdown"},
+        {"content": "合成建议", "format": "markdown"},
         "关联故障 #2 的已有分析，结论适用于整个故障。",
     ]
     assert cards[1]["data"]["items"][0]["dimensions"] == {"k": "v"}
     assert cards[2]["query_context"] == {"app_name": "app-a"}
     assert cards[3]["query_context"] == {"index_set_id": 1}
-    assert [c["data"]["summary"] for c in cards[2:]] == ["T", "L", "E"]
+    assert [c["data"]["summary"] for c in cards[2:]] == [
+        {"content": "T", "format": "markdown"},
+        {"content": "L", "format": "markdown"},
+        {"content": "E", "format": "markdown"},
+    ]
 
 
 def test_incident_conclusion_shows_only_core_text_and_preserves_entities(incident):
@@ -282,9 +286,9 @@ def test_incident_conclusion_shows_only_core_text_and_preserves_entities(inciden
     result = project_alert_analysis_result(incident, components=["conclusion"], alert_id=ALERT)
     assert incident == original
     assert [field["value"] for field in result["cards"][0]["data"]["fields"]] == [
-        "最终结论：${APMService:sample} 异常。\n涉及 两项 指标。",
-        "合成原因与另一原因",
-        "请检查 ${APMService:sample}。",
+        {"content": "**最终结论：${APMService:sample} 异常。**\n涉及 **两项** 指标。", "format": "markdown"},
+        {"content": "**合成原因**与**另一原因**", "format": "markdown"},
+        {"content": "请检查 **${APMService:sample}**。", "format": "markdown"},
         "关联故障 #2 的已有分析，结论适用于整个故障。",
     ]
 
@@ -295,6 +299,7 @@ def test_incident_conclusion_shows_only_core_text_and_preserves_entities(inciden
         "普通结论 - 补充说明\n- 第一点\n- 第二点",
         "最终结论：请核查以下两点\n- 指标变化\n- 采样时间",
         "最终结论：\n- 影响面分析：第一点\n- 告警详情：第二点",
+        "**最终结论：**\n- **影响面分析**：第一点\n- 告警详情：第二点",
         "普通段落。\n" * 300,
         r"2**3**4 与 `**字面量**`、${APMService:a**b**}、\**转义\** 和 **未闭合",
     ],
@@ -302,7 +307,7 @@ def test_incident_conclusion_shows_only_core_text_and_preserves_entities(inciden
 def test_incident_conclusion_preserves_unstructured_text(incident, text):
     incident["analysis"]["incident_summary"] = text
     result = project_alert_analysis_result(incident, components=["conclusion"], alert_id=ALERT)
-    assert result["cards"][0]["data"]["fields"][0]["value"] == text.strip()
+    assert result["cards"][0]["data"]["fields"][0]["value"] == {"content": text.strip(), "format": "markdown"}
 
 
 def test_incident_conclusion_deduplicates_after_cleaning(incident):
@@ -343,9 +348,10 @@ def test_shared_incident_panels_keep_evidence_and_label_scope_once(shared_incide
     assert log["data"]["items"] == [{"id": "log-1", "pattern": "log-only"}]
     for card in (trace, log):
         summary = card["data"]["summary"]
-        assert summary.count("共享") == 1
-        assert (notice if existing else "来自关联故障 #2 的共享分析证据。") in summary
-    assert "合成摘要。" in log["data"]["summary"]
+        assert summary["format"] == "markdown"
+        assert summary["content"].count("共享") == 1
+        assert (notice if existing else "来自关联故障 #2 的共享分析证据。") in summary["content"]
+    assert "合成摘要。" in log["data"]["summary"]["content"]
 
 
 def test_independent_report_never_adds_incident_scope_from_panel_flag(shared_incident):
@@ -353,7 +359,10 @@ def test_independent_report_never_adds_incident_scope_from_panel_flag(shared_inc
     result = project_alert_analysis_result(
         shared_incident, components=["trace", "log"], alert_id=ALERT, resource_permission=Mock(return_value="granted")
     )
-    assert [card["data"]["summary"] for card in result["cards"]] == ["T", "L"]
+    assert [card["data"]["summary"] for card in result["cards"]] == [
+        {"content": "T", "format": "markdown"},
+        {"content": "L", "format": "markdown"},
+    ]
 
 
 def test_incident_report_with_only_dimensions_and_conclusion(incident):
@@ -528,10 +537,10 @@ def test_sub_panel_summaries_preserve_raw_entity_tokens_and_bold_and_map_event_g
         resource_permission=Mock(return_value="granted"),
     )
     by_type = {c["card_type"]: c["data"] for c in projected["cards"]}
-    assert by_type["alert_dimension"]["summary"] == raw_dim
-    assert by_type["alert_trace"]["summary"] == raw_trace
-    assert by_type["alert_log"]["summary"] == raw_log
-    assert by_type["alert_event"]["summary"] == raw_event
+    assert by_type["alert_dimension"]["summary"] == {"content": raw_dim, "format": "markdown"}
+    assert by_type["alert_trace"]["summary"] == {"content": raw_trace, "format": "markdown"}
+    assert by_type["alert_log"]["summary"] == {"content": raw_log, "format": "markdown"}
+    assert by_type["alert_event"]["summary"] == {"content": raw_event, "format": "markdown"}
     groups = by_type["alert_event"]["groups"]
     assert [(g["id"], g["title"], g.get("source")) for g in groups] == [
         ("k8s_warning_events", "Kubernetes 警告事件", "bcs"),
@@ -571,7 +580,239 @@ def test_sub_panel_summaries_preserve_raw_entity_tokens_and_bold_and_map_event_g
         alert_id=ALERT,
     )
     legacy_by_type = {c["card_type"]: c["data"] for c in legacy["cards"]}
-    assert legacy_by_type["alert_dimension"]["summary"] == raw_dim
-    assert legacy_by_type["alert_trace"]["summary"] == raw_trace
-    assert legacy_by_type["alert_log"]["summary"] == raw_log
-    assert legacy_by_type["alert_event"]["summary"] == raw_event
+    assert legacy_by_type["alert_dimension"]["summary"] == {"content": raw_dim, "format": "markdown"}
+    assert legacy_by_type["alert_trace"]["summary"] == {"content": raw_trace, "format": "markdown"}
+    assert legacy_by_type["alert_log"]["summary"] == {"content": raw_log, "format": "markdown"}
+    assert legacy_by_type["alert_event"]["summary"] == {"content": raw_event, "format": "markdown"}
+    for card in legacy["cards"]:
+        validate_ui_spec(build_card_spec(card["card_type"], card["data"], block_id="test-legacy"))
+
+
+def test_markdown_summary_and_conclusion_boundaries_and_backward_compat(authorized_alert):
+    from ai_agent.services.alert_diagnosis_cards import (
+        _markdown_text_value,
+        normalize_alert_conclusion_data,
+        project_diagnosis_panels,
+    )
+    from ai_agent.services.card_interactions import decorate_trusted_card_data
+
+    # 1. Idempotent wrapping & rejection of untrusted action keys or empty inputs
+    wrapped = _markdown_text_value("  命中 **46** 次 `${APMService:demo-svc}`  ")
+    assert wrapped == {"content": "命中 **46** 次 `${APMService:demo-svc}`", "format": "markdown"}
+    assert _markdown_text_value(wrapped) == wrapped
+    for invalid in (
+        None,
+        "",
+        "   ",
+        [],
+        {"content": "   ", "format": "markdown"},
+        {"content": "ok", "format": "html"},
+        {"content": "ok", "format": []},
+        {"content": "ok", "format": {}},
+        {"content": "ok", "format": 1},
+        {"content": "ok", "format": True},
+        {"content": "ok", "interaction": {"type": "link", "target": "https://evil.example.test"}},
+    ):
+        assert _markdown_text_value(invalid) is None
+
+    # 2. Standalone alert_analysis + normalize_alert_conclusion_data + legacy conclusion markdown vs metadata boundary
+    standalone = project_alert_analysis_result(
+        {
+            "status": "succeeded",
+            "is_mock": True,
+            "analysis": {
+                "alert_summary": {
+                    "alert_cause_reason": "主调 **${APMService:gateway-svc}** 请求超时",
+                    "alert_impact_severity": "影响 **2** 个可用区",
+                },
+                "handling_suggestions": ["扩容 `gateway-svc` 实例", "检查下游 **连接池**"],
+                "dimension_summary": {"content": "injected", "interaction": {"type": "none"}},
+                "alerts_summary": "回退维度摘要 **3** 组",
+                "tool_call_results": {
+                    "alerts_analysis": {"dimension_drill": [{"dimensions": {"service": "gateway-svc"}}]},
+                },
+            },
+        },
+        components=["report"],
+        alert_id=ALERT,
+    )
+    conc_card, dim_card = standalone["cards"]
+    assert conc_card["data"]["fields"] == [
+        {
+            "label": "告警原因：",
+            "value": {"content": "主调 **${APMService:gateway-svc}** 请求超时", "format": "markdown"},
+            "panel": "summary",
+        },
+        {
+            "label": "影响程度：",
+            "value": {"content": "影响 **2** 个可用区", "format": "markdown"},
+            "panel": "summary",
+        },
+        {
+            "label": "处理建议：",
+            "value": {"content": "1. 扩容 `gateway-svc` 实例\n2. 检查下游 **连接池**", "format": "markdown"},
+            "panel": "suggestion",
+        },
+        {"label": "数据来源：", "value": "测试数据（仅用于联调展示核对，请勿据此执行线上操作）"},
+    ]
+    assert dim_card["data"]["summary"] == {"content": "回退维度摘要 **3** 组", "format": "markdown"}
+    assert standalone["summary"]["conclusion"] == "主调 **${APMService:gateway-svc}** 请求超时"
+
+    rt_conc = normalize_alert_conclusion_data(
+        assessment="峰值达到 **98%**",
+        impact="影响 `order-svc`",
+        suggestions=["限流 **非核心** 接口"],
+        source_label="实时核验",
+        extra_fields=[{"label": "补充观察", "value": "重试率 **+15%**"}],
+    )
+    assert rt_conc["fields"][0]["value"] == {"content": "峰值达到 **98%**", "format": "markdown"}
+    assert rt_conc["fields"][1]["value"] == {"content": "影响 `order-svc`", "format": "markdown"}
+    assert rt_conc["fields"][2]["value"] == {"content": "1. 限流 **非核心** 接口", "format": "markdown"}
+    assert rt_conc["fields"][3]["value"] == "实时核验"
+    assert rt_conc["fields"][4] == {
+        "label": "补充观察：",
+        "value": {"content": "重试率 **+15%**", "format": "markdown"},
+    }
+
+    legacy_conc = project_diagnosis_panels(
+        {
+            "incident_diagnosis": {
+                "sub_panels": {
+                    "summary": {
+                        "status": "finished",
+                        "content": {"reason": "下游 **存储** 超时", "suggestion": "核查 `pool_size`"},
+                    }
+                }
+            }
+        },
+        components=["conclusion"],
+        alert_id=ALERT,
+    )
+    assert legacy_conc["cards"][0]["data"]["fields"] == [
+        {"label": "告警原因：", "value": {"content": "下游 **存储** 超时", "format": "markdown"}, "panel": "reason"},
+        {"label": "处理建议：", "value": {"content": "核查 `pool_size`", "format": "markdown"}, "panel": "suggestion"},
+        {"label": "数据范围：", "value": "来自已有告警诊断"},
+    ]
+
+    # 3. Interactions & schema validation across both prefixes, plus legacy plain-string replay compatibility
+    decorated_rt = decorate_trusted_card_data("alert_conclusion", rt_conc, bk_biz_id=7, source_alert_id=ALERT)
+    assert decorated_rt["fields"][0]["value"]["format"] == "markdown"
+    assert decorated_rt["fields"][0]["value"]["addToChat"] is True
+    for prefix in ("alert", "whale"):
+        validate_ui_spec(build_card_spec("alert_conclusion", decorated_rt, block_id="b-1", prefix=prefix))
+        validate_ui_spec(build_card_spec("alert_dimension", dim_card["data"], block_id="b-2", prefix=prefix))
+
+    collector = TurnPublicationCollector(**SCOPE, tenant_id="tenant")
+    legacy_ref = collector.publish(
+        "alert_trace",
+        {"summary": "历史纯文本摘要", "items": [{"id": "t-1", "appName": "demo-app", "pattern": "timeout"}]},
+        source_alert_id=ALERT,
+    )
+    md_ref = collector.publish(
+        "alert_log",
+        {
+            "summary": {"content": "新版 **Markdown** 摘要 `${BcsPod:demo-0}`", "format": "markdown"},
+            "items": [{"id": "l-1", "pattern": "error", "logCount": 2}],
+        },
+        source_alert_id=ALERT,
+    )
+    collector.bind(assistant_message_id="msg-compat")
+    replayed = hydrate_history_records(
+        [
+            {
+                "role": "assistant",
+                "content": "分析完成",
+                "property": {"extra": {GENERATIVE_UI_EXTRA_KEY: [legacy_ref, md_ref]}},
+            }
+        ],
+        **SCOPE,
+    )
+    assert '"summary":"历史纯文本摘要"' in replayed[0]["content"]
+    assert '"format":"markdown"' in replayed[0]["content"]
+    assert "${BcsPod:demo-0}" in replayed[0]["content"]
+
+
+def test_malformed_non_string_format_omits_optional_summary_without_dropping_valid_cards(fetch):
+    from ai_agent.services.alert_diagnosis_cards import project_diagnosis_panels
+    from ai_agent.services.card_interactions import decorate_trusted_card_data
+
+    fetch.return_value = {
+        "schema_version": "1.0",
+        "subject": {"type": "alert", "alert_id": ALERT},
+        "status": "succeeded",
+        "is_mock": False,
+        "source": {"type": "alert_analysis", "trigger_type": "auto"},
+        "analysis": {
+            "alert_summary": {
+                "alert_cause_reason": "主调服务响应超时",
+                "alert_impact_severity": {"content": "畸形布尔格式", "format": True},
+            },
+            "dimension_summary": {"content": "畸形数组格式", "format": []},
+            "trace_summary": {"content": "畸形对象格式", "format": {}},
+            "logs_summary": {"content": "畸形数值格式", "format": 123},
+            "events_summary": {"content": "畸形嵌套数组", "format": ["markdown"]},
+            "tool_call_results": {
+                "alerts_analysis": {"dimension_drill": [{"dimensions": {"service": "order-svc"}}]},
+                "trace_analysis": {"trace_messages_analysis": [{"app_name": "app-a", "pattern": "timeout"}]},
+                "logs_analysis": {"logs_from_alerts": [{"index_set_id": 1, "pattern": "pool exhausted"}]},
+                "events_analysis": {"k8s_events": {"items": [{"title": "BackOff"}], "total": 1}},
+            },
+        },
+    }
+    result = _fetch_standalone_alert_analysis(
+        alert_id=ALERT,
+        bk_biz_id=7,
+        components=["report"],
+        username="reader",
+        resource_permission=Mock(return_value="granted"),
+    )
+    assert result["status"] == "ready"
+    assert [c["card_type"] for c in result["cards"]] == [
+        "alert_conclusion",
+        "alert_dimension",
+        "alert_trace",
+        "alert_log",
+        "alert_event",
+    ]
+    assert result["cards"][0]["data"]["fields"] == [
+        {"label": "告警原因：", "value": {"content": "主调服务响应超时", "format": "markdown"}, "panel": "summary"}
+    ]
+    for sub_card in result["cards"][1:]:
+        assert "summary" not in sub_card["data"]
+        decorated = decorate_trusted_card_data(sub_card["card_type"], sub_card["data"], bk_biz_id=7)
+        validate_ui_spec(build_card_spec(sub_card["card_type"], decorated, block_id="b-malformed"))
+
+    legacy = project_diagnosis_panels(
+        {
+            "incident_diagnosis": {
+                "sub_panels": {
+                    "summary": {
+                        "status": "finished",
+                        "content": {
+                            "reason": "下游连接超时",
+                            "impact": {"content": "畸形格式", "format": []},
+                        },
+                    },
+                    "trace_analysis": {
+                        "is_show": True,
+                        "individual_summary": {"content": "畸形摘要", "format": {}},
+                        "content": [{"app_name": "app-a", "pattern": "timeout"}],
+                    },
+                }
+            }
+        },
+        components=["report"],
+        alert_id=ALERT,
+    )
+    assert legacy["status"] == "ready"
+    assert [c["card_type"] for c in legacy["cards"]] == ["alert_conclusion", "alert_trace"]
+    assert legacy["cards"][0]["data"]["fields"][0]["value"] == {"content": "下游连接超时", "format": "markdown"}
+    assert "summary" not in legacy["cards"][1]["data"]
+
+    decorated_conc = decorate_trusted_card_data(
+        "alert_conclusion",
+        {"variant": "unlinked", "fields": [{"label": "告警原因：", "value": {"content": "连接超时", "format": []}}]},
+        bk_biz_id=7,
+    )
+    assert "format" not in decorated_conc["fields"][0]["value"]
+    validate_ui_spec(build_card_spec("alert_conclusion", decorated_conc, block_id="b-conc-malformed"))

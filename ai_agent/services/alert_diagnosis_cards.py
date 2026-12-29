@@ -14,6 +14,7 @@ from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.alert_timeline import alert_event_times, alert_timeline
+from ai_agent.services.log_records import log_pattern
 from ai_agent.services.manual_alert import ManualAlertSubmission
 from ai_agent.services.generative_ui import MAX_CARDS_PER_TURN, normalize_bk_biz_id
 
@@ -97,7 +98,6 @@ _PROMQL_IDENT_RE = re.compile(r"^[A-Za-z_:][A-Za-z0-9_:]*$")
 _PROMQL_LABEL_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _PROMQL_MATCHER_RE = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=|!=|=~|!~)\s*"((?:[^"\\]|\\.)*)"\s*$')
 _SAFE_UNIT_BAD_CHARS_RE = re.compile(r"[\r\n\t`<>\[\]()]")
-_SEVERITY_LABELS = {1: "致命", 2: "预警", 3: "提醒"}
 
 
 class CardNormalizationError(ValueError):
@@ -593,6 +593,31 @@ def _common_series_dimensions(series: list[dict]) -> list[dict[str, str]]:
     return result
 
 
+def _card_text_content(value: Any) -> str:
+    """Extract trimmed text content from a plain string or a schema-valid formatted text object."""
+    if isinstance(value, dict):
+        value = value.get("content")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _markdown_text_value(value: Any) -> dict[str, str] | None:
+    """Wrap non-empty text as {"content": ..., "format": "markdown"} without double-wrapping or leaking actions."""
+    if isinstance(value, dict):
+        if not set(value.keys()) <= {"content", "format"}:
+            return None
+        content = value.get("content")
+        if not isinstance(content, str) or not content.strip():
+            return None
+        fmt = value.get("format")
+        if fmt is not None and (not isinstance(fmt, str) or fmt not in {"json", "markdown", "text"}):
+            return None
+        return {"content": content.strip(), "format": fmt or "markdown"}
+    if not isinstance(value, str):
+        return None
+    clean = value.strip()
+    return {"content": clean, "format": "markdown"} if clean else None
+
+
 def normalize_alert_conclusion_data(
     *,
     assessment: str,
@@ -608,26 +633,36 @@ def normalize_alert_conclusion_data(
         raise CardNormalizationError("assessment", "必须提供当前告警判断/结论文本")
     resolved_variant = variant if variant in ("linked", "unlinked") else "unlinked"
     fields: list[dict[str, Any]] = [
-        {"label": "当前判断：", "value": text, "panel": "summary"},
+        {"label": "当前判断：", "value": {"content": text, "format": "markdown"}, "panel": "summary"},
     ]
     if str(impact or "").strip():
-        fields.append({"label": "影响范围：", "value": str(impact).strip(), "panel": "impact"})
+        fields.append(
+            {"label": "影响范围：", "value": {"content": str(impact).strip(), "format": "markdown"}, "panel": "impact"}
+        )
     if suggestions:
         if not isinstance(suggestions, list):
             raise CardNormalizationError("suggestions", "suggestions 必须是字符串数组")
         cleaned = [str(item).strip() for item in suggestions if str(item or "").strip()]
         if cleaned:
             joined = "\n".join(f"{idx}. {line}" for idx, line in enumerate(cleaned, start=1))
-            fields.append({"label": "处理建议：", "value": joined, "panel": "suggestion"})
+            fields.append(
+                {"label": "处理建议：", "value": {"content": joined, "format": "markdown"}, "panel": "suggestion"}
+            )
     if source_label:
         fields.append({"label": "结论来源：", "value": str(source_label).strip()})
     for idx, item in enumerate(extra_fields or []):
         if not isinstance(item, dict):
             raise CardNormalizationError(f"extra_fields[{idx}]", "附加字段必须是对象")
         label = str(item.get("label") or item.get("key") or "").strip()
-        value = str(item.get("value") or "").strip()
+        raw_val = item.get("value")
+        value = _card_text_content(raw_val) if isinstance(raw_val, dict) else str(raw_val or "").strip()
         if label and value:
-            fields.append({"label": label if label.endswith(("：", ":")) else f"{label}：", "value": value})
+            fields.append(
+                {
+                    "label": label if label.endswith(("：", ":")) else f"{label}：",
+                    "value": {"content": value, "format": "markdown"},
+                }
+            )
     return {"variant": resolved_variant, "fields": fields}
 
 
@@ -848,7 +883,7 @@ def normalize_log_records_data(
     if not isinstance(samples, list):
         raise CardNormalizationError("samples", "samples 必须是日志样本数组")
 
-    norm_pattern = _normalize_tokens(pattern if pattern is not None else "*", field_path="pattern")
+    norm_pattern = _normalize_tokens(pattern or "未提供日志模式", field_path="pattern")
     if type(sample_count) is not int or not 1 <= sample_count <= 50:
         raise CardNormalizationError("sample_count", "展示样本数必须为 1 到 50 的整数")
     norm_samples = [
@@ -1145,7 +1180,7 @@ def extract_observability_from_evidence(
             raise CardNormalizationError("result_ref", "引用的结果缺少真实 match_count 或 samples，无法自动生成日志卡")
         return normalize_log_records_data(
             match_count=match_count,
-            pattern=payload.get("pattern") or "*",
+            pattern=log_pattern(evidence_entry, payload.get("pattern")),
             samples=samples,
             sample_count=sample_count,
             series=payload.get("series") if isinstance(payload.get("series"), list) else [],
@@ -1256,7 +1291,13 @@ def project_diagnosis_panels(
             content = panel.get("content")
             fields = []
             if isinstance(content, str) and content.strip():
-                fields.append({"label": "关联故障结论：", "value": content.strip(), "panel": "summary"})
+                fields.append(
+                    {
+                        "label": "关联故障结论：",
+                        "value": {"content": content.strip(), "format": "markdown"},
+                        "panel": "summary",
+                    }
+                )
             elif isinstance(content, dict):
                 for key, label in (
                     ("incident_reason", "故障原因："),
@@ -1265,9 +1306,8 @@ def project_diagnosis_panels(
                     ("impact", "影响程度："),
                     ("suggestion", "处理建议："),
                 ):
-                    val = content.get(key)
-                    if isinstance(val, str) and val.strip():
-                        fields.append({"label": label, "value": val.strip(), "panel": key})
+                    if md_val := _markdown_text_value(content.get(key)):
+                        fields.append({"label": label, "value": md_val, "panel": key})
             if not fields:
                 missing_panels.append("conclusion")
                 continue
@@ -1282,7 +1322,7 @@ def project_diagnosis_panels(
                     "data": {"variant": "linked" if incident_id else "unlinked", "fields": fields},
                 }
             )
-            summary_notes["conclusion"] = fields[0]["value"][:200]
+            summary_notes["conclusion"] = _card_text_content(fields[0]["value"])[:200]
 
         elif comp == "dimension":
             _, panel = _panel_ready(("anomaly_analysis", "alerts_analysis"))
@@ -1324,8 +1364,8 @@ def project_diagnosis_panels(
                 missing_panels.append("dimension")
                 continue
             data: dict[str, Any] = {"items": items}
-            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
-                data["summary"] = panel["individual_summary"].strip()
+            if dim_summary := _markdown_text_value(panel.get("individual_summary")):
+                data["summary"] = dim_summary
             cards.append({"card_type": "alert_dimension", "title": "异常维度分析", "data": data})
             summary_notes["dimension_count"] = len(items)
 
@@ -1371,8 +1411,8 @@ def project_diagnosis_panels(
                 missing_panels.append("trace")
                 continue
             data = {"items": items}
-            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
-                data["summary"] = panel["individual_summary"].strip()
+            if trace_summary := _markdown_text_value(panel.get("individual_summary")):
+                data["summary"] = trace_summary
             cards.append(
                 {
                     "card_type": "alert_trace",
@@ -1423,8 +1463,8 @@ def project_diagnosis_panels(
                 missing_panels.append("log")
                 continue
             data = {"items": items}
-            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
-                data["summary"] = panel["individual_summary"].strip()
+            if log_summary := _markdown_text_value(panel.get("individual_summary")):
+                data["summary"] = log_summary
             cards.append(
                 {
                     "card_type": "alert_log",
@@ -1478,8 +1518,8 @@ def project_diagnosis_panels(
                 missing_panels.append("event")
                 continue
             data = {"groups": groups}
-            if isinstance(panel.get("individual_summary"), str) and panel["individual_summary"].strip():
-                data["summary"] = panel["individual_summary"].strip()
+            if evt_summary := _markdown_text_value(panel.get("individual_summary")):
+                data["summary"] = evt_summary
             cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
             summary_notes["event_groups"] = len(groups)
 
@@ -1637,7 +1677,7 @@ _EVENT_GROUP_META: dict[str, tuple[str, str]] = {
     "tmp_events": ("关联平台事件", ""),
 }
 _INCIDENT_SECTION = re.compile(
-    r"^[ \t]*-[ \t]+(?:(?:影响面分析|因果关系链|告警详情|异常维度分析|日志分析)(?=[\s:：]|$)"
+    r"^[ \t]*-[ \t]+(?:\*\*)?(?:(?:影响面分析|因果关系链|告警详情|异常维度分析|日志分析)(?:(?:\*\*)?(?=[\s:：]|$)|(?=[ \t]*[:：][ \t]*\*\*))"
     r"|基于[ \t]*(?:APM[ \t]*Trace|eBPF))",
     re.MULTILINE | re.IGNORECASE,
 )
@@ -1665,11 +1705,15 @@ def _resolve_event_group_meta(grp_key: Any, grp_val: Any = None, *, display: dic
     return explicit_title or mapped_title or raw_key, explicit_source or mapped_source
 
 
+def _strip_paired_bold(value: str) -> str:
+    return _INCIDENT_INLINE.sub(lambda match: match[1] or match[0], value).strip()
+
+
 def _incident_field_text(value: Any, *, summary: bool) -> str:
     if not isinstance(value, str):
         return ""
-    text = _INCIDENT_INLINE.sub(lambda match: match[1] or match[0], value).strip()
-    if not summary:
+    text = value.strip()
+    if not text or not summary:
         return text
     # 有明确结论标题或多个报告小节才收束，普通分段和项目列表不按长度截断。
     sections = _INCIDENT_SECTION.finditer(text)
@@ -1677,22 +1721,94 @@ def _incident_field_text(value: Any, *, summary: bool) -> str:
     if not first or not first.start():
         return text
     core = text[: first.start()].rstrip()
-    if re.fullmatch(r"最终结论\s*[:：]?", core):
+    plain_core = _strip_paired_bold(core)
+    if not plain_core or re.fullmatch(r"最终结论\s*[:：]?", plain_core):
         return text
-    return core if core.startswith("最终结论") or next(sections, None) else text
+    return core if plain_core.startswith("最终结论") or next(sections, None) else text
+
+
+def _extract_incident_derivation_tail(analysis: dict) -> str:
+    raw_summary = analysis.get("incident_summary")
+    if not isinstance(raw_summary, str):
+        return ""
+    stripped = raw_summary.strip()
+    core = _incident_field_text(stripped, summary=True)
+    if core and len(stripped) > len(core):
+        return stripped[len(core) :].strip()[:1200]
+    return ""
+
+
+def _verified_incident_derivation(
+    analysis: dict,
+    *,
+    components: list[str],
+    cards: list[dict[str, Any]],
+    panel_errors: dict[str, str],
+    resource_permission,
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """仅在整份报告对所涉日志/Trace 资源均已明确绑定范围并通过鉴权时保存推导长文。"""
+    if components != ["report"] or resource_permission is None or panel_errors:
+        return None
+    tail = _extract_incident_derivation_tail(analysis)
+    if not tail or re.search(r"\bebpf\b", tail, re.IGNORECASE):
+        return None
+
+    tools = analysis.get("tool_call_results") if isinstance(analysis.get("tool_call_results"), dict) else {}
+    shown_trace = next(
+        (
+            c
+            for c in cards
+            if c.get("card_type") == "alert_trace" and isinstance(c.get("query_context"), dict) and c["query_context"]
+        ),
+        None,
+    )
+    shown_log = next(
+        (
+            c
+            for c in cards
+            if c.get("card_type") == "alert_log" and isinstance(c.get("query_context"), dict) and c["query_context"]
+        ),
+        None,
+    )
+    has_trace = (
+        bool(tools.get("trace_analysis"))
+        or bool(_markdown_text_value(analysis.get("trace_summary")))
+        or bool(re.search(r"trace|调用链|span", tail, re.IGNORECASE))
+    )
+    if has_trace and shown_trace is None:
+        return None
+    has_log = (
+        bool(tools.get("logs_analysis"))
+        or bool(_markdown_text_value(analysis.get("logs_summary")))
+        or bool(re.search(r"日志|\blogs?\b", tail, re.IGNORECASE))
+    )
+    if has_log and shown_log is None:
+        return None
+
+    scopes: list[dict[str, Any]] = []
+    if shown_trace is not None:
+        scopes.append(dict(shown_trace["query_context"]))
+    if shown_log is not None:
+        scopes.append(dict(shown_log["query_context"]))
+    if not scopes:
+        return None
+    return tail, scopes
 
 
 def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dict | None:
     # 故障结论适用于整个故障，不混入同一响应中的单告警摘要。
     fields = []
+    seen_plain: set[str] = set()
     for key, label in (
         ("incident_summary", "故障结论："),
         ("incident_root_cause", "故障根因："),
         ("incident_handling_suggestions", "处理建议："),
     ):
         value = _incident_field_text(analysis.get(key), summary=key == "incident_summary")
-        if value and not any(f["value"] == value for f in fields):
-            fields.append({"label": label, "value": value})
+        plain = _strip_paired_bold(value)
+        if value and plain and plain not in seen_plain:
+            seen_plain.add(plain)
+            fields.append({"label": label, "value": {"content": value, "format": "markdown"}})
     if not fields:
         return None
     fields.append({"label": "数据范围：", "value": f"关联故障 #{incident_id} 的已有分析，结论适用于整个故障。"})
@@ -1704,7 +1820,13 @@ def _incident_conclusion(analysis: dict, incident_id: str, alert_id: str) -> dic
 
 
 def _evidence_summary(value: Any, panel: dict, incident_id: str | None) -> str:
-    summary = value.strip() if isinstance(value, str) else ""
+    if isinstance(value, dict):
+        md = _markdown_text_value(value)
+        summary = md["content"] if md else ""
+    elif isinstance(value, str):
+        summary = value.strip()
+    else:
+        summary = ""
     if not incident_id or panel.get("evidence_scope") != "incident":
         return summary
     if re.search(r"关联故障[^。！？\r\n]{0,32}共享|共享(?:分析|证据|结果)[^。！？\r\n]{0,32}关联故障", summary):
@@ -2055,26 +2177,28 @@ def project_alert_analysis_result(
                 ("alert_cause_reason", "告警原因：", "summary"),
                 ("alert_impact_severity", "影响程度：", "summary"),
             ):
-                val = alert_summary.get(key)
-                if isinstance(val, str) and val.strip():
-                    fields.append({"label": label, "value": val.strip(), "panel": panel_name})
+                if md_val := _markdown_text_value(alert_summary.get(key)):
+                    fields.append({"label": label, "value": md_val, "panel": panel_name})
             suggestions = analysis.get("handling_suggestions")
-            if isinstance(suggestions, str) and suggestions.strip():
-                fields.append({"label": "处理建议：", "value": suggestions.strip(), "panel": "suggestion"})
+            if md_sugg := _markdown_text_value(suggestions):
+                fields.append({"label": "处理建议：", "value": md_sugg, "panel": "suggestion"})
             elif isinstance(suggestions, list):
                 cleaned = [str(item).strip() for item in suggestions if str(item or "").strip()]
                 if cleaned:
                     fields.append(
                         {
                             "label": "处理建议：",
-                            "value": "\n".join(f"{i}. {line}" for i, line in enumerate(cleaned, start=1)),
+                            "value": {
+                                "content": "\n".join(f"{i}. {line}" for i, line in enumerate(cleaned, start=1)),
+                                "format": "markdown",
+                            },
                             "panel": "suggestion",
                         }
                     )
             if not fields:
                 missing_panels.append("conclusion")
                 continue
-            summary_notes["conclusion"] = fields[0]["value"][:200]
+            summary_notes["conclusion"] = _card_text_content(fields[0]["value"])[:200]
             if members:
                 mode = "手动关联分析" if source.get("trigger_type") == "manual" else "自动聚合分析"
                 qualifier = "已核验" if summary_notes["group_incomplete"] else "共"
@@ -2134,11 +2258,10 @@ def project_alert_analysis_result(
                 missing_panels.append("dimension")
                 continue
             dim_data: dict[str, Any] = {"items": items}
-            raw_dim_summary = analysis.get("dimension_summary")
-            if not (isinstance(raw_dim_summary, str) and raw_dim_summary.strip()):
-                raw_dim_summary = analysis.get("alerts_summary")
-            if isinstance(raw_dim_summary, str) and raw_dim_summary.strip():
-                dim_data["summary"] = raw_dim_summary.strip()
+            if dim_summary := _markdown_text_value(analysis.get("dimension_summary")) or _markdown_text_value(
+                analysis.get("alerts_summary")
+            ):
+                dim_data["summary"] = dim_summary
             cards.append({"card_type": "alert_dimension", "title": "异常维度分析", "data": dim_data})
             summary_notes["dimension_count"] = len(items)
 
@@ -2175,16 +2298,18 @@ def project_alert_analysis_result(
                     item["logCount"] = int(count)
                 if len(item) > 1:
                     items.append(item)
-            summary = analysis.get("trace_summary")
-            summary = summary.strip() if isinstance(summary, str) else ""
+            raw_trace_summary = _markdown_text_value(analysis.get("trace_summary"))
+            summary = raw_trace_summary["content"] if raw_trace_summary else ""
             if not items and not summary:
                 missing_panels.append("trace")
                 continue
             if not readable(comp, scope, omitted_count=len(items) or 1):
                 continue
             data: dict[str, Any] = {"items": items}
-            if summary := _evidence_summary(summary, panel, summary_notes.get("incident_id")):
-                data["summary"] = summary
+            if merged_summary := _evidence_summary(summary, panel, summary_notes.get("incident_id")):
+                data["summary"] = _markdown_text_value(
+                    {**raw_trace_summary, "content": merged_summary} if raw_trace_summary else merged_summary
+                )
             cards.append(
                 {
                     "card_type": "alert_trace",
@@ -2223,8 +2348,13 @@ def project_alert_analysis_result(
             if not readable(comp, scope, omitted_count=len(items)):
                 continue
             data = {"items": items}
-            if summary := _evidence_summary(analysis.get("logs_summary"), panel, summary_notes.get("incident_id")):
-                data["summary"] = summary
+            raw_log_summary = _markdown_text_value(analysis.get("logs_summary"))
+            if merged_summary := _evidence_summary(
+                raw_log_summary["content"] if raw_log_summary else "", panel, summary_notes.get("incident_id")
+            ):
+                data["summary"] = _markdown_text_value(
+                    {**raw_log_summary, "content": merged_summary} if raw_log_summary else merged_summary
+                )
             cards.append(
                 {
                     "card_type": "alert_log",
@@ -2283,8 +2413,8 @@ def project_alert_analysis_result(
                 missing_panels.append("event")
                 continue
             data = {"groups": groups}
-            if isinstance(analysis.get("events_summary"), str) and analysis["events_summary"].strip():
-                data["summary"] = analysis["events_summary"].strip()
+            if evt_summary := _markdown_text_value(analysis.get("events_summary")):
+                data["summary"] = evt_summary
             cards.append({"card_type": "alert_event", "title": "事件分析", "data": data})
             summary_notes["event_groups"] = len(groups)
 
@@ -2319,6 +2449,24 @@ def project_alert_analysis_result(
             "running_panels": [],
             "hint": "分析结果中不包含所选面板数据，请调用监控查询工具实时查证。",
         }
+    if incident and not is_mock:
+        verified_derivation = _verified_incident_derivation(
+            analysis,
+            components=components,
+            cards=cards,
+            panel_errors=panel_errors,
+            resource_permission=resource_permission,
+        )
+        if verified_derivation is not None:
+            derivation_notes, derivation_scopes = verified_derivation
+            for card in cards:
+                if card.get("card_type") == "alert_conclusion":
+                    card["query_context"] = {
+                        **(card.get("query_context") or {}),
+                        "derivation_notes": derivation_notes,
+                        "derivation_scopes": derivation_scopes,
+                    }
+                    break
     if components == ["report"] and panel_notices:
         conclusion_card = next((c for c in cards if c.get("card_type") == "alert_conclusion"), None)
         fields = (conclusion_card.get("data") or {}).get("fields") if isinstance(conclusion_card, dict) else None
@@ -2763,22 +2911,6 @@ def load_and_project_alert_diagnosis(
     completion = standalone.pop("_completion", None)
     if standalone["status"] == "ready" and completion:
         alert_summary["report_note"] = _report_note(completion, timeline_data)
-    if (
-        standalone["status"] == "ready"
-        and not mock_enabled
-        and not standalone.get("is_mock")
-        and (alert_name := alert_summary.get("alert_name", "").strip())
-    ):
-        level = _SEVERITY_LABELS.get(alert_summary["severity"]) if type(alert_summary["severity"]) is int else None
-        problem_val = f"{alert_name[:200]}（告警级别：{level}）" if level else alert_name[:200]
-        for card in standalone.get("cards") or []:
-            if card.get("card_type") != "alert_conclusion":
-                continue
-            fields = (card.get("data") or {}).get("fields")
-            if isinstance(fields, list) and not any(
-                isinstance(f, dict) and str(f.get("label") or "").startswith("告警问题") for f in fields
-            ):
-                fields.insert(0, {"label": "告警问题：", "value": problem_val, "panel": "summary"})
 
     # Only the verified document supplies timestamps. Missing analysis never triggers a new task.
     if (

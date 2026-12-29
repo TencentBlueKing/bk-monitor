@@ -202,6 +202,7 @@ overrides:
   lodash: '>=4.18.0'
   dayjs: 1.11.18
   '@blueking/chat-x>bkui-vue': 2.0.2-beta.97
+  '@blueking/ai-whale-cards@0.1.8>@blueking/chat-x': 3.2.1-beta.2
   '@blueking/ai-blueking>bkui-vue': 2.0.2-beta.97
 
 importers:
@@ -854,8 +855,8 @@ importers:
         specifier: 3.2.1-beta.1
         version: 3.2.1-beta.1(highlight.js@11.5.1)(supports-color@8.1.1)(typescript@5.9.3)(vue@3.5.44(typescript@5.9.3))
       '@blueking/ai-whale-cards':
-        specifier: 0.1.7
-        version: 0.1.7(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)
+        specifier: 0.1.8
+        version: 0.1.8(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.2(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)
       '@blueking/bk-user-display-name':
         specifier: 1.0.3-beta.3
         version: 1.0.3-beta.3
@@ -863,11 +864,11 @@ importers:
         specifier: 0.1.8
         version: 0.1.8(highlight.js@11.5.1)(vue@3.5.44(typescript@5.9.3))
       '@blueking/chat-helper':
-        specifier: 3.2.0-beta.8
-        version: 3.2.0-beta.8(vue@3.5.44(typescript@5.9.3))
+        specifier: 3.2.0-beta.11
+        version: 3.2.0-beta.11(vue@3.5.44(typescript@5.9.3))
       '@blueking/chat-x':
-        specifier: 3.2.1-beta.1
-        version: 3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3)
+        specifier: 3.2.1-beta.2
+        version: 3.2.1-beta.2(supports-color@8.1.1)(typescript@5.9.3)
       '@blueking/crontab':
         specifier: 0.0.2-beta.7
         version: 0.0.2-beta.7(@blueking/bkui-library@0.0.0-beta.6)(vue@3.5.44(typescript@5.9.3))
@@ -1042,6 +1043,9 @@ importers:
       vue-tippy:
         specifier: ^6.7.1
         version: 6.7.1(vue@3.5.44(typescript@5.9.3))
+      webcola:
+        specifier: 3.4.0
+        version: 3.4.0
       zod:
         specifier: ^4.3.6
         version: 4.6.7
@@ -1785,12 +1789,12 @@ packages:
     peerDependencies:
       vue: ^3.5.24
 
-  '@blueking/ai-whale-cards@0.1.7':
-    resolution: {integrity: sha512-Pqpim7YrYCOfWXqsapsnf87czoSZaj6bgkLjDZDJxSChcol3gPs3huNekMcbTUzjj+Pgja0CdwkwtN6psbXoAA==}
+  '@blueking/ai-whale-cards@0.1.8':
+    resolution: {integrity: sha512-lHfL7VidOzPaP05u5/VtwvS1GeTMWHynXCJ75+VuNjsvgYgZBni0oQDuCCCoY6sdp0Jq7oD6Tz57H/Ml6SJgbw==}
     engines: {node: '>=20.17'}
     peerDependencies:
       '@blueking/bkui-library': ^0.0.0-beta.5
-      '@blueking/chat-x': 3.2.1-beta.1
+      '@blueking/chat-x': 3.2.1-beta.2
       vue: ^3.5.0
       zod: ^4.3.6
     peerDependenciesMeta:
@@ -1835,18 +1839,22 @@ packages:
   '@blueking/bkui-library@0.0.0-beta.6':
     resolution: {integrity: sha512-1M6pNDIOQYWzOu3uVRxo0h67d+huTbBQYDjj8+QF4Ka3HSe/mLgSrIkaZhhUVlJJl5zP8HK+UwXpkWcjL8zIsw==}
 
+  '@blueking/chat-helper@3.2.0-beta.11':
+    resolution: {integrity: sha512-aL+tuqiddjtsn3D8Uq0kBMvIVWEFkw/reWZ3meKQ1TRh+YXIBR0LKK0/rQZUXLeLszGncPf5Iydp7OMk7szw7Q==}
+    peerDependencies:
+      vue: ^3.5.24
+
   '@blueking/chat-helper@3.2.0-beta.3':
     resolution: {integrity: sha512-0SsREWJk/z5ku4s/tDF7unWGz2vkHLX/UV8r4drMxBWT6NzmanIQUH6XhCkHQxoHAYy2YtAvpSO77YWp9Rx3nw==}
     peerDependencies:
       vue: ^3.5.24
 
-  '@blueking/chat-helper@3.2.0-beta.8':
-    resolution: {integrity: sha512-s/Dt8nDet4GUUMAVdnEtCg+FTfeOYGaC2SoDv0MaMeZBPgLUfFrPy7qNtmy7duZrISnkM4tWPVhWaAVqrJodJA==}
-    peerDependencies:
-      vue: ^3.5.24
-
   '@blueking/chat-x@3.2.1-beta.1':
     resolution: {integrity: sha512-KlZnGslevBfKd9efiCFcH3H5gnuejvaa/0gyFTs6fyEhlooTdaMibgepE1dUSEbcaAqPjv/DMhr3b4EpR9v6ZA==}
+    hasBin: true
+
+  '@blueking/chat-x@3.2.1-beta.2':
+    resolution: {integrity: sha512-axq21QwUqrwxt12qcVToC+4OMc0gn9AeeHsd6QIxOUDPIzoFsEzXSTbf/s+6HjqxU0iuHeGOJ+B8SxXA70Pa+w==}
     hasBin: true
 
   '@blueking/crontab@0.0.2-beta.7':
@@ -4982,12 +4990,18 @@ packages:
     resolution: {integrity: sha512-mdjtIZ1XLAM8bm/hx3WwjfHt6Sggek7qH043O8KEjDXN40xi3vx/6pYSVTwLjEgiXQTbvaouWKynLBiUZ6SK6A==}
     engines: {node: '>=12'}
 
+  d3-dispatch@1.0.6:
+    resolution: {integrity: sha512-fVjoElzjhCEy+Hbn8KygnmMS7Or0a9sI2UzGwoB7cCtvI1XpVN9GpoYlnb3xt2YV66oXYb1fLJ8GMvP4hdU1RA==}
+
   d3-dispatch@2.0.0:
     resolution: {integrity: sha512-S/m2VsXI7gAti2pBoLClFFTMOO1HTtT0j99AuXLoGFKO6deHDdnv6ZGTxSTTUTgO1zVcv82fCOtDjYK4EECmWA==}
 
   d3-dispatch@3.0.1:
     resolution: {integrity: sha512-rzUyPU/S7rwUflMyLc1ETDeBj0NRuHKKAcvukozwhshr6g6c5d8zh4c2gQjY2bZ0dXeGLWc1PF174P2tVvKhfg==}
     engines: {node: '>=12'}
+
+  d3-drag@1.2.5:
+    resolution: {integrity: sha512-rD1ohlkKQwMZYkQlYVCrSFxsWPzI97+W+PaEIBNTMxRuxz9RF0Hi5nJWHGVJ3Om9d2fRTe1yOBINJyy/ahV95w==}
 
   d3-drag@3.0.0:
     resolution: {integrity: sha512-pWbUJLdETVA8lQNJecMxoXfH6x+mO2UQo8rSmZ+QqxcbyA3hfeprFgIT//HW2nlHChWeIIMwS2Fq+gEARkhTkg==}
@@ -5064,6 +5078,9 @@ packages:
   d3-scale@4.0.2:
     resolution: {integrity: sha512-GZW464g1SH7ag3Y7hXjf8RoUuAFIqklOAq3MRl4OaWabTFJY9PN/E1YklhXLh+OQ3fM9yS2nOkCoS+WLZ6kvxQ==}
     engines: {node: '>=12'}
+
+  d3-selection@1.4.2:
+    resolution: {integrity: sha512-SJ0BqYihzOjDnnlfyeHT0e30k0K1+5sR3d5fNueCNeuhZTnGw4M4o8mqJchSwgKMXCNFo+e2VTChiSJ0vYtXkg==}
 
   d3-selection@3.0.0:
     resolution: {integrity: sha512-fmTRWbNMmsmWq6xJV8D19U/gw/bwrHfNXxrIN+HfZgnzqTHp9jOmKMhsTUjXOJnZOdZY9Q28y4yebKzqDKlxlQ==}
@@ -9612,6 +9629,9 @@ packages:
   web-worker@1.5.0:
     resolution: {integrity: sha512-RiMReJrTAiA+mBjGONMnjVDP2u3p9R1vkcGz6gDIrOMT3oGuYwX2WRMYI9ipkphSuE5XKEhydbhNEJh4NY9mlw==}
 
+  webcola@3.4.0:
+    resolution: {integrity: sha512-4BiLXjXw3SJHo3Xd+rF+7fyClT6n7I+AR6TkBqyQ4kTsePSAMDLRCXY1f3B/kXJeP9tYn4G1TblxTO+jAt0gaw==}
+
   webpack-bundle-analyzer@4.10.2:
     resolution: {integrity: sha512-vJptkMm9pk5si4Bv922ZbKLV8UTT4zib4FPgXMhgzUny0bfDDkLXAVQs3ly3fS4/TN9ROFtb0NFrm04UXFE/Vw==}
     engines: {node: '>= 10.13.0'}
@@ -10842,14 +10862,14 @@ snapshots:
       - supports-color
       - typescript
 
-  '@blueking/ai-whale-cards@0.1.7(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)':
+  '@blueking/ai-whale-cards@0.1.8(@blueking/bkui-library@0.0.0-beta.6)(@blueking/chat-x@3.2.1-beta.2(supports-color@8.1.1)(typescript@5.9.3))(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)':
     dependencies:
       echarts: 5.6.0
       marked: 16.4.2
       vue: 3.5.44(typescript@5.9.3)
     optionalDependencies:
       '@blueking/bkui-library': 0.0.0-beta.6
-      '@blueking/chat-x': 3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3)
+      '@blueking/chat-x': 3.2.1-beta.2(supports-color@8.1.1)(typescript@5.9.3)
       zod: 4.6.7
 
   '@blueking/aiops-topo@0.0.1-beta.6(@blueking/bkui-library@0.0.0-beta.6)(vue@2.7.16)':
@@ -11037,17 +11057,43 @@ snapshots:
     dependencies:
       '@vue/runtime-dom': 3.5.46
 
+  '@blueking/chat-helper@3.2.0-beta.11(vue@3.5.44(typescript@5.9.3))':
+    dependencies:
+      '@types/json-schema': 7.0.15
+      vue: 3.5.44(typescript@5.9.3)
+
   '@blueking/chat-helper@3.2.0-beta.3(vue@3.5.44(typescript@5.9.3))':
     dependencies:
       '@types/json-schema': 7.0.15
       vue: 3.5.44(typescript@5.9.3)
 
-  '@blueking/chat-helper@3.2.0-beta.8(vue@3.5.44(typescript@5.9.3))':
-    dependencies:
-      '@types/json-schema': 7.0.15
-      vue: 3.5.44(typescript@5.9.3)
-
   '@blueking/chat-x@3.2.1-beta.1(supports-color@8.1.1)(typescript@5.9.3)':
+    dependencies:
+      '@json-render/core': 0.23.2(zod@4.6.7)
+      '@json-render/vue': 0.23.2(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)
+      '@modelcontextprotocol/sdk': 1.32.2(supports-color@8.1.1)(zod@4.6.7)
+      bkui-vue: 2.0.2-beta.97(highlight.js@11.11.1)(vue@3.5.44(typescript@5.9.3))
+      dompurify: 3.4.17
+      highlight.js: 11.11.1
+      katex: 0.16.47
+      lodash: 4.18.1
+      markdown-it-footnote: 4.0.0
+      markdown-it-ins: 4.0.0
+      markdown-it-mark: 4.0.0
+      markdown-it-sub: 2.0.0
+      markdown-it-sup: 2.0.0
+      markdown-it-task-checkbox: 1.0.6
+      mermaid: 11.17.2
+      tippy.js: 6.3.7
+      vue: 3.5.44(typescript@5.9.3)
+      vue-tippy: 6.7.1(vue@3.5.44(typescript@5.9.3))
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - '@cfworker/json-schema'
+      - supports-color
+      - typescript
+
+  '@blueking/chat-x@3.2.1-beta.2(supports-color@8.1.1)(typescript@5.9.3)':
     dependencies:
       '@json-render/core': 0.23.2(zod@4.6.7)
       '@json-render/vue': 0.23.2(vue@3.5.44(typescript@5.9.3))(zod@4.6.7)
@@ -14500,9 +14546,16 @@ snapshots:
     dependencies:
       delaunator: 5.1.0
 
+  d3-dispatch@1.0.6: {}
+
   d3-dispatch@2.0.0: {}
 
   d3-dispatch@3.0.1: {}
+
+  d3-drag@1.2.5:
+    dependencies:
+      d3-dispatch: 1.0.6
+      d3-selection: 1.4.2
 
   d3-drag@3.0.0:
     dependencies:
@@ -14576,6 +14629,8 @@ snapshots:
       d3-interpolate: 3.0.1
       d3-time: 3.1.0
       d3-time-format: 4.1.0
+
+  d3-selection@1.4.2: {}
 
   d3-selection@3.0.0: {}
 
@@ -19824,6 +19879,13 @@ snapshots:
       minimalistic-assert: 1.0.1
 
   web-worker@1.5.0: {}
+
+  webcola@3.4.0:
+    dependencies:
+      d3-dispatch: 1.0.6
+      d3-drag: 1.2.5
+      d3-shape: 1.3.7
+      d3-timer: 1.0.10
 
   webpack-bundle-analyzer@4.10.2:
     dependencies:

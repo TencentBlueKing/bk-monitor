@@ -8,7 +8,7 @@ application authorization by selecting the original URL or removing MCP headers.
 import re
 
 MCP_READ_PREFIX = "/api/v4/mcp/"
-USER_GATEWAY_PREFIXES = ("/api/v4/user_as_code/",)
+USER_GATEWAY_PREFIXES = ("/api/v4/user_as_code/", "/api/v4/user_apm_active_profiling/")
 
 APPLICATION_READ_BACKENDS = {
     "get_alert_info": ("GET", "/api/v4/alert/alert/detail/"),

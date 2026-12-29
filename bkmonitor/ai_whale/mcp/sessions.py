@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from contextlib import contextmanager
 from typing import Any
@@ -12,7 +13,7 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 
 from ai_agent.services.agui import ChatRun
-from ai_agent.services.agui_history import WebHistory, history_list, record_has_tool_calls
+from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY, WebHistory, history_list, record_has_tool_calls
 from ai_agent.services.alert_questions import progress_alert_id
 from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, requires_incident_view
 from ai_agent.services.manual_alert import manual_progress_id
@@ -74,9 +75,13 @@ def _aidev_errors():
         raise WhaleUnavailable("小鲸会话服务暂不可用，请稍后重试。") from exc
 
 
-def _ensure_ready_history(interface, run: WhaleRunState) -> None:
+def _ensure_ready_history(interface, run: WhaleRunState, *, records: list[dict[str, Any]] | None = None) -> None:
     """Reject incomplete Web turns left by a disconnected client or an expired reservation."""
-    records = list(interface.iter_chat_session_contents(run.session_code, username=run.username))
+    records = (
+        list(records)
+        if records is not None
+        else list(interface.iter_chat_session_contents(run.session_code, username=run.username))
+    )
     last_user = next((idx for idx in reversed(range(len(records))) if records[idx].get("role") == "user"), None)
     if last_user is None:
         return
@@ -176,6 +181,17 @@ _DIAGNOSIS_CARD_TOOL_MAP = {
     "alert_log": "search_logs",
     "alert_trace": "search_spans",
 }
+_RUM_APP_TOOLS = frozenset(
+    {
+        "list_rum_fields",
+        "search_rum_records",
+        "get_rum_record_detail",
+        "get_rum_timeline",
+        "get_rum_time_series",
+        "get_rum_statistics",
+        "get_rum_fields_topk",
+    }
+)
 
 
 def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
@@ -249,7 +265,9 @@ def _history_tool_access_checker(actor: WhaleActor, bk_biz_id: int):
         no_target = tool_name == "get_alert_traces" and args.get("no_apm_target") is True
         if no_target and (not context.get("alert_id") or "app_name" in context):
             return False
-        if not no_target and tool_name in {"get_alert_traces", "search_spans", "get_trace_detail"}:
+        if not no_target and (
+            tool_name in {"get_alert_traces", "search_spans", "get_trace_detail"} or tool_name in _RUM_APP_TOOLS
+        ):
             app = context.get("app_name")
             if not isinstance(app, str) or not app.strip() or app != app.strip():
                 return False
@@ -480,7 +498,10 @@ def _authorized_records(actor, session_code, biz, records):
 
 
 def authorized_model_history(actor, run, session, records):
-    _verify_session_scope(session, actor, run.session_code, run.bk_biz_id)
+    web_fork = _is_web_fork(run.session_code, records)
+    _verify_session_scope(session, actor, run.session_code, run.bk_biz_id, web_fork=web_fork)
+    if web_fork:
+        records = _restore_fork_message_ids(records)
     if (
         not records
         or records[-1].get("role") != "user"
@@ -507,6 +528,73 @@ def _web_actor(session_code, username, bk_biz_id):
     return actor, biz
 
 
+def _is_web_fork(code, records):
+    # AIDEV creates a UUID and appends one notice per fork hop pointing to the parent.
+    # Both Web paths already retrieved the current session with retrieve_owned_chat_session.
+    if not re.fullmatch(r"[a-f0-9]{32}", code):
+        return False
+    notices = [row for row in records if (row.get("property") or {}).get("fork_info") is not None]
+    if not notices:
+        return False
+    seen_sources = set()
+    for notice in notices:
+        if notice.get("role") != "info":
+            return False
+        info = (notice.get("property") or {}).get("fork_info")
+        if not isinstance(info, dict):
+            return False
+        source = info.get("source_session_code")
+        target, last = info.get("source_content_id"), info.get("last_copied_content_id")
+        if not (
+            isinstance(source, str)
+            and source != code
+            and source not in seen_sources
+            and bool(SESSION_CODE_RE.fullmatch(source))
+            and type(target) is int
+            and type(last) is int
+            and 0 < target <= last
+        ):
+            return False
+        seen_sources.add(source)
+    return True
+
+
+def _restore_fork_message_ids(records):
+    """旧分支回写曾丢失内置字段。仅为分叉前的卡片回复恢复候选 ID，后续仍须核验卡片绑定和权限。"""
+    restored = list(records)
+    for index, row in enumerate(records):
+        prop = row.get("property") or {}
+        if prop.get("fork_info") is not None:
+            break
+        if (
+            row.get("role") not in {"assistant", "ai"}
+            or "message_id" in row
+            or prop.get("builtin_property") is not None
+        ):
+            continue
+        extra = prop.get("extra") or {}
+        tid = prop.get("turn_id")
+        if not tid or not isinstance(extra, dict):
+            continue
+        refs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) or []
+        scopes = history_list(extra.get(EVIDENCE_SCOPES_KEY)) or []
+        if not refs or not scopes:
+            continue
+        ids = [ref.get("publication_id") if isinstance(ref, dict) else ref for ref in refs]
+        current = [scope for scope in scopes if isinstance(scope, dict) and scope.get("turn_id") == tid]
+        scoped_ids = [scope.get("publication_id") for scope in current]
+        if not all(isinstance(pid, str) and pid for pid in ids + scoped_ids) or set(scoped_ids) != set(ids):
+            continue
+        message_id = current[0].get("assistant_message_id")
+        if (
+            isinstance(message_id, str)
+            and message_id
+            and all(s.get("assistant_message_id") == message_id for s in current)
+        ):
+            restored[index] = {**row, "message_id": message_id}
+    return restored
+
+
 def authorized_web_turns(session_code, username, bk_biz_id, session, records, protected):
     """Use the MCP evidence policy on Web reads, without requiring a new user message."""
     if not session_code or not username:
@@ -517,8 +605,13 @@ def authorized_web_turns(session_code, username, bk_biz_id, session, records, pr
         actor, biz = _web_actor(session_code, username, bk_biz_id)
         if not actor:
             return set()
-        _verify_session_scope(session if session is not None else {"data": {}}, actor, session_code, biz)
+        web_fork = _is_web_fork(session_code, records)
+        if session is None and not web_fork:
+            session = {"data": {}}
+        _verify_session_scope(session, actor, session_code, biz, web_fork=web_fork)
         authorize_business_id(actor, biz)
+        if web_fork:
+            records = _restore_fork_message_ids(records)
         bound = [row for row in records if str((row.get("property") or {}).get("turn_id") or "") in protected]
         return {
             str(row["property"]["turn_id"])
@@ -539,10 +632,13 @@ def web_history_access(session_code, username, bk_biz_id):
     embedded = parse_monitor_session_biz_id(session_code)
 
     def filter_records(session, records):
-        if not actor or (embedded is None and (session.get("data") or {}).get("bk_biz_id") is None):
+        web_fork = _is_web_fork(session_code, records)
+        if not actor or (not web_fork and embedded is None and (session.get("data") or {}).get("bk_biz_id") is None):
             # Never use unverified history as context for a new, attested answer.
             return records[-1:] if records and records[-1].get("role") == "user" else []
-        _verify_session_scope(session, actor, session_code, biz)
+        _verify_session_scope(session, actor, session_code, biz, web_fork=web_fork)
+        if web_fork:
+            records = _restore_fork_message_ids(records)
         accepted = _authorized_records(actor, session_code, biz, records)
         current = next((row for row in reversed(records) if row.get("role") == "user"), None)
         if current is None or not any(row is current for row in accepted):
@@ -633,20 +729,65 @@ def list_whale_sessions(
     actor: WhaleActor,
     *,
     bk_biz_id: Any = None,
+    bk_biz_name: str = "",
     page: int = 1,
     page_size: int = 20,
     include_spaces: bool = False,
     interface=None,
 ) -> dict[str, Any]:
+    parsed_id = None
+    if bk_biz_id is not None:
+        parsed_id = parse_strict_biz_id(bk_biz_id)
+        if parsed_id is None:
+            raise ValidationError({"bk_biz_id": "业务 ID 无效"})
+
+    clean_name = (bk_biz_name or "").strip()
     spaces = fetch_authorized_spaces(actor)
     by_id = {row["bk_biz_id"]: row for row in spaces}
-    if bk_biz_id is not None:
-        biz = parse_strict_biz_id(bk_biz_id)
-        if biz is None:
-            raise ValidationError({"bk_biz_id": "业务 ID 无效"})
-        if biz not in by_id:
+    scoped_space: dict[str, Any] | None = None
+
+    if clean_name:
+        folded = clean_name.casefold()
+        matches = [
+            row
+            for row in spaces
+            if (row.get("space_name") or "").casefold() == folded
+            or (row.get("display_name") or "").casefold() == folded
+        ]
+        if parsed_id is not None:
+            matches = [row for row in matches if row["bk_biz_id"] == parsed_id]
+            if len(matches) != 1:
+                raise PermissionDenied("指定的业务 ID 与业务名称不一致，或当前账号无权查看该业务的小鲸会话")
+            scoped_space = matches[0]
+            by_id = {parsed_id: scoped_space}
+        elif len(matches) != 1:
+            candidates = (
+                matches[:10]
+                if matches
+                else [
+                    row
+                    for row in spaces
+                    if folded in (row.get("space_name") or "").casefold()
+                    or folded in (row.get("display_name") or "").casefold()
+                ][:10]
+            )
+            needs_payload: dict[str, Any] = {
+                "schema_version": SCHEMA_VERSION,
+                "status": "needs_business",
+                "resolution": "ambiguous" if len(matches) > 1 else "no_match",
+                "candidates": candidates,
+            }
+            if include_spaces:
+                needs_payload["authorized_spaces"] = spaces
+            return needs_payload
+        else:
+            scoped_space = matches[0]
+            by_id = {scoped_space["bk_biz_id"]: scoped_space}
+    elif parsed_id is not None:
+        if parsed_id not in by_id:
             raise PermissionDenied("当前账号无权查看该业务的小鲸会话")
-        by_id = {biz: by_id[biz]}
+        scoped_space = by_id[parsed_id]
+        by_id = {parsed_id: scoped_space}
 
     start = (page - 1) * page_size
     total = 0
@@ -676,7 +817,7 @@ def list_whale_sessions(
                         "created_at": format_shanghai_iso(row.get("created_at") or row.get("create_time")),
                     }
                 )
-    payload = {
+    payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "account": {"username": actor.username, **current_environment_summary()},
         "items": items,
@@ -685,6 +826,13 @@ def list_whale_sessions(
         "page_size": page_size,
         "has_more": start + len(items) < total,
     }
+    if scoped_space is not None:
+        payload["scope"] = {
+            "bk_biz_id": scoped_space["bk_biz_id"],
+            "space_uid": scoped_space.get("space_uid", ""),
+            "space_name": scoped_space.get("space_name", ""),
+            "display_name": scoped_space.get("display_name", ""),
+        }
     if include_spaces:
         payload["authorized_spaces"] = spaces
     return payload
@@ -718,18 +866,28 @@ def _owned_run(actor, request_id, session_code=""):
     )
 
 
+def _may_be_web_fork(response, code: str) -> bool:
+    data = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
+    return (
+        isinstance(data, dict)
+        and parse_monitor_session_biz_id(code) is None
+        and data.get("bk_biz_id") is None
+        and bool(re.fullmatch(r"[a-f0-9]{32}", code))
+    )
+
+
 def _owned_session(interface, actor, code, biz, *, access_only=False):
     response = interface.retrieve_owned_chat_session(code, username=actor.username, access_only=access_only)
     return _verify_session_scope(response, actor, code, biz)
 
 
-def _verify_session_scope(response, actor, code, biz):
+def _verify_session_scope(response, actor, code, biz, *, web_fork=False):
     data = response.get("data") if isinstance(response, dict) and response.get("result") is not False else None
     if not isinstance(data, dict) or data.get("session_code") not in (None, "", code):
         raise NotFound("会话不存在或无权访问")
     if not _tenant_matches(data, actor):
         raise PermissionDenied("会话租户与当前租户不一致")
-    if parse_monitor_session_biz_id(code) is None and data.get("bk_biz_id") is None:
+    if not web_fork and parse_monitor_session_biz_id(code) is None and data.get("bk_biz_id") is None:
         raise PermissionDenied("旧会话缺少可核实的业务归属")
     if data.get("bk_biz_id") is not None and parse_strict_biz_id(data["bk_biz_id"]) != biz:
         raise PermissionDenied("会话业务与指定业务不一致")
@@ -791,7 +949,9 @@ def get_whale_session(
     active, busy = None, False
     with _aidev_errors():
         aidev = interface or _get_aidev_interface()
-        data = _owned_session(aidev, actor, session_code, biz)
+        session_response = aidev.retrieve_owned_chat_session(session_code, username=actor.username, access_only=False)
+        fork_candidate = _may_be_web_fork(session_response, session_code)
+        data = _verify_session_scope(session_response, actor, session_code, biz, web_fork=fork_candidate)
     before = None
     if run is None:
         before, _ = WhaleSessionCoordinator.session_state(actor.tenant_id, actor.username, session_code)
@@ -799,6 +959,10 @@ def get_whale_session(
     def read_history():
         with _aidev_errors():
             records = list(aidev.iter_chat_session_contents(session_code, username=actor.username))
+        if fork_candidate:
+            web_fork = _is_web_fork(session_code, records)
+            _verify_session_scope(session_response, actor, session_code, biz, web_fork=web_fork)
+            records = _restore_fork_message_ids(records)
         with log_catalog_read_scope(actor.tenant_id, actor.username, biz):
             turns, warnings = project_session_turns(
                 records,
@@ -886,8 +1050,23 @@ def _initialize_run(actor, run, interface, new_session, title, message):
             if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False):
                 _owned_session(aidev, actor, run.session_code, run.bk_biz_id)
         else:
-            _owned_session(aidev, actor, run.session_code, run.bk_biz_id, access_only=True)
-            _ensure_ready_history(aidev, run)
+            session_response = aidev.retrieve_owned_chat_session(
+                run.session_code, username=actor.username, access_only=True
+            )
+            fork_candidate = _may_be_web_fork(session_response, run.session_code)
+            _verify_session_scope(session_response, actor, run.session_code, run.bk_biz_id, web_fork=fork_candidate)
+            records = None
+            if fork_candidate:
+                records = list(aidev.iter_chat_session_contents(run.session_code, username=run.username))
+                _verify_session_scope(
+                    session_response,
+                    actor,
+                    run.session_code,
+                    run.bk_biz_id,
+                    web_fork=_is_web_fork(run.session_code, records),
+                )
+                records = _restore_fork_message_ids(records)
+            _ensure_ready_history(aidev, run, records=records)
         if not valid() or not WhaleSessionCoordinator.refresh_run_heartbeat(
             run.request_id, run.lease_token, run.generation
         ):

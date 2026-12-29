@@ -66,7 +66,37 @@ interface FileResponseData {
 // 错误请求处理 3314001(名称重复)
 const noMessageCode: number[] = [3314001, 3310003];
 
+const CSRF_RELOAD_KEY = 'bk_monitor_csrf_reload_after';
+const CSRF_RELOAD_INTERVAL = 30_000;
+
+const handleCsrfMismatch = (): void => {
+  // 各微前端有独立的 Axios 实例，在宿主页面合并并发失配，避免重复刷新或提示。
+  const host = (window.rawWindow || window) as Window & { [CSRF_RELOAD_KEY]?: number };
+  const now = Date.now();
+  if (now < (host[CSRF_RELOAD_KEY] ?? 0)) return;
+
+  host[CSRF_RELOAD_KEY] = now + CSRF_RELOAD_INTERVAL;
+  try {
+    const reloadAfter = Number(host.sessionStorage.getItem(CSRF_RELOAD_KEY));
+    if (reloadAfter > now) {
+      host[CSRF_RELOAD_KEY] = reloadAfter;
+    } else {
+      host.sessionStorage.setItem(CSRF_RELOAD_KEY, String(host[CSRF_RELOAD_KEY]));
+      host.location.reload();
+      return;
+    }
+  } catch {
+    // 无法跨刷新保存标记时只提示，避免页面反复重载。
+  }
+  bkMessage({ theme: 'error', message: window.i18n.t('操作失败，请重试') });
+};
+
 const errorHandle = (response: ErrorResponse, config: CustomAxiosRequestConfig): void => {
+  if (response.status === 403 && response.data?.code === 3300008) {
+    handleCsrfMismatch();
+    return;
+  }
+
   const traceparent = config?.headers?.traceparent;
   const resMessage = makeMessage(
     response.data.error_details || response.data.message || '请求出错了！',

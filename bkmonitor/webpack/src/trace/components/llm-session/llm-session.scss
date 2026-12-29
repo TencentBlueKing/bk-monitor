@@ -1,0 +1,59 @@
+.llm-session-loading {
+  display: grid;
+  place-items: center;
+  height: 100%;
+
+  .ai-message-loading-text {
+    font-size: 12px;
+  }
+}
+
+.llm-session-messages.ai-message-container {
+  box-sizing: border-box;
+  max-width: none;
+  padding: 0 24px;
+  font-size: var(--ai-font-size);
+  line-height: var(--ai-line-height);
+  color: #111214;
+  overflow-wrap: anywhere;
+
+  code[class*='language-'],
+  pre[class*='language-'] {
+    text-shadow: none !important;
+  }
+
+  // chat-x 以滚动容器顶边判定吸顶阴影，首屏留白需跟随第一轮滚走。
+  .ai-message-turn:first-child {
+    margin-top: 8px;
+  }
+
+  // 将主站小鲸悬浮入口的避让间距留在末行后，返回底部按钮仍贴近可视区底边。
+  .message-container-bottom {
+    margin-top: 104px;
+  }
+
+  .message-group:not(.is-sticky) {
+    padding-top: 0;
+  }
+
+  // 缺失提问的空组仅用于划分轮次，不占用吸顶空间。
+  .message-group.is-sticky:not(:has(.ai-user-message)) {
+    display: none;
+  }
+
+  .message-group-messages {
+    min-width: 0;
+  }
+
+  .ai-user-message {
+    color: #111214;
+
+    .ai-user-message-content {
+      max-width: 100%;
+      padding: 6px 12px;
+      word-break: normal;
+      background-color: #e2edff;
+      border-radius: 5px;
+    }
+  }
+}

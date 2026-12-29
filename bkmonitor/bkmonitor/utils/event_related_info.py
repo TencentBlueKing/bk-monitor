@@ -12,6 +12,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from itertools import product
 from typing import Any
 from urllib.parse import urlencode
 
@@ -174,6 +175,95 @@ def get_alert_info_for_log_clustering_new_class(alert: AlertDocument, index_set_
     return get_clustering_log(alert, index_set_id, start_time, end_time, extra_filter_dict, group_by, dimensions)
 
 
+# 空维度在聚类分桶里同时包含空串和字段缺失，最多对 3 个空维度展开（至多 8 组 OR），
+# 超过上限时降级跳过空维度，避免组合爆炸或下推正则扫描。
+_MAX_EMPTY_DIMENSION_EXPANSION = 3
+
+
+def _is_empty_dimension_value(value: Any) -> bool:
+    return value in ("", None)
+
+
+def _extract_sample_field(sample: dict[str, Any], field: str) -> Any:
+    if field in sample:
+        return sample[field]
+    if "." not in field:
+        return None
+    current: Any = sample
+    for part in field.split("."):
+        if not isinstance(current, dict) or part not in current:
+            return None
+        current = current[part]
+    return current
+
+
+def _clustering_conditions(sensitivity: str, signatures: list[str], dimensions: dict[str, Any]) -> list[dict[str, Any]]:
+    """构造聚类关联日志回查条件，兼容空串与缺失字段并限制条件展开规模。"""
+    signature = {"key": sensitivity, "method": "eq", "value": signatures}
+    fixed = []
+    empty_fields = []
+    for field, value in dimensions.items():
+        if _is_empty_dimension_value(value):
+            empty_fields.append(field)
+        else:
+            fixed.append({"key": field, "method": "eq", "value": [value]})
+
+    if not empty_fields or len(empty_fields) > _MAX_EMPTY_DIMENSION_EXPANSION:
+        return [signature, *fixed]
+
+    # UQ 平铺条件按 OR 分组，每组均保留聚类签名和所有非空维度。
+    conditions = []
+    for methods in product(("eq", "nexists"), repeat=len(empty_fields)):
+        conditions.append({**signature, "condition": "or"} if conditions else dict(signature))
+        conditions.extend(dict(item) for item in fixed)
+        conditions.extend(
+            {"key": field, "method": method, "value": [""]} for field, method in zip(empty_fields, methods)
+        )
+    return conditions
+
+
+def _clustering_addition(dimensions: dict[str, Any], sample: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """构造日志检索与聚类详情的 addition（仅支持 AND）。
+
+    对空维度优先按最新样本还原实际字段状态；无样本或样本中该字段非空（如超限降级）时跳过，
+    避免下推无效空串匹配导致检索或 pattern 查询为空。
+    """
+    addition = []
+    for field, value in dimensions.items():
+        if _is_empty_dimension_value(value):
+            if sample is None:
+                continue
+            sample_value = _extract_sample_field(sample, field)
+            if sample_value is None:
+                addition.append({"field": field, "operator": "does not exists", "value": [""]})
+            elif sample_value == "":
+                addition.append({"field": field, "operator": "=", "value": [""]})
+            continue
+
+        if not isinstance(value, str | list):
+            value = [str(value)]
+        addition.append({"field": field, "operator": "=", "value": value})
+    return addition
+
+
+def _match_pattern_group(pattern: dict[str, Any], group_by: list[str], dimensions: dict[str, Any]) -> bool:
+    """按日志平台的 "|" 拼接口径核对 search_pattern 返回的分组是否与当前告警维度一致。"""
+    if not group_by or "group" not in pattern:
+        return True
+
+    pattern_group = pattern["group"]
+    if not isinstance(pattern_group, list):
+        return False
+
+    expected = [
+        "" if _is_empty_dimension_value(dimensions.get(field)) else str(dimensions.get(field)) for field in group_by
+    ]
+    actual = ["" if _is_empty_dimension_value(value) else str(value) for value in pattern_group]
+    # 日志平台先按 "|" 拼接 group_values[1:] 再按 "|" 切分（单空分组折叠为 []），
+    # 重新拼接后比对可同时兼容单空分组 [] 与维度值本身含 "|" 的场景。
+    return "|".join(actual) == "|".join(expected)
+
+
 def get_clustering_log(
     alert: AlertDocument,
     index_set_id: str,
@@ -189,27 +279,16 @@ def get_clustering_log(
     sensitivity, signatures = next(iter(extra_filter_dict.items()))
     is_signature_field: bool = sensitivity == CLUSTERING_SIGNATURE_FIELD
     builtin_dimension_fields = ["sensitivity", "signature", "__dist_05"]
-
-    addition = [{"field": sensitivity, "operator": "=", "value": ",".join(str(signature) for signature in signatures)}]
-    addition.extend(
-        [
-            {"field": dimension_field, "operator": "=", "value": dimension_value}
-            for dimension_field, dimension_value in dimensions.items()
-            if dimension_field not in builtin_dimension_fields
-        ]
-    )
-    params = {
-        "bizId": alert.event.bk_biz_id,
-        "addition": json.dumps(addition),
-        "start_time": start_time_str,
-        "end_time": end_time_str,
+    dimensions = {
+        dimension_field: dimension_value
+        for dimension_field, dimension_value in dimensions.items()
+        if dimension_field not in builtin_dimension_fields
     }
-
-    # 拼接查询链接
-    bklog_link = f"{settings.BKLOGSEARCH_HOST}#/retrieve/{index_set_id}?{urlencode(params)}"
+    empty_fields = [field for field, value in dimensions.items() if _is_empty_dimension_value(value)]
+    omitted_empty_fields = empty_fields if len(empty_fields) > _MAX_EMPTY_DIMENSION_EXPANSION else []
 
     # 查询关联日志，最多展示1条
-    record = {}
+    record = None
     # 小型化告警的 signature 维度就是签名，无需从日志字段中提取。
     log_signature = str(signatures[0]) if is_signature_field and signatures else None
     try:
@@ -217,12 +296,7 @@ def get_clustering_log(
             {
                 "index_set_id": index_set_id,
                 "result_table_id": "",
-                "agg_condition": [{"key": sensitivity, "method": "eq", "value": signatures}]
-                + [
-                    {"key": dimension_field, "method": "eq", "value": [dimension_value]}
-                    for dimension_field, dimension_value in dimensions.items()
-                    if dimension_field not in builtin_dimension_fields
-                ],
+                "agg_condition": _clustering_conditions(sensitivity, signatures, dimensions),
             },
             bk_biz_id=alert.event.bk_biz_id,
         )
@@ -231,34 +305,40 @@ def get_clustering_log(
         # 显式指定降序，确保 limit=1 取到最接近告警时间的最新日志
         logs, __ = uq.query_log(start_time * 1000, end_time * 1000, limit=1)
         if logs:
-            record = logs[0]
-            for key in record.copy():
-                if key.startswith("__dist_") or (is_signature_field and key in SIGNATURE_RECORD_FIELDS):
-                    # 获取pattern
-                    if key == sensitivity and not is_signature_field:
-                        log_signature = record[key]
-                    # 去掉数据签名相关字段，精简显示内容
-                    record.pop(key)
+            sample = logs[0]
+            # 超限降级省略了空维度条件时，先校验样本确实属于当前空维度分组，避免串展其他分组日志。
+            if not any(
+                not _is_empty_dimension_value(_extract_sample_field(sample, field)) for field in omitted_empty_fields
+            ):
+                record = sample
+                for key in record.copy():
+                    if key.startswith("__dist_") or (is_signature_field and key in SIGNATURE_RECORD_FIELDS):
+                        # 获取pattern
+                        if key == sensitivity and not is_signature_field:
+                            log_signature = record[key]
+                        # 去掉数据签名相关字段，精简显示内容
+                        record.pop(key)
 
     except Exception as e:
         logger.exception(f"get alert[{alert.id}] log clustering new class log error: {e}")
 
-    record["bklog_link"] = bklog_link
+    dimension_addition = _clustering_addition(dimensions, record)
+    record = record or {}
+    addition = [{"field": sensitivity, "operator": "=", "value": ",".join(map(str, signatures))}, *dimension_addition]
+    params = {
+        "bizId": alert.event.bk_biz_id,
+        "addition": json.dumps(addition),
+        "start_time": start_time_str,
+        "end_time": end_time_str,
+    }
+    # 拼接查询链接
+    record["bklog_link"] = f"{settings.BKLOGSEARCH_HOST}#/retrieve/{index_set_id}?{urlencode(params)}"
 
     if log_signature:
         try:
-            addition = [{"field": sensitivity, "operator": "=", "value": log_signature}]
-            # 增加聚类分组告警维度值作为查询条件
-            addition.extend(
-                [
-                    {"field": dimension_field, "operator": "=", "value": dimension_value}
-                    for dimension_field, dimension_value in dimensions.items()
-                    if dimension_field not in builtin_dimension_fields
-                ]
-            )
             pattern_params = {
                 "bizId": alert.event.bk_biz_id,
-                "addition": addition,
+                "addition": [{"field": sensitivity, "operator": "=", "value": log_signature}, *dimension_addition],
                 "start_time": start_time_str,
                 "end_time": end_time_str,
                 "index_set_id": index_set_id,
@@ -274,15 +354,22 @@ def get_clustering_log(
                 record["group_by"] = group_by
 
             patterns = api.log_search.search_pattern(pattern_params)
-            log_pattern = patterns[0]
+            matched_patterns = [pattern for pattern in patterns if _match_pattern_group(pattern, group_by, dimensions)]
+            if not matched_patterns:
+                return json.dumps(record, ensure_ascii=False)
+            log_pattern = matched_patterns[0]
             record["pattern"] = log_pattern["pattern"]
-            record["owners"] = ",".join(log_pattern["owners"])
-            if log_pattern["remark"]:
-                remark = log_pattern["remark"][-1]
-                record["remark_text"] = remark["remark"]
-                record["remark_user"] = remark["username"]
-                # 获取备注创建时间字符串
-                record["remark_time"] = arrow.get(remark["create_time"] / 1000).to("local").format("YYYY-MM-DD HH:mm")
+            # 若维度值含 "|" 导致多条分组拼接结果碰撞，仅保留同签名模板，避免串写负责人和备注。
+            if len(matched_patterns) == 1:
+                record["owners"] = ",".join(log_pattern["owners"])
+                if log_pattern["remark"]:
+                    remark = log_pattern["remark"][-1]
+                    record["remark_text"] = remark["remark"]
+                    record["remark_user"] = remark["username"]
+                    # 获取备注创建时间字符串
+                    record["remark_time"] = (
+                        arrow.get(remark["create_time"] / 1000).to("local").format("YYYY-MM-DD HH:mm")
+                    )
         except Exception as e:
             logger.exception(f"get alert[{alert.id}] signature[{log_signature}] log clustering new pattern error: {e}")
 

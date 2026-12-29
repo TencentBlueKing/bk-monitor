@@ -931,26 +931,62 @@ class Permission:
                 mode=mode,
             )
 
-    def list_authorized_space_records(self, action, using_cache=True, *, first_available=False) -> list[dict]:
+    def list_authorized_space_records(
+        self, action, using_cache=True, *, first_available=False, candidate_biz_ids: list[int] | None = None
+    ) -> list[dict]:
         """Read directory records within the authorized scope; preserve provider errors for admission."""
         records, _ = self.list_authorized_space_records_with_status(
-            action, using_cache, first_available=first_available
+            action, using_cache, first_available=first_available, candidate_biz_ids=candidate_biz_ids
         )
         return records
 
     def list_authorized_space_records_with_status(
-        self, action, using_cache=True, *, first_available=False
+        self,
+        action,
+        using_cache=True,
+        *,
+        first_available=False,
+        candidate_biz_ids: list[int] | None = None,
     ) -> tuple[list[dict], bool]:
-        """Return confirmed records and whether the resolved authorization scope is complete."""
+        """Return confirmed records and whether the resolved authorization scope is complete.
+
+        candidate_biz_ids 为 None：行为与原全租户空间目录查询一致。
+        candidate_biz_ids 非 None：只读取和判定这些候选业务的权限，
+        返回值也只包含候选子集；传空列表表示候选为空，返回空结果，不静默回退到全量目录。
+        """
+        # 显式用 is not None 区分“未传候选”和“传了空候选”，
+        # 防止空列表被误当成全量查询。
+        candidate_id_set = None if candidate_biz_ids is None else frozenset(str(biz_id) for biz_id in candidate_biz_ids)
 
         def read_directory():
             with tracer.start_as_current_span("iam.list_spaces", record_exception=False) as span:
-                spaces = SpaceApi.list_spaces_dict(bk_tenant_id=self.bk_tenant_id, using_cache=using_cache)
+                if candidate_id_set is None:
+                    spaces = SpaceApi.list_spaces_dict(bk_tenant_id=self.bk_tenant_id, using_cache=using_cache)
+                elif not candidate_id_set:
+                    spaces = []
+                elif self.bk_tenant_id and hasattr(SpaceApi, "read_space_records"):
+                    spaces = SpaceApi.read_space_records(self.bk_tenant_id, candidate_id_set)
+                else:
+                    # 兼容未实现 read_space_records 或缺失租户信息的自定义 SpaceApi：
+                    # 仍读取目录后按候选 ID 过滤，确保返回值不超出候选子集。
+                    spaces = SpaceApi.list_spaces_dict(bk_tenant_id=self.bk_tenant_id, using_cache=using_cache)
+                    spaces = [s for s in spaces if str(s["bk_biz_id"]) in candidate_id_set]
                 span.set_attribute("iam.space_count", len(spaces))
+                if candidate_id_set is not None:
+                    span.set_attribute("iam.narrowed", True)
                 return spaces
 
         if self.skip_check:
             if first_available:
+                if candidate_id_set is not None:
+                    if not candidate_id_set:
+                        return [], True
+                    if self.bk_tenant_id and hasattr(SpaceApi, "read_space_records"):
+                        return (
+                            SpaceApi.read_space_records(self.bk_tenant_id, candidate_id_set, first_available=True),
+                            True,
+                        )
+                    return read_directory()[:1], True
                 return SpaceApi.read_space_records(self.bk_tenant_id, first_available=True), True
             return read_directory(), True
 
@@ -959,7 +995,9 @@ class Permission:
         probe_failed = False
         if mode is not AuthMode.V4:
             # The cheapest eligible row also handles wildcard access without enumerating V3/union candidates.
-            if first_available:
+            # 传入候选业务时必须走候选目录与过滤，
+            # 不能用全租户 first_available 探针绕过候选范围。
+            if first_available and candidate_id_set is None:
                 first = SpaceApi.read_space_records(self.bk_tenant_id, first_available=True)
                 if not first:
                     return [], True
@@ -974,6 +1012,8 @@ class Permission:
             ids = frozenset(str(s["bk_biz_id"]) for s in candidates) if candidates is not None else None
             span.set_attribute("iam.space_count", len(ids) if ids is not None else 0)
             span.set_attribute("iam.mode", mode.value)
+            if candidate_id_set is not None:
+                span.set_attribute("iam.narrowed", True)
         with tracer.start_as_current_span("iam.filter_visible", record_exception=False) as span:
             resolution = self.mode_router.list_authorized_scope(
                 mode,
@@ -989,9 +1029,17 @@ class Permission:
             raise ProviderUnavailable(scope.reason)
         complete = scope.is_wildcard or all(side.ok for side in resolution.provider_scopes)
         if first_available:
-            spaces = SpaceApi.read_space_records(
-                self.bk_tenant_id, None if scope.is_wildcard else scope.ids, first_available=True
-            )
+            if candidate_id_set is not None:
+                narrowed_ids = candidate_id_set if scope.is_wildcard else scope.ids & candidate_id_set
+                spaces = (
+                    SpaceApi.read_space_records(self.bk_tenant_id, narrowed_ids, first_available=True)
+                    if narrowed_ids
+                    else []
+                )
+            else:
+                spaces = SpaceApi.read_space_records(
+                    self.bk_tenant_id, None if scope.is_wildcard else scope.ids, first_available=True
+                )
             if not spaces and (probe_failed or any(not side.ok for side in resolution.provider_scopes)):
                 raise ProviderUnavailable("Incomplete space authorization scope")
             return spaces, complete
@@ -1000,7 +1048,14 @@ class Permission:
             return spaces, complete
         if scope.is_wildcard:
             return read_directory(), complete
-        return SpaceApi.read_space_records(self.bk_tenant_id, scope.ids), complete
+        scope_ids = scope.ids
+        if candidate_id_set is not None:
+            # V4 非通配分支同样只回查候选范围内的业务，
+            # 避免传了候选仍读取全部授权空间。
+            scope_ids = scope_ids & candidate_id_set
+            if not scope_ids:
+                return [], complete
+        return SpaceApi.read_space_records(self.bk_tenant_id, scope_ids), complete
 
     def filter_space_list_by_action_with_scope(
         self, action, using_cache=True, candidate_biz_ids: list[int] | None = None

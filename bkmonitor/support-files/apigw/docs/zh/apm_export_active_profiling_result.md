@@ -6,6 +6,8 @@
 
 **必须带上 `apm_start_active_profiling` 返回的 `task_id`**，否则并发下发时可能导出另一次执行的结果。返回「执行记录不存在」时的重试边界与已知限制，见 `apm_query_active_profiling_result` 文档。
 
+操作人与权限校验同 `apm_start_active_profiling`，应用由多人共用时必须带操作人。
+
 ### 请求参数
 
 | 字段名           | 类型  | 是否必选 | 描述                                                                 |

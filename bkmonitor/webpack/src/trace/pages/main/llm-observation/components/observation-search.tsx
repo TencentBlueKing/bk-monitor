@@ -27,6 +27,11 @@ export default defineComponent({
       type: String,
       default: '',
     },
+    /** 分类定位条件名称；非空时输入框展示该条件而非关键词 */
+    classifyLabel: {
+      type: String,
+      default: '',
+    },
   },
   emits: {
     'update:keyword': (_value: string) => true,
@@ -40,6 +45,10 @@ export default defineComponent({
     /** 停输后再把草稿提交给父级，避免每个按键都重算命中 */
     const KEYWORD_COMMIT_DELAY = 500;
     let emitTimer = 0;
+
+    /** 分类条件只在用户未开始输入时展示，一旦编辑即让位于关键词 */
+    const classifyLabel = computed(() => (draftKeyword.value.trim() ? '' : props.classifyLabel));
+    const isClassifyActive = computed(() => Boolean(classifyLabel.value));
 
     watch(
       () => props.keyword,
@@ -65,29 +74,49 @@ export default defineComponent({
     };
 
     const hasDraft = computed(() => Boolean(draftKeyword.value.trim()));
-    const hasCommittedKeyword = computed(() => Boolean(props.keyword.trim()));
+    const hasCommittedKeyword = computed(() => Boolean(props.keyword.trim()) || isClassifyActive.value);
     const hasMatches = computed(() => hasCommittedKeyword.value && props.matchCount > 0);
 
     const handleInput = (event: Event) => {
       const target = event.target as HTMLInputElement;
-      draftKeyword.value = target.value ?? '';
+      const value = target.value ?? '';
+      const wasClassifyActive = isClassifyActive.value;
+      draftKeyword.value = value;
       clearEmitTimer();
+      // 分类条件下开始输入即退出分类并恢复关键词搜索，立即通知父级移除条件
+      if (wasClassifyActive) {
+        emit('update:keyword', value);
+        return;
+      }
       emitTimer = window.setTimeout(commitKeyword, KEYWORD_COMMIT_DELAY);
+    };
+
+    /** 分类条件下聚焦时全选条件名，用户直接输入即可替换为关键词并退出分类 */
+    const handleFocus = (event: FocusEvent) => {
+      if (!isClassifyActive.value) return;
+      (event.target as HTMLInputElement).select();
     };
 
     onBeforeUnmount(commitKeyword);
 
-    /** 清空输入：本地草稿置空并立即提交给父级，不走防抖 */
+    /** 清空输入：本地草稿置空并立即提交给父级，不走防抖；分类条件下同样通知父级移除条件 */
     const handleClear = () => {
       draftKeyword.value = '';
+      if (isClassifyActive.value) {
+        clearEmitTimer();
+        emit('update:keyword', '');
+        return;
+      }
       commitKeyword();
     };
 
     /** Enter 下一条，Shift+Enter 上一条；与箭头按钮同一套循环翻页 */
     const handleKeydown = (event: KeyboardEvent) => {
-      if (event.key !== 'Enter' || !hasDraft.value) return;
+      if (event.key !== 'Enter' || !(hasDraft.value || isClassifyActive.value)) return;
       event.preventDefault();
+      const shouldStep = isClassifyActive.value || draftKeyword.value === props.keyword;
       commitKeyword();
+      if (!shouldStep) return;
       if (event.shiftKey) {
         emit('prev');
       } else {
@@ -102,8 +131,9 @@ export default defineComponent({
           class='llm-observation-search-field'
           spellcheck={false}
           type='text'
-          value={draftKeyword.value}
+          value={isClassifyActive.value ? classifyLabel.value : draftKeyword.value}
           placeholder={props.placeholder || t('搜索')}
+          onFocus={handleFocus}
           onInput={handleInput}
           onKeydown={handleKeydown}
         />
@@ -127,7 +157,7 @@ export default defineComponent({
             <span class='llm-observation-search-empty'>{t('无结果')}</span>
           ) : null}
           <i class='icon-monitor icon-mc-search llm-observation-search-icon' />
-          {hasDraft.value ? (
+          {isClassifyActive.value || hasDraft.value ? (
             <i
               class='icon-monitor icon-mc-close-fill llm-observation-search-clear'
               onClick={handleClear}

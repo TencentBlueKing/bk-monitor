@@ -37,7 +37,7 @@ class SpanLevelHandler(BaseRumLevelHandler):
     #: 常驻筛选字段，前端置顶展示并默认带出的筛选维度
     RESIDENT_FIELDS = [
         "attributes.session.id",
-        "trace_id",
+        "links.trace_id",
         "span_name",
         "resource.deployment.environment.name",
         "resource.user_agent.name",

@@ -26,6 +26,13 @@ class TestIndexSetTagSpace(TestCase):
         self.assertEqual(tag_a["space_uid"], space_a)
         self.assertEqual(tag_b["space_uid"], space_b)
 
+    def test_inner_tag_blocks_same_name_only_in_its_space(self):
+        IndexSetTag.objects.create(space_uid="bkcc__2", name="example", tag_type="inner", value="report")
+        params = {"name": "Example", "color": TagColor.GREEN.value}
+        with self.assertRaises(IndexSetTagNameExistException):
+            IndexSetHandler.create_tag({**params, "space_uid": "bkcc__2"})
+        self.assertEqual(IndexSetHandler.create_tag({**params, "space_uid": "bkcc__3"})["name"], "Example")
+
     def test_user_tag_name_conflicts_with_global_tag_in_space(self):
         IndexSetTag.objects.create(name="legacy-global", color=TagColor.GREEN.value)
 

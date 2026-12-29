@@ -17,6 +17,7 @@ from ai_agent.services.generative_ui import (
     resolve_canonical_card_type,
     sdk_component_catalog,
 )
+from ai_agent.services.log_records import complete_log_trend, safe_log_query
 from ai_agent.services.tool_presentation import _err, _ok_receipt
 
 _OBSERVABILITY_CARDS = {"alert_list", "event_records", "log_records", "metric_series"}
@@ -76,6 +77,8 @@ def query_context_from_evidence(entry):
     selected = {}
     for key in _CONTEXT_FIELDS:
         value = arguments.get(key)
+        if key == "query_string" and entry.get("tool_name") == "search_logs":
+            value = safe_log_query(value)
         if type(value) is int and len(str(value)) <= 1000:
             selected[key] = value
         elif isinstance(value, str) and value.strip() and len(value) <= 1000:
@@ -249,6 +252,7 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                 "alert_conclusion_requires_evidence", "告警追问请使用 publish_alert_conclusion_card 核验后发布。"
             )
         context = query_context_from_evidence(entry) if entry else {}
+        receipt_extra = None
         try:
             trusted_evidence_card = False
             if entry and canonical in _OBSERVABILITY_CARDS:
@@ -267,6 +271,9 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
                     if result_hint.get("dimensions") is not None:
                         extra_kwargs["dimensions"] = result_hint["dimensions"]
                 data, _ = extract_observability_from_evidence(canonical, entry, **extra_kwargs)
+                if canonical == "log_records":
+                    complete_log_trend(data, entry, collector, user)
+                    receipt_extra = {"match_count": data["result"]["matchCount"]}
                 props = {"data": data}
                 trusted_evidence_card = True
             if entry and canonical == "alert_trace" and entry["tool_name"] == "get_trace_detail":
@@ -316,7 +323,7 @@ def build_component_tools(collector, *, suggested_alert_id: str | None = None):
             return _err("storage_error", str(error))
         except ValueError as error:
             return _err(getattr(error, "code", "validation_error"), str(error))
-        return _ok_receipt(title=ref["title"], refs=[ref])
+        return _ok_receipt(title=ref["title"], refs=[ref], extra=receipt_extra)
 
     return [
         HermesTool(

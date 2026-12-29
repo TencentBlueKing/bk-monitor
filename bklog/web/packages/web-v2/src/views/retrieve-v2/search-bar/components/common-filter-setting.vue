@@ -61,7 +61,7 @@
                   >
                   </span>
                   <div
-                    v-bk-overflow-tips="{ content: `${item.query_alias || item.field_name}(${item.field_name})` }"
+                    v-bk-overflow-tips="{ content: getFieldLabel(item, currentNames) }"
                     class="display-container rtl-text"
                     :dir="textDir"
                   >
@@ -122,11 +122,13 @@
                   >
                   </span>
                   <div
-                    v-bk-overflow-tips="{ content: `${item.query_alias || item.field_name}(${item.field_name})` }"
+                    v-bk-overflow-tips="{ content: getFieldLabel(item, currentNames) }"
                     class="display-container rtl-text"
                   >
-                    <span class="field-alias">{{ item.query_alias || item.field_name }}</span>
-                    <span class="field-name">({{ item.field_name }})</span>
+                    <span class="field-alias">{{ getFieldDisplayName(item, currentNames) }}</span>
+                    <span v-if="getFieldDisplayName(item, currentNames) !== item.field_name" class="field-name">
+                      ({{ item.field_name }})
+                    </span>
                   </div>
                   <span
                     class="bk-icon icon-close-circle-shape delete"
@@ -160,6 +162,7 @@
   </bk-popover>
 </template>
 <script setup>
+  import { getFieldDisplayName, getFieldLabel, matchesField } from '@/common/field-display';
   import { ref, computed, nextTick } from 'vue';
 
   import { getRegExp } from '@/common/util';
@@ -184,6 +187,11 @@
     return store.getters.filteredFieldList;
   });
 
+  // 设置面板单独渲染字段名，使用最新的未拼接别名。
+  const currentNames = computed(() =>
+    Object.fromEntries(store.getters.rawFieldList.map(field => [field.field_name, getFieldDisplayName(field)])),
+  );
+
   const filterFieldsList = computed(() => {
     if (Array.isArray(store.state.retrieve.catchFieldCustomConfig?.filterSetting)) {
       return store.state.retrieve.catchFieldCustomConfig?.filterSetting ?? [];
@@ -203,11 +211,11 @@
       !shadowVisible.value.some(shadowField => shadowField.field_name === field.field_name) &&
       field.field_type !== '__virtual__' &&
       !excludesFields.includes(field.field_name) &&
-      (reg.test(field.field_name) || reg.test(field.query_alias ?? ''));
+      matchesField(field, reg);
 
     const mapFn = item =>
       Object.assign({}, item, {
-        first_name: item.query_alias || item.field_name,
+        first_name: getFieldDisplayName(item),
         last_name: item.field_name,
       });
 

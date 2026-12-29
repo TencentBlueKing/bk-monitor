@@ -116,11 +116,13 @@ def _normalize_string_list(value: Any, field_name: str, *, required: bool = Fals
     return values
 
 
-def _normalize_query_router_config(value: Any) -> dict[str, Any] | None:
+def _normalize_query_router_config(value: Any) -> dict[str, Any] | list[dict[str, Any]] | None:
     if value in (None, ""):
         return None
+    if isinstance(value, list) and value and all(isinstance(rule, dict) for rule in value):
+        return value
     if not isinstance(value, dict):
-        raise CustomException(message="query_router_config 必须是 JSON 对象")
+        raise CustomException(message="query_router_config 必须是 JSON 对象或非空对象数组")
     return value
 
 
@@ -295,7 +297,7 @@ def get_vm_short_link_detail(params: dict[str, Any]) -> dict[str, Any]:
         "bk_biz_id": "必填，BKCC 业务 ID",
         "vmrts": "必填，VM 结果表 ID 列表",
         "is_global": "可选，是否全局",
-        "query_router_config": "可选，查询路由配置",
+        "query_router_config": "可选，单条查询路由对象或按顺序匹配的规则数组",
         "data_labels": "可选，数据标签列表",
         "overwrite": "可选，是否覆盖已存在短链路配置，默认 false",
         "operator": "可选，操作者",
@@ -337,7 +339,7 @@ def create_vm_short_link(params: dict[str, Any]) -> dict[str, Any]:
         "table_ids": "可选，虚拟结果表 ID 列表",
         "vmrts": "可选，VM 结果表 ID 列表",
         "is_global": "可选，是否全局",
-        "query_router_config": "可选，查询路由配置",
+        "query_router_config": "可选，单条查询路由对象或按顺序匹配的规则数组",
         "data_labels": "可选，数据标签列表；传空列表可清空，未传则不修改",
         "refresh_bkbase": "可选，是否从 BKBase 刷新配置，默认 false",
         "operator": "可选，操作者",

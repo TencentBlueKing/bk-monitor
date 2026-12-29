@@ -25,7 +25,7 @@
  */
 import { h, computed } from 'vue';
 
-import { getFieldNameByField } from '@/hooks/use-field-name';
+import { getFieldHeaderName } from '@/hooks/use-field-name';
 import useLocale from '@/hooks/use-locale';
 import useStore from '@/hooks/use-store';
 import RetrieveHelper, { RetrieveEvent } from '@/views/retrieve-helper';
@@ -57,7 +57,7 @@ export default () => {
 
     if (field) {
       const fieldName = field.field_name;
-      const displayName = getFieldNameByField(field, store);
+      const displayName = getFieldHeaderName(field, store);
       const fieldType = field.field_type;
       const isUnionSource = field?.tag === 'union-source';
       const fieldIcon = fieldTypeMap.value?.[fieldType]?.icon ?? 'bklog-icon bklog-unkown';
@@ -138,7 +138,7 @@ export default () => {
                   name: 'bk-tooltips',
                   value: {
                     allowHTML: false,
-                    content: isLackIndexFields ? unionContent : displayName,
+                    content: isLackIndexFields ? `${fieldName} · ${unionContent}` : fieldName,
                     interactive: false,
                   },
                 },

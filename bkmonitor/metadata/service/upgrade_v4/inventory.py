@@ -7,6 +7,7 @@ from django.conf import settings
 
 from metadata import models
 from metadata.management.commands.migrate_default_plugin_v4 import PLUGIN_PREFIXES, STRATEGIES
+from metadata.models.space.constants import EtlConfigs
 from metadata.service.upgrade_v4.legacy import LEGACY_COMPONENT_ETLS
 
 
@@ -65,7 +66,7 @@ def source_scene(source):
     }.get(source.etl_config, "unsupported")
 
 
-def inventory(data_ids=None, *, scene=None, bk_tenant_id="system", uptime_sources=None):
+def inventory(data_ids=None, *, scene=None, bk_tenant_id="system"):
     sources = models.DataSource.objects.filter(bk_tenant_id=bk_tenant_id).order_by("bk_data_id")
     if data_ids is not None:
         sources = sources.filter(bk_data_id__in=data_ids)
@@ -147,9 +148,6 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system", uptime_source
             if task.indepentent_dataid
             else UptimecheckDataAccessor.DATAID_MAP.get(task.protocol.upper())
         )
-        # 批次重试时，已切换任务仍归入原清单，使用当前任务状态重新准备同一目标。
-        if uptime_sources and task.indepentent_dataid:
-            data_id = uptime_sources.get(task.pk, data_id)
         usage = {
             "scene": "uptimecheck",
             "independent": task.indepentent_dataid,
@@ -208,7 +206,11 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system", uptime_source
         ]
         reasons = []
         state = "pending"
-        if not source.is_enable or not active or (consumers and not any(u["enabled"] for u in consumers)):
+        if (
+            not source.is_enable
+            or not active
+            or (base != "uptimecheck" and consumers and not any(u["enabled"] for u in consumers))
+        ):
             state = "skipped"
             reasons.append("来源停用、无启用结果表或使用方均停用；保留清单，不自动启用")
         else:
@@ -260,7 +262,18 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system", uptime_source
                 reasons.append("默认 VM 不存在")
             if reasons:
                 state = "blocked"
-        if source.etl_config in LEGACY_COMPONENT_ETLS:
+        if (
+            source.etl_config in {"bk_fta_event", "bk_fta_alert"}
+            or source.bk_data_id == settings.GSE_CUSTOM_EVENT_DATAID
+        ):
+            state = "excluded"
+            reasons = ["第三方告警和 GSE 内置事件不参与本次迁移"]
+            target = {"type": "unchanged", "cluster_ids": []}
+        elif source.etl_config == EtlConfigs.BK_UPTIMECHECK_HEARTBEAT.value:
+            state = "excluded"
+            reasons = ["拨测心跳不属于拨测任务指标，保留原链路"]
+            target = {"type": "unchanged", "cluster_ids": []}
+        elif source.etl_config in LEGACY_COMPONENT_ETLS:
             state = "retired"
             reasons = ["已确认废弃的最早期内置组件；仅显式 legacy-component 步骤停用来源并清理 Transfer，保留表和存储"]
             target = {"type": "disabled", "cluster_ids": []}

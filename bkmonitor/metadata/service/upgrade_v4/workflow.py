@@ -45,60 +45,44 @@ def allocate_vms(items, choices, *, vm_cluster_name=None, by_scene=(), by_biz=()
 
 def plan_batch(items, options):
     blocked = {item["data_id"]: item["reasons"] for item in items if item["state"] == "blocked"}
+    skipped = {i["data_id"]: i["reasons"] for i in items if i["state"] in {"skipped", "retired"}}
     pending = [item for item in items if item["state"] == "pending"]
-    choices = vm_choices()
-    assigned = allocate_vms(
-        pending,
-        choices,
-        vm_cluster_name=options["vm_cluster_name"],
-        by_scene=options["vm_for_scene"],
-        by_biz=options["vm_for_biz"],
-        by_data_id=options["vm_for_data_id"],
-    )
+    # 有阻塞项时整批停止，避免 VM 分配条件掩盖来源的阻塞原因。
+    choices, assigned = {}, {}
+    if not blocked:
+        choices = vm_choices()
+        assigned = allocate_vms(
+            pending,
+            choices,
+            vm_cluster_name=options["vm_cluster_name"],
+            by_scene=options["vm_for_scene"],
+            by_biz=options["vm_for_biz"],
+            by_data_id=options["vm_for_data_id"],
+        )
     summary = {
         "待迁移": len(pending),
         "指标分配": dict(Counter(assigned.values())),
         "需单独处理": list(blocked),
-        "跳过": len(items) - len(pending) - len(blocked),
+        "跳过": len(skipped),
     }
     return pending, {
         "summary": summary,
         "vm_choices": choices,
         "vm_by_data_id": assigned,
         "blocked": blocked,
+        "skipped": skipped,
     }
 
 
 def batch_sources(selected):
-    uptime_sources = {
-        use["task_id"]: item["data_id"]
-        for item in selected
-        for use in item["consumers"]
-        if use["scene"] == "uptimecheck"
-    }
-    return inventory([item["data_id"] for item in selected], uptime_sources=uptime_sources)["items"]
-
-
-def uptime_tasks(active, pending):
-    """只给本次已成功建链且尚未切换的运行中任务下发。"""
-    running = {
-        use["task_id"]
-        for item in pending
-        for use in item["consumers"]
-        if use["scene"] == "uptimecheck" and use["enabled"] and not use["independent"]
-    }
-    return [
-        task
-        for row in active
-        if "uptimecheck" in row["scenes"]
-        for target in row.get("results", [])
-        if not target.get("skipped")
-        for task in target.get("task_ids", [])
-        if task in running
-    ]
+    return inventory([item["data_id"] for item in selected])["items"]
 
 
 def verified_sources(active, verification):
-    """仅从本次验收通过且有输出的原始来源中选取，不清理拨测共享来源。"""
+    """只交接本次原地建链且自身有输出的来源，兼容旧报告的拨测目标。"""
     passed = {row["data_id"] for row in verification["results"] if row["assessment"]["state"] == "has_output"}
-    return [row["data_id"] for row in active if row["data_id"] in passed and "uptimecheck" not in row["scenes"]]
+    return [
+        row["data_id"]
+        for row in active
+        if row["data_id"] in passed and row["data_id"] in row.get("target_data_ids", [row["data_id"]])
+    ]

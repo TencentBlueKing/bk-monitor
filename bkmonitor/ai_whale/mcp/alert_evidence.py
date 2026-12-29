@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import math
@@ -86,6 +87,28 @@ _ALERT_DOC_FIELDS = [
 _JSON_IN_TEXT = re.compile(r"""[\[{]\s*["'{\[]""")
 # Allow colons inside cluster values (host:port) but not in bare bracketed key/value text.
 _DESCRIPTION_CONTAINER = re.compile(r"\{|\[(?![-\w. /]*(?:\([-\w. :/]+\)[-\w. /]*)*\])")
+_ENTITY_PLACEHOLDER_RE = re.compile(
+    r"\$\{(?:APMService|BcsCluster|BcsNamespace|BcsWorkload|BcsService|BcsPod|K8sPod|BkNodeHost|Alert|Strategy):"
+    r"([^{}\[\]\"'`<>=\r\n]{1,160})\}"
+)
+_WORKSPACE_VERSION_PARAM_RE = re.compile(r"\?workspace_version_id=\d+&|(?:\?|&)workspace_version_id=\d+\b")
+_PAIRED_BOLD_OR_CODE_RE = re.compile(r"`[^`\r\n]+`|(?<![\\*a-zA-Z0-9_])\*\*(?!\s)([^*\r\n]+?)(?<![\\\s])\*\*(?!\*)")
+
+
+def _unwrap_entity_placeholders(text: str) -> str:
+    """Unwrap structured UI entity chips (`${APMService:foo}`) while leaving JSON/PromQL braces untouched."""
+    if "workspace_version_id=" in text:
+        text = _WORKSPACE_VERSION_PARAM_RE.sub(lambda m: "?" if m.group(0).endswith("&") else "", text)
+    if "${" not in text:
+        return text
+    return _ENTITY_PLACEHOLDER_RE.sub(r"\1", text)
+
+
+def _unwrap_card_markdown(text: str) -> str:
+    text = _unwrap_entity_placeholders(text)
+    if "**" not in text:
+        return text
+    return _PAIRED_BOLD_OR_CODE_RE.sub(lambda m: m.group(1) if m.group(1) is not None else m.group(0), text)
 
 
 def _sanitize_alert_description(value: Any, *, max_length: int = 300) -> str:
@@ -119,7 +142,7 @@ def _sanitize_evidence_text(value: Any, *, max_length: int = 160, container_patt
     if value is None:
         return ""
     if isinstance(value, str):
-        value = ROUTE_PARAMETER.sub(r":\1", value)
+        value = _unwrap_entity_placeholders(ROUTE_PARAMETER.sub(r":\1", value))
         # A diagnostic message can have a label before its JSON body. Never echo an
         # ambiguous fragment if the remaining text is not one complete document.
         if marker := container_pattern.search(value):
@@ -353,7 +376,7 @@ def _project_strategy_snapshot(raw: Any, severity: int | None) -> dict[str, Any]
 _NUMBERED_PREFIX_RE = re.compile(r"^\s*\d+(?:\.(?!\d)|[、)）])\s*")
 _SOURCE_LABELS = frozenset({"数据来源", "结论来源", "受限证据"})
 _SUGGESTION_LABELS = frozenset({"处理建议"})
-_CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论"})
+_CONCLUSION_LABELS = frozenset({"告警原因", "关联故障结论", "故障结论", "故障根因"})
 _CONCLUSION_METADATA = frozenset({"告警问题", "分析范围", "数据范围", "分析方式", "已核验关联告警", "恢复中"})
 _PROMQL_LABEL = re.compile(r'[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*(=~|!~|!=|=)[ \t]*("(?:[^"\\\r\n]|\\.)*")[ \t]*([,}])')
 _PROMQL_QUOTED = r"""(?:"(?:[^"\\\r\n]|\\.)*"|(?<!\w)'(?:[^'\\\r\n]|\\.)*')"""
@@ -567,6 +590,7 @@ def _next_suggestion_boundary(text: str, pos: int, calls: list[bool]) -> re.Matc
 
 def _suggestion_lines(text: str) -> list[str]:
     """Sanitize prose and JSON separately from PromQL, including multiline JSON."""
+    text = _unwrap_entity_placeholders(text)
     if len(text) > MAX_JSON_DECODE_LEN and _DESCRIPTION_CONTAINER.search(text):
         return []
     text = _join_multiline_label_calls(ROUTE_PARAMETER.sub(r":\1", text)) + "\n"
@@ -626,12 +650,77 @@ def _suggestion_lines(text: str) -> list[str]:
 
 
 def _is_linked_diagnosis(raw: dict[str, Any], cards: list[Any]) -> bool:
-    if str(raw.get("source_type") or "") == "incident_context":
+    if str(raw.get("source_type") or "") in {"incident_context", "incident_analysis"}:
         return True
     for card in cards:
         if isinstance(card, dict) and isinstance(card.get("data"), dict) and card["data"].get("variant") == "linked":
             return True
     return False
+
+
+_PANEL_TOOL_TO_CARD_TYPE = {
+    "search_logs": "alert_log",
+    "search_spans": "alert_trace",
+}
+_PANEL_NAME_TO_CARD_TYPE = {
+    "log": "alert_log",
+    "trace": "alert_trace",
+}
+
+
+def _accepts_keyword_arg(fn: Any, arg_name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == arg_name:
+            return True
+    return False
+
+
+def _make_diagnosis_resource_permission(
+    actor: WhaleActor | None,
+    bk_biz_id: int | None,
+    alert_id: str,
+) -> tuple[Any, dict[str, tuple[str, dict[str, Any]]]]:
+    """Build a `resource_permission` callback for `load_and_project_alert_diagnosis` sharing panel IAM results."""
+    cache: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+    pre_omitted: dict[str, tuple[str, dict[str, Any]]] = {}
+
+    def check_panel(card_type: str, scope: Any) -> tuple[str, dict[str, Any]]:
+        ctx = scope if isinstance(scope, dict) else {}
+        key = (card_type, json.dumps(ctx, sort_keys=True, ensure_ascii=False, default=str))
+        if key not in cache:
+            cache[key] = _authorize_diagnosis_panel_detail(actor, bk_biz_id, alert_id, card_type, ctx)
+        return cache[key]
+
+    def resource_permission(tool_name: str, scope: Any) -> Any:
+        card_type = _PANEL_TOOL_TO_CARD_TYPE.get(str(tool_name or ""))
+        if not card_type:
+            return {"decision": "authorization_unavailable", "resource_verified": False}
+        bucket, detail = check_panel(card_type, scope)
+        if bucket == "allowed":
+            return "granted"
+        pre_omitted[card_type] = (bucket, detail)
+        res = detail.get("resource") if isinstance(detail.get("resource"), dict) else {}
+        raw_id = res.get("index_set_id") if card_type == "alert_log" else res.get("app_name")
+        verified_id = "" if raw_id is None or isinstance(raw_id, bool) else str(raw_id).strip()
+        decision_val = (
+            "unsupported_log_index_set"
+            if bucket == "unsupported"
+            else ("permission_denied" if bucket == "denied" else "authorization_unavailable")
+        )
+        return {
+            "decision": decision_val,
+            "resource_verified": bool(verified_id),
+            "resource_id": verified_id,
+            "action_id": str(detail.get("action_id") or ""),
+            "apply_url": str(detail.get("apply_url") or ""),
+        }
+
+    resource_permission.check_panel = check_panel  # type: ignore[attr-defined]
+    return resource_permission, pre_omitted
 
 
 def _authorize_diagnosis_panel_detail(
@@ -726,6 +815,12 @@ def _authorize_diagnosis_panel(
     return _authorize_diagnosis_panel_detail(actor, bk_biz_id, alert_id, card_type, query_context)[0]
 
 
+def _card_text_content(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("content")
+    return _unwrap_card_markdown(value).strip() if isinstance(value, str) else ""
+
+
 def _extract_plain_diagnosis_summary(raw: dict[str, Any]) -> str:
     raw_summary = raw.get("summary")
     if isinstance(raw_summary, dict):
@@ -741,6 +836,57 @@ def _extract_plain_diagnosis_summary(raw: dict[str, Any]) -> str:
     return ""
 
 
+def _collect_loader_omitted_panels(
+    raw: dict[str, Any],
+    pre_omitted_panels: dict[str, tuple[str, dict[str, Any]]] | None,
+    *,
+    include_traces: bool,
+    include_logs: bool,
+) -> tuple[dict[str, tuple[str, dict[str, Any]]], bool]:
+    """Recover subpanel omissions produced inside `load_and_project_alert_diagnosis(resource_permission=...)`."""
+    collected: dict[str, tuple[str, dict[str, Any]]] = {}
+    skipped = False
+    if pre_omitted_panels:
+        for card_type, entry in pre_omitted_panels.items():
+            if card_type == "alert_trace" and not include_traces:
+                skipped = True
+                continue
+            if card_type == "alert_log" and not include_logs:
+                skipped = True
+                continue
+            collected[card_type] = entry
+
+    panel_notices = raw.get("panel_notices") if isinstance(raw.get("panel_notices"), list) else []
+    for notice in panel_notices:
+        if not isinstance(notice, dict):
+            continue
+        card_type = _PANEL_NAME_TO_CARD_TYPE.get(str(notice.get("panel") or ""))
+        if not card_type or card_type in collected:
+            continue
+        if card_type == "alert_trace" and not include_traces:
+            skipped = True
+            continue
+        if card_type == "alert_log" and not include_logs:
+            skipped = True
+            continue
+        reason = str(notice.get("reason") or "authorization_unavailable")
+        bucket = (
+            "unsupported"
+            if reason == "unsupported_log_index_set"
+            else ("denied" if reason == "permission_denied" else "unavailable")
+        )
+        collected[card_type] = (
+            bucket,
+            {
+                "reason": reason,
+                "action_id": str(notice.get("action_id") or "") if reason == "permission_denied" else "",
+                "resource": {},
+                "apply_url": sanitize_apply_url(notice.get("apply_url", "")) if reason == "permission_denied" else "",
+            },
+        )
+    return collected, skipped
+
+
 def _project_diagnosis(
     raw: dict[str, Any],
     *,
@@ -749,6 +895,8 @@ def _project_diagnosis(
     alert_id: str = "",
     include_traces: bool = True,
     include_logs: bool = True,
+    panel_authorizer: Any = None,
+    pre_omitted_panels: dict[str, tuple[str, dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {"status": "unavailable"}
@@ -763,21 +911,16 @@ def _project_diagnosis(
     out: dict[str, Any] = {"status": mapped, "raw_status": status}
     alert_summary = raw.get("alert_summary") if isinstance(raw.get("alert_summary"), dict) else {}
 
-    if mapped != "available":
-        if raw.get("hint"):
-            out["message"] = _sanitize_evidence_text(raw["hint"], max_length=200)
-        if alert_summary.get("trigger_note"):
-            out["trigger_note"] = _sanitize_evidence_text(alert_summary["trigger_note"], max_length=200)
-        return out
-
     cards = raw.get("cards") if isinstance(raw.get("cards"), list) else []
+    raw_source = str(raw.get("source_type") or "")
     linked = _is_linked_diagnosis(raw, cards)
+    linked_source_type = "incident_analysis" if raw_source == "incident_analysis" else "incident_context"
     if linked:
         if actor is None or bk_biz_id is None:
             return {
                 "status": "forbidden",
                 "raw_status": status,
-                "source_type": "incident_context",
+                "source_type": linked_source_type,
                 "message": "当前账号无权查看关联故障诊断。",
             }
         try:
@@ -786,29 +929,64 @@ def _project_diagnosis(
             return {
                 "status": "forbidden",
                 "raw_status": status,
-                "source_type": "incident_context",
+                "source_type": linked_source_type,
                 "message": "当前账号无权查看关联故障诊断。",
             }
         except (AuthorizationUnavailable, Exception):
             return {
                 "status": "unavailable",
                 "raw_status": status,
-                "source_type": "incident_context",
+                "source_type": linked_source_type,
                 "message": "权限服务暂不可用，暂时无法读取关联故障诊断。",
             }
 
+    loader_omitted, loader_skipped = _collect_loader_omitted_panels(
+        raw,
+        pre_omitted_panels,
+        include_traces=include_traces,
+        include_logs=include_logs,
+    )
+    if mapped != "available" and status not in {
+        "permission_denied",
+        "unsupported_log_index_set",
+        "authorization_unavailable",
+    }:
+        if raw.get("hint"):
+            out["message"] = _sanitize_evidence_text(raw["hint"], max_length=200)
+        if alert_summary.get("trigger_note"):
+            out["trigger_note"] = _sanitize_evidence_text(alert_summary["trigger_note"], max_length=200)
+        return out
+    if mapped != "available" and not loader_omitted and not loader_skipped:
+        if raw.get("hint"):
+            out["message"] = _sanitize_evidence_text(raw["hint"], max_length=200)
+        if alert_summary.get("trigger_note"):
+            out["trigger_note"] = _sanitize_evidence_text(alert_summary["trigger_note"], max_length=200)
+        return out
+
     source_type = (
-        "incident_context"
+        linked_source_type
         if linked
-        else ("mock" if raw.get("is_mock") is True or raw.get("source_type") == "mock" else "independent_report")
+        else ("mock" if raw.get("is_mock") is True or raw_source == "mock" else "independent_report")
+    )
+    raw_summary_meta = raw.get("summary") if isinstance(raw.get("summary"), dict) else {}
+    raw_incident_id = str(raw_summary_meta.get("incident_id") or "").strip()
+    incident_id = (
+        raw_incident_id
+        if source_type == "incident_analysis" and re.fullmatch(r"[1-9][0-9]{0,19}", raw_incident_id)
+        else ""
     )
 
     authorized_card_types: list[str] = []
     omitted_panels: list[str] = []
     omitted_panel_reasons: dict[str, str] = {}
     omitted_panel_details: dict[str, dict[str, Any]] = {}
+    for omitted_card_type, (omitted_bucket, omitted_detail) in loader_omitted.items():
+        omitted_panels.append(omitted_card_type)
+        omitted_panel_reasons[omitted_card_type] = omitted_bucket
+        omitted_panel_details[omitted_card_type] = omitted_detail
+
     has_conclusion_card = False
-    skipped_by_caller = False
+    skipped_by_caller = loader_skipped
     conclusion = ""
     summary_fallback = ""
     finding_fallback = ""
@@ -835,9 +1013,13 @@ def _project_diagnosis(
             skipped_by_caller = True
             continue
         qctx = card.get("query_context") if isinstance(card.get("query_context"), dict) else {}
-        decision, panel_detail = _authorize_diagnosis_panel_detail(actor, bk_biz_id, alert_id, card_type, qctx)
+        if panel_authorizer is not None:
+            decision, panel_detail = panel_authorizer(card_type, qctx)
+        else:
+            decision, panel_detail = _authorize_diagnosis_panel_detail(actor, bk_biz_id, alert_id, card_type, qctx)
         if decision != "allowed":
-            omitted_panels.append(card_type)
+            if card_type not in omitted_panel_reasons:
+                omitted_panels.append(card_type)
             omitted_panel_reasons[card_type] = decision
             omitted_panel_details[card_type] = panel_detail
             continue
@@ -850,10 +1032,8 @@ def _project_diagnosis(
                 if not isinstance(field, dict):
                     continue
                 label = _sanitize_evidence_text(field.get("label"), max_length=40).rstrip("：: ")
-                raw_val = field.get("value")
-                if isinstance(raw_val, dict):
-                    raw_val = raw_val.get("content")
-                if not isinstance(raw_val, str) or not raw_val.strip():
+                raw_val = _card_text_content(field.get("value"))
+                if not raw_val:
                     continue
                 if label in _SOURCE_LABELS:
                     continue
@@ -866,7 +1046,7 @@ def _project_diagnosis(
                 if not clean_val:
                     continue
                 findings.append({"label": label or "结论", "value": clean_val})
-                # The loader prepends the alert title as a summary field, even for suggestion-only reports.
+                # Scope/metadata fields (and legacy prepended alert problem rows) never count as conclusions.
                 if label in _CONCLUSION_METADATA:
                     continue
                 if label in _CONCLUSION_LABELS:
@@ -895,8 +1075,8 @@ def _project_diagnosis(
                 dimension_findings.append(entry)
 
         elif card_type == "alert_trace":
-            if isinstance(data.get("summary"), str) and data["summary"].strip():
-                trace_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            if raw_trace_summary := _card_text_content(data.get("summary")):
+                trace_summary = _sanitize_evidence_text(raw_trace_summary, max_length=400)
             panel_app = str(qctx.get("app_name") or "").strip()
             for row in (data.get("items") or [])[:5]:
                 if not isinstance(row, dict):
@@ -930,8 +1110,8 @@ def _project_diagnosis(
                     trace_findings.append(entry)
 
         elif card_type == "alert_log":
-            if isinstance(data.get("summary"), str) and data["summary"].strip():
-                log_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            if raw_log_summary := _card_text_content(data.get("summary")):
+                log_summary = _sanitize_evidence_text(raw_log_summary, max_length=400)
             # Never project raw log sample bodies (`sample` / `demo_log`); keep only clustering pattern & count.
             for row in (data.get("items") or [])[:5]:
                 if not isinstance(row, dict):
@@ -945,8 +1125,8 @@ def _project_diagnosis(
                     log_findings.append(entry)
 
         elif card_type == "alert_event":
-            if isinstance(data.get("summary"), str) and data["summary"].strip():
-                event_summary = _sanitize_evidence_text(data["summary"], max_length=400)
+            if raw_event_summary := _card_text_content(data.get("summary")):
+                event_summary = _sanitize_evidence_text(raw_event_summary, max_length=400)
             for grp in (data.get("groups") or [])[:5]:
                 if not isinstance(grp, dict):
                     continue
@@ -1031,7 +1211,10 @@ def _project_diagnosis(
             "message": "当前选择范围内没有可展示的诊断内容。",
         }
 
+    out["status"] = "available"
     out["source_type"] = source_type
+    if incident_id:
+        out["incident_id"] = incident_id
     out["card_types"] = visible_card_types
     out["summary"] = conclusion
     if conclusion:
@@ -1251,6 +1434,33 @@ def _fetch_logs_summary(
     if scope is None:
         if not relations:
             return {"status": "insufficient_correlation", "reason": "该告警未配置关联日志索引集"}
+        if len(relations) == 1 and isinstance(relations[0], dict):
+            row0 = relations[0]
+            cand_id = row0.get("index_set_id")
+            row_biz = row0.get("bk_biz_id")
+            if (
+                type(cand_id) is int
+                and cand_id > 0
+                and (row_biz in (None, "") or parse_strict_biz_id(row_biz) == bk_biz_id)
+            ):
+                meta_status, _ = _invoke_tool(
+                    session, {"tool_name": "get_index_set_fields", "tool_args": {"index_set_id": cand_id}}
+                )
+                if meta_status == "permission_denied":
+                    return {"status": "permission_denied"}
+                if meta_status in {"ok", "partial"}:
+                    linked_payload: dict[str, Any] = {
+                        "status": "linked_only",
+                        "index_set_id": cand_id,
+                        "index_set_count": 1,
+                        "reason": "已发现唯一关联日志索引集，需通过深度提问按具体关键词检索",
+                    }
+                    raw_kw = row0.get("keyword") or row0.get("query_string")
+                    if isinstance(raw_kw, str) and raw_kw.strip():
+                        clean_kw = _sanitize_evidence_text(raw_kw, max_length=160)
+                        if clean_kw:
+                            linked_payload["keyword"] = clean_kw
+                    return linked_payload
         return {
             "status": "linked_only",
             "index_set_count": len(relations),
@@ -1607,25 +1817,31 @@ def get_alert_evidence(
             )
         )
     if include_diagnosis:
-        tasks.append(
-            (
-                "diagnosis",
-                lambda: _project_diagnosis(
-                    diag_loader(
-                        alert_id=alert_id,
-                        bk_biz_id=resolved_biz,
-                        components=["report"],
-                        tenant_id=actor.tenant_id,
-                        username=actor.username,
-                    ),
-                    actor=actor,
-                    bk_biz_id=resolved_biz,
-                    alert_id=alert_id,
-                    include_traces=include_traces,
-                    include_logs=include_logs,
-                ),
+
+        def _load_and_project_diagnosis() -> dict[str, Any]:
+            res_perm, pre_omitted = _make_diagnosis_resource_permission(actor, resolved_biz, alert_id)
+            loader_kwargs: dict[str, Any] = {
+                "alert_id": alert_id,
+                "bk_biz_id": resolved_biz,
+                "components": ["report"],
+                "tenant_id": actor.tenant_id,
+                "username": actor.username,
+            }
+            if _accepts_keyword_arg(diag_loader, "resource_permission"):
+                loader_kwargs["resource_permission"] = res_perm
+            raw_diag = diag_loader(**loader_kwargs)
+            return _project_diagnosis(
+                raw_diag,
+                actor=actor,
+                bk_biz_id=resolved_biz,
+                alert_id=alert_id,
+                include_traces=include_traces,
+                include_logs=include_logs,
+                panel_authorizer=res_perm.check_panel,
+                pre_omitted_panels=pre_omitted,
             )
-        )
+
+        tasks.append(("diagnosis", _load_and_project_diagnosis))
     if include_instances and alert_info is not None:
         tasks.append(
             (
@@ -1676,10 +1892,20 @@ def get_alert_evidence(
         # Non-blocking shutdown so timed-out threads never stall the API response past APIGW timeout.
         pool.shutdown(wait=False, cancel_futures=True)
 
+    diag_res = results["diagnosis"] if isinstance(results["diagnosis"], dict) else {}
+    if diag_res.get("omitted_panels"):
+        omitted_details = (
+            diag_res.get("omitted_panel_details") if isinstance(diag_res.get("omitted_panel_details"), dict) else {}
+        )
+        if any(isinstance(d, dict) and d.get("reason") == "permission_denied" for d in omitted_details.values()):
+            warnings.append("部分已有诊断信息因关联观测资源权限受限已省略，不等同于无异常数据。")
+        else:
+            warnings.append("部分已有诊断信息因索引类型暂不支持或权限核验暂不可用已省略。")
+
     partial = (
         bool(warnings)
         or strategy_summary["status"] != "ok"
-        or bool(isinstance(results["diagnosis"], dict) and results["diagnosis"].get("omitted_panels"))
+        or bool(diag_res.get("omitted_panels"))
         or any(
             isinstance(results[k], dict)
             and results[k].get("status") in {"partial", "timeout", "unavailable", "permission_denied", "forbidden"}

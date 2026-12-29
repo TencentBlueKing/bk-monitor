@@ -4,8 +4,6 @@ import json
 from copy import deepcopy
 from unittest import TestCase, mock
 
-from django.test import override_settings
-
 from apm_web.llm.adapter.utils import CONTENT_FIELDS
 from apm_web.llm.resources import ListFlowsResource, ListTracesResource
 from apm_web.llm.tokens import TokenCounter
@@ -13,7 +11,6 @@ from apm_web.llm.tokens import TokenCounter
 
 class FlowLoadingTests(TestCase):
     def setUp(self):
-        self.enterContext(override_settings(LLM_BIZ_LIST=[11]))
         self.topology = mock.Mock(service_names=["agent-service"])
         self.topology.get_system.return_value = {"is_support_llm": True, "product": "default"}
         self.enterContext(mock.patch("apm_web.llm.resources.EntitySet", return_value=self.topology))

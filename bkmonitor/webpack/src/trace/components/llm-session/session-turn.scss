@@ -1,0 +1,182 @@
+.llm-session-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+
+  .ai-assistant-message,
+  .ai-assistant-message-content .ai-markdown-body {
+    min-width: 0;
+    color: #111214;
+  }
+
+  // chat-x 默认使用正文的 85%，在小字号下保持代码可读。
+  .ai-markdown-body code,
+  .ai-markdown-body pre {
+    font-size: var(--ai-font-size);
+  }
+
+  .turn-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 32px;
+    padding: 3px 10px;
+
+    // 将高亮背景延伸到两侧留白，状态和 Trace 入口仍与正文对齐。
+    margin-inline: -10px;
+    border-radius: 6px;
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition: background-color 120ms ease;
+
+      .turn-trace {
+        transition: opacity 120ms ease;
+      }
+    }
+
+    &:hover,
+    &:has(:focus-visible) {
+      background-color: #f2f6fc;
+
+      .turn-toggle:not(.is-failed) {
+        color: #63656e;
+      }
+
+      .turn-trace {
+        opacity: 1;
+      }
+    }
+
+    .turn-toggle,
+    .turn-trace {
+      height: 26px;
+      font-size: var(--ai-font-size);
+      line-height: var(--ai-line-height);
+    }
+
+    .turn-toggle {
+      color: #8993a6;
+
+      &[aria-expanded='false'] img {
+        transform: rotate(-90deg);
+      }
+
+      &.is-failed {
+        color: #ea3636;
+      }
+    }
+
+    .turn-label {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+
+      img {
+        width: 12px;
+        height: 12px;
+      }
+    }
+
+    .turn-trace {
+      opacity: 0;
+
+      @media (hover: none) {
+        opacity: 1;
+      }
+    }
+  }
+
+  .turn-process {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 6px 0;
+    margin-top: -4px;
+    border-block: 1px solid #dce7ff;
+
+    .process-hint {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      min-height: 26px;
+      color: #8993a6;
+    }
+
+    .ai-reasoning-message,
+    .ai-toolcall-render {
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .ai-reasoning-message-title {
+      height: 26px;
+    }
+
+    .ai-reasoning-message-content .ai-markdown-body {
+      color: #8993a6;
+    }
+
+    .ai-toolcall-render {
+      gap: 4px;
+    }
+
+    .ai-toolcall-render-header {
+      // 将上下各 4px 的行间距纳入点击区域，悬停时整行高亮。
+      min-height: 34px;
+      margin-block: -4px;
+      line-height: 22px;
+      color: #9299a8;
+
+      &:hover {
+        background-color: #f0f3f8;
+      }
+
+      .ai-toolcall-icon,
+      .toolcall-header-title {
+        color: inherit;
+      }
+
+      .toolcall-header-result.is-success {
+        color: #27a64a;
+      }
+    }
+
+    .ai-toolcall-render-content {
+      gap: 7px;
+    }
+
+    .ai-toolcall-desc {
+      padding-inline: 14px;
+      line-height: 22px;
+      border-radius: 3px;
+
+      .desc-title {
+        padding: 8px 0 1px;
+        font-weight: 500;
+      }
+
+      .desc-panel {
+        padding-bottom: 11px;
+        white-space: pre-wrap;
+      }
+
+      .desc-panel-item {
+        line-height: 22px;
+      }
+    }
+
+    // 工具未采集描述时，省略 chat-x 生成的空描述面板，保留参数和返回内容。
+    .ai-toolcall-render-content > .ai-toolcall-desc:first-child:has(.desc-panel > span:only-child:empty) {
+      display: none;
+    }
+  }
+
+  // 只读回放不展示工具结果、代码块内置的操作按钮。
+  .ai-toolcall-desc .desc-copy,
+  .code-content-header .ai-tool-btn {
+    display: none;
+  }
+}

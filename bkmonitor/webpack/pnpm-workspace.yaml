@@ -30,6 +30,8 @@ overrides:
   'dayjs': '1.11.18'
   # chat-x / ai-blueking 与 trace 共用同一版 bkui-vue，构建时再按 trace 的解析结果去重
   '@blueking/chat-x>bkui-vue': 2.0.2-beta.97
+  # 卡片和聊天容器需要共用同一个 Generative UI 运行时，beta.2 同时支持流式追加指令。
+  '@blueking/ai-whale-cards@0.1.8>@blueking/chat-x': 3.2.1-beta.2
   '@blueking/ai-blueking>bkui-vue': 2.0.2-beta.97
 
 publicHoistPattern:
@@ -44,7 +46,8 @@ minimumReleaseAgeExclude:
   - '@blueking/rum-web@0.1.5 || 0.1.9 || 0.1.11'
   - '@blueking/chat-x@3.1.0-beta.6 || 3.1.1 || 3.2.1-beta.1'
   - '@blueking/ai-blueking@3.2.1-beta.1'
-  - '@blueking/ai-whale-cards@0.1.4 || 0.1.6 || 0.1.7'
+  - '@blueking/ai-whale-cards@0.1.8'
+  - '@blueking/chat-helper@3.2.0-beta.11'
 
 allowBuilds:
   '@biomejs/biome': true

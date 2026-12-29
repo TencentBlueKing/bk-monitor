@@ -10,6 +10,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from apps import generic
+from apps.exceptions import ValidationError
 from apps.api.modules.transfer import modify_result_table_after
 from apps.log_databus.handlers.collector import base as collector
 from apps.log_databus.handlers.collector.host import HostCollectorHandler
@@ -362,6 +363,37 @@ class TestCollectorUpdateGuard(TestCase):
             self.index.refresh_from_db()
             self.assertEqual(self.index.target_fields, ["new"])
             self.assertEqual(self.index.sort_fields, [])
+
+    def test_initial_custom_update_applies_report_tags(self):
+        CollectorConfig.objects.filter(pk=self.config.pk).update(index_set_id=None, table_id=None)
+        self.config.refresh_from_db()
+        handler = collector.CollectorHandler(data=self.config)
+        with (
+            patch.object(handler, "build_bk_data_name", return_value=self.config.bk_data_name),
+            patch.object(handler, "build_scene_labels", return_value={}),
+            patch.object(etl.EtlHandler, "get_instance") as get_etl,
+        ):
+            get_etl.return_value.update_or_create.return_value = {"index_set_id": self.index.pk}
+            handler.custom_update(
+                collector_config_name="sample", category_id="application", storage_cluster_id=2, tags=["trpc"]
+            )
+
+        self.index.refresh_from_db()
+        self.assertTrue(
+            collector.IndexSetTag.objects.filter(
+                pk__in=self.index.tag_ids, name="trpc", value="report", space_uid=self.index.space_uid
+            ).exists()
+        )
+
+    def test_invalid_report_tags_fail_before_remote_write(self):
+        self.index.tag_ids = [str(10000000 + i) for i in range(28)]
+        self.index.save(update_fields=["tag_ids"])
+        with self._existing_custom_write() as (handler, _, submit, enqueue):
+            with self.assertRaises(ValidationError):
+                handler.custom_update(collector_config_name="sample", storage_cluster_id=2, tags=["a", "b", "c"])
+            submit.assert_not_called()
+            enqueue.assert_not_called()
+        self.assertFalse(collector.IndexSetTag.objects.filter(value="report").exists())
 
     def test_custom_update_preserves_latest_omitted_fields_after_lock(self):
         # 请求校验后另一笔更新提交，处理器仍持有旧采集项对象。

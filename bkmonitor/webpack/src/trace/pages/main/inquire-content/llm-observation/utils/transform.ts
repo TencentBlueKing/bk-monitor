@@ -284,6 +284,17 @@ export function collectSearchMatchSpanIds(flow: LlmFlowSpan[], keyword: string):
     .map(span => span.span_id);
 }
 
+/**
+ * 收集模型执行错误的 spanId：status.code === 2 且 gen_ai 归类命中指定 span_type 集合。
+ * 与顶部错误分项的条件一致，保留正常调用不参与命中。
+ */
+export function collectErrorClassifyMatchSpanIds(flow: LlmFlowSpan[], spanTypes: string[]): string[] {
+  if (!spanTypes.length) return [];
+  return collectSpanList(flow)
+    .filter(span => isErrorSpan(span) && spanTypes.includes(resolveSpanKind(span) || ''))
+    .map(span => span.span_id);
+}
+
 /** 从 Span attributes 读取 usage，总 Tokens 与统计卡一致：输入 + 输出 */
 export function pickSpanTokenUsage(span: LlmFlowSpan): {
   cacheRead: number;

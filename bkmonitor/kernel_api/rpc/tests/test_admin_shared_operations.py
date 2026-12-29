@@ -53,6 +53,10 @@ def test_discovery_and_dispatch_share_source_contract(monkeypatch, operation, so
         (False, "bk_monitor", "admin.environment.info", False),
         (True, "demo-log", "admin.datasource.gse_route", True),
         (True, "demo-log", "admin.environment.info", False),
+        (True, "demo-log", "admin.datasource.share", False),
+        (True, "demo-log", "admin.datasource.namespace_list", False),
+        (False, "demo-admin", "admin.datasource.share", False),
+        (True, "demo-admin", "admin.datasource.share", True),
         (True, "demo-other", "admin.datasource.gse_route", False),
     ],
 )

@@ -1,84 +1,6 @@
 @import '../../../../../theme';
 
-.llm-table-expand {
-  padding: 16px 16px 16px 30px;
-  overflow: visible;
-  background-color: #f5f7fa;
-
-  /* 子表无独立滚动，打通 overflow 才能把 thead 吸到主表 body 的滚动口 */
-  .llm-table-expand-table.bk-table,
-  .bk-table {
-    overflow: visible !important;
-  }
-
-  .bk-table-header-wrapper {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    background-color: #f5f7fa;
-  }
-
-  .bk-table-body-wrapper {
-    overflow: visible !important;
-  }
-
-  .bk-table {
-    tr {
-      background-color: transparent !important;
-    }
-
-    th {
-      background-color: #fafbfd !important;
-
-      &:hover {
-        background-color: #f0f1f5 !important;
-      }
-    }
-
-    td {
-      background-color: transparent !important;
-    }
-
-    tr.hover-row > td,
-    tr:hover > td {
-      background-color: #e9edf5 !important;
-    }
-  }
-}
-
 .llm-table {
-  &.is-expandable {
-    .bk-table-body .bk-table-row {
-      cursor: pointer;
-
-      &.expanded {
-        position: sticky;
-        top: 0;
-        z-index: 3;
-
-        > td {
-          background-color: #fff;
-        }
-
-        &.is-sticky-released {
-          position: relative;
-          top: auto;
-          z-index: auto;
-        }
-      }
-    }
-
-    .llm-table-expand .bk-table-header-wrapper {
-      top: 42px;
-    }
-
-    &.is-expand-sticky-released {
-      .llm-table-expand .bk-table-header-wrapper {
-        top: 0;
-      }
-    }
-  }
-
   .llm-table-skeleton {
     padding-top: 8px;
   }
@@ -112,29 +34,9 @@
       }
     }
 
-    tr {
-      &.is-expanded-row {
-        td {
-          padding: 0 !important;
-          overflow: visible !important;
-
-          > .cell {
-            overflow: visible !important;
-          }
-        }
-      }
-    }
-
     td {
       .cell {
         color: #4d4f56;
-      }
-    }
-
-    th.is-no-padding-left,
-    td.is-no-padding-left {
-      .cell {
-        padding-left: 0;
       }
     }
   }
@@ -211,10 +113,17 @@
   }
 
   .llm-table-link {
-    color: #3a84ff;
+    min-width: 24px;
+    height: 24px;
+    padding: 0 8px;
+    margin-left: -8px;
+    font: inherit;
+    font-weight: 700;
+    border-radius: 2px;
 
-    &.is-strong {
-      font-weight: 700;
+    &:focus-visible {
+      outline: 2px solid $primary-color;
+      outline-offset: -2px;
     }
   }
 

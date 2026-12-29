@@ -26,41 +26,43 @@
 
 import { toRaw } from 'vue';
 
+import { checkIsRoot } from '../utils';
+
 import type { IEntity, ITopoNode } from './types/topo';
 import type { ITargetInfo } from 'monitor-ui/chart-plugins/plugins/caller-line-chart/use-custom';
 
-/** 根因节点样式 */
+/** 根因节点：放大、接近实心，无描边 */
 const rootNodeAttrs = {
   groupAttrs: {
-    fill: 'rgba(197, 197, 197, 0.2)',
-    stroke: '#979BA5',
+    fill: 'rgba(245, 88, 88, 0.9)',
+    stroke: 'transparent',
   },
   rectAttrs: {
-    stroke: '#3A3B3D',
-    fill: '#F55555',
+    stroke: '#fff',
+    fill: '#F55858',
   },
   textAttrs: {
     fill: '#fff',
   },
   textNameAttrs: {
-    fill: '#979BA5',
+    fill: '#faafaf',
   },
 };
-/** 反馈根因节点 */
+/** 反馈根因节点：圆点与根因同尺寸，标签保持橙色 */
 const feedbackRootAttrs = {
   groupAttrs: {
-    fill: 'rgba(197, 197, 197, 0.2)',
-    stroke: '#979BA5',
+    fill: 'rgba(245, 88, 88, 0.9)',
+    stroke: 'transparent',
   },
   rectAttrs: {
-    stroke: '#3A3B3D',
+    stroke: '#fff',
     fill: '#FF9C01',
   },
   textAttrs: {
     fill: '#fff',
   },
   textNameAttrs: {
-    fill: '#979BA5',
+    fill: '#faafaf',
   },
 };
 /** 告警未恢复 */
@@ -80,56 +82,78 @@ const feedbackRootAttrs = {
 //     fill: '#F55555',
 //   },
 // };
-/** 异常节点 */
+/** 异常节点默认填充；hover / selected 略提高不透明度 */
+export const ANOMALY_NODE_FILL = 'rgba(229, 64, 64, 0.6)';
+export const ANOMALY_NODE_FILL_EMPHASIZED = 'rgba(229, 64, 64, 0.64)';
+/** 节点文字，对齐设计稿 PingFang */
+export const TOPO_NODE_FONT = 'PingFang SC, Microsoft YaHei, sans-serif';
+
+/** 异常节点：去掉弱透明描边，改为偏实心 */
 const errorNodeAttrs = {
   groupAttrs: {
-    fill: 'rgba(255, 102, 102, 0.4)',
-    stroke: '#F55555',
+    fill: ANOMALY_NODE_FILL,
+    stroke: 'transparent',
   },
   rectAttrs: {
-    stroke: '#F55555',
+    stroke: '#E54040',
     fill: '#313238',
   },
   textAttrs: {
     fill: '#EAEBF0',
   },
   textNameAttrs: {
-    fill: '#FF7575',
+    fill: '#faafaf',
   },
 };
 
 /** 默认节点 */
 const normalNodeAttrs = {
   groupAttrs: {
-    fill: 'rgba(197, 197, 197, 0.2)',
-    stroke: '#979BA5',
+    fill: 'rgba(143, 159, 189, 0.35)',
+    stroke: 'transparent',
   },
   rectAttrs: {
-    stroke: '#979BA5',
+    stroke: '#8F9FBD',
     fill: '#313238',
   },
   textAttrs: {
     fill: '#EAEBF0',
   },
   textNameAttrs: {
-    fill: '#DCDEE5',
+    fill: 'rgba(255, 255, 255, 0.78)',
   },
 };
-/** 根据优先级返回 */
+/** 根因优先于异常，避免根因节点被画成普通异常圆点 */
 export const getNodeAttrs = (node: ITopoNode): typeof normalNodeAttrs => {
-  // if (node.entity?.is_on_alert) {
-  //   return { ...notRestoredAttrs };
-  // }
+  if (node?.is_feedback_root || node.entity?.is_feedback_root) {
+    return { ...feedbackRootAttrs };
+  }
+  if (checkIsRoot(node.entity)) {
+    return { ...rootNodeAttrs };
+  }
   if (node.entity?.is_anomaly) {
     return { ...errorNodeAttrs };
-  }
-  if (node?.is_feedback_root) {
-    return { ...feedbackRootAttrs };
   }
   if (node.entity?.is_root) {
     return { ...rootNodeAttrs };
   }
   return { ...normalNodeAttrs };
+};
+
+/** hover / selected 时异常圆点用略实的填充，其余状态沿用 getNodeAttrs */
+export const resolveNodeFill = (node: ITopoNode, emphasized: boolean) => {
+  const showRoot = node?.is_feedback_root || node?.entity?.is_feedback_root || checkIsRoot(node?.entity);
+  if (!showRoot && node?.entity?.is_anomaly && emphasized) return ANOMALY_NODE_FILL_EMPHASIZED;
+  return getNodeAttrs(node).groupAttrs.fill;
+};
+
+let topoMeasureCanvas: HTMLCanvasElement | null = null;
+/** 测量节点文字宽度，用于文字底和根因标签 */
+export const measureTopoText = (text: string, fontSize = 12, fontWeight: number | string = 400) => {
+  if (!topoMeasureCanvas) topoMeasureCanvas = document.createElement('canvas');
+  const context = topoMeasureCanvas.getContext('2d');
+  context.font = `${fontWeight} ${fontSize}px ${TOPO_NODE_FONT}`;
+  return context.measureText(text || '').width;
 };
 
 /**
@@ -441,7 +465,7 @@ export const typeToLinkHandle = {
 /** 根据类型判断是否可以跳转 */
 export function canJumpByType(node) {
   const type = node.entity.entity_type;
-  // @ts-ignore
+  // @ts-expect-error
   if (!(Object.hasOwn(typeToLinkHandle, type) && !!typeToLinkHandle[type])) {
     return false;
   }
@@ -513,11 +537,47 @@ export function handleToLink(node, bkzIds, incidentDetailData) {
  * @param {number} [segments=50] - 采样点数量
  * @returns {Array} - 新路径数组（格式与输入相同）
  */
+const offsetPolylinePath = (path: any[], offset: number) => {
+  const points = path
+    .filter(cmd => cmd[0] === 'M' || cmd[0] === 'L')
+    .map(cmd => ({ x: Number(cmd[1]), y: Number(cmd[2]) }));
+  if (points.length < 2) return path;
+  const segments = [];
+  for (let i = 1; i < points.length; i++) {
+    const dx = points[i].x - points[i - 1].x;
+    const dy = points[i].y - points[i - 1].y;
+    const length = Math.hypot(dx, dy) || 1;
+    const nx = (-dy / length) * offset;
+    const ny = (dx / length) * offset;
+    segments.push({
+      a: { x: points[i - 1].x + nx, y: points[i - 1].y + ny },
+      b: { x: points[i].x + nx, y: points[i].y + ny },
+    });
+  }
+  const shifted = [segments[0].a];
+  for (let i = 1; i < segments.length; i++) {
+    const prev = segments[i - 1];
+    const curr = segments[i];
+    const d = (prev.a.x - prev.b.x) * (curr.a.y - curr.b.y) - (prev.a.y - prev.b.y) * (curr.a.x - curr.b.x);
+    if (Math.abs(d) < 1e-6) {
+      shifted.push(curr.a);
+      continue;
+    }
+    const t = ((prev.a.x - curr.a.x) * (curr.a.y - curr.b.y) - (prev.a.y - curr.a.y) * (curr.a.x - curr.b.x)) / d;
+    shifted.push({ x: prev.a.x + t * (prev.b.x - prev.a.x), y: prev.a.y + t * (prev.b.y - prev.a.y) });
+  }
+  shifted.push(segments[segments.length - 1].b);
+  return [['M', shifted[0].x, shifted[0].y], ...shifted.slice(1).map(point => ['L', point.x, point.y])];
+};
+
 export const createParallelCurve = (path: any[], offset: number, shortenBy = 0, segments = 50) => {
   // 1. 检测路径类型
   const isQuadratic = path.length >= 2 && path[1][0] === 'Q'; // 二次贝塞尔曲线
   const isCubic = path.length >= 2 && path[1][0] === 'C'; // 三次贝塞尔曲线（自环边）
   const isLoop = path.length >= 4 && path[3][0] === 'C'; // 自环边可能有多个C命令
+  const isPolyline = path.length >= 2 && path[1][0] === 'L';
+
+  if (isPolyline) return offsetPolylinePath(path, offset);
 
   if (!isQuadratic && !isCubic && !isLoop) {
     console.warn('Unsupported path type for parallel curve:', path);
@@ -554,7 +614,9 @@ export const createParallelCurve = (path: any[], offset: number, shortenBy = 0, 
   // 4. 采样计算曲线长度和偏移点
   for (let i = 0; i <= segments; i++) {
     const t = i / segments;
-    let Bt, Tx, Ty;
+    let Bt: { x: number; y: number };
+    let Tx: number;
+    let Ty: number;
 
     if (isQuadratic) {
       // 二次贝塞尔曲线计算
@@ -631,6 +693,7 @@ export const createParallelCurve = (path: any[], offset: number, shortenBy = 0, 
 export const createConnectedParallelCurves = (path: any[], offset: number, shortenBy = 0, segments = 50) => {
   // 检测是否为自环边（包含多个C命令）
   const isLoop = path.length >= 4 && path[3][0] === 'C';
+  const isPolyline = path.length >= 2 && path[1]?.[0] === 'L';
 
   if (isLoop) {
     // 自环边特殊处理：使用原始路径的偏移，不添加连接线
@@ -639,6 +702,16 @@ export const createConnectedParallelCurves = (path: any[], offset: number, short
 
     // 对于自环边，不添加中间的连接线，直接返回两条平行曲线
     return [upperCurve, lowerCurve, []];
+  } else if (isPolyline) {
+    const upperCurve = createParallelCurve(path, offset, shortenBy, segments);
+    const lowerCurve = createParallelCurve(path, -offset, shortenBy, segments);
+    const upperStartPoint = upperCurve[0].slice(1);
+    const lowerStartPoint = lowerCurve[0].slice(1);
+    const connectingLine = [
+      ['M', upperStartPoint[0], upperStartPoint[1]],
+      ['L', lowerStartPoint[0], lowerStartPoint[1]],
+    ];
+    return [upperCurve, lowerCurve, connectingLine];
   } else {
     // 普通边的原有逻辑
     const upperCurve = createParallelCurve(path, offset, shortenBy, segments);

@@ -25,6 +25,7 @@
  */
 
 
+import { getFieldDisplayName, getFieldLabel } from '@/shared/lib/field-display';
 import { useApplicationStore } from '@/app/state/domains/application-store';
 import type { ApplicationStore } from '@/app/state/application-store.type';
 
@@ -38,13 +39,17 @@ import { BK_LOG_STORAGE, FieldInfoItem } from '../../app/state/store.type.ts';
  * @param store
  * @returns 返回别名，如果没有别名则返回字段名
  */
-export const getFieldNameByField = (field: { field_name: string; query_alias?: string }, store: ApplicationStore) => {
+export const getFieldNameByField = (field: { field_name: string; field_alias?: string | null; query_alias?: string }, store: ApplicationStore) => {
   if (store.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS]) {
-    return field?.query_alias || field?.field_name;
+    return getFieldDisplayName(field, store.displayFieldAliasMap);
   }
 
   return field?.field_name;
 };
+
+// 表头通过悬浮提示区分同名字段，保留别名开关。
+export const getFieldHeaderName = (field: Pick<FieldInfoItem, 'field_name' | 'field_alias' | 'query_alias'>, store: ApplicationStore) =>
+  store.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] ? getFieldDisplayName(field) : field.field_name;
 
 export default ({ store }: { store: ApplicationStore }) => {
   const getFieldScope = () => useApplicationStore().indexFieldInfo.field_scope || useApplicationStore().indexId || 'default';
@@ -126,7 +131,7 @@ export default ({ store }: { store: ApplicationStore }) => {
   const getFieldName = (name: string) => {
     if (useApplicationStore().storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS]) {
       const field = getStoreFieldNameIndex()[name];
-      return field?.query_alias || name;
+      return getFieldDisplayName(field, store.displayFieldAliasMap) || name;
     }
     return name;
   };
@@ -193,10 +198,7 @@ export default ({ store }: { store: ApplicationStore }) => {
    */
   const getQualifiedFieldName = (fieldName: string, list?: FieldInfoItem[], withAliasFieldMap = false) => {
     const field = lookupByFieldName(fieldName, list, withAliasFieldMap);
-    if (field?.query_alias) {
-      return `${field.query_alias}(${fieldName})`;
-    }
-    return fieldName;
+    return field ? getFieldLabel(field) : fieldName;
   };
 
   /**

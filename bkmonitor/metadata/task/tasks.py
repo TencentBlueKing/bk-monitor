@@ -308,7 +308,7 @@ def update_time_series_metrics(time_series_metrics):
 
 
 # todo: es 索引管理，迁移至BMW
-@app.task(ignore_result=True, queue="celery_long_task_cron")
+@app.task(ignore_result=True, queue="celery_long_task_cron", acks_late=False)
 def manage_es_storage(storage_record_ids: list[int], cluster_id: int | None = None) -> None:
     """
     ES索引轮转异步任务
@@ -374,7 +374,7 @@ def _manage_es_storage_with_cluster_lock(storage_record_ids: list[int], cluster_
     logger.info("manage_es_storage:cluster_id->[%s],manage_es_storage cost time: %s", cluster_id, cost_time)
 
 
-@app.task(ignore_result=True, queue="celery_long_task_cron")
+@app.task(ignore_result=True, queue="celery_long_task_cron", acks_late=False)
 def clean_disable_es_storage(es_storages, cluster_id: int | None = None):
     """
     停用采集项管理异步任务

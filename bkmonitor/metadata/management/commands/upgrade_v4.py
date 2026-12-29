@@ -11,11 +11,12 @@ from django.core.serializers.json import DjangoJSONEncoder
 
 from metadata.service import upgrade_v4 as upgrade
 from metadata.service.upgrade_v4 import workflow
+from metadata.service.upgrade_v4.report import write_report
 from metadata.service.upgrade_v4.routes import ROUTE_MODES
 from metadata.service.upgrade_v4.common import require_single_tenant
 from metadata.service.upgrade_v4.migration import migrate_items, select_items
 from metadata.service.upgrade_v4.inventory import primary_scene
-from metadata.service.upgrade_v4.verification import assess, component_status, inspect_items
+from metadata.service.upgrade_v4.verification import assess, component_status, input_issue, inspect_items
 
 # 函数、对象筛选参数、是否支持业务筛选、是否需要 VM。
 SCENES = {
@@ -28,7 +29,7 @@ SCENES = {
     "custom-event": ("migrate_custom_events", "data_ids", True, False),
     "custom-format": ("migrate_custom_formats", "table_ids", False, False),
     "container": ("migrate_containers", "cluster_ids", True, True),
-    "uptimecheck": ("migrate_uptimechecks", "task_ids", True, True),
+    "uptimecheck": ("prepare_uptimechecks", "task_ids", True, True),
     "builtin-metric": ("migrate_builtin_metrics", "data_ids", False, True),
 }
 
@@ -120,7 +121,7 @@ class Command(BaseCommand):
                 phase.add_argument("--wait-timeout", type=float, default=300, help="批量等待秒数，0 只查一次")
                 phase.add_argument("--poll-interval", type=float, default=5)
             if name == "results":
-                phase.add_argument("--finalize", action="store_true", help="验收成功后清理有输出的非拨测来源旧配置")
+                phase.add_argument("--finalize", action="store_true", help="验收成功后清理有输出的原地迁移来源旧配置")
 
         check = step("check", "第一步：只读检查基础配置、BKBase V4 及 unify-query 连通性")
         check.add_argument("--storage-cluster-ids", nargs="+", type=int)
@@ -280,12 +281,28 @@ class Command(BaseCommand):
                 report.update(self.execute_step(options))
             except Exception as error:
                 report.update(success=False, error=str(error))
+            if options.get("directory") and not report["success"]:
+                report["next_step"] = {
+                    "preflight": "按 error 修复问题，使用同一目录重跑 preflight，成功后再执行 apply。",
+                    "preview": "按 preview.md 修复问题后，使用原范围和 VM 参数重跑 apply --preview。",
+                    "migrate": "按 migrate.md 检查失败项，修复后用原参数重试 apply，或按 DataID 单独重试。",
+                    "verify": "查看 verify.md，按失败项修复后重试 results。仅交接失败时保留 --finalize 参数。",
+                }[step]
+                if report.get("blocked") and not report.get("results"):
+                    report["next_step"] = "按 blocked 中的 DataID 修复问题，同目录重跑 preflight，成功后再执行 apply。"
             report["finished_at"] = datetime.now(timezone.utc).isoformat()
             encoded = json.dumps(report, ensure_ascii=False, indent=2, cls=DjangoJSONEncoder)
             if output:
                 output.write(encoded + "\n")
                 output.flush()
             if options.get("directory"):
+                markdown = path.with_suffix(".md")
+                try:
+                    write_report(markdown, report)
+                except (OSError, json.JSONDecodeError) as error:
+                    self.stderr.write(f"无法生成 Markdown，请查看 {path}。{error}")
+                else:
+                    self.stdout.write(f"升级报告：{markdown}")
                 for key, value in report.get("display", report.get("summary", {})).items():
                     self.stdout.write(f"{key}：{value}")
                 self.stdout.write("执行成功" if report.get("success") else "执行未完成")
@@ -424,44 +441,98 @@ class Command(BaseCommand):
         check = self.check_prerequisites({"all": False})
         if not check["success"]:
             return {"success": False, "check": check, "error": "基础环境检查失败，请查看报告中的 check"}
-        storage = upgrade.prepare_storage(wait_timeout=options["wait_timeout"], poll_interval=options["poll_interval"])
+        storage = upgrade.prepare_storage(
+            sync_missing_vm=True, wait_timeout=options["wait_timeout"], poll_interval=options["poll_interval"]
+        )
         if not storage["success"]:
+            errors = [r["error"] for r in storage["results"] if r.get("error")]
             return {
                 "success": False,
                 "storage": storage,
-                "error": "存储准备失败，请查看 storage.results 和 storage.status.problems",
+                "error": "存储准备失败：" + ("；".join(errors) or "请查看 storage.status.problems"),
+            }
+        choices = workflow.vm_choices()
+        if choices["default"] not in choices["available"]:
+            return {
+                "success": False,
+                "vm_choices": choices,
+                "error": "默认 VM 不存在或未就绪，请检查 BKBase 集群状态后重跑 preflight",
             }
         baseline = Path(options["directory"]) / "inventory.json"
-        if baseline.exists():
-            inventory = json.loads(baseline.read_text())
-        else:
+        first_run = not baseline.exists()
+        if first_run:
             inventory = upgrade.inventory()
-            inventory["step"] = "inventory"
-            inventory["baseline"] = inspect_items(
-                inventory["items"], before_migration=True, window=options["window"], workers=options["workers"]
-            )
+            if not inventory["success"]:
+                return {"success": False, "error": inventory.get("error") or "盘点失败", "inventory": inventory}
+            items = inventory["items"]
+        else:
+            # 重试时复查原范围的现状，首次通过的迁移前样本仍供 results 对照。
+            inventory = json.loads(baseline.read_text())
+            items = workflow.batch_sources(inventory["items"])
+        inspection = inspect_items(items, before_migration=True, window=options["window"], workers=options["workers"])
+        blocked = {item["data_id"]: item["reasons"] for item in items if item["state"] == "blocked"}
+        for row in inspection["results"]:
+            kafka = row.get("kafka", {})
+            if kafka.get("state") == "error" and not input_issue(kafka):
+                blocked.setdefault(row["data_id"], []).append(f"Kafka 输入检查失败：{kafka['error']}")
+            if kafka.get("state") == "future_time":
+                blocked.setdefault(row["data_id"], []).append("输入业务时间超前超过一分钟，请核对上报时区和时钟")
+            for output in row.get("outputs", []):
+                if output["state"] == "error":
+                    blocked.setdefault(row["data_id"], []).append(
+                        f"结果表 {output['table_id']} 查询失败：{output['error']}"
+                    )
+        if blocked:
+            return {
+                "success": False,
+                "blocked": blocked,
+                "error": "数据源预检未通过，请按 blocked 中的 DataID 和原因处理",
+                "source_names": {
+                    str(item["data_id"]): item["data_name"] for item in items if item["data_id"] in blocked
+                },
+                "summary": {"需单独处理": list(blocked)},
+            }
+        save_baseline = first_run
+        pending = {item["data_id"] for item in items if item["state"] == "pending"}
+        if first_run:
+            inventory.update(step="inventory", baseline=inspection)
+        else:
+            # 只补录首次跳过、本次启用的来源，保留其他来源的原始样本。
+            samples = inventory["baseline"]["results"]
+            current = {row["data_id"]: row for row in inspection["results"]}
+            for index, row in enumerate(samples):
+                if row.get("skipped") == "skipped" and row["data_id"] in pending:
+                    samples[index] = current[row["data_id"]]
+                    save_baseline = True
+        if save_baseline:
             baseline.write_text(json.dumps(inventory, ensure_ascii=False, indent=2, cls=DjangoJSONEncoder))
-        choices = workflow.vm_choices()
         return {
             "success": True,
             "check": check,
             "storage": storage,
             "vm_choices": choices,
+            "sources": [
+                {key: item[key] for key in ("data_id", "data_name", "state", "reasons")}
+                for item in items
+                if item["state"] != "excluded"
+            ],
             "summary": {
                 "默认 VM": choices["default"],
                 "可用 VM": choices["available"],
                 "未就绪 VM": choices["unavailable"],
                 "升级前清单": str(baseline),
-                "可迁移": inventory["summary"]["states"].get("pending", 0),
-                "需单独处理": [item["data_id"] for item in inventory["items"] if item["state"] == "blocked"],
+                "可迁移": len(pending),
             },
         }
 
     def apply_batch(self, live, options):
         pending, plan = workflow.plan_batch(live, options)
+        if plan["blocked"]:
+            return {**plan, "success": False, "error": "本批存在阻塞项，未执行迁移。请修复后重新预检"}
         if not pending:
             return {**plan, "success": False, "error": "本批没有可迁移的来源"}
         if options["preview"]:
+            plan["planned"] = [item["data_id"] for item in pending]
             plan["summary"]["来源与 VM"] = plan["vm_by_data_id"]
             return {**plan, "success": True}
 
@@ -478,12 +549,6 @@ class Command(BaseCommand):
         if not active:
             return {**report, "success": False, "error": "没有成功迁移的来源，请查看 results"}
         try:
-            tasks = workflow.uptime_tasks(active, pending)
-            if tasks:
-                switched = run_items(tasks, lambda task_id: upgrade.switch_uptimecheck_tasks([task_id], deploy=True))
-                report["uptime"] = switched
-                report["success"] &= switched["success"]
-                report["summary"]["拨测切换失败"] = [r["item"] for r in switched["results"] if not r["success"]]
             ids = [target for r in active for target in r.get("target_data_ids", [r["data_id"]])]
             report["metrics"] = upgrade.sync_metric_metadata(ids)
             report["success"] &= report["metrics"]["success"]
@@ -596,7 +661,11 @@ class Command(BaseCommand):
                 result["success"] &= finalized["success"]
             result["display"] = {
                 "已查到数据": result["summary"].get("has_output", 0),
-                "待复查编号": [r["data_id"] for r in result["results"] if r["assessment"]["state"] != "has_output"],
+                "待复查编号": [
+                    r["data_id"]
+                    for r in result["results"]
+                    if r["assessment"]["state"] not in {"has_output", "existing_input_issue"}
+                ],
                 "需单独处理": list(migration.get("blocked", {})),
             }
             if "finalize" in result:

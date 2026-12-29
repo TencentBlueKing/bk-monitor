@@ -465,6 +465,45 @@ test('独立详情名单返回前切换空间或卸载时不显示旧入口，�
   }
 });
 
+test('独立详情准入后即启用划词，多个入口与首次诊断共用一个实例，最后一个入口退出时释放', async () => {
+  const window = { enable_ai_assistant: true, cc_biz_id: 2 };
+  const mounts = [];
+  let disposed = 0;
+  const instance = { unmount: () => disposed++ };
+  const handle = standalone(window, access(window, config({})), (_, options) => {
+    mounts.push(options);
+    return instance;
+  });
+  const first = watchEntry(handle);
+  const second = watchEntry(handle);
+  await flush();
+  assert.deepEqual(first.states, [false, true]);
+  assert.deepEqual(second.states, first.states);
+  assert.equal(mounts.length, 1);
+  assert.equal(mounts[0].standalone, true);
+  assert.equal(mounts[0].entryEnabled, true);
+  assert.equal(mounts[0].canToggle(), true);
+  assert.equal(mounts[0].getBizId(), 2);
+  assert.equal(await handle.getExistingAiWhale(), instance);
+  first.stop();
+  assert.equal(await handle.getAiWhale(), instance);
+  assert.equal(disposed, 0);
+  second.stop();
+  await flush();
+  assert.equal(disposed, 1);
+  assert.equal(mounts[0].canToggle(), false);
+  assert.equal(handle.getExistingAiWhale(), null);
+});
+
+test('微前端的划词完全交给宿主，宿主未提供入口时也不会挂载独立小鲸', async () => {
+  for (const host of [undefined, { subscribeEntryEnabled: listener => listener(true) }]) {
+    const window = { __POWERED_BY_BK_WEWEB__: true, __BK_WEWEB_DATA__: { aiWhale: host } };
+    const handle = standalone(window, { getAiWhaleAccessContext: assert.fail }, assert.fail);
+    assert.deepEqual(watchEntry(handle).states, [Boolean(host)]);
+    assert.equal(await handle.getAiWhale(), host ?? null);
+  }
+});
+
 test('Vuex 在切空间时立即停止使用旧结果，慢请求无法重新打开已切走空间的入口', async () => {
   const window = { enable_ai_assistant: true, username: 'viewer' };
   const getters = { bizId: 2 };

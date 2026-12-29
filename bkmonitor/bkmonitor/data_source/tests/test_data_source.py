@@ -676,6 +676,85 @@ class TestDataSource:
         assert has_log_clustered_route("2") is False
         has_log_clustered_route.cache_clear()
 
+    @pytest.mark.django_db(databases="__all__")
+    def test_has_signature_clustered_route_distinguishes_signature_and_legacy_routes(self) -> None:
+        from bkmonitor.data_source.data_source import has_signature_clustered_route
+        from metadata.models import ESFieldQueryAliasOption, ResultTable
+
+        has_signature_clustered_route.cache_clear()
+        common = {"default_storage": "elasticsearch", "is_custom_table": True}
+        ResultTable.objects.create(
+            table_id="bklog_index_set_11_clustered.__default__",
+            data_label="bklog_index_set_11_clustered",
+            bk_tenant_id="tenant-a",
+            **common,
+        )
+        ESFieldQueryAliasOption.objects.create(
+            table_id="bklog_index_set_11_clustered.__default__",
+            bk_tenant_id="tenant-a",
+            query_alias="signature",
+            field_path="__log_signature",
+        )
+        ResultTable.objects.create(
+            table_id="bklog_index_set_12_clustered.__default__",
+            data_label="bklog_index_set_12_clustered",
+            bk_tenant_id="system",
+            **common,
+        )
+        ESFieldQueryAliasOption.objects.create(
+            table_id="bklog_index_set_12_clustered.__default__",
+            bk_tenant_id="system",
+            query_alias="signature",
+            field_path="__dist_05",
+        )
+        ResultTable.objects.create(
+            table_id="bklog_index_set_13_clustered.__default__",
+            data_label="bklog_index_set_13_clustered",
+            bk_tenant_id="system",
+            is_enable=False,
+            **common,
+        )
+        ESFieldQueryAliasOption.objects.create(
+            table_id="bklog_index_set_13_clustered.__default__",
+            bk_tenant_id="system",
+            query_alias="signature",
+            field_path="__log_signature",
+        )
+        ResultTable.objects.create(
+            table_id="bklog_index_set_15_2_bklog_15_clustered.__default__",
+            data_label="bklog_index_set_15_clustered",
+            bk_tenant_id="system",
+            **common,
+        )
+        ESFieldQueryAliasOption.objects.create(
+            table_id="bklog_index_set_15_2_bklog_15_clustered.__default__",
+            bk_tenant_id="system",
+            query_alias="signature",
+            field_path="__log_signature",
+        )
+        ResultTable.objects.create(
+            table_id="bklog_index_set_16_clustered.__default__",
+            data_label="bklog_index_set_16_clustered",
+            bk_tenant_id="system",
+            **common,
+        )
+        ESFieldQueryAliasOption.objects.create(
+            table_id="bklog_index_set_16_clustered.__default__",
+            bk_tenant_id="system",
+            query_alias="signature",
+            field_path="__log_signature",
+            is_deleted=True,
+        )
+
+        # 小型化自采/接管路由（signature -> __log_signature）命中；老聚类、停用路由、软删别名和未注册均不命中。
+        assert has_signature_clustered_route("11") is True
+        assert has_signature_clustered_route("12") is False
+        assert has_signature_clustered_route("13") is False
+        assert has_signature_clustered_route("14") is False
+        assert has_signature_clustered_route("15") is True
+        assert has_signature_clustered_route("16") is False
+        has_signature_clustered_route.cache_clear()
+
     def test_log_search_log_query_data(self, mock_es_query_search):
         query_config = {
             "extend_fields": {
