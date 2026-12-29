@@ -114,3 +114,22 @@ def test_report_cannot_overwrite_baseline(mocker, tmp_path):
 @pytest.fixture(autouse=True)
 def runtime_is_deployed(mocker):
     mocker.patch.object(command_module.upgrade, "check_runtime", return_value={"success": True, "results": []})
+
+
+def test_partial_failure_report_retries_only_failed_sources(tmp_path):
+    from metadata.service.upgrade_v4.report import render
+
+    report = {
+        "step": "migrate",
+        "parameters": {"directory": str(tmp_path)},
+        "vm_by_data_id": {1: "first", 2: "second"},
+        "success": False,
+        "results": [
+            {"data_id": 1, "success": True},
+            {"data_id": 2, "success": False, "error": "failed", "results": [{"error": "bad | config"}]},
+        ],
+    }
+    inventory = {"items": [{"data_id": 1, "data_name": "test | metric"}]}
+    text = render(report, inventory, report)
+    assert "bad &#124; config" in text and "test &#124; metric" in text
+    assert 'apply "$R" --data-ids 2 --vm-for-data-id 2 second' in text and "--all" not in text

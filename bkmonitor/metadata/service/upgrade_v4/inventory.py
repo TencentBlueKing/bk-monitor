@@ -260,7 +260,14 @@ def inventory(data_ids=None, *, scene=None, bk_tenant_id="system", uptime_source
                 reasons.append("默认 VM 不存在")
             if reasons:
                 state = "blocked"
-        if source.etl_config in LEGACY_COMPONENT_ETLS:
+        if (
+            source.etl_config in {"bk_fta_event", "bk_fta_alert"}
+            or source.bk_data_id == settings.GSE_CUSTOM_EVENT_DATAID
+        ):
+            state = "excluded"
+            reasons = ["第三方告警和 GSE 内置事件不参与本次迁移"]
+            target = {"type": "unchanged", "cluster_ids": []}
+        elif source.etl_config in LEGACY_COMPONENT_ETLS:
             state = "retired"
             reasons = ["已确认废弃的最早期内置组件；仅显式 legacy-component 步骤停用来源并清理 Transfer，保留表和存储"]
             target = {"type": "disabled", "cluster_ids": []}

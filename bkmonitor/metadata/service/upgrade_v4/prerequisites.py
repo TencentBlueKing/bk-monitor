@@ -4,6 +4,7 @@ import inspect
 import time
 
 from django.conf import settings
+from django.core.management import call_command
 from django.db.models import Q
 
 from core.drf_resource import api
@@ -146,7 +147,14 @@ def wait_storage_status(cluster_ids, *, wait_timeout=60, poll_interval=5, bk_ten
 
 
 def prepare_storage(
-    cluster_ids=None, *, register=True, check_status=True, wait_timeout=60, poll_interval=5, bk_tenant_id="system"
+    cluster_ids=None,
+    *,
+    register=True,
+    sync_missing_vm=False,
+    check_status=True,
+    wait_timeout=60,
+    poll_interval=5,
+    bk_tenant_id="system",
 ):
     require_single_tenant()
     clusters = storage_scope(cluster_ids, bk_tenant_id=bk_tenant_id)
@@ -162,13 +170,20 @@ def prepare_storage(
             selected_vm.save(update_fields=["is_default_cluster"])
             clusters.append(selected_vm)
             default_vm.append(selected_vm)
+    vm_error = "默认 VM 集群不存在，请先完成 VM 初始化"
+    if register and sync_missing_vm and not default_vm:
+        try:
+            call_command("sync_cluster_config", bk_tenant_id=bk_tenant_id)
+        except Exception as error:
+            vm_error = f"自动同步集群失败：{error}"
+        else:
+            # 同步也可能更新 Kafka/ES，重新读取注册范围。
+            clusters = storage_scope(cluster_ids, bk_tenant_id=bk_tenant_id)
+            default_vm = [c for c in clusters if c.cluster_type == ClusterInfo.TYPE_VM]
+            vm_error = "自动同步后仍无默认 VM 集群"
+        vm_error += "。请检查 BKBase VM 初始化、租户可见性及默认集群配置，修复后重跑 preflight"
     if not default_vm:
-        results.append(
-            {
-                "success": False,
-                "error": "默认 VM 集群不存在；prepare-storage 可选用已有 vm_default，否则请先完成 VM 初始化",
-            }
-        )
+        results.append({"success": False, "error": vm_error})
     found = {c.cluster_id for c in clusters}
     for missing in sorted(set(cluster_ids or []) - found):
         results.append({"cluster_id": missing, "success": False, "error": "指定 Kafka/ES 集群不存在或类型不适用"})

@@ -66,6 +66,7 @@ def plan_batch(items, options):
         "vm_choices": choices,
         "vm_by_data_id": assigned,
         "blocked": blocked,
+        "skipped": {i["data_id"]: i["reasons"] for i in items if i["state"] in {"skipped", "retired"}},
     }
 
 

@@ -6,11 +6,11 @@
 
 ## 命令与报告
 
-常规升级按 `preflight` → `apply` → `results` 执行，三个命令使用同一个报告目录。
+常规升级按 `preflight` → `apply` → `results` 执行，三个命令使用同一个报告目录。常规步骤会在 JSON 旁生成同名 Markdown 报告，解压后按 preflight.md、migrate.md 和 verify.md 的顺序阅读。
 
 | 命令 | 行为和报告 |
 | --- | --- |
-| `preflight` | 检查基础环境，注册 Kafka 和 ES，检查默认 VM，列出其他已就绪 VM。写入 `preflight.json`，首次运行采集基线到 `inventory.json`。会修改存储配置，纯检查使用 `check` |
+| `preflight` | 检查基础环境，注册 Kafka 和 ES，缺默认 VM 时先选用已有 vm_default，仍缺失则执行 sync_cluster_config 并重新检查，列出其他已就绪 VM。写入 `preflight.json`，首次运行采集基线到 `inventory.json`。会修改存储配置，纯检查使用 `check` |
 | `apply` | `--all` 或按场景、业务、DataID 选择，重读实时配置，跳过阻塞和排除项。批量迁移、切换运行中的拨测、同步指标、按批去重刷新路由，写入 `migrate.json`。使用 `--preview` 仅写 `preview.json` |
 | `results` | 根据实际目标编号和表批量检查组件、输入和输出，写入 `verify.json`。仅显式 `--finalize` 且整批成功时交接有输出的非拨测来源，不重复逐个查询组件 |
 
@@ -161,7 +161,7 @@ upgrade.refresh_routes(spaces=[("bkcc", "2")], mode="all")
 
 ## 验证边界
 
-- `inventory` 以 DataID 为单位，按 `primary_scene` 筛选，不依据 `created_from` 判断迁移进度。明确的 bklog 命名和 APM 预计算直写 ES 来源排除。旧标准事件缺少 `es_unique_field_list` 时补空列表，保留已有选项。
+- `inventory` 以 DataID 为单位，按 `primary_scene` 筛选，不依据 `created_from` 判断迁移进度。排除 FTA 告警、GSE 内置事件、明确的 bklog 命名和 APM 预计算直写 ES 来源。旧标准事件缺少 `es_unique_field_list` 时补空列表，保留已有选项。
 - Kafka 按 GSE 实际路由手动分配分区，抽取每个非空分区末条消息，不加入业务消费组、不提交 offset。最近 180 秒内的业务时间视为近期，时间超前超过 60 秒报错。`--window` 调整输出查询窗口，不改变 Kafka 判定范围。
 - `status`、`verify` 和默认 `finalize` 共用组件检查。要求 DataLink、DataId、ResultTable、Databus 及存储绑定存在且已登记组件全部 Ok。收尾还要求当前盘点为 `pending`、来源启用、本地 DataLink 和 DataIdConfig 存在。归属已保存而 Consul 清理失败时，可再次执行清理。
 - 插件按迁移报告目标表验收，未传报告时仅检查已接 VM 的表。普通和共享 APM Trace 复用原 ES，保留既有 JSON 配置。拨测切换前检查本地 DataLink 和 AccessVMRecord。

@@ -1019,3 +1019,55 @@ def test_phases_storage_failure_stops_before_migration(phase_io, records, tmp_pa
         run_phase("apply", tmp_path, "--all")
     assert not models.DataLink.objects.exists()
     assert not (tmp_path / "migrate.json").exists()
+
+
+def test_preflight_syncs_once_and_excludes_builtin_events(phase_io, records, tmp_path, mocker, settings):
+    create, vm = records
+    create()
+    create(702, "synthetic_external", etl="bk_fta_event")
+    create(703, "synthetic_builtin")
+    settings.GSE_CUSTOM_EVENT_DATAID = 703
+    vm.is_default_cluster = False
+    vm.save()
+
+    def sync(*args, **kwargs):
+        vm.is_default_cluster = True
+        vm.save()
+
+    command = mocker.patch.object(prerequisites, "call_command", side_effect=sync)
+    for _ in range(2):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    command.assert_called_once_with("sync_cluster_config", bk_tenant_id="system")
+    run_phase("apply", tmp_path, "--all")
+    for name in ("preflight.md", "migrate.md"):
+        text = (tmp_path / name).read_text()
+        assert "701" in text and "702" not in text and "703" not in text
+    assert "可以继续迁移" in (tmp_path / "preflight.md").read_text()
+    assert not json.loads((tmp_path / "migrate.json").read_text())["blocked"]
+    assert 'upgrade_v4 results "$D"' in (tmp_path / "migrate.md").read_text()
+
+
+@pytest.mark.parametrize("failure", [None, ValueError("synthetic failure")])
+def test_preflight_sync_failure_explains_next_step(phase_io, records, tmp_path, mocker, failure):
+    vm = records[1]
+    vm.is_default_cluster = False
+    vm.save()
+    mocker.patch.object(prerequisites, "call_command", side_effect=failure)
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    text = (tmp_path / "preflight.md").read_text()
+    assert "BKBase VM 初始化" in text and "暂不执行迁移" in text
+    assert "upgrade_v4 apply" not in text
+    assert not (tmp_path / "inventory.json").exists()
+
+
+def test_existing_input_issue_passes_without_cleanup(phase_io, records, tmp_path, mocker):
+    records[0]()
+    mocker.patch.object(verification, "tail_partitions", side_effect=ValueError("Kafka topic 元数据不可用"))
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    run_phase("apply", tmp_path, "--all")
+    api.unify_query.query_data.return_value = {"series": []}
+    run_phase("results", tmp_path, "--wait-timeout", "0", "--finalize")
+    report = (tmp_path / "verify.md").read_text()
+    assert "验收通过" in report and "Kafka topic 元数据不可用" in report and "保留旧链路" in report
+    models.DataSource.delete_consul_config.assert_not_called()

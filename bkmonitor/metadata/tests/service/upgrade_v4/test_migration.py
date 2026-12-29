@@ -340,3 +340,18 @@ def test_public_table_query_is_single_tenant_only(settings):
     settings.ENABLE_MULTI_TENANT_MODE = True
     with pytest.raises(ValueError, match="单租户"):
         verification.query_space(SimpleNamespace(bk_biz_id=0))
+
+
+@pytest.mark.parametrize("error", ["data/query_route: not found", "Kafka topic 元数据不可用"])
+def test_existing_input_problem_never_hides_a_regression(error):
+    kafka = {"state": "error", "error": error}
+    before = {"kafka": kafka, "outputs": [{"has_data": None}]}
+    current = {"kafka": kafka, "outputs": [{"state": "no_data", "has_data": False}]}
+    assert verification.assess(current, before)["state"] == "existing_input_issue"
+    assert verification.assess(current, before)["success"]
+    assert not verification.assess(current)["success"]
+    assert not verification.assess({**current, "components": {"ready": False}}, before)["success"]
+    assert not verification.assess({**current, "outputs": [{"state": "error"}]}, before)["success"]
+    assert verification.assess(current, {**before, "outputs": [{"has_data": True}]})["state"] == "output_lost"
+    unknown = {"state": "error", "error": "timeout"}
+    assert not verification.assess({**current, "kafka": unknown}, {"kafka": unknown})["success"]

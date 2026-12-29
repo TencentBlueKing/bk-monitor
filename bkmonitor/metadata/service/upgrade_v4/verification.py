@@ -265,6 +265,18 @@ def inspect_items(
     return {"checked_at": datetime.now(timezone.utc).isoformat(), "start": start, "end": end, "results": results}
 
 
+def input_issue(kafka):
+    """只归类有明确来源的缺失错误，其他异常保留原判定。"""
+    if kafka.get("state") != "error":
+        return ""
+    error = kafka.get("error", "")
+    if "data/query_route" in error and "not found" in error:
+        return "GSE 路由不存在"
+    if error == "Kafka topic 元数据不可用":
+        return error
+    return ""
+
+
 def assess(result, baseline=None):
     """查询失败、未就绪和断流分别呈现；基线未知不会被冒充成基线无数据。"""
     if result.get("skipped"):
@@ -272,7 +284,10 @@ def assess(result, baseline=None):
     if "components" in result and not result["components"]["ready"]:
         return {"state": "not_ready", "success": False}
     outputs = result.get("outputs", [])
-    if result.get("kafka", {}).get("state") == "error" or any(x["state"] == "error" for x in outputs):
+    kafka = result.get("kafka", {})
+    issue = input_issue(kafka)
+    existing = issue and issue == input_issue((baseline or {}).get("kafka", {}))
+    if (kafka.get("state") == "error" and not existing) or any(x["state"] == "error" for x in outputs):
         return {"state": "query_error", "success": False}
     if result.get("kafka", {}).get("state") == "future_time":
         return {
@@ -297,6 +312,12 @@ def assess(result, baseline=None):
     previous = (baseline or {}).get("outputs", [])
     if any(x.get("has_data") is True for x in previous):
         return {"state": "output_lost", "success": False}
+    if existing and all(x["state"] == "no_data" for x in outputs):
+        return {
+            "state": "existing_input_issue",
+            "success": True,
+            "reason": f"迁移前已有{issue}，未验证写入，保留旧链路",
+        }
     if (
         (baseline or {}).get("kafka", {}).get("state") == "no_data"
         and result.get("kafka", {}).get("state") == "no_data"

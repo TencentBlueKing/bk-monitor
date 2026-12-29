@@ -11,6 +11,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 
 from metadata.service import upgrade_v4 as upgrade
 from metadata.service.upgrade_v4 import workflow
+from metadata.service.upgrade_v4.report import write_report
 from metadata.service.upgrade_v4.routes import ROUTE_MODES
 from metadata.service.upgrade_v4.common import require_single_tenant
 from metadata.service.upgrade_v4.migration import migrate_items, select_items
@@ -286,6 +287,13 @@ class Command(BaseCommand):
                 output.write(encoded + "\n")
                 output.flush()
             if options.get("directory"):
+                markdown = path.with_suffix(".md")
+                try:
+                    write_report(markdown, report)
+                except (OSError, json.JSONDecodeError) as error:
+                    self.stderr.write(f"无法生成 Markdown，请查看 {path}。{error}")
+                else:
+                    self.stdout.write(f"升级报告：{markdown}")
                 for key, value in report.get("display", report.get("summary", {})).items():
                     self.stdout.write(f"{key}：{value}")
                 self.stdout.write("执行成功" if report.get("success") else "执行未完成")
@@ -424,12 +432,15 @@ class Command(BaseCommand):
         check = self.check_prerequisites({"all": False})
         if not check["success"]:
             return {"success": False, "check": check, "error": "基础环境检查失败，请查看报告中的 check"}
-        storage = upgrade.prepare_storage(wait_timeout=options["wait_timeout"], poll_interval=options["poll_interval"])
+        storage = upgrade.prepare_storage(
+            sync_missing_vm=True, wait_timeout=options["wait_timeout"], poll_interval=options["poll_interval"]
+        )
         if not storage["success"]:
+            errors = [r["error"] for r in storage["results"] if r.get("error")]
             return {
                 "success": False,
                 "storage": storage,
-                "error": "存储准备失败，请查看 storage.results 和 storage.status.problems",
+                "error": "存储准备失败：" + ("；".join(errors) or "请查看 storage.status.problems"),
             }
         baseline = Path(options["directory"]) / "inventory.json"
         if baseline.exists():
@@ -462,6 +473,7 @@ class Command(BaseCommand):
         if not pending:
             return {**plan, "success": False, "error": "本批没有可迁移的来源"}
         if options["preview"]:
+            plan["planned"] = [item["data_id"] for item in pending]
             plan["summary"]["来源与 VM"] = plan["vm_by_data_id"]
             return {**plan, "success": True}
 
@@ -596,7 +608,11 @@ class Command(BaseCommand):
                 result["success"] &= finalized["success"]
             result["display"] = {
                 "已查到数据": result["summary"].get("has_output", 0),
-                "待复查编号": [r["data_id"] for r in result["results"] if r["assessment"]["state"] != "has_output"],
+                "待复查编号": [
+                    r["data_id"]
+                    for r in result["results"]
+                    if r["assessment"]["state"] not in {"has_output", "existing_input_issue"}
+                ],
                 "需单独处理": list(migration.get("blocked", {})),
             }
             if "finalize" in result:
