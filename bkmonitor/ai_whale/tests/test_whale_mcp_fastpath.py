@@ -3507,3 +3507,66 @@ def test_non_apm_single_log_relation_exposes_verified_index_set_id_and_hides_den
     assert multi_res["status"] == "linked_only"
     assert multi_res["index_set_count"] == 2
     assert "index_set_id" not in multi_res
+
+
+def test_diagnosis_resource_permission_unverified_when_log_index_set_id_missing(monkeypatch):
+    from ai_whale.mcp.alert_evidence import _make_diagnosis_resource_permission
+
+    # 1. Unscoped call (actor=None -> resource={}) must NOT coerce missing index_set_id None to "None".
+    unscoped_perm, _ = _make_diagnosis_resource_permission(None, None, "17000000301")
+    unscoped_out = unscoped_perm("search_logs", {})
+    assert unscoped_out["decision"] == "authorization_unavailable"
+    assert unscoped_out["resource_verified"] is False
+    assert unscoped_out["resource_id"] == ""
+
+    # 2. Denied log subpanel without verified resource.index_set_id (empty dict or None) keeps resource_verified=False.
+    calls = iter(
+        [
+            ("denied", {"reason": "permission_denied", "action_id": "search_log_v2", "resource": {}, "apply_url": ""}),
+            (
+                "denied",
+                {
+                    "reason": "permission_denied",
+                    "action_id": "search_log_v2",
+                    "resource": {"index_set_id": None},
+                    "apply_url": "",
+                },
+            ),
+            (
+                "denied",
+                {
+                    "reason": "permission_denied",
+                    "action_id": "search_log_v2",
+                    "resource": {"index_set_id": 9403},
+                    "apply_url": "https://iam.example.test/apply/log-9403",
+                },
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        "ai_whale.mcp.alert_evidence._authorize_diagnosis_panel_detail",
+        lambda *_a, **_kw: next(calls),
+    )
+    perm_cb, _ = _make_diagnosis_resource_permission(_actor(), 101, "17000000301")
+
+    empty_res = perm_cb("search_logs", {"case": "empty"})
+    assert empty_res == {
+        "decision": "permission_denied",
+        "resource_verified": False,
+        "resource_id": "",
+        "action_id": "search_log_v2",
+        "apply_url": "",
+    }
+
+    none_res = perm_cb("search_logs", {"case": "none"})
+    assert none_res["resource_verified"] is False
+    assert none_res["resource_id"] == ""
+
+    verified_res = perm_cb("search_logs", {"case": "verified"})
+    assert verified_res == {
+        "decision": "permission_denied",
+        "resource_verified": True,
+        "resource_id": "9403",
+        "action_id": "search_log_v2",
+        "apply_url": "https://iam.example.test/apply/log-9403",
+    }

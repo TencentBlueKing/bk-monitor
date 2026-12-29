@@ -704,7 +704,8 @@ def _make_diagnosis_resource_permission(
             return "granted"
         pre_omitted[card_type] = (bucket, detail)
         res = detail.get("resource") if isinstance(detail.get("resource"), dict) else {}
-        verified_id = str(res.get("index_set_id") if card_type == "alert_log" else (res.get("app_name") or "")).strip()
+        raw_id = res.get("index_set_id") if card_type == "alert_log" else res.get("app_name")
+        verified_id = "" if raw_id is None or isinstance(raw_id, bool) else str(raw_id).strip()
         decision_val = (
             "unsupported_log_index_set"
             if bucket == "unsupported"
