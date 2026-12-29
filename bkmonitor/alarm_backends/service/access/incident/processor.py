@@ -26,7 +26,12 @@ from bkmonitor.aiops.incident.operation import IncidentOperationManager
 from bkmonitor.aiops.incident.ownership import normalize_host_owners
 from bkmonitor.documents.alert import AlertDocument
 from bkmonitor.documents.base import BulkActionType
-from bkmonitor.documents.incident import IncidentDocument, IncidentSnapshotDocument, incident_extra_info
+from bkmonitor.documents.incident import (
+    IncidentDocument,
+    IncidentSnapshotDocument,
+    bkfara_reason_time,
+    incident_extra_info,
+)
 from constants.alert import EventStatus
 from constants.incident import (
     ASSIGNEE_SOURCE_KEY,
@@ -194,9 +199,47 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             return False
         incident_document.extra_info[ASSIGNEE_SOURCE_KEY] = source
         incident_document.assignees = owners
-        if isinstance(info.get("incident_reason"), str):
-            incident_document.incident_reason = info["incident_reason"]
         return True
+
+    @classmethod
+    def refresh_bkfara_reason(
+        cls, sync_info: dict, incident_document: IncidentDocument, applied_ownership: bool
+    ) -> None:
+        incoming = sync_info.get("rca_time")
+        if not cls.is_bkfara_notice(sync_info) or type(incoming) is not int:
+            return
+        latest = bkfara_reason_time(incident_document)
+        if not incident_document.extra_info:
+            incident_document.extra_info = {}
+        extra = incident_document.extra_info
+        # 保存旧快照的时间基准，只有实际写入根因时才推进。
+        extra["bkfara_reason_time"] = latest
+        updates = sync_info.get("update_attributes", {})
+        if "incident_reason" in updates:
+            extra["bkfara_reason_time"] = max(latest, incoming)
+            extra["bkfara_reason_manual"] = True
+            return
+        # 主机负责人可能在同一轮分析后补发，允许补充文本，但不能覆盖人工编辑。
+        if incoming < latest or (incoming == latest and (not applied_ownership or extra.get("bkfara_reason_manual"))):
+            return
+
+        info = sync_info["incident_info"]
+        if not applied_ownership:
+            # 旧协议没有顶层 operation，只接受无字段变更的更新，避免状态回调携带旧结论。
+            legacy_analysis = (
+                "operation" not in sync_info
+                and sync_info.get("sync_type") == IncidentSyncType.UPDATE.value
+                and not updates
+            )
+            if not legacy_analysis and sync_info.get("operation") != "fault_updated":
+                return
+            if (info.get("extra_info") or {}).get(ASSIGNEE_SOURCE_KEY):
+                return
+        reason = info.get("incident_reason")
+        if isinstance(reason, str) and reason.strip():
+            incident_document.incident_reason = reason
+            extra["bkfara_reason_time"] = incoming
+            extra["bkfara_reason_manual"] = False
 
     @classmethod
     def duplicate_host_ownership_event(cls, sync_info: dict, incident_document: IncidentDocument) -> bool:
@@ -558,6 +601,7 @@ class AccessIncidentProcess(BaseAccessIncidentProcess):
             self.mark_incident_source(sync_info, incident_document, process_info)
             previous_owners = list(incident_document.assignees or [])
             applied_ownership = self.apply_bkfara_host_ownership(sync_info, incident_document)
+            self.refresh_bkfara_reason(sync_info, incident_document, applied_ownership)
             updates = sync_info.get("update_attributes", {})
             if incident_extra_info(incident_document).get(ASSIGNEE_SOURCE_KEY) == CMDB_HOST_ASSIGNEE_SOURCE:
                 if applied_ownership and "assignees" in updates:

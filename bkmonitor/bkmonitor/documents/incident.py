@@ -41,6 +41,17 @@ def incident_extra_info(document) -> dict:
     return extra.to_dict() if isinstance(extra, AttrDict) else extra or {}
 
 
+def bkfara_reason_time(document) -> int:
+    """历史文档首次按原快照初始化。此后状态回调也会替换快照，不能用它判断根因的新旧。"""
+    recorded = incident_extra_info(document).get("bkfara_reason_time")
+    if type(recorded) is int:
+        return recorded
+    if isinstance(recorded, float) and recorded.is_integer():
+        return int(recorded)
+    previous = getattr(document.snapshot, "create_time", None)
+    return previous if type(previous) is int else 0
+
+
 class IncidentBaseDocument(BaseDocument):
     def get_index_time(self):
         return self.parse_timestamp_by_id(self.id)
