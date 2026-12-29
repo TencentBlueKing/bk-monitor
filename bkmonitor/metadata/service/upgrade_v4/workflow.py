@@ -47,15 +47,18 @@ def plan_batch(items, options):
     blocked = {item["data_id"]: item["reasons"] for item in items if item["state"] == "blocked"}
     skipped = {i["data_id"]: i["reasons"] for i in items if i["state"] in {"skipped", "retired"}}
     pending = [item for item in items if item["state"] == "pending"]
-    choices = vm_choices()
-    assigned = allocate_vms(
-        pending,
-        choices,
-        vm_cluster_name=options["vm_cluster_name"],
-        by_scene=options["vm_for_scene"],
-        by_biz=options["vm_for_biz"],
-        by_data_id=options["vm_for_data_id"],
-    )
+    # 有阻塞项时整批停止，避免 VM 分配条件掩盖来源的阻塞原因。
+    choices, assigned = {}, {}
+    if not blocked:
+        choices = vm_choices()
+        assigned = allocate_vms(
+            pending,
+            choices,
+            vm_cluster_name=options["vm_cluster_name"],
+            by_scene=options["vm_for_scene"],
+            by_biz=options["vm_for_biz"],
+            by_data_id=options["vm_for_data_id"],
+        )
     summary = {
         "待迁移": len(pending),
         "指标分配": dict(Counter(assigned.values())),

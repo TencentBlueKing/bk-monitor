@@ -125,7 +125,7 @@ def render(report, inventory, migration):
 
 def source_rows(report, inventory, migration):
     step = report["step"]
-    sources = {r["data_id"]: r for r in inventory.get("items", [])}
+    sources = {r["data_id"]: r for r in report.get("sources", inventory.get("items", []))}
     before = {r["data_id"]: r for r in inventory.get("baseline", {}).get("results", [])}
     rows = []
 
@@ -198,7 +198,7 @@ def next_steps(report, migration):
         elif step == "preview":
             lines.append("确认计划后，去掉原命令的 --preview 再执行。")
         else:
-            lines.append("请核对清单及需单独处理的来源。")
+            lines.append("当前没有待迁移的数据源，无需执行迁移。")
     elif step in {"preview", "migrate"} and migration.get("blocked") and not migration.get("results"):
         lines.append("本批未执行迁移。处理阻塞项后重新预检，通过后再用原范围和 VM 参数重试。")
         commands.append('python manage.py upgrade_v4 preflight "$D"')

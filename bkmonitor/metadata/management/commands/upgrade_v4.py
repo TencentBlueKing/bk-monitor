@@ -286,7 +286,7 @@ class Command(BaseCommand):
                     "preflight": "按 error 修复问题，使用同一目录重跑 preflight，成功后再执行 apply。",
                     "preview": "按 preview.md 修复问题后，使用原范围和 VM 参数重跑 apply --preview。",
                     "migrate": "按 migrate.md 检查失败项，修复后用原参数重试 apply，或按 DataID 单独重试。",
-                    "verify": "查看 verify.md，先处理未完成的迁移，再重试 results。验收通过后再交接。",
+                    "verify": "查看 verify.md，按失败项修复后重试 results。仅交接失败时保留 --finalize 参数。",
                 }[step]
                 if report.get("blocked") and not report.get("results"):
                     report["next_step"] = "按 blocked 中的 DataID 修复问题，同目录重跑 preflight，成功后再执行 apply。"
@@ -467,8 +467,8 @@ class Command(BaseCommand):
             items = inventory["items"]
         else:
             # 重试时复查原范围的现状，首次通过的迁移前样本仍供 results 对照。
-            saved = json.loads(baseline.read_text())
-            items = workflow.batch_sources(saved["items"])
+            inventory = json.loads(baseline.read_text())
+            items = workflow.batch_sources(inventory["items"])
         inspection = inspect_items(items, before_migration=True, window=options["window"], workers=options["workers"])
         blocked = {item["data_id"]: item["reasons"] for item in items if item["state"] == "blocked"}
         for row in inspection["results"]:
@@ -492,20 +492,36 @@ class Command(BaseCommand):
                 },
                 "summary": {"需单独处理": list(blocked)},
             }
+        save_baseline = first_run
+        pending = {item["data_id"] for item in items if item["state"] == "pending"}
         if first_run:
             inventory.update(step="inventory", baseline=inspection)
+        else:
+            # 只补录首次跳过、本次启用的来源，保留其他来源的原始样本。
+            samples = inventory["baseline"]["results"]
+            current = {row["data_id"]: row for row in inspection["results"]}
+            for index, row in enumerate(samples):
+                if row.get("skipped") == "skipped" and row["data_id"] in pending:
+                    samples[index] = current[row["data_id"]]
+                    save_baseline = True
+        if save_baseline:
             baseline.write_text(json.dumps(inventory, ensure_ascii=False, indent=2, cls=DjangoJSONEncoder))
         return {
             "success": True,
             "check": check,
             "storage": storage,
             "vm_choices": choices,
+            "sources": [
+                {key: item[key] for key in ("data_id", "data_name", "state", "reasons")}
+                for item in items
+                if item["state"] != "excluded"
+            ],
             "summary": {
                 "默认 VM": choices["default"],
                 "可用 VM": choices["available"],
                 "未就绪 VM": choices["unavailable"],
                 "升级前清单": str(baseline),
-                "可迁移": sum(item["state"] == "pending" for item in items),
+                "可迁移": len(pending),
             },
         }
 
