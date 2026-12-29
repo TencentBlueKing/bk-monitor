@@ -879,7 +879,6 @@ def test_phases_real_storage_plan_apply_verify_and_finalize(phase_io, records, t
     first, one = create()
     second, two = create(702, "synthetic_second")
     create(703, "synthetic_old", etl="bk_component_mysql")
-    create(704, "synthetic_special", etl="synthetic_unsupported")
     overview = run_phase("preflight", tmp_path, "--wait-timeout", "0")
     assert default.cluster_name in overview and other.cluster_name in overview
     assert not models.DataLink.objects.exists()
@@ -900,7 +899,7 @@ def test_phases_real_storage_plan_apply_verify_and_finalize(phase_io, records, t
     run_phase("apply", tmp_path, *options, "--preview")
     preview = json.loads((tmp_path / "preview.json").read_text())
     assert preview["vm_by_data_id"] == {"701": other.cluster_name, "702": default.cluster_name}
-    assert "704" in preview["blocked"]
+    assert not preview["blocked"]
     assert not models.DataLink.objects.exists()
     assert not (tmp_path / "migrate.json").exists()
 
@@ -1073,3 +1072,67 @@ def test_existing_input_issue_passes_without_cleanup(phase_io, records, tmp_path
     report = (tmp_path / "verify.md").read_text()
     assert "验收通过" in report and "Kafka topic 元数据不可用" in report and "保留旧链路" in report
     models.DataSource.delete_consul_config.assert_not_called()
+
+
+def test_blocked_preflight_exits_nonzero_and_can_retry_in_place(phase_io, records, tmp_path):
+    create, _ = records
+    create()
+    source, _ = create(704, "synthetic_special", etl="synthetic_unsupported")
+    command = Command(stdout=StringIO(), stderr=StringIO())
+    argv = ["manage.py", "upgrade_v4", "--skip-checks", "preflight", str(tmp_path), "--wait-timeout", "0"]
+    with pytest.raises(SystemExit) as exc:
+        command.run_from_argv(argv)
+    assert exc.value.code == 1
+    report = json.loads((tmp_path / "preflight.json").read_text())
+    assert not report["success"] and "迁移入口" in report["blocked"]["704"][0]
+    assert "preflight" in report["next_step"]
+    text = (tmp_path / "preflight.md").read_text()
+    assert "704" in text and "synthetic_special" in text and "迁移入口" in text and "upgrade_v4 apply" not in text
+    with pytest.raises(CommandError, match="preflight"):
+        run_phase("apply", tmp_path, "--all")
+    source.etl_config = "bk_standard_v2_time_series"
+    source.save(update_fields=["etl_config"])
+    command.run_from_argv(argv)
+    assert json.loads((tmp_path / "preflight.json").read_text())["success"]
+    assert json.loads((tmp_path / "inventory.json").read_text())["summary"]["states"]["pending"] == 2
+
+
+@pytest.mark.parametrize("args", [[], ["--preview"]])
+def test_apply_stops_if_source_becomes_blocked(phase_io, records, tmp_path, args):
+    create, _ = records
+    create()
+    source, _ = create(702, "synthetic_second")
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    source.etl_config = "synthetic_unsupported"
+    source.save(update_fields=["etl_config"])
+    snapshot = (tmp_path / "inventory.json").read_bytes()
+    with pytest.raises(CommandError):
+        run_phase("apply", tmp_path, "--all", *args)
+    path = tmp_path / ("preview.json" if args else "migrate.json")
+    report = json.loads(path.read_text())
+    assert not report["success"] and "702" in report["blocked"]
+    assert not models.DataLink.objects.exists()
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    assert (tmp_path / "inventory.json").read_bytes() == snapshot
+
+
+@pytest.mark.parametrize("probe", ["tail_partitions", "output_status"])
+def test_preflight_reports_unexpected_probe_errors(phase_io, records, tmp_path, mocker, probe):
+    records[0]()
+    if probe == "tail_partitions":
+        mocker.patch.object(verification, probe, side_effect=RuntimeError("synthetic timeout"))
+    else:
+        mocker.patch.object(verification, probe, return_value={"state": "error", "error": "synthetic timeout"})
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    report = json.loads((tmp_path / "preflight.json").read_text())
+    assert "synthetic timeout" in report["blocked"]["701"][0]
+
+
+def test_preflight_rejects_future_input(phase_io, records, tmp_path, mocker):
+    records[0]()
+    mocker.patch.object(verification, "kafka_status", return_value={"state": "future_time"})
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    assert "上报时区" in (tmp_path / "preflight.md").read_text()

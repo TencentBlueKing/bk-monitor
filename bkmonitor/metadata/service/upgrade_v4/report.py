@@ -133,10 +133,11 @@ def source_rows(report, inventory, migration):
         source = sources.get(data_id, {})
         kafka = before.get(data_id, {}).get("kafka", {})
         note = input_issue(kafka) or kafka.get("error", "")
-        values = [data_id, source.get("data_name", ""), status, reason or "—", note or "—"]
+        name = report.get("source_names", {}).get(str(data_id), source.get("data_name", ""))
+        values = [data_id, name, status, reason or "—", note or "—"]
         rows.append("| " + " | ".join(map(cell, values)) + " |")
 
-    if step == "preflight":
+    if step == "preflight" and report["success"]:
         for key, source in sources.items():
             if source["state"] != "excluded":
                 add(key, STATES[source["state"]], "，".join(source["reasons"]))
@@ -198,6 +199,9 @@ def next_steps(report, migration):
             lines.append("确认计划后，去掉原命令的 --preview 再执行。")
         else:
             lines.append("请核对清单及需单独处理的来源。")
+    elif step in {"preview", "migrate"} and migration.get("blocked") and not migration.get("results"):
+        lines.append("本批未执行迁移。处理阻塞项后重新预检，通过后再用原范围和 VM 参数重试。")
+        commands.append('python manage.py upgrade_v4 preflight "$D"')
     elif failures:
         lines.append(
             "排除配置失败原因后，可在独立目录重试失败来源，保留原批报告。单独重试仅验收这些来源，原批其他来源仍需验收。"
