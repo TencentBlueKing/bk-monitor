@@ -61,10 +61,9 @@ def maintain_all_aiops_sdk_depend_data():
     strategy_ids = StrategyCacheManager.get_aiops_sdk_strategy_ids()
     for strategy_id in strategy_ids:
         strategy = Strategy(strategy_id)
-        query_config = strategy.config["items"][0]["query_configs"][0]
-
-        # 只有使用SDK进行检测的智能监控策略才进行历史依赖数据的初始化
-        if query_config.get("intelligent_detect") and query_config["intelligent_detect"].get("use_sdk", False):
-            # 历史依赖准备就绪才开始检测
-            if query_config["intelligent_detect"]["status"] == SDKDetectStatus.PREPARING:
-                refresh_aiops_sdk_depend_data(strategy_id)
+        should_refresh = any(
+            (query_config.get("intelligent_detect") or {}).get("status") == SDKDetectStatus.PREPARING
+            for query_config in StrategyCacheManager.iter_aiops_sdk_query_configs(strategy.config)
+        )
+        if should_refresh:
+            refresh_aiops_sdk_depend_data(strategy_id)
