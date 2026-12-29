@@ -11,13 +11,14 @@ specific language governing permissions and limitations under the License.
 from django.conf import settings
 from django.core.management import BaseCommand, CommandError
 
-from api.bkdata.default import list_bkbase_namespaces
 from apm.models import ApmApplication
 from bkm_space.api import SpaceApi
 from bkm_space.define import SpaceTypeEnum
 from constants.common import DEFAULT_TENANT_ID
 from constants.data_source import DATA_LINK_V4_VERSION_NAME
+from core.drf_resource import api
 from core.errors.api import BKAPIError
+from core.errors.iam import APIPermissionDeniedError
 from metadata.models import DataSource
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR
 from metadata.models.data_link.utils import find_registered_bkdata_data_id_name
@@ -26,22 +27,31 @@ MANAGED_NAMESPACES = (BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR)
 
 
 class Command(BaseCommand):
-    help = "将一个 APM 应用的独占 V4 Trace Data ID 登记到 BKBase 项目，保留原链路；未指定 --namespace 时使用空间关联业务的唯一项目"
+    help = "将 APM 应用的独占 V4 Trace Data ID 登记到指定用户可见的 BKBase 项目，保留原链路"
 
     def add_arguments(self, parser):
         parser.add_argument("--bk-biz-id", "--bk_biz_id", type=int, required=True, help="APM 所属业务或空间 ID")
         parser.add_argument("--app-name", "--app_name", required=True, help="APM 应用名称")
         parser.add_argument(
+            "--bk-username",
+            "--bk_username",
+            required=True,
+            help="用于查询可见 BKBase 项目的蓝鲸用户名，需网关允许应用代用户调用；不改变 Metadata 下发身份",
+        )
+        parser.add_argument(
             "--namespace",
             type=str.strip,
             help="目标 BKBase 项目英文名；指定后按目标项目自身的所属业务登记，"
-            "不要求空间关联 CMDB 业务；未指定时按空间关联 CMDB 业务自动选择唯一项目",
+            "不要求空间关联 CMDB 业务；未指定时按空间关联 CMDB 业务自动选择用户可见的唯一项目",
         )
         parser.add_argument("--dry-run", action="store_true", help="只核对数据源和目标项目，不提交下发")
 
     def handle(self, *args, **options):
         bk_biz_id = options["bk_biz_id"]
         app_name = options["app_name"]
+        bk_username = (options["bk_username"] or "").strip()
+        if not bk_username:
+            raise CommandError("请通过 --bk-username 指定有效的蓝鲸用户名")
         if not bk_biz_id:
             raise CommandError("请指定有效的业务或空间 ID")
 
@@ -67,7 +77,11 @@ class Command(BaseCommand):
             raise CommandError(f"Trace Data ID {trace.bk_data_id} 尚未在本租户的 bklog 或 bkmonitor 登记")
 
         try:
-            namespace, target_biz_id = self.resolve_namespace(tenant, bk_biz_id, options["namespace"])
+            namespace, target_biz_id = self.resolve_namespace(tenant, bk_biz_id, options["namespace"], bk_username)
+        except APIPermissionDeniedError as exc:
+            raise CommandError(
+                "查询目标 BKBase 项目失败：权限校验未通过，请核对应用代用户调用权限和用户项目权限"
+            ) from exc
         except (BKAPIError, ValueError) as exc:
             raise CommandError(f"查询目标 BKBase 项目失败：{exc}") from exc
 
@@ -114,17 +128,19 @@ class Command(BaseCommand):
         return space.bk_biz_id
 
     @classmethod
-    def resolve_namespace(cls, tenant: str, bk_biz_id: int, namespace: str | None) -> tuple[str, int]:
-        """指定项目时使用项目自身的业务，否则只选空间关联业务的唯一项目。"""
+    def resolve_namespace(cls, tenant: str, bk_biz_id: int, namespace: str | None, bk_username: str) -> tuple[str, int]:
+        """仅在指定用户可见的项目中匹配目标项目或空间关联业务。"""
         if namespace == "":
             raise CommandError("请指定有效的目标 BKBase 项目")
         if namespace in MANAGED_NAMESPACES:
             raise CommandError(f"不能将 Trace Data ID 登记到平台受管命名空间 {namespace!r}")
 
         related_biz_id = cls.resolve_business(bk_biz_id, tenant) if namespace is None else None
-        # 命令没有网页登录态，直接从应用态项目列表实时核对归属，避免使用缓存或请求用户态详情。
+        namespaces = api.bkdata.list_user_namespaces(bk_tenant_id=tenant, bk_username=bk_username)
+        if not isinstance(namespaces, list):
+            raise CommandError("查询目标 BKBase 项目失败：用户项目列表格式异常")
         projects: dict[str, int] = {}
-        for project in list_bkbase_namespaces(tenant, use_cache=False):
+        for project in namespaces:
             metadata = project.get("metadata") or {}
             name = metadata.get("name")
             if not name or name in MANAGED_NAMESPACES or (namespace is not None and name != namespace):
@@ -145,12 +161,14 @@ class Command(BaseCommand):
 
         if namespace is not None:
             if namespace not in projects:
-                raise CommandError(f"BKBase 项目 {namespace!r} 不在当前租户的可选项目范围内")
+                raise CommandError(f"BKBase 项目 {namespace!r} 不在指定用户的可选项目范围内")
             return namespace, projects[namespace]
 
         candidates = sorted(name for name, biz_id in projects.items() if biz_id == related_biz_id)
         if not candidates:
-            raise CommandError(f"业务 {related_biz_id} 没有可用的 BKBase 项目，请通过 --namespace 指定目标 BKBase 项目")
+            raise CommandError(
+                f"指定用户在业务 {related_biz_id} 下没有可用的 BKBase 项目，请通过 --namespace 指定目标项目"
+            )
         if len(candidates) > 1:
             raise CommandError(
                 f"业务 {related_biz_id} 有多个 BKBase 项目，请通过 --namespace 指定：{', '.join(candidates)}"

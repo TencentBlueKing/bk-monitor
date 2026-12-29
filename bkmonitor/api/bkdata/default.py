@@ -1220,6 +1220,27 @@ class ApplyDataLink(DataAccessAPIResource):
         config = serializers.ListField(default=list, label="资源描述")
 
 
+class ListUserNamespaces(UseSaaSAuthInfoMixin, BkDataAPIGWResource):
+    """使用 SaaS 应用凭证及指定用户名实时查询该用户可见的 BKBase 项目。"""
+
+    action = "/v4/tenants/{tenant}/namespaces"
+    method = "GET"
+    USE_IMPLICIT_USER_AUTH = False
+
+    class RequestSerializer(serializers.Serializer):
+        bk_tenant_id = serializers.CharField(label="租户ID")
+        bk_username = serializers.CharField(label="用户名")
+
+    def full_request_data(self, validated_request_data):
+        # 仅通过网关请求头传递身份，不使用 DataAccessAPIResource 的后台管理员身份。
+        self.bk_username = validated_request_data["bk_username"]
+        return {}
+
+    def get_request_url(self, validated_request_data):
+        tenant = self._get_tenant_id() if settings.ENABLE_MULTI_TENANT_MODE else "default"
+        return super().get_request_url({"tenant": tenant})
+
+
 class GetNamespace(DataAccessAPIResource):
     """查询 BKBase 项目所属业务。"""
 
@@ -1307,13 +1328,10 @@ class _ResultTablePage(ListDataLink):
         storages = serializers.CharField()
 
 
-def list_bkbase_namespaces(bk_tenant_id: str, *, use_cache: bool = True) -> list[dict]:
-    """以应用身份查询租户下的 BKBase V4 项目，授权前可实时核对项目归属。"""
+def list_bkbase_namespaces(bk_tenant_id: str) -> list[dict]:
+    """以后台身份查询租户下的 BKBase V4 项目。"""
     tenant = bk_tenant_id if settings.ENABLE_MULTI_TENANT_MODE else "default"
-    request = _ResultTableNamespaces().request
-    if not use_cache:
-        request = request.cacheless
-    return request(bk_tenant_id=bk_tenant_id, tenant=tenant)
+    return _ResultTableNamespaces().request(bk_tenant_id=bk_tenant_id, tenant=tenant)
 
 
 def iter_result_table_pages(bk_tenant_id, biz_ids, storages, page_size=500):
