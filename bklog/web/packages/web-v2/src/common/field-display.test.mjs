@@ -28,8 +28,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { test } from 'node:test';
+import { parseComponent } from 'vue/compiler-sfc';
 
 import { buildDisplayFieldAliasMap, getFieldDisplayName, getFieldLabel, getFieldMatch, matchesField } from './field-display.ts';
+
+function readScriptBlock(file, block) {
+  const descriptor = parseComponent(readFileSync(file, 'utf8'));
+  assert.deepEqual(descriptor.errors, [], file.pathname);
+  assert.ok(descriptor[block], `Missing ${block} in ${file.pathname}`);
+  return descriptor[block].content;
+}
 
 test('only repeated default aliases include the field name across the full field list', () => {
   const fields = [
@@ -85,7 +93,7 @@ test('SQL field suggestions match Chinese aliases and insert the raw field name'
   const changes = [];
   const storeRuntimeCacheService = { getFieldNameIndex: () => Object.fromEntries(fields.map(f => [f.field_name, f])) };
   const file = new URL('../views/retrieve-v2/search-bar/sql-mode/sql-query-options.vue', import.meta.url);
-  const script = readFileSync(file, 'utf8').match(/<script[^>]*>([\s\S]*?)<\/script>/)[1];
+  const script = readScriptBlock(file, 'scriptSetup');
   const { outputText } = ts.transpileModule(script, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   });
@@ -131,7 +139,7 @@ test('expand JSON disambiguates only duplicate visible aliases and preserves raw
   const perfMeasure = (_, run) => run();
   const getFieldNameByField = field => vm.showFieldAlias ? getFieldDisplayName(field, vm.names) : field.field_name;
   const file = new URL('../views/retrieve-v2/components/result-cell-element/expand-view.vue', import.meta.url);
-  const script = readFileSync(file, 'utf8').split('<script>')[1].split('</script>')[0];
+  const script = readScriptBlock(file, 'script');
   const body = script.replace(/^ *import .*;/gm, '').replace('export default', 'return');
   const component = new Function('KvList', 'tableRowDeepViewMixin', 'perfMeasure', 'getFieldNameByField', body)(
     {}, {}, perfMeasure, getFieldNameByField,
