@@ -43,7 +43,7 @@
 | `custom-metric`、`custom-event` | `--data-ids`、`--biz-ids` 或 `--all` | 仅指标需要 |
 | `custom-format` | `--table-ids` 或 `--all` | 否，沿用清洗配置 |
 | `container` | `--bcs-cluster-ids`、`--biz-ids` 或 `--all`，可指定 `--kind metrics/events/both` | 包含指标时需要 |
-| `uptimecheck` | `--task-ids`、`--biz-ids` 或 `--all` | 是 |
+| `uptimecheck` | `--task-ids`、`--biz-ids` 或 `--all`，按当前 DataID 原地建链。选中共享来源会作用于使用它的全部任务，不创建独立来源或重下发 | 是 |
 | `builtin-metric` | 只接受明确的 `--data-ids` | 是 |
 | `legacy-component` | `--data-ids` 或 `--all`，执行停用并清理旧配置 | 否 |
 
@@ -106,7 +106,7 @@ upgrade.register_clusters(cluster_ids=[1], namespaces=["bkmonitor", "bklog"])
 | `migrate_event(data_id)` | 单个标准事件组接入，不刷新路由，保留原存储 |
 | `migrate_custom_events(data_ids=None, bk_biz_ids=None)` | 选中 EventGroup 接入，包含符合标准事件 ETL 的事件插件 |
 | `migrate_containers(cluster_ids=None, bk_biz_ids=None, vm_cluster_name=..., metrics=True, events=True)` | 非删除集群的 K8s/Custom Metric 和 K8s/Custom Event；按 DataID 去重，可仅执行指标或事件 |
-| `migrate_uptimechecks(task_ids=None, bk_biz_ids=None, vm_cluster_name=...)` | 按业务/协议去重准备独立数据链路，不修改任务标志或部署任务 |
+| `migrate_uptimechecks(task_ids=None, bk_biz_ids=None, vm_cluster_name=...)` | 仅供计划显式切换时按业务/协议去重准备独立数据链路，不修改任务标志或部署任务 |
 | `switch_uptimecheck_tasks(task_ids, deploy=False)` | 验收后切换指定任务的独立 DataID 标志；`deploy=True` 仅请求重下发当前运行中的任务，返回 `deploy_requested` 和原始接口响应 |
 | `deploy_uptimecheck_tasks(task_ids)` | 显式部署指定任务（可能启动停用任务），供选定对象下发或失败重试；不自动枚举其他任务 |
 | `finalize_transfer(data_ids)` | 调用者确认后切为 BKDATA 并删 Transfer 配置；清理失败可重入，已为 BKDATA 时仍重试清理 |
@@ -115,7 +115,7 @@ upgrade.register_clusters(cluster_ids=[1], namespaces=["bkmonitor", "bklog"])
 
 插件准备对不支持的固定 schema 默认表等情况报错，不自动改写旧表结构。普通时序多结果表应先使用对应准备入口，不能用多个同组 Databus 各自写单表。本模块不删除旧表，不提供联邦拓扑升级编排；联邦资源需要按现有专用入口处理，不能将其当作普通采集链路强制重建。
 
-拨测准备通过既有 DataID 申请接口创建缺失来源，结果表和组使用无异步建链/路由的准备路径。`switch_uptimecheck_tasks` 不确认远端入库成功；先核查链路与目标任务，再选择下发。下发异常时可使用 `deploy_uptimecheck_tasks` 显式重试，不能仅用当前任务状态推断之前是否已经下发。
+`prepare uptimecheck` 与 `apply`、`migrate` 均使用当前来源。仅在计划使用 `switch-uptime` 主动切换时，才单独调用 Python 函数 `migrate_uptimechecks()` 准备独立链路。该函数通过既有 DataID 申请接口创建缺失来源，结果表和组使用无异步建链/路由的准备路径。`switch_uptimecheck_tasks` 不确认远端入库成功；先核查链路与目标任务，再选择下发。下发异常时可使用 `deploy_uptimecheck_tasks` 显式重试，不能仅用当前任务状态推断之前是否已经下发。
 
 ## 废弃内置组件
 

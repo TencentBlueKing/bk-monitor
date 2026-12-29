@@ -1221,3 +1221,33 @@ def test_preflight_rechecks_live_states_and_fills_only_skipped_samples(phase_io,
     api.unify_query.query_data.return_value = {"series": []}
     run_phase("results", tmp_path, "--wait-timeout", "0")
     assert json.loads((tmp_path / "verify.json").read_text())["summary"]["existing_input_issue"] == 1
+
+
+@pytest.mark.parametrize("scope", ["--task-ids", "--biz-ids", "--all"])
+def test_prepare_uptimecheck_uses_current_sources(records, settings, scope):
+    from monitor_web.commons.data_access import UptimecheckDataAccessor
+    from monitor_web.models.uptime_check import UptimeCheckTask
+
+    settings.BKBASE_INNER_KAFKA_CHANNEL_MAP = {"system:bkmonitor": "synthetic-inner"}
+    shared, independent = [
+        UptimeCheckTask.objects.create(
+            bk_biz_id=biz,
+            name=f"synthetic_{biz}",
+            protocol="TCP",
+            status=UptimeCheckTask.Status.RUNNING,
+            indepentent_dataid=own,
+        )
+        for biz, own in [(2, False), (3, True)]
+    ]
+    original = UptimecheckDataAccessor.DATAID_MAP["TCP"]
+    records[0](original, "synthetic_shared", etl="bk_uptimecheck_tcp")
+    source, _ = records[0](name=UptimecheckDataAccessor(independent).data_name)
+    args = {"--task-ids": [str(shared.pk)], "--biz-ids": ["3"], "--all": []}
+    expected = {"--task-ids": {original}, "--biz-ids": {source.pk}, "--all": {original, source.pk}}
+    result = invoke("prepare", "uptimecheck", "--vm-cluster-name", records[1].cluster_name, scope, *args[scope])
+    assert {row["data_id"] for row in result["results"]} == expected[scope]
+    assert set(models.DataLink.objects.values_list("bk_data_id", flat=True)) == expected[scope]
+    assert models.DataSource.objects.count() == 2
+    assert not models.TimeSeriesGroup.objects.exists()
+    shared.refresh_from_db()
+    assert not shared.indepentent_dataid

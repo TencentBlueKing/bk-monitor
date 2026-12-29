@@ -29,7 +29,7 @@ SCENES = {
     "custom-event": ("migrate_custom_events", "data_ids", True, False),
     "custom-format": ("migrate_custom_formats", "table_ids", False, False),
     "container": ("migrate_containers", "cluster_ids", True, True),
-    "uptimecheck": ("migrate_uptimechecks", "task_ids", True, True),
+    "uptimecheck": ("prepare_uptimechecks", "task_ids", True, True),
     "builtin-metric": ("migrate_builtin_metrics", "data_ids", False, True),
 }
 
