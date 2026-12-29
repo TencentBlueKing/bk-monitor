@@ -34,7 +34,7 @@ import { getSelectionRange, restoreSelectionRange } from '@/shared/lib/selection
 // import { perfStart, perfEnd } from '@/shared/utils/performance-monitor';
 import JsonFormatter from '@/shared/global/json-formatter.vue';
 import type { RetrieveRowRenderMeta } from '@/platform/persistence/utils/retrieve-render-meta';
-import { getFieldNameByField } from '@/shared/composables/use-field-name';
+import { getFieldHeaderName } from '@/shared/composables/use-field-name';
 import useLocale from '@/shared/composables/use-locale';
 import useResizeObserve from '@/shared/composables/use-resize-observe';
 import useRetrieveEvent from '@/shared/composables/use-retrieve-event';
@@ -728,7 +728,7 @@ export default defineComponent({
       return {
         field: field.field_name,
         key: field.field_name,
-        title: getFieldNameByField(field, store),
+        title: getFieldHeaderName(field, store),
         width,
         minWidth,
         field_type: field.field_type,

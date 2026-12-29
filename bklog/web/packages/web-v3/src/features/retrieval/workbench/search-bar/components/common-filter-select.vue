@@ -32,6 +32,10 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
   const store = useApplicationStore();
   const route = useRoute();
   const filterFieldsList = computed(() => getCommonFilterFieldsList(store));
+  // 常驻筛选用悬浮提示区分重名字段，标题只取最新的展示名。
+  const currentNames = computed(() =>
+    Object.fromEntries(store.rawFieldList.map(field => [field.field_name, getFieldDisplayName(field)])),
+  );
 
   // 判定当前选中条件是否需要设置Value
   const isShowConditonValueSetting = (operator: string) => !withoutValueConditionList.includes(operator);
@@ -207,12 +211,12 @@ import { useRetrieveStore } from '@/app/state/domains/retrieve-store';
         :class="['filter-select-wrap', { 'is-focus': focusIndex === index }]"
       >
         <div
-          v-log-overflow-tips
+          v-log-tooltip="item.field_name"
           class="title"
           @blur.capture="handleRowBlur"
           @focus.capture="e => handleRowFocus(index, e)"
         >
-          {{ getFieldDisplayName(item, store.displayFieldAliasMap) }}
+          {{ getFieldDisplayName(item, currentNames) }}
         </div>
         <t-select
           v-model="commonFilterAddition[index].operator"

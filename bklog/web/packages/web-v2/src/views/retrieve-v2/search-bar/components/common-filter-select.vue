@@ -25,6 +25,10 @@
   const store = useStore();
   const route = useRoute();
   const filterFieldsList = computed(() => getCommonFilterFieldsList(store.state));
+  // 常驻筛选用悬浮提示区分重名字段，标题只取最新的展示名。
+  const currentNames = computed(() =>
+    Object.fromEntries(store.getters.rawFieldList.map(field => [field.field_name, getFieldDisplayName(field)])),
+  );
 
   // 判定当前选中条件是否需要设置Value
   const isShowConditonValueSetting = operator => !withoutValueConditionList.includes(operator);
@@ -194,12 +198,12 @@
         :class="['filter-select-wrap', { 'is-focus': focusIndex === index }]"
       >
         <div
-          v-bk-overflow-tips
+          v-bk-tooltips="{ content: item.field_name, placement: 'top', allowHTML: false }"
           class="title"
           @blur.capture="handleRowBlur"
           @focus.capture="e => handleRowFocus(index, e)"
         >
-          {{ getFieldDisplayName(item, store.getters.displayFieldAliasMap) }}
+          {{ getFieldDisplayName(item, currentNames) }}
         </div>
         <bk-select
           v-model="commonFilterAddition[index].operator"
