@@ -60,8 +60,9 @@ export default defineComponent({
     const process = useTurnProcess({ context: props.context, traceId: props.turn.traceId });
     const label = computed(() => {
       const { answer, duration } = props.turn;
-      const failed = answer?.status === 'error';
-      if (!answer || duration == null) return failed ? t('失败') : t('已完成');
+      if (!answer) return t('已取消');
+      const failed = answer.status === 'error';
+      if (duration == null) return failed ? t('失败') : t('已完成');
       const time = duration < 1000 ? '<1s' : formatDuration(Math.floor(duration / 1000) * 1000);
       return failed ? t('失败，耗时 {time}', { time }) : t('已完成，耗时 {time}', { time });
     });
