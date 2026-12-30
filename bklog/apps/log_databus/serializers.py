@@ -68,6 +68,7 @@ from apps.log_search.constants import (
     EncodingsEnum,
     EtlConfigEnum,
     FieldBuiltInEnum,
+    InnerTag,
 )
 from apps.utils.drf import DateTimeFieldWithEpoch
 from bkm_space.serializers import SpaceUIDField
@@ -1757,6 +1758,18 @@ class CustomCollectorBaseSerializer(CollectorETLParamsFieldSerializer, ParentInd
         default=list,
         child=serializers.CharField(max_length=64),
     )
+    tags = serializers.ListField(
+        label=_("标签列表"),
+        required=False,
+        max_length=32,
+        child=serializers.CharField(max_length=64),
+    )
+
+    def validate_tags(self, tags):
+        names = list(dict.fromkeys(tag.strip().casefold() for tag in tags))
+        if set(names).intersection(name.casefold() for name, _label in InnerTag.get_choices()):
+            raise serializers.ValidationError(_("不能使用系统保留标签"))
+        return names
 
     def validate(self, attrs: dict) -> dict:
         # 先进行校验

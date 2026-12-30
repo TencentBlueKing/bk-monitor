@@ -12,6 +12,7 @@
   "exports": {
     ".": "./dist/index.js",
     "./ai-whale": "./dist/ai-whale.js",
+    "./llm-session": "./dist/llm-session.js",
     "./profiling": "./dist/profiling.js",
     "./index.css": "./dist/index.css"
   },

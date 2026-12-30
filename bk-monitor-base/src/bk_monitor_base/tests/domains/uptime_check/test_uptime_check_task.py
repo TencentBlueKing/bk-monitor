@@ -178,6 +178,56 @@ class TestDeploy:
 
         return task
 
+    @pytest.mark.parametrize(
+        ("saas", "base", "independent", "enabled"),
+        [
+            (False, True, False, False),
+            (False, True, True, True),
+            (True, False, False, True),
+            (None, False, False, False),
+            (None, True, False, True),
+        ],
+    )
+    def test_redeploy_data_id(self, deploy_task, mocker, settings, saas, base, independent, enabled):
+        if saas is not None:
+            settings.ENABLE_UPTIMECHECK_BKDATA = saas
+        deploy_task.indepentent_dataid = independent
+        deploy_task.save(update_fields=["indepentent_dataid"])
+        config = mocker.patch("bk_monitor_base.domains.uptime_check.services.task_manager.get_config")
+        config.return_value.metadata.enable_uptimecheck_bkdata = base
+        manager = TaskManager(task=deploy_task)
+        mocker.patch.object(manager, "_use_deploy_policy", return_value=False)
+        access = mocker.patch.object(manager.data_access_service, "access", return_value=42)
+        deploy = mocker.patch.object(manager, "_deploy_by_subscription", side_effect=RuntimeError("failed"))
+        with pytest.raises(RuntimeError, match="failed"):
+            manager.deploy()
+        deploy_task.refresh_from_db()
+        assert deploy_task.indepentent_dataid is independent
+
+        deploy.side_effect = None
+        manager.deploy()
+        deploy_task.refresh_from_db()
+        assert deploy_task.indepentent_dataid is enabled
+        assert deploy.call_args.kwargs["use_custom_report"] is enabled
+        if enabled:
+            assert deploy.call_args.kwargs["data_id"] == 42
+        else:
+            access.assert_not_called()
+
+    def test_policy_start_keeps_shared_data_id_when_saas_disables_independent(self, deploy_task, mocker, settings):
+        settings.ENABLE_UPTIMECHECK_BKDATA = False
+        manager = TaskManager(task=deploy_task)
+        mocker.patch.object(manager, "_use_deploy_policy", return_value=True)
+        mocker.patch.object(manager, "_check_policy_not_running")
+        mocker.patch.object(manager.deploy_policy, "discard_last_execution")
+        access = mocker.patch.object(manager.data_access_service, "access")
+        deploy = mocker.patch.object(manager, "_deploy_by_policy")
+        manager.start(operator="synthetic")
+        access.assert_not_called()
+        deploy.assert_called_once_with(data_id=manager.data_access_service.DATAID_MAP["HTTP"], use_custom_report=False)
+        deploy_task.refresh_from_db()
+        assert not deploy_task.indepentent_dataid
+
     @patch.object(TaskManager, "_handle_create_subscriptions")
     @patch.object(TaskManager, "_get_existing_subscriptions")
     @patch(

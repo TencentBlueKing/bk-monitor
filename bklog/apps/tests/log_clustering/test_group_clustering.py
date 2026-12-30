@@ -84,6 +84,25 @@ class TestGroupClustering(TestCase):
             "year_on_year_hour": 1,
         }
 
+    def test_group_fields_preserve_search_config_without_mutating_snapshot(self):
+        field = {"field_name": "level", "field_type": "keyword", "field_operator": [{"operator": "="}]}
+        old_config = [{"name": "clustering_config", "is_active": False}]
+        self.group.fields_snapshot = {"fields": [field], "config": old_config.copy()}
+        request = SimpleNamespace(data={}, query_params={})
+        params = {"bk_biz_id": 2, "scope": "default", "is_realtime": False}
+        view = SimpleNamespace(params_valid=lambda _: params, get_object=lambda: self.group)
+        shared = {"default_filter_fields": ["level"]}
+        with patch(
+            "apps.log_search.views.search_views.IndexSetCustomConfigHandler.get_index_set_config", return_value=shared
+        ):
+            result = SearchViewSet.fields(view, request, index_set_id="10").data
+        self.assertEqual(result["custom_config"], shared)
+        self.assertEqual(result["user_custom_config"]["filterSetting"], [field])
+        (entry,) = result["config"]
+        self.assertTrue(entry["is_active"])
+        self.assertEqual(entry["extra"]["group_summary"]["clustered_count"], 2)
+        self.assertEqual(self.group.fields_snapshot["config"], old_config)
+
     def test_group_status_returns_coverage_for_active_transitioning_and_empty_groups(self):
         view = ClusteringConfigViewSet()
         request = SimpleNamespace(data={}, query_params={})

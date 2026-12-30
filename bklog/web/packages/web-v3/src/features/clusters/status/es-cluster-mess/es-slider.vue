@@ -64,7 +64,7 @@
             >
               <t-input
                 v-model="basicFormData.cluster_name"
-                :readonly="isEdit"
+                :disabled="isEdit"
                 data-test-id="esAccessFromBox_input_fillName"
                 maxlength="50"
               ></t-input>
@@ -103,7 +103,7 @@
                 <t-input
                   v-model="basicFormData.domain_name"
                   class="address-input"
-                  :readonly="isEdit"
+                  :disabled="isEdit"
                   data-test-id="esAccessFromBox_input_fillDomainName"
                 ></t-input>
               </t-form-item>
@@ -117,7 +117,7 @@
               >
                 <t-input
                   v-model="basicFormData.port"
-                  :readonly="isEdit"
+                  :disabled="isEdit"
                   data-test-id="esAccessFromBox_input_fillPort"
                   type="number"
                   placeholder=""

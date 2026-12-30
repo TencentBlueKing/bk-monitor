@@ -749,6 +749,226 @@ class TestFilterSpaceListByAction:
         assert tenant_wide_authorized is True
 
 
+class TestAuthorizedSpaceRecordsCandidateNarrowing:
+    def _permission(self, mocker, mode):
+        from iam_engine.core.config import AuthMode
+
+        permission = Permission(username="tester", bk_tenant_id="tenant")
+        permission.skip_check = False
+        mocker.patch.object(permission.mode_provider, "get_mode", return_value=AuthMode(mode))
+        return permission
+
+    def test_v4_concrete_intersects_scope_with_candidates(self, mocker):
+        from types import SimpleNamespace
+
+        from iam_engine.core.types import AuthorizedResourceScope
+
+        permission = self._permission(mocker, "v4")
+        resolve = mocker.patch.object(permission.mode_router, "list_authorized_scope")
+        resolve.return_value.scope = AuthorizedResourceScope.concrete("space", {"2", "3", "5"})
+        resolve.return_value.provider_scopes = [SimpleNamespace(ok=True)]
+        read = mocker.patch(
+            "bkmonitor.iam.permission.SpaceApi.read_space_records",
+            return_value=[{"bk_biz_id": 2}],
+        )
+        full = mocker.patch("bkmonitor.iam.permission.SpaceApi.list_spaces_dict")
+
+        records, complete = permission.list_authorized_space_records_with_status(
+            ActionEnum.VIEW_BUSINESS, candidate_biz_ids=[2, 4]
+        )
+
+        assert records == [{"bk_biz_id": 2}]
+        assert complete is True
+        full.assert_not_called()
+        read.assert_called_once()
+        assert read.call_args.args[0] == "tenant"
+        assert set(read.call_args.args[1]) == {"2"}
+        assert resolve.call_args.kwargs["candidate_ids"] is None
+
+    def test_v4_concrete_candidate_outside_scope_returns_empty_without_read(self, mocker):
+        from types import SimpleNamespace
+
+        from iam_engine.core.types import AuthorizedResourceScope
+
+        permission = self._permission(mocker, "v4")
+        resolve = mocker.patch.object(permission.mode_router, "list_authorized_scope")
+        resolve.return_value.scope = AuthorizedResourceScope.concrete("space", {"2"})
+        resolve.return_value.provider_scopes = [SimpleNamespace(ok=True)]
+        read = mocker.patch("bkmonitor.iam.permission.SpaceApi.read_space_records")
+        full = mocker.patch("bkmonitor.iam.permission.SpaceApi.list_spaces_dict")
+
+        records, complete = permission.list_authorized_space_records_with_status(
+            ActionEnum.VIEW_BUSINESS, candidate_biz_ids=[4]
+        )
+
+        assert records == []
+        assert complete is True
+        read.assert_not_called()
+        full.assert_not_called()
+
+    def test_v4_empty_candidate_list_does_not_fall_back_to_directory(self, mocker):
+        from types import SimpleNamespace
+
+        from iam_engine.core.types import AuthorizedResourceScope
+
+        permission = self._permission(mocker, "v4")
+        resolve = mocker.patch.object(permission.mode_router, "list_authorized_scope")
+        resolve.return_value.scope = AuthorizedResourceScope.concrete("space", {"2"})
+        resolve.return_value.provider_scopes = [SimpleNamespace(ok=True)]
+        read = mocker.patch("bkmonitor.iam.permission.SpaceApi.read_space_records")
+        full = mocker.patch("bkmonitor.iam.permission.SpaceApi.list_spaces_dict")
+
+        records, complete = permission.list_authorized_space_records_with_status(
+            ActionEnum.VIEW_BUSINESS, candidate_biz_ids=[]
+        )
+
+        assert records == []
+        assert complete is True
+        read.assert_not_called()
+        full.assert_not_called()
+
+    def test_v4_wildcard_reads_only_candidate_records(self, mocker):
+        from types import SimpleNamespace
+
+        from iam_engine.core.types import AuthorizedResourceScope
+
+        permission = self._permission(mocker, "v4")
+        resolve = mocker.patch.object(permission.mode_router, "list_authorized_scope")
+        resolve.return_value.scope = AuthorizedResourceScope.wildcard("space")
+        resolve.return_value.provider_scopes = [SimpleNamespace(ok=True)]
+        read = mocker.patch(
+            "bkmonitor.iam.permission.SpaceApi.read_space_records",
+            return_value=[{"bk_biz_id": 2}],
+        )
+        full = mocker.patch("bkmonitor.iam.permission.SpaceApi.list_spaces_dict")
+
+        records, complete = permission.list_authorized_space_records_with_status(
+            ActionEnum.VIEW_BUSINESS, candidate_biz_ids=[2]
+        )
+
+        assert records == [{"bk_biz_id": 2}]
+        assert complete is True
+        full.assert_not_called()
+        read.assert_called_once()
+        assert read.call_args.args[0] == "tenant"
+        assert set(read.call_args.args[1]) == {"2"}
+
+    def test_v3_candidate_reads_candidate_directory_not_full_space_list(self, mocker):
+        from types import SimpleNamespace
+
+        from iam_engine.core.types import AuthorizedResourceScope
+
+        permission = self._permission(mocker, "v3")
+        resolve = mocker.patch.object(permission.mode_router, "list_authorized_scope")
+        resolve.return_value.scope = AuthorizedResourceScope.concrete("space", {"2"})
+        resolve.return_value.provider_scopes = [SimpleNamespace(ok=True)]
+        read = mocker.patch(
+            "bkmonitor.iam.permission.SpaceApi.read_space_records",
+            return_value=[{"bk_biz_id": 2}, {"bk_biz_id": 4}],
+        )
+        full = mocker.patch("bkmonitor.iam.permission.SpaceApi.list_spaces_dict")
+
+        records, complete = permission.list_authorized_space_records_with_status(
+            ActionEnum.VIEW_BUSINESS, candidate_biz_ids=[2, 4]
+        )
+
+        assert records == [{"bk_biz_id": 2}]
+        assert complete is True
+        full.assert_not_called()
+        read.assert_called_once()
+        assert set(read.call_args.args[1]) == {"2", "4"}
+        assert set(resolve.call_args.kwargs["candidate_ids"]) == {"2", "4"}
+
+    def test_v3_empty_candidate_list_returns_empty_without_full_fallback(self, mocker):
+        from types import SimpleNamespace
+
+        from iam_engine.core.types import AuthorizedResourceScope
+
+        permission = self._permission(mocker, "v3")
+        resolve = mocker.patch.object(permission.mode_router, "list_authorized_scope")
+        resolve.return_value.scope = AuthorizedResourceScope.empty("space")
+        resolve.return_value.provider_scopes = [SimpleNamespace(ok=True)]
+        read = mocker.patch("bkmonitor.iam.permission.SpaceApi.read_space_records")
+        full = mocker.patch("bkmonitor.iam.permission.SpaceApi.list_spaces_dict")
+
+        records, complete = permission.list_authorized_space_records_with_status(
+            ActionEnum.VIEW_BUSINESS, candidate_biz_ids=[]
+        )
+
+        assert records == []
+        assert complete is True
+        read.assert_not_called()
+        full.assert_not_called()
+        assert resolve.call_args.kwargs["candidate_ids"] == frozenset()
+
+    def test_v3_first_available_with_candidates_skips_tenant_probe(self, mocker):
+        from types import SimpleNamespace
+
+        from iam_engine.core.types import AuthorizedResourceScope
+
+        permission = self._permission(mocker, "v3")
+        resolve = mocker.patch.object(permission.mode_router, "list_authorized_scope")
+        resolve.return_value.scope = AuthorizedResourceScope.concrete("space", {"2"})
+        resolve.return_value.provider_scopes = [SimpleNamespace(ok=True)]
+        probe = mocker.patch.object(permission, "is_space_allowed")
+        read = mocker.patch(
+            "bkmonitor.iam.permission.SpaceApi.read_space_records",
+            side_effect=[[{"bk_biz_id": 2}, {"bk_biz_id": 4}], [{"bk_biz_id": 2}]],
+        )
+        full = mocker.patch("bkmonitor.iam.permission.SpaceApi.list_spaces_dict")
+
+        records, complete = permission.list_authorized_space_records_with_status(
+            ActionEnum.VIEW_BUSINESS, first_available=True, candidate_biz_ids=[2, 4]
+        )
+
+        assert records == [{"bk_biz_id": 2}]
+        assert complete is True
+        probe.assert_not_called()
+        full.assert_not_called()
+        assert read.call_count == 2
+        assert set(read.call_args_list[0].args[1]) == {"2", "4"}
+        assert set(read.call_args_list[1].args[1]) == {"2"}
+        assert read.call_args_list[1].kwargs["first_available"] is True
+
+    def test_skip_check_with_candidates_reads_only_candidate_records(self, mocker):
+        permission = Permission(username="tester", bk_tenant_id="tenant")
+        permission.skip_check = True
+        read = mocker.patch(
+            "bkmonitor.iam.permission.SpaceApi.read_space_records",
+            return_value=[{"bk_biz_id": 2}],
+        )
+        full = mocker.patch("bkmonitor.iam.permission.SpaceApi.list_spaces_dict")
+
+        records, complete = permission.list_authorized_space_records_with_status(
+            ActionEnum.VIEW_BUSINESS, candidate_biz_ids=[2, 4]
+        )
+
+        assert records == [{"bk_biz_id": 2}]
+        assert complete is True
+        full.assert_not_called()
+        assert set(read.call_args.args[1]) == {"2", "4"}
+
+    def test_skip_check_legacy_space_api_still_returns_only_candidate_subset(self, mocker):
+        from types import SimpleNamespace
+
+        permission = Permission(username="tester", bk_tenant_id="tenant")
+        permission.skip_check = True
+        directory = mocker.patch(
+            "bkmonitor.iam.permission.SpaceApi",
+            SimpleNamespace(
+                list_spaces_dict=mocker.Mock(return_value=[{"bk_biz_id": 2}, {"bk_biz_id": 4}, {"bk_biz_id": 5}])
+            ),
+        )
+
+        records, complete = permission.list_authorized_space_records_with_status(
+            ActionEnum.VIEW_BUSINESS, candidate_biz_ids=[2, 5]
+        )
+
+        assert records == [{"bk_biz_id": 2}, {"bk_biz_id": 5}]
+        assert complete is True
+        directory.list_spaces_dict.assert_called_once()
+
+
 class TestLegacyFrontendResourceCompatibility:
     def test_check_allowed_by_action_ids_echoes_original_legacy_id(self):
         """内部归一化不能改变前端按原请求 ID 匹配响应的既有契约。"""

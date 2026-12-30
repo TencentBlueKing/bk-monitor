@@ -72,6 +72,7 @@ from apps.log_clustering.handlers.group import GroupClusteringContext, group_con
 from apps.log_clustering.models import (
     ClusteringConfig,
     ClusteringRemark,
+    LogClusteringOperation,
     LogClusteringRuntime,
     SignatureStrategySettings,
 )
@@ -706,8 +707,11 @@ class ClusteringMonitorHandler:
             params=params,
         )
 
-    @atomic
     def save_pattern_strategy(self, table_id, params):
+        with ClusteringRemark.lock_group(self.clustering_config.bk_biz_id, params["groups"]):
+            return self._save_pattern_strategy(table_id, params)
+
+    def _save_pattern_strategy(self, table_id, params):
         if params["strategy_enabled"]:
             self._prepare_group_strategy()
         # 策略：责任人可能来自继承，先物化成当前分组组合的记录再挂策略
@@ -718,6 +722,7 @@ class ClusteringMonitorHandler:
             groups=params["groups"],
             group_fields=self.clustering_config.group_fields or [],
             allow_inherit=is_remark_group_inherit_allowed(self.conf, self.clustering_config.bk_biz_id),
+            remark_created_after=LogClusteringOperation.reaccess_cutoff(self.index_set_id),
         )
 
         if not remark_obj:
@@ -758,7 +763,7 @@ class ClusteringMonitorHandler:
         setattr(binding, enabled_field, params["strategy_enabled"])
         if not params["strategy_enabled"] and not binding.strategy_id:
             # 远端策略已删除时也要修正本地开关，保留通知组供重开复用。
-            binding.save(update_fields=["strategy_id", enabled_field])
+            binding.save(update_fields=["strategy_id", enabled_field, "updated_at", "updated_by"])
             return {"strategy_id": None}
 
         # 获取维度条件
@@ -906,6 +911,9 @@ class ClusteringMonitorHandler:
         strategy = MonitorApi.save_alarm_strategy_v3(params=request_params)
         strategy_id = strategy["id"]
         binding.strategy_id = strategy_id
-        binding.save()
+        if self.is_group:
+            binding.save()
+        else:
+            binding.save(update_fields=["strategy_id", enabled_field, "notice_group_id", "updated_at", "updated_by"])
 
         return {"strategy_id": strategy_id}

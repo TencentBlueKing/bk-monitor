@@ -1,0 +1,58 @@
+paths:
+  /user/apm/active_profiling/start/:
+    post:
+      operationId: user_apm_start_active_profiling
+      description: 用户态主动 Profiling 立即执行一次采集，返回执行定位键与目标主机（支持个人access_token，按当前用户校验业务访问权限）
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/user_apm_active_profiling/start/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: "start an active profiling collection immediately with user authentication"
+  /user/apm/active_profiling/query_result/:
+    post:
+      operationId: user_apm_query_active_profiling_result
+      description: 用户态查询主动 Profiling 单次执行的状态，指定主机时返回该主机采集结果的函数 TopN（支持个人access_token，按当前用户校验业务访问权限）
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/user_apm_active_profiling/query_result/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: "query the status of an active profiling execution and the function TopN of one host with user authentication"
+  /user/apm/active_profiling/export_result/:
+    post:
+      operationId: user_apm_export_active_profiling_result
+      description: 用户态导出主动 Profiling 单台主机一次采集的 pprof 文件，返回限时下载链接（支持个人access_token，按当前用户校验业务访问权限）
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v4/user_apm_active_profiling/export_result/
+          matchSubpath: false
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: "export the pprof file of one host in an active profiling execution with user authentication"

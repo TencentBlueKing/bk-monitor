@@ -28,19 +28,18 @@
  * @file 节点拖拽行为
  * @description 注册 drag-node-with-fixed-combo：节点/子 combo 拖拽且限制在父 combo 内
  */
-import { type IBBox, type ICombo, type IG6GraphEvent, type INode, registerBehavior } from '@antv/g6';
+import { type IG6GraphEvent, registerBehavior } from '@antv/g6';
 
-import type { DragNodeBehaviorContext } from '../../types/g6';
+import { stopFrameMotion } from '../frame-alignment';
+import { comboOuterRect, nodeBoundsFromPose } from '../topo-geometry';
+import { activeNodeDrags, createDragFrame } from './drag-frame';
+import { createDragPreview } from './drag-preview';
+import { collectCombos, collectDragEdges, collectPoses, refreshDragRoutes } from './drag-routing';
+
+import type { DragBehaviorContext as DragNodeThis } from '../../types/g6';
 import type { ITopoNode } from '../../types/topo';
 
-/** 拖拽行为 this 上下文 */
-type DragNodeThis = DragNodeBehaviorContext;
-
-/**
- * 注册自定义拖拽行为 - 防止节点拖出 combo
- * @param toFrontAnomalyEdge - 拖拽结束后将边(异常边)置于顶层的回调
- */
-export function registerDragNodeWithFixedCombo(toFrontAnomalyEdge: () => void): void {
+export function registerDragNodeWithFixedCombo(): void {
   registerBehavior('drag-node-with-fixed-combo', {
     getEvents() {
       return {
@@ -53,114 +52,96 @@ export function registerDragNodeWithFixedCombo(toFrontAnomalyEdge: () => void): 
       };
     },
     onDragStart(this: DragNodeThis, e: IG6GraphEvent) {
-      const { item } = e;
-      const combos = this.graph.getCombos();
-      const model = item.getModel();
-      // 存储当前节点所在的 combo ID
-      if (item.get('type') === 'node' || (item.get('type') === 'combo' && model.parentId)) {
-        const combo = combos.find((combo: ICombo) =>
-          [model.comboId, model.subComboId, model.parentId].includes(combo.getID())
-        );
-        this.currentComboId = combo ? combo.getID() : null;
-        this.currentNodes = [];
-        /** 如果拖动的是combo */
-        if (item.get('type') === 'combo') {
-          this.graph.getNodes().forEach((node: INode) => {
-            if (node.getModel().subComboId === item.getID()) {
-              this.currentNodes!.push(node);
-            }
-          });
-        }
-        this.origin = { x: e.x, y: e.y };
-      }
-      // 拖动combo或者节点时，隐藏Tooltip
-      const comboLabelTooltip = document.getElementById('combo-label-tooltip');
-      if (comboLabelTooltip) {
-        comboLabelTooltip.style.visibility = 'hidden';
-      }
-      const nodeInfoTooltip = document.getElementById('node-detail-tips');
-      if (nodeInfoTooltip) {
-        nodeInfoTooltip.style.visibility = 'hidden';
-      }
+      this.drag?.finish();
+      stopFrameMotion(this.graph);
+      this.drag = startDrag(this.graph, e);
     },
     onDrag(this: DragNodeThis, e: IG6GraphEvent) {
-      const { item, x, y } = e;
-      if (this.currentComboId) {
-        const combos = this.graph.getCombos();
-        let dragBbox: any = item.getBBox();
-        const combo = combos.find((combo: ICombo) => combo.getID() === this.currentComboId);
-        const comboBBox = combo.getBBox();
-        // 假设节点的边长为40
-        const nodeSize = 40;
-        const { x: originX, y: originY } = this.origin as { x: number; y: number };
-        let dx = x - originX;
-        let dy = y - originY;
-
-        if (item.get('type') === 'node') {
-          // getModel 返回 ModelConfig，业务字段需断言为拓扑节点
-          const model = item.getModel() as ITopoNode;
-          const isAggregatedNode = (model.aggregated_nodes?.length ?? 0) > 0;
-          // 聚合节点不会展示 节点名称用外层容器节点类型判断， 非聚合节点用节点名称判断
-          // group.find 回调参数为 G6 Shape，类型未稳定导出，暂用 any
-          const nameTextShape = item
-            .get('group')
-            .find((s: any) => s.get('name') === (isAggregatedNode ? 'topo-node-type-text' : 'topo-node-name-text'));
-          // getBBox 可能返回不完整字段，兜底后按 IBBox 使用
-          const nameShapeBBox: IBBox = nameTextShape?.getBBox?.() || {
-            width: 0,
-            y: 0,
-            height: 0,
-            minX: 0,
-            maxX: 0,
-            minY: 0,
-            maxY: 0,
-            x: 0,
-          };
-          // 获取该Shape相对于画布的边界框
-          // 根据节点中心位置和边长计算出节点的新边界框
-          dragBbox = {
-            minX: (model.x ?? 0) + (nameShapeBBox.minX ?? 0),
-            maxX: (model.x ?? 0) + (nameShapeBBox.maxX ?? 0),
-            minY: (model.y ?? 0) + (nameShapeBBox.minY ?? 0) - (nodeSize + (nameShapeBBox.height ?? 0) * 2),
-            maxY: (model.y ?? 0) + (nameShapeBBox.maxY ?? 0),
-          };
-        }
-        if (dragBbox.minX + dx < comboBBox.minX) {
-          dx = comboBBox.minX - dragBbox.minX;
-        }
-        if (dragBbox.maxX + dx > comboBBox.maxX) {
-          dx = comboBBox.maxX - dragBbox.maxX;
-        }
-        if (dragBbox.minY + dy < comboBBox.minY) {
-          dy = comboBBox.minY - dragBbox.minY;
-        }
-        if (dragBbox.maxY + dy > comboBBox.maxY) {
-          dy = comboBBox.maxY - dragBbox.maxY;
-        }
-        // 如果节点新位置还在Combo内，可以移动
-        // 如果需要的话可以让节点到最前方显示
-        item.toFront();
-        const model = item.getModel();
-        this.graph.updateItem(item, {
-          x: model.x + dx,
-          y: model.y + dy,
-        });
-        (this.currentNodes ?? []).forEach((node: INode) => {
-          const model = node.getModel();
-          this.graph.updateItem(node, {
-            x: model.x + dx,
-            y: model.y + dy,
-          });
-          node.toFront();
-        });
-        this.origin = { x: e.x, y: e.y };
-      }
+      this.drag?.move(e.x, e.y);
     },
-    onDragEnd(this: DragNodeThis) {
-      // 清除临时信息
-      this.currentComboId = undefined;
-      this.currentNodes = undefined;
-      setTimeout(toFrontAnomalyEdge);
+    onDragEnd(this: DragNodeThis, e: IG6GraphEvent) {
+      if (Number.isFinite(e?.x) && Number.isFinite(e?.y)) this.drag?.move(e.x, e.y);
+      this.drag?.finish();
+      this.drag = undefined;
     },
   });
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function startDrag(graph: DragNodeThis['graph'], event: IG6GraphEvent): DragNodeThis['drag'] {
+  const { item, x: startX, y: startY } = event;
+  const id = item.getID();
+  const model = item.getModel();
+  const parentId = item.get('type') === 'combo' ? model.parentId : model.comboId;
+  if (!parentId) return;
+  const poses = collectPoses(graph);
+  const combos = collectCombos(graph);
+  const parent = combos.get(String(parentId));
+  if (!parent || (!poses.has(id) && !combos.has(id))) return;
+  const outer = comboOuterRect(parent);
+  const bounds = poses.get(id)?.bounds ?? comboOuterRect(combos.get(id)!);
+  const movedIds = new Set([id]);
+  if (combos.has(id)) {
+    for (const child of [...combos.values(), ...poses.values()]) {
+      let parent = child.parentId;
+      while (parent && parent !== id) parent = combos.get(parent)?.parentId;
+      if (parent === id) movedIds.add(child.id);
+    }
+  }
+  // G6 中子框与节点使用绝对坐标。缓存各自起点，同步平移一次，避免递归 updateItem 重复刷新关联边。
+  const moved = [...movedIds].map(key => {
+    const target = graph.findById(key);
+    const { x, y } = target.getModel();
+    return { target, pose: poses.get(key), x, y };
+  });
+  const links = collectDragEdges(graph, movedIds, poses);
+  const { loops, incident } = links;
+  const preview = createDragPreview(graph, [...loops.map(e => e.edge), ...moved.map(m => m.target)], incident, poses);
+  let dx = 0;
+  let dy = 0;
+  let finished = false;
+  const active = () => !graph.destroyed && !item.destroyed && graph.findById(id) === item;
+  const frame = createDragFrame(graph, () => {
+    if (!active()) return;
+    for (const { pose, x, y } of moved) {
+      if (!pose) continue;
+      pose.x = x + dx;
+      pose.y = y + dy;
+    }
+    preview.paint(dx, dy);
+  });
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    activeNodeDrags.delete(graph);
+    try {
+      frame.finish();
+      if ((!dx && !dy) || !active()) return;
+      for (const { target, pose, x, y } of moved) {
+        target.updatePosition({ x: x + dx, y: y + dy });
+        if (pose) {
+          pose.bounds = nodeBoundsFromPose(pose.x, pose.y, pose.box);
+          (target.getModel() as ITopoNode).bounds = pose.bounds;
+        }
+      }
+      refreshDragRoutes(graph, movedIds, poses, links, combos.has(id) ? collectCombos(graph) : combos);
+      graph.emit('topo:positions-changed', { movedIds });
+    } finally {
+      preview.dispose();
+    }
+  };
+  activeNodeDrags.set(graph, finish);
+  return {
+    move(nextX, nextY) {
+      if (finished) return;
+      // 手动移动只保留父框硬边界，不应用自动排版的内边距和兄弟碰撞投影。
+      dx = clamp(nextX - startX, outer.left - bounds.left, outer.right - bounds.right);
+      dy = clamp(nextY - startY, outer.top - bounds.top, outer.bottom - bounds.bottom);
+      frame.request();
+    },
+    finish,
+  };
 }

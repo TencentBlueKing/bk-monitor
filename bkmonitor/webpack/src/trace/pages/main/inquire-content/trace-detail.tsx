@@ -79,6 +79,7 @@ import {
 import { useTraceStore } from '../../../store/modules/trace';
 import {
   type DirectionType,
+  type ISpanClassifyChild,
   type ISpanClassifyItem,
   type ITraceData,
   type ITraceTree,
@@ -118,6 +119,14 @@ const TraceDetailProps = {
     type: String,
     default: '',
   },
+};
+
+type ErrorChildItem = {
+  filter_key: string;
+  filter_operator?: string;
+  filter_value: number | string | string[];
+  name: string;
+  type: string;
 };
 
 type IPanelEnum = 'flame' | 'llm' | 'log' | 'sequence' | 'statistics' | 'timeline' | 'topo';
@@ -162,6 +171,11 @@ const ARROW_KEY_OWNER_SELECTOR = [
 ].join(',');
 /** 顶部分类按钮（服务 / 错误 / 最大耗时）点击后能过滤或定位内容的视图，其余视图下不可点击 */
 const CLASSIFY_FILTER_PANELS: IPanelEnum[] = ['timeline', 'topo', 'statistics'];
+
+/** OTLP StatusCode: 0 UNSET, 1 OK, 2 ERROR */
+const ERROR_STATUS_CODE = 2;
+/** 模型执行错误的执行节点类别，与后端 distribution 的键一致（AGENT / LLM / TOOL） */
+const LLM_EXECUTION_SPAN_TYPES: string[] = ['AGENT', 'LLM', 'TOOL'];
 
 export default defineComponent({
   name: 'TraceDetail',
@@ -290,6 +304,62 @@ export default defineComponent({
     /** 当前视图下顶部分类按钮是否可点击 */
     const isClassifyClickable = computed(() => CLASSIFY_FILTER_PANELS.includes(state.activePanel));
     const currentTraceId = computed(() => props.traceID || traceData.value.trace_id);
+    /** 顶部错误卡片的子项：普通 Trace / 无模型错误的 LLM Trace 会返回 children=[] */
+    const errorCardChildren = computed<ISpanClassifyChild[]>(
+      () => traceData.value.span_classify.find(item => item.type === 'error')?.children || []
+    );
+    /**
+     * 顶部错误分项。父级「总错误」恒为首项（展示态），
+     * children 按接口数组顺序逐项追加，以兼容后台扩展的新类别；数量为 0 的分项置灰且不可点击。
+     */
+    const errorItemList = computed(() => {
+      const errorCard = traceData.value.span_classify.find(item => item.type === 'error');
+      if (!errorCard) return [];
+      const total: {
+        clickable: boolean;
+        count: number;
+        distribution?: Record<string, number>;
+        filter_key: string;
+        filter_operator?: string;
+        filter_value: number | string | string[];
+        id: string;
+        isTotal: boolean;
+        name: string;
+        type: string;
+      } = {
+        id: errorCard.type,
+        type: errorCard.type,
+        name: errorCard.name,
+        count: errorCard.count,
+        filter_key: errorCard.filter_key,
+        filter_value: errorCard.filter_value,
+        filter_operator: undefined,
+        distribution: undefined,
+        clickable: errorCard.count > 0 && isClassifyClickable.value,
+        isTotal: true,
+      };
+      return [
+        total,
+        ...errorCardChildren.value.map(child => ({
+          id: child.type,
+          type: child.type,
+          name: child.name,
+          count: child.count,
+          filter_key: child.filter_key,
+          filter_value: child.filter_value,
+          filter_operator: child.filter_operator,
+          distribution: child.distribution,
+          // 模型执行错误会切到 LLM 观测、其他调用错误会切到瀑布列表，均不受当前视图是否可分类限制；
+          // 其余扩展分项需所在视图支持分类定位，统计接口不支持按子项过滤，统计视图下置灰
+          clickable:
+            child.count > 0 &&
+            (child.type === 'llm_error' ||
+              child.type === 'other_error' ||
+              (isClassifyClickable.value && state.activePanel !== 'statistics')),
+          isTotal: false,
+        })),
+      ];
+    });
     // 快捷跳转文案
     const exploreButtonName = computed(() => {
       if (state.activePanel === 'log') {
@@ -474,8 +544,207 @@ export default defineComponent({
         }
       }
     };
+    /** 读取 span 上的嵌套字段值，用于按接口下发的 filter_key（如 llm_detail.span_type）匹配 */
+    const getSpanFilterField = (data: any, filterKey: string) =>
+      filterKey.split('.').reduce((value, key) => (value == null ? undefined : value[key]), data);
+    /** 在错误 Span 范围内按子项条件收集命中 spanId，语义对齐后端 filter_operator（in / not_in / 等于） */
+    const collectErrorChildSpanIds = (item: {
+      filter_key: string;
+      filter_operator?: string;
+      filter_value: number | string | string[];
+    }) => {
+      const ids = new Set<string>();
+      const expect = Array.isArray(item.filter_value) ? item.filter_value : [item.filter_value];
+      const inScope = new Set(spanGroupTree.value.map(span => span.span_id));
+      traceData.value.original_data.forEach((data: any) => {
+        if (data.status?.code !== ERROR_STATUS_CODE || !inScope.has(data.span_id)) return;
+        const actual = getSpanFilterField(data, item.filter_key);
+        const isIn = actual != null && expect.some(value => String(value) === String(actual));
+        const matched = item.filter_operator === 'not_in' ? !isIn : isIn;
+        if (matched) ids.add(data.span_id);
+      });
+      return ids;
+    };
+    /**
+     * 点击子项：不切换标签页，在当前视图内按子项条件定位。条件由接口下发（filter_key / filter_value / filter_operator），
+     * 不写死类别，以兼容后台扩展的新分项。
+     */
+    const handleErrorChildClick = (item: {
+      filter_key: string;
+      filter_operator?: string;
+      filter_value: number | string | string[];
+      name: string;
+      type: string;
+    }) => {
+      if (!isClassifyClickable.value) return;
+      const matched = collectErrorChildSpanIds(item);
+      if (state.activePanel === 'timeline') {
+        state.searchKeywords = [item.name];
+        state.selectClassifyFilters = {
+          'status.code': ERROR_STATUS_CODE,
+          [item.filter_key]: Array.isArray(item.filter_value) ? item.filter_value.join(',') : item.filter_value,
+        };
+        state.isClassifyFilter = true;
+        searchBarElem.value?.handleChange([item.name]);
+        (traceView.value as any)?.handleClassifyFilter(matched);
+        state.matchedSpanIds = matched.size;
+      } else if (state.activePanel === 'topo') {
+        const matchedNodeIds = traceData.value.topo_nodes.reduce<string[]>((acc, node) => {
+          if (node.spans?.some(spanId => matched.has(spanId))) acc.push(node.id);
+          return acc;
+        }, []);
+        state.searchKeywords = [item.name];
+        state.selectClassifyFilters = {
+          'status.code': ERROR_STATUS_CODE,
+          [item.filter_key]: Array.isArray(item.filter_value) ? item.filter_value.join(',') : item.filter_value,
+        };
+        state.isClassifyFilter = true;
+        searchBarElem.value?.handleChange([item.name]);
+        (relationTopo.value as any)?.handleClassifyFilter(new Set(matchedNodeIds), {
+          ...item,
+          type: 'error',
+        });
+        state.matchedSpanIds = matchedNodeIds.length;
+        state.filterSpanIds = Array.from(matched);
+        state.filterSpanSubTitle = item.name;
+        state.isCollapsefilter = false;
+      }
+    };
+    /** 点击「模型执行错误」：切到 LLM 观测，按执行节点类别注入分类定位（不按关键词匹配） */
+    const handleLlmErrorClick = (item: { filter_value: number | string | string[]; name: string }) => {
+      const spanTypes = Array.isArray(item.filter_value) ? item.filter_value : [];
+      if (!spanTypes.length) return;
+      panelPreference.selectPanel('llm');
+      llmObservation.applyErrorClassify({ label: `${t('当前 Trace')} · ${item.name}`, spanTypes });
+    };
+    /** 点击「总错误」：不切换标签页，复用原有分类筛选在当前视图内定位全部错误 */
+    const handleTotalErrorClick = () => {
+      const errorCard = traceData.value.span_classify.find(card => card.type === 'error');
+      if (errorCard) handleSelectFilters(errorCard);
+    };
+
+    /** 切到瀑布列表后待执行的「其他调用错误」定位条件 */
+    let pendingOtherErrorLocate: ErrorChildItem | null = null;
+    /** 点击「其他调用错误」：切到瀑布列表后按子项条件定位对应的 Span */
+    const handleOtherErrorClick = (item: ErrorChildItem) => {
+      if (state.activePanel === 'timeline') {
+        handleErrorChildClick(item);
+        return;
+      }
+      pendingOtherErrorLocate = item;
+      panelPreference.selectPanel('timeline');
+    };
+    /** 顶部分项点击统一入口：零值分项不可点击；模型执行错误切到 LLM 观测，其他调用错误切到瀑布列表 */
+    const handleErrorItemClick = (item: {
+      clickable: boolean;
+      filter_key: string;
+      filter_operator?: string;
+      filter_value: number | string | string[];
+      isTotal: boolean;
+      name: string;
+      type: string;
+    }) => {
+      if (!item.clickable) return;
+      if (item.isTotal) {
+        handleTotalErrorClick();
+      } else if (item.type === 'llm_error') {
+        handleLlmErrorClick(item);
+      } else if (item.type === 'other_error') {
+        handleOtherErrorClick(item);
+      } else {
+        handleErrorChildClick(item);
+      }
+    };
+    /**
+     * 错误分项渲染：总错误为展示态（红图标 + 深色）但可点击定位；模型执行错误整项即 hover 分布提示的触发区；
+     * 零值分项置灰不可点。hover 分布仅在子项带有 distribution 时展示。
+     */
+    const renderErrorItem = (
+      item: {
+        clickable: boolean;
+        count: number;
+        distribution?: Record<string, number>;
+        filter_key: string;
+        filter_operator?: string;
+        filter_value: number | string | string[];
+        id: string;
+        isTotal: boolean;
+        name: string;
+        type: string;
+      },
+      icon: string
+    ) => {
+      const content = [
+        item.type === 'error' && icon ? (
+          <span
+            key='icon'
+            class={`error-item-icon icon-monitor icon-${icon}`}
+          />
+        ) : undefined,
+        <span
+          key='name'
+          class='error-item-name'
+        >
+          {item.name}
+        </span>,
+        <span
+          key='count'
+          class='error-item-count'
+        >
+          {item.count}
+        </span>,
+      ];
+      if (item.distribution) {
+        return (
+          <Popover
+            key={item.id}
+            v-slots={{
+              default: () => (
+                <div
+                  class={['error-item', { 'is-disabled': !item.clickable }]}
+                  onClick={() => handleErrorItemClick(item)}
+                >
+                  {content}
+                </div>
+              ),
+              content: () => (
+                <div class='error-item-distribution'>
+                  <div class='distribution-title'>{t('错误分布')}</div>
+                  <div class='distribution-list'>
+                    {LLM_EXECUTION_SPAN_TYPES.map(key => {
+                      const count = item.distribution?.[key] ?? 0;
+                      const label = key === 'AGENT' ? 'Agent' : key === 'LLM' ? t('模型') : t('工具');
+                      return (
+                        <div
+                          key={key}
+                          class={['distribution-item', { 'is-zero': !count }]}
+                        >
+                          <span class='distribution-label'>{label}</span>
+                          <span class='distribution-count'>{count}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ),
+            }}
+            placement='top'
+            theme='light'
+          />
+        );
+      }
+      return (
+        <div
+          key={item.id}
+          class={['error-item', { 'is-disabled': !item.clickable, 'is-total': item.isTotal }]}
+          onClick={() => handleErrorItemClick(item)}
+        >
+          {content}
+        </div>
+      );
+    };
     // 切换视图
-    const handleTabChange = (v: IPanelEnum) => {
+    const handleTabChange = async (v: IPanelEnum) => {
       state.activePanel = v;
       state.filterSpanIds = [];
       state.filterSpanSubTitle = '';
@@ -499,7 +768,15 @@ export default defineComponent({
       store.updateTraceViewFilterTab(v);
       if (traceDetailElem.value) (traceDetailElem.value as any).scrollTop = 0;
       handleResize();
-      cancelFilter();
+      await cancelFilter();
+      if (v === 'timeline' && pendingOtherErrorLocate) {
+        const item = pendingOtherErrorLocate;
+        pendingOtherErrorLocate = null;
+        await nextTick();
+        handleErrorChildClick(item);
+      } else if (v !== 'timeline') {
+        pendingOtherErrorLocate = null;
+      }
 
       // TODO 目前只有拓扑图和表格统计存在对比 对比时禁用显示过滤
       if (state.isCompareView) {
@@ -1011,6 +1288,9 @@ export default defineComponent({
       searchBarElem,
       exploreButtonName,
       handleSelectFilters,
+      handleErrorItemClick,
+      renderErrorItem,
+      errorItemList,
       isClassifyClickable,
       handleTabChange: panelPreference.selectPanel,
       trackFilter,
@@ -1176,47 +1456,65 @@ export default defineComponent({
           </div>
         </div>
         <div class='overview-content'>
-          {spanClassify?.map((card, index) => (
-            <div
-              key={index}
-              class={[
-                'item-card',
-                {
-                  'is-service': card.type === 'service',
-                  'is-disabled': !this.isClassifyClickable,
-                  'is-selected':
-                    this.selectClassifyFilters[card.filter_key] === card.filter_value &&
-                    (this.selectClassifyFilters.app_name
-                      ? this.selectClassifyFilters.app_name === card.app_name
-                      : !card.app_name),
-                },
-              ]}
-              onClick={() => this.handleSelectFilters(card)}
-            >
-              {card.type === 'service' && (
-                <span
-                  style={`background:${card.color}`}
-                  class='service-mark'
-                />
-              )}
-              {}
-              {card.type === 'service' ? (
-                card.icon ? (
-                  <img
-                    class='service-icon'
-                    alt=''
-                    src={card.icon}
+          {spanClassify?.map((card, index) =>
+            /* 错误卡片：始终展示「总错误」+ 各子项（children 为空时仅总错误），子项按接口数组顺序展开 */
+            card.type === 'error' ? (
+              <div
+                key={index}
+                class='error-classify-group'
+              >
+                {this.errorItemList.map((item, i) => [
+                  i > 0 ? (
+                    <span
+                      key={`${item.id}-divider`}
+                      class='error-divider'
+                    />
+                  ) : undefined,
+                  this.renderErrorItem(item, card.icon),
+                ])}
+              </div>
+            ) : (
+              <div
+                key={index}
+                class={[
+                  'item-card',
+                  {
+                    'is-service': card.type === 'service',
+                    'is-disabled': !this.isClassifyClickable,
+                    'is-selected':
+                      this.selectClassifyFilters[card.filter_key] === card.filter_value &&
+                      (this.selectClassifyFilters.app_name
+                        ? this.selectClassifyFilters.app_name === card.app_name
+                        : !card.app_name),
+                  },
+                ]}
+                onClick={() => this.handleSelectFilters(card)}
+              >
+                {card.type === 'service' && (
+                  <span
+                    style={`background:${card.color}`}
+                    class='service-mark'
                   />
+                )}
+                {}
+                {card.type === 'service' ? (
+                  card.icon ? (
+                    <img
+                      class='service-icon'
+                      alt=''
+                      src={card.icon}
+                    />
+                  ) : (
+                    ''
+                  )
                 ) : (
-                  ''
-                )
-              ) : (
-                <span class={`card-icon icon-monitor icon-${card.icon}`} />
-              )}
-              <span class='card-text'>{card.name}</span>
-              {card.type !== 'max_duration' && <span class='card-count'>{card.count}</span>}
-            </div>
-          ))}
+                  <span class={`card-icon icon-monitor icon-${card.icon}`} />
+                )}
+                <span class='card-text'>{card.name}</span>
+                {card.type !== 'max_duration' && <span class='card-count'>{card.count}</span>}
+              </div>
+            )
+          )}
         </div>
         <div
           ref='traceMainElem'

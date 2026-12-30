@@ -879,7 +879,6 @@ def test_phases_real_storage_plan_apply_verify_and_finalize(phase_io, records, t
     first, one = create()
     second, two = create(702, "synthetic_second")
     create(703, "synthetic_old", etl="bk_component_mysql")
-    create(704, "synthetic_special", etl="synthetic_unsupported")
     overview = run_phase("preflight", tmp_path, "--wait-timeout", "0")
     assert default.cluster_name in overview and other.cluster_name in overview
     assert not models.DataLink.objects.exists()
@@ -900,7 +899,7 @@ def test_phases_real_storage_plan_apply_verify_and_finalize(phase_io, records, t
     run_phase("apply", tmp_path, *options, "--preview")
     preview = json.loads((tmp_path / "preview.json").read_text())
     assert preview["vm_by_data_id"] == {"701": other.cluster_name, "702": default.cluster_name}
-    assert "704" in preview["blocked"]
+    assert not preview["blocked"]
     assert not models.DataLink.objects.exists()
     assert not (tmp_path / "migrate.json").exists()
 
@@ -963,6 +962,9 @@ def test_phases_no_output_or_query_failure_cannot_finalize(phase_io, records, tm
     api.unify_query.query_data.side_effect = RuntimeError("synthetic query failure")
     with pytest.raises(CommandError):
         run_phase("results", tmp_path, "--wait-timeout", "0", "--finalize")
+    advice = json.loads((tmp_path / "verify.json").read_text())["next_step"]
+    assert "重试 results" in advice and "先处理未完成的迁移" not in advice
+    assert "--finalize" in advice
     models.DataSource.delete_consul_config.assert_not_called()
 
 
@@ -975,37 +977,82 @@ def test_phases_reject_multitenant_before_writes(settings, tmp_path, phase):
     api.bkdata.apply_data_link.assert_not_called()
 
 
-def test_phases_uptime_reentry_keeps_targets_without_redeploy(phase_io, records, tmp_path, mocker):
-    from monitor_web.models.uptime_check import UptimeCheckTask
+@pytest.mark.parametrize(
+    ("protocol", "etl"),
+    [
+        ("TCP", "bk_uptimecheck_tcp"),
+        ("HTTP", "bk_uptimecheck_http"),
+        ("UDP", "bk_uptimecheck_udp"),
+        ("ICMP", "bk_standard"),
+    ],
+)
+def test_phases_uptime_reentry_preserves_shared_source(phase_io, records, tmp_path, mocker, settings, protocol, etl):
     from monitor_web.commons.data_access import UptimecheckDataAccessor
+    from monitor_web.models.uptime_check import UptimeCheckTask
 
-    deploy = mocker.patch("bk_monitor_base.uptime_check.control_task", return_value={})
-    mocker.patch.object(api.bkdata, "query_metric_and_dimension", return_value={"metrics": []})
+    settings.BKBASE_INNER_KAFKA_CHANNEL_MAP = {"system:bkmonitor": "synthetic-inner"}
+    deploy = mocker.patch("bk_monitor_base.uptime_check.control_task")
     task = UptimeCheckTask.objects.create(
-        bk_biz_id=2, name="synthetic", protocol="TCP", status=UptimeCheckTask.Status.RUNNING, indepentent_dataid=False
+        bk_biz_id=2,
+        name="synthetic",
+        protocol=protocol,
+        status=UptimeCheckTask.Status.RUNNING,
+        indepentent_dataid=False,
     )
-    accessor = UptimecheckDataAccessor(task)
-    original = accessor.DATAID_MAP["TCP"]
-    records[0](original, "synthetic_shared", etl="bk_uptimecheck_tcp")
+    original = UptimecheckDataAccessor.DATAID_MAP[protocol]
+    source, table = records[0](original, "synthetic_shared", etl=etl)
     run_phase("preflight", tmp_path, "--wait-timeout", "0")
-    snapshot = (tmp_path / "inventory.json").read_text()
-    source, table = records[0](name=accessor.data_name)
-    models.TimeSeriesGroup.objects.create(
-        bk_data_id=source.pk, bk_biz_id=2, table_id=table.table_id, time_series_group_name="synthetic", is_enable=True
-    )
     for _ in range(2):
         run_phase("apply", tmp_path, "--all")
         report = json.loads((tmp_path / "migrate.json").read_text())
-        assert report["results"][0]["target_data_ids"] == [source.pk]
         assert report["results"][0]["data_id"] == original
-        deploy.assert_called_once()
-    run_phase("preflight", tmp_path, "--wait-timeout", "0")
-    assert (tmp_path / "inventory.json").read_text() == snapshot
+        assert report["results"][0]["table_ids"] == [table.table_id]
+        link = models.DataLink.objects.get(bk_data_id=original)
+        assert link.data_link_strategy == (
+            models.DataLink.BK_STANDARD_TIME_SERIES if protocol == "ICMP" else models.DataLink.UPTIMECHECK_TIME_SERIES
+        )
+        source.refresh_from_db()
+        task.refresh_from_db()
+        assert source.created_from == "bkgse"
+        assert not task.indepentent_dataid
+        assert models.DataSource.objects.count() == 1
+        deploy.assert_not_called()
+        models.DataSource.delete_consul_config.assert_not_called()
     run_phase("results", tmp_path, "--finalize", "--wait-timeout", "0")
     result = json.loads((tmp_path / "verify.json").read_text())
-    assert result["results"][0]["data_id"] == source.pk
-    assert result["display"]["已交接"] == 0
-    models.DataSource.delete_consul_config.assert_not_called()
+    assert result["results"][0]["data_id"] == original
+    assert result["display"]["已交接"] == 1
+    models.DataSource.delete_consul_config.assert_called_once()
+
+
+def test_uptime_inventory_keeps_idle_shared_source_and_excludes_heartbeat(records):
+    from monitor_web.commons.data_access import UptimecheckDataAccessor
+    from monitor_web.models.uptime_check import UptimeCheckTask
+
+    original = UptimecheckDataAccessor.DATAID_MAP["HTTP"]
+    records[0](original, "synthetic_shared", etl="bk_uptimecheck_http")
+    heartbeat, _ = records[0](name="synthetic_heartbeat", etl="bk_uptimecheck_heartbeat")
+    UptimeCheckTask.objects.create(bk_biz_id=2, name="synthetic", protocol="HTTP", indepentent_dataid=False)
+    states = {row["data_id"]: row["state"] for row in inventory(scene="uptimecheck")["items"]}
+    assert states == {original: "pending", heartbeat.pk: "excluded"}
+
+
+def test_independent_uptime_reuses_existing_data_id(records):
+    from monitor_web.commons.data_access import UptimecheckDataAccessor
+    from monitor_web.models.uptime_check import UptimeCheckTask
+
+    task = UptimeCheckTask.objects.create(
+        bk_biz_id=2, name="synthetic", protocol="TCP", status=UptimeCheckTask.Status.RUNNING, indepentent_dataid=True
+    )
+    source, table = records[0](name=UptimecheckDataAccessor(task).data_name)
+    items = inventory(scene="uptimecheck")["items"]
+    result = migration.migrate_items(items, vm_cluster_name=records[1].cluster_name)
+    assert result["success"]
+    assert result["results"][0]["table_ids"] == [table.table_id]
+    assert (
+        models.DataLink.objects.get(bk_data_id=source.pk).data_link_strategy
+        == models.DataLink.BK_STANDARD_V2_TIME_SERIES
+    )
 
 
 def test_phases_storage_failure_stops_before_migration(phase_io, records, tmp_path):
@@ -1019,3 +1066,188 @@ def test_phases_storage_failure_stops_before_migration(phase_io, records, tmp_pa
         run_phase("apply", tmp_path, "--all")
     assert not models.DataLink.objects.exists()
     assert not (tmp_path / "migrate.json").exists()
+
+
+def test_preflight_syncs_once_and_excludes_builtin_events(phase_io, records, tmp_path, mocker, settings):
+    create, vm = records
+    create()
+    create(702, "synthetic_external", etl="bk_fta_event")
+    create(703, "synthetic_builtin")
+    settings.GSE_CUSTOM_EVENT_DATAID = 703
+    vm.is_default_cluster = False
+    vm.save()
+
+    def sync(*args, **kwargs):
+        vm.is_default_cluster = True
+        vm.save()
+
+    command = mocker.patch.object(prerequisites, "call_command", side_effect=sync)
+    for _ in range(2):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    command.assert_called_once_with("sync_cluster_config", bk_tenant_id="system")
+    run_phase("apply", tmp_path, "--all")
+    for name in ("preflight.md", "migrate.md"):
+        text = (tmp_path / name).read_text()
+        assert "701" in text and "702" not in text and "703" not in text
+    assert "可以继续迁移" in (tmp_path / "preflight.md").read_text()
+    plan = json.loads((tmp_path / "migrate.json").read_text())
+    assert not plan["blocked"]
+    assert plan["summary"]["跳过"] == len(plan["skipped"]) == 0
+    assert 'upgrade_v4 results "$D"' in (tmp_path / "migrate.md").read_text()
+
+
+@pytest.mark.parametrize("failure", [None, ValueError("synthetic failure")])
+def test_preflight_sync_failure_explains_next_step(phase_io, records, tmp_path, mocker, failure):
+    vm = records[1]
+    vm.is_default_cluster = False
+    vm.save()
+    mocker.patch.object(prerequisites, "call_command", side_effect=failure)
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    text = (tmp_path / "preflight.md").read_text()
+    assert "BKBase VM 初始化" in text and "暂不执行迁移" in text
+    assert "upgrade_v4 apply" not in text
+    assert not (tmp_path / "inventory.json").exists()
+
+
+def test_existing_input_issue_passes_without_cleanup(phase_io, records, tmp_path, mocker):
+    records[0]()
+    mocker.patch.object(verification, "tail_partitions", side_effect=ValueError("Kafka topic 元数据不可用"))
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    run_phase("apply", tmp_path, "--all")
+    api.unify_query.query_data.return_value = {"series": []}
+    run_phase("results", tmp_path, "--wait-timeout", "0", "--finalize")
+    report = (tmp_path / "verify.md").read_text()
+    assert "验收通过" in report and "Kafka topic 元数据不可用" in report and "保留旧链路" in report
+    models.DataSource.delete_consul_config.assert_not_called()
+
+
+def test_blocked_preflight_exits_nonzero_and_can_retry_in_place(phase_io, records, tmp_path):
+    create, _ = records
+    create()
+    source, _ = create(704, "synthetic_special", etl="synthetic_unsupported")
+    command = Command(stdout=StringIO(), stderr=StringIO())
+    argv = ["manage.py", "upgrade_v4", "--skip-checks", "preflight", str(tmp_path), "--wait-timeout", "0"]
+    with pytest.raises(SystemExit) as exc:
+        command.run_from_argv(argv)
+    assert exc.value.code == 1
+    report = json.loads((tmp_path / "preflight.json").read_text())
+    assert not report["success"] and "迁移入口" in report["blocked"]["704"][0]
+    assert "preflight" in report["next_step"]
+    text = (tmp_path / "preflight.md").read_text()
+    assert "704" in text and "synthetic_special" in text and "迁移入口" in text and "upgrade_v4 apply" not in text
+    with pytest.raises(CommandError, match="preflight"):
+        run_phase("apply", tmp_path, "--all")
+    source.etl_config = "bk_standard_v2_time_series"
+    source.save(update_fields=["etl_config"])
+    command.run_from_argv(argv)
+    assert json.loads((tmp_path / "preflight.json").read_text())["success"]
+    assert json.loads((tmp_path / "inventory.json").read_text())["summary"]["states"]["pending"] == 2
+
+
+@pytest.mark.parametrize("args", [[], ["--preview"]])
+@pytest.mark.parametrize("vm_args", [[], ["--vm-for-data-id", "702", "synthetic_vm"]])
+def test_apply_stops_if_source_becomes_blocked(phase_io, records, tmp_path, args, vm_args, mocker):
+    create, _ = records
+    create()
+    source, _ = create(702, "synthetic_second")
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    source.etl_config = "synthetic_unsupported"
+    source.save(update_fields=["etl_config"])
+    snapshot = (tmp_path / "inventory.json").read_bytes()
+    choices = mocker.patch("metadata.service.upgrade_v4.workflow.vm_choices")
+    with pytest.raises(CommandError):
+        run_phase("apply", tmp_path, "--all", *args, *vm_args)
+    choices.assert_not_called()
+    mocker.stop(choices)
+    path = tmp_path / ("preview.json" if args else "migrate.json")
+    report = json.loads(path.read_text())
+    assert not report["success"] and "702" in report["blocked"]
+    assert report["vm_by_data_id"] == {}
+    assert "preflight" in report["next_step"]
+    assert "upgrade_v4 preflight" in path.with_suffix(".md").read_text()
+    assert not models.DataLink.objects.exists()
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    assert (tmp_path / "inventory.json").read_bytes() == snapshot
+
+
+@pytest.mark.parametrize("probe", ["tail_partitions", "output_status"])
+def test_preflight_reports_unexpected_probe_errors(phase_io, records, tmp_path, mocker, probe):
+    records[0]()
+    if probe == "tail_partitions":
+        mocker.patch.object(verification, probe, side_effect=RuntimeError("synthetic timeout"))
+    else:
+        mocker.patch.object(verification, probe, return_value={"state": "error", "error": "synthetic timeout"})
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    report = json.loads((tmp_path / "preflight.json").read_text())
+    assert "synthetic timeout" in report["blocked"]["701"][0]
+
+
+def test_preflight_rejects_future_input(phase_io, records, tmp_path, mocker):
+    records[0]()
+    mocker.patch.object(verification, "kafka_status", return_value={"state": "future_time"})
+    with pytest.raises(CommandError):
+        run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    assert "上报时区" in (tmp_path / "preflight.md").read_text()
+
+
+def test_preflight_rechecks_live_states_and_fills_only_skipped_samples(phase_io, records, tmp_path, mocker):
+    create, _ = records
+    create()
+    create(702, "synthetic_second")
+    path = tmp_path / "inventory.json"
+    models.DataSource.objects.filter(bk_data_id=702).update(is_enable=False)
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    original = json.loads(path.read_text())["baseline"]["results"]
+    assert original[1]["skipped"] == "skipped"
+
+    models.DataSource.objects.filter(bk_data_id=701).update(is_enable=False)
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    text = (tmp_path / "preflight.md").read_text()
+    assert "暂无可迁移来源" in text and "需单独处理的来源" not in text
+    assert text.count("| 跳过 |") == 2 and "| 待迁移 |" not in text
+
+    models.DataSource.objects.filter(bk_data_id=702).update(is_enable=True)
+    mocker.patch.object(verification, "tail_partitions", side_effect=ValueError("Kafka topic 元数据不可用"))
+    run_phase("preflight", tmp_path, "--wait-timeout", "0")
+    text = (tmp_path / "preflight.md").read_text()
+    assert "| 702 | synthetic_second | 待迁移 |" in text and text.count("| 跳过 |") == 1
+    samples = json.loads(path.read_text())["baseline"]["results"]
+    assert samples[0] == original[0]
+    assert samples[1]["data_id"] == 702 and samples[1]["kafka"]["state"] == "error"
+    run_phase("apply", tmp_path, "--all")
+    api.unify_query.query_data.return_value = {"series": []}
+    run_phase("results", tmp_path, "--wait-timeout", "0")
+    assert json.loads((tmp_path / "verify.json").read_text())["summary"]["existing_input_issue"] == 1
+
+
+@pytest.mark.parametrize("scope", ["--task-ids", "--biz-ids", "--all"])
+def test_prepare_uptimecheck_uses_current_sources(records, settings, scope):
+    from monitor_web.commons.data_access import UptimecheckDataAccessor
+    from monitor_web.models.uptime_check import UptimeCheckTask
+
+    settings.BKBASE_INNER_KAFKA_CHANNEL_MAP = {"system:bkmonitor": "synthetic-inner"}
+    shared, independent = [
+        UptimeCheckTask.objects.create(
+            bk_biz_id=biz,
+            name=f"synthetic_{biz}",
+            protocol="TCP",
+            status=UptimeCheckTask.Status.RUNNING,
+            indepentent_dataid=own,
+        )
+        for biz, own in [(2, False), (3, True)]
+    ]
+    original = UptimecheckDataAccessor.DATAID_MAP["TCP"]
+    records[0](original, "synthetic_shared", etl="bk_uptimecheck_tcp")
+    source, _ = records[0](name=UptimecheckDataAccessor(independent).data_name)
+    args = {"--task-ids": [str(shared.pk)], "--biz-ids": ["3"], "--all": []}
+    expected = {"--task-ids": {original}, "--biz-ids": {source.pk}, "--all": {original, source.pk}}
+    result = invoke("prepare", "uptimecheck", "--vm-cluster-name", records[1].cluster_name, scope, *args[scope])
+    assert {row["data_id"] for row in result["results"]} == expected[scope]
+    assert set(models.DataLink.objects.values_list("bk_data_id", flat=True)) == expected[scope]
+    assert models.DataSource.objects.count() == 2
+    assert not models.TimeSeriesGroup.objects.exists()
+    shared.refresh_from_db()
+    assert not shared.indepentent_dataid

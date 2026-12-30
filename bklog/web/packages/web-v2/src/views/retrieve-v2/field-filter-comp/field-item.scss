@@ -113,6 +113,11 @@
       color: #16171a;
       word-break: break-all;
       overflow-wrap: break-word;
+
+      .field-original-name {
+        margin-left: 4px;
+        color: #9b9da1;
+      }
     }
 
     .field-badge {

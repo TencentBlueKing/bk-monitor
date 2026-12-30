@@ -26,7 +26,7 @@ from .prerequisites import (
     register_kafka_to_gse,
 )
 from .routes import refresh_routes
-from .uptimecheck import deploy_uptimecheck_tasks, migrate_uptimechecks, switch_uptimecheck_tasks
+from .uptimecheck import deploy_uptimecheck_tasks, migrate_uptimechecks, prepare_uptimechecks, switch_uptimecheck_tasks
 
 __all__ = [
     "disable_legacy_components",
@@ -58,5 +58,6 @@ __all__ = [
     "migrate_containers",
     "deploy_uptimecheck_tasks",
     "migrate_uptimechecks",
+    "prepare_uptimechecks",
     "switch_uptimecheck_tasks",
 ]

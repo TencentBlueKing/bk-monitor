@@ -401,8 +401,11 @@ def test_web_cannot_write_fork_info(resource):
     assert "property" in serializer.errors
 
 
+@pytest.mark.parametrize("flatten", [True, False])
 @pytest.mark.parametrize("persist_content_updates", [True, False])
-def test_web_fork_replays_cards_aligns_mid_turn_id_and_supports_multi_hop(monkeypatch, persist_content_updates):
+def test_web_fork_replays_cards_aligns_mid_turn_id_and_supports_multi_hop(
+    monkeypatch, persist_content_updates, flatten
+):
     from copy import deepcopy
 
     from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY
@@ -483,7 +486,14 @@ def test_web_fork_replays_cards_aligns_mid_turn_id_and_supports_multi_hop(monkey
             "status": "complete",
             "property": {
                 "turn_id": "card-turn-1",
-                "builtin_property": {"message_id": "msg-card-final", "tool_calls": []},
+                "builtin_property": {
+                    "message_id": "msg-card-final",
+                    "tool_calls": [],
+                    "error": False,
+                    "duration": 0,
+                    "additional_kwargs": {"duration": 0},
+                    "type": "text",
+                },
                 "extra": {
                     GENERATIVE_UI_EXTRA_KEY: [src_pub],
                     EVIDENCE_SCOPES_KEY: [
@@ -561,8 +571,15 @@ def test_web_fork_replays_cards_aligns_mid_turn_id_and_supports_multi_hop(monkey
                 target["property"] = deepcopy(upd["property"])
         return [{"result": True} for _ in updates]
 
+    def read_history(code, *, username):
+        # The platform flattens builtin_property on reads, but replaces the whole property on updates.
+        for row in deepcopy(rows[code]):
+            if flatten:
+                row.update(row["property"].pop("builtin_property", None) or {})
+            yield row
+
     monkeypatch.setattr(interface, "retrieve_owned_chat_session", owned)
-    monkeypatch.setattr(interface, "iter_chat_session_contents", lambda code, username: iter(deepcopy(rows[code])))
+    monkeypatch.setattr(interface, "iter_chat_session_contents", read_history)
     monkeypatch.setattr(interface.api_client.api, "fork_chat_session", fake_fork_api, raising=False)
     monkeypatch.setattr(interface, "update_verified_session_contents", fake_update_verified)
 
@@ -585,6 +602,7 @@ def test_web_fork_replays_cards_aligns_mid_turn_id_and_supports_multi_hop(monkey
     if persist_content_updates:
         # Append a follow-up turn in branch1 inheriting the card's evidence_scopes, then fork again into branch2
         branch1_card_row = next(r for r in rows[branch1] if r.get("content") == "已按指标查询生成曲线卡片。")
+        assert branch1_card_row["property"]["builtin_property"] == root_rows[-1]["property"]["builtin_property"]
         branch1_pub_id = branch1_card_row["property"]["extra"][GENERATIVE_UI_EXTRA_KEY][0]["publication_id"]
         rows[branch1].extend(
             [
@@ -592,7 +610,7 @@ def test_web_fork_replays_cards_aligns_mid_turn_id_and_supports_multi_hop(monkey
                     "id": 501,
                     "role": "user",
                     "content": f"继续看峰值\n\n[卡片上下文](#whale-context={branch1_pub_id}.0)",
-                    "property": {"turn_id": "followup-turn-2"},
+                    "property": {"turn_id": "followup-turn-2", "builtin_property": {"message_id": "question-2"}},
                 },
                 {
                     "id": 502,
@@ -631,6 +649,113 @@ def test_web_fork_replays_cards_aligns_mid_turn_id_and_supports_multi_hop(monkey
         assert "峰值出现在 18.5 ms。" in hydrated_answers[1]
         rewritten_user = next(r for r in rows[branch2] if r["role"] == "user" and "#whale-context=" in r["content"])
         assert branch1_pub_id not in rewritten_user["content"]
+        assert rewritten_user["property"]["builtin_property"] == {"message_id": "question-2"}
+
+
+def _save_fork_card(code, turn, message_id, sequence):
+    from ai_agent.services.generative_ui import build_card_spec
+
+    return GenerativeUIPublicationStore.save(
+        session_code=code,
+        username="demo-user",
+        bk_biz_id=2,
+        tenant_id="default",
+        turn_id=turn,
+        assistant_message_id=message_id,
+        sequence=sequence,
+        card_type="common.text",
+        spec=build_card_spec("common.text", {"content": f"panel-{turn}-{sequence}"}),
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "wrong_id", "wrong_scope", "no_scope", "revoked", "after_notice", "normal", "partial"]
+)
+def test_fork_missing_message_id_requires_verified_copied_card(fork_history, monkeypatch, case):
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY
+    from ai_whale.mcp import sessions
+
+    root, branch, rows, metadata = fork_history
+    code = root if case == "normal" else branch
+    monkeypatch.setattr(django_settings, "AI_WHALE_GENERATIVE_UI_ENABLED", True, raising=False)
+
+    def authorize(*args, **kwargs):
+        if case == "revoked":
+            raise sessions.PermissionDenied()
+
+    monkeypatch.setattr(sessions, "authorize_observability_tool", authorize)
+    ref = _save_fork_card(code, "first", "answer-1", 0)
+    answer = rows[code][1]
+    scope = {
+        "turn_id": "first",
+        "assistant_message_id": "other" if case == "wrong_scope" else "answer-1",
+        "publication_id": ref["publication_id"],
+    }
+    answer["property"] = {
+        "turn_id": "first",
+        "builtin_property": None,
+        "extra": {
+            GENERATIVE_UI_EXTRA_KEY: [ref],
+            EVIDENCE_SCOPES_KEY: json.dumps(
+                [{"tool_name": "execute_range_query", "tool_args": {}}] + ([] if case == "no_scope" else [scope])
+            ),
+        },
+    }
+    if case == "wrong_id":
+        answer["message_id"] = "unrelated"
+    if case == "partial":
+        other = _save_fork_card(code, "first", "answer-1", 1)
+        answer["property"]["extra"][GENERATIVE_UI_EXTRA_KEY].append(other)
+    if case == "after_notice":
+        rows[code].insert(0, rows[code].pop())
+
+    response = _dispatch_url("GET", f"/chat/session_content/content/?session_code={code}")
+    history = json.loads(response.render().content)["data"]
+    result = next(row for row in history if row["id"] == answer["id"])
+    assert ("```generative_ui" in result["content"]) == (case == "valid")
+    assert result["role"] == ("assistant" if case == "valid" else "hidden")
+
+    check, _ = sessions.web_history_access(code, "demo-user", 2)
+    question = {"role": "user", "content": "next", "property": {"turn_id": "second"}}
+    context = check({"data": metadata[code]}, [*rows[code], question])
+    assert any(row["role"] == "assistant" for row in context.records) == (case == "valid")
+
+
+def test_legacy_fork_recovers_each_turn_without_reusing_inherited_message_ids(fork_history, monkeypatch):
+    from ai_agent.services.agui_history import EVIDENCE_SCOPES_KEY
+
+    _, branch, rows, _ = fork_history
+    monkeypatch.setattr(django_settings, "AI_WHALE_GENERATIVE_UI_ENABLED", True, raising=False)
+    notice = rows[branch][-1]
+    copied, scopes = [], []
+    for index in range(2):
+        turn = f"turn-{index}"
+        message_id = f"answer-{index}"
+        refs = []
+        for seq in range(4):
+            ref = _save_fork_card(branch, turn, message_id, seq)
+            refs.append(ref)
+            scopes.append(
+                {"turn_id": turn, "assistant_message_id": message_id, "publication_id": ref["publication_id"]}
+            )
+        copied.append({"id": 2 * index + 1, "role": "user", "content": "show panels", "property": {"turn_id": turn}})
+        extra = {GENERATIVE_UI_EXTRA_KEY: refs, EVIDENCE_SCOPES_KEY: list(scopes)}
+        copied.append(
+            {
+                "id": 2 * index + 2,
+                "role": "assistant",
+                "content": "panels",
+                "property": {"turn_id": turn, "builtin_property": None, "extra": extra},
+            }
+        )
+    rows[branch] = [*copied, notice]
+    response = _dispatch_url("GET", f"/chat/session_content/content/?session_code={branch}")
+    history = json.loads(response.render().content)["data"]
+    answers = [row["content"] for row in history if row["role"] == "assistant"]
+    assert [text.count("```generative_ui") for text in answers] == [4, 4]
+    assert "panel-turn-0-0" in answers[0] and "panel-turn-0-0" not in answers[1]
+    assert "panel-turn-1-0" in answers[1]
+    assert all("message_id" not in row for row in copied)
 
 
 def test_web_fork_replays_linked_alert_diagnosis_multi_panel_cards(monkeypatch):

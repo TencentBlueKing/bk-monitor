@@ -1,3 +1,4 @@
+import { matchesField } from '@/shared/lib/field-display';
 import { renderFieldListSkeleton } from '@/shared/ui/loading/list-skeleton';
 /*
  * Tencent is pleased to support the open source community by making
@@ -309,10 +310,7 @@ export default class FieldFilterComp extends tsc<FieldFilterCompProps> {
     let matched = false;
     for (const node of nodes || []) {
       const nodeId = node.fullName || node.full_name || node.field_name;
-      const selfMatch =
-        regExp.test(node.field_name || '') ||
-        regExp.test(node.field_alias || '') ||
-        regExp.test(node.query_alias || '');
+      const selfMatch = matchesField(node, regExp);
       const childMatch = this.markSearchExpanded(node.children, keyword, expanded, [...ancestors, nodeId]);
       if (selfMatch || childMatch) {
         matched = true;
@@ -432,18 +430,14 @@ export default class FieldFilterComp extends tsc<FieldFilterCompProps> {
     const regExp = getRegExp(searchKeyword.trim());
     for (const fieldList of [this.visibleFields, this.hiddenFields]) {
       for (const fieldItem of fieldList) {
-        regExp.lastIndex = 0; // 重置lastIndex,这个正则有全局标志
-        fieldItem.filterVisible =
-          regExp.test(fieldItem.field_name) ||
-          regExp.test(String(fieldItem.field_alias)) ||
-          regExp.test(fieldItem.query_alias || '');
+        fieldItem.filterVisible = matchesField(fieldItem, regExp);
       }
     }
   }
   filterMethod(keyword: string, node: { data: any }) {
     const fieldItem = node.data;
     const regExp = getRegExp(keyword.trim());
-    return regExp.test(fieldItem.field_name) || regExp.test(fieldItem.query_alias || '');
+    return matchesField(fieldItem, regExp);
   }
   handleVisibleMoveEnd() {
     this.$emit('fields-updated', this.dragVisibleFields);

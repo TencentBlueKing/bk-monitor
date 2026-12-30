@@ -1,6 +1,7 @@
 """DataLink 的本地 DorisJob 管理与单次调谐。只有调谐任务执行 DDL。"""
 
 from contextlib import ExitStack, closing
+from datetime import timedelta
 
 import pymysql
 from django.db import transaction
@@ -78,12 +79,30 @@ def _observed(job, remote):
     return remote["Status"] == {"pause": "PAUSED", "resume": "RUNNING"}[job.pending_action]
 
 
-def _execute_ddl(job, connection, cursor):
+def _create_schedule(job, cursor):
+    schedule = f"EVERY {job.interval_minutes:d} MINUTE"
+    params = job.template_inputs.get("params", {})
+    offset = params.get("schedule_offset_seconds") if job.template_key == "sum_without" else None
+    if offset is None:
+        return schedule
+
+    # 与汇总 SQL 一样按 Unix 时间对齐窗口，STARTS 则使用 FE 会话时区。
+    cursor.execute("SELECT NOW() AS fe_now, UNIX_TIMESTAMP() AS epoch")
+    row = cursor.fetchone()
+    window = int(params["window_minutes"]) * 60
+    wait = (int(offset) - int(row["epoch"])) % window
+    if wait <= 2:  # 避免 DDL 到达 FE 时起点已过
+        wait += window
+    start = row["fe_now"] + timedelta(seconds=wait)
+    return f"{schedule} STARTS '{start:%Y-%m-%d %H:%M:%S}'"
+
+
+def _execute_ddl(job, connection, cursor, schedule):
     action = job.pending_action
     if action == "create":
         connection.select_db(job.database)
         name = job.name.replace("`", "``")
-        cursor.execute(f"CREATE JOB `{name}` ON SCHEDULE EVERY {job.interval_minutes:d} MINUTE DO {job.insert_sql}")
+        cursor.execute(f"CREATE JOB `{name}` ON SCHEDULE {schedule} DO {job.insert_sql}")
         remote = remote_job(cursor, job.name)
         if remote is None:
             raise ValueError("FE 已接受 CREATE，但未返回 Job ID，请核实后接管")
@@ -133,6 +152,7 @@ def reconcile_job(job_id):
                     if reason:
                         job.status_reason = reason
                     else:
+                        schedule = _create_schedule(job, cursor) if job.pending_action == "create" else None
                         job.reconcile_status = "verifying"
                         job.status_reason = "等待确认 FE 动作结果；若 worker 中断且结果长期不可见，请核实后显式重试"
             except (pymysql.MySQLError, ValueError, ClusterInfo.DoesNotExist) as error:
@@ -160,7 +180,7 @@ def reconcile_job(job_id):
             if not job:
                 return
             try:
-                _execute_ddl(job, connection, cursor)
+                _execute_ddl(job, connection, cursor, schedule)
             except (pymysql.MySQLError, ValueError) as error:
                 _record_error(job, error)
             _save_state(job)

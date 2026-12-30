@@ -43,7 +43,7 @@ class CompositeFieldItem(TypedDict):
     """复用字段元数据的单元格内容。"""
 
     field_name: str
-    type: NotRequired[Literal["link"]]
+    type: NotRequired[Literal["link", "element"]]
     # 同一字段的候选值取 OR，不同字段取 AND；由前端选取当前行的成员。
     show_if: NotRequired[dict[str, list[str]]]
 

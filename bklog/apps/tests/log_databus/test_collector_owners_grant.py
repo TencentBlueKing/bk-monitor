@@ -6,7 +6,7 @@ from django.test import TestCase
 
 from apps.log_databus.handlers.collector import CollectorHandler
 from apps.log_databus.models import CollectorConfig
-from apps.log_search.models import LogIndexSet
+from apps.log_search.models import IndexSetTag, LogIndexSet
 
 BK_BIZ_ID = 2
 
@@ -80,6 +80,7 @@ class CollectorOwnersGrantTest(TestCase):
             patch.object(CollectorHandler, "get_data_link_id", return_value=0),
             patch.object(CollectorHandler, "_pre_check_collector_config_en", return_value=True),
             patch.object(CollectorHandler, "_authorization_owners") as authorization_owners,
+            patch.object(LogIndexSet, "replace_report_tags") as replace_tags,
         ):
             result = handler.custom_create(
                 bk_biz_id=BK_BIZ_ID,
@@ -87,8 +88,50 @@ class CollectorOwnersGrantTest(TestCase):
                 collector_config_name_en="owners_grant",
                 custom_type="log",
                 ignore_exists=True,
+                tags=["sample"],
                 owners=["owner1"],
             )
 
+        replace_tags.assert_not_called()
         self.assertFalse(result["created"])
         authorization_owners.assert_called_once_with(self.collector_config, ["owner1"], grant_space_access=False)
+
+    def test_report_tag_failure_rolls_back_new_collector_and_index(self):
+        base = "apps.log_databus.handlers.collector.base"
+        params = {
+            "bk_biz_id": BK_BIZ_ID,
+            "collector_config_name": "tag-test",
+            "collector_config_name_en": "tag_test",
+            "category_id": "os",
+            "custom_type": "log",
+            "tags": ["sample"],
+            "ignore_exists": True,
+        }
+        with (
+            patch.object(CollectorHandler, "get_data_link_id", return_value=0),
+            patch.object(CollectorHandler, "_pre_check_bk_data_name", return_value=False),
+            patch.object(CollectorHandler, "_pre_check_result_table_id", return_value=False),
+            patch.object(CollectorHandler, "obtain_parent_index_set_ids", return_value=[]),
+            patch(f"{base}.CollectorScenario.get_instance") as scenario,
+            patch(f"{base}.user_operation_record.delay") as record,
+            patch(f"{base}.async_create_bkdata_data_id.delay"),
+            patch.object(CollectorHandler, "_authorization_collector"),
+            patch.object(CollectorHandler, "_send_create_notify"),
+        ):
+            scenario.return_value.update_or_create_data_id.return_value = 1
+            handler = CollectorHandler()
+            with (
+                patch.object(LogIndexSet, "replace_report_tags", side_effect=RuntimeError("tag write failed")),
+                self.assertRaisesRegex(RuntimeError, "tag write failed"),
+            ):
+                handler.custom_create(**params)
+            self.assertFalse(CollectorConfig.objects.filter(collector_config_name_en="tag_test").exists())
+            self.assertFalse(LogIndexSet.objects.filter(pk=handler.data.index_set_id).exists())
+            record.assert_not_called()
+            scenario.return_value.update_or_create_data_id.assert_not_called()
+
+            result = CollectorHandler().custom_create(**params)
+            scenario.return_value.update_or_create_data_id.assert_called_once()
+            self.assertTrue(result["created"])
+            index = LogIndexSet.objects.get(pk=result["index_set_id"])
+            self.assertTrue(IndexSetTag.objects.filter(pk__in=index.tag_ids, name="sample", value="report").exists())

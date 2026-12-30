@@ -5,6 +5,7 @@
 - 返回执行状态 `execution_status` 与全部主机的状态、失败原因。
 - 传 `bk_host_id` 或 `ip` 且该主机成功结束采集、数据已入库时，`result` 为该主机采集结果的函数 TopN；其余情况 `result` 为 null。
 - **必须带上 `apm_start_active_profiling` 返回的 `task_id`**：同一业务同一毫秒可能有多次立即执行，不带 `task_id` 时只按 `scheduled_at` 定位，并发下发时可能查到另一次执行。
+- 操作人与权限校验同 `apm_start_active_profiling`，应用由多人共用时必须带操作人。
 - 本 API 只下发立即执行；`once_at` / `cron` 执行由计划触发（本 API 不创建计划），查询时需要计划的执行方式、计划执行时间与计划 ID。
 
 #### 轮询方式

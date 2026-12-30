@@ -28,7 +28,21 @@ _serializers = SimpleNamespace(
 )
 
 
-def _load_incident_list_resource(remote_responses, authorized_biz_ids, *, complete=True, disabled=(), external=False):
+class _FakeProviderUnavailable(Exception):
+    pass
+
+
+def _load_incident_list_resource(
+    remote_responses,
+    authorized_biz_ids,
+    *,
+    complete=True,
+    disabled=(),
+    external=False,
+    narrow_error=None,
+    skip_check=False,
+    has_read_space_records=True,
+):
     source = (PROJECT_ROOT / "packages/monitor_web/incident/resources.py").read_text(encoding="utf-8")
     resource_start = source.index("class IncidentListResource")
     resource_end = source.index("class ExportIncidentResource", resource_start)
@@ -37,6 +51,7 @@ def _load_incident_list_resource(remote_responses, authorized_biz_ids, *, comple
     class FakeGetConfigResource:
         calls = []
         scope_reads = 0
+        scope_calls = []
 
         def request(self, **kwargs):
             self.calls.append(kwargs)
@@ -64,26 +79,45 @@ def _load_incident_list_resource(remote_responses, authorized_biz_ids, *, comple
 
     class FakePermission:
         skip_check = False
+        bk_tenant_id = "tenant"
 
         def __init__(self, **kwargs):
             pass
 
-        def list_authorized_space_records_with_status(self, action):
-            FakeGetConfigResource.scope_reads += 1
+        def _rows(self):
             if isinstance(authorized_biz_ids, Exception):
                 raise authorized_biz_ids
-            return [{"bk_biz_id": biz, "disabled": biz in disabled} for biz in authorized_biz_ids], complete
+            return [{"bk_biz_id": biz, "disabled": biz in disabled} for biz in authorized_biz_ids]
 
+        def list_authorized_space_records_with_status(self, action, candidate_biz_ids=None):
+            FakeGetConfigResource.scope_reads += 1
+            FakeGetConfigResource.scope_calls.append(candidate_biz_ids)
+            if narrow_error is not None and candidate_biz_ids is not None:
+                raise narrow_error
+            rows = self._rows()
+            if candidate_biz_ids is not None:
+                candidate_set = set(candidate_biz_ids)
+                rows = [row for row in rows if row["bk_biz_id"] in candidate_set]
+            return rows, complete
+
+        def filter_space_list_by_action(self, action):
+            FakeGetConfigResource.scope_reads += 1
+            return self._rows()
+
+    FakePermission.skip_check = skip_check
+
+    space_api = SimpleNamespace(read_space_records=True) if has_read_space_records else object()
     namespace = {
         "IncidentBaseResource": object,
         "IncidentSearchSerializer": _Serializer,
         "serializers": _serializers,
         "Permission": FakePermission,
+        "ProviderUnavailable": _FakeProviderUnavailable,
         "ActionEnum": SimpleNamespace(VIEW_BUSINESS="view_business"),
         "get_global_user": lambda: "viewer",
         "get_request_tenant_id": lambda: "tenant",
         "get_request": lambda **kwargs: SimpleNamespace(external_user=external),
-        "SpaceApi": SimpleNamespace(read_space_records=True),
+        "SpaceApi": space_api,
         "is_disabled_bkms_space": lambda item: item["disabled"],
         "IncidentQueryHandler": lambda **kwargs: SimpleNamespace(search=lambda **kwargs: {"incidents": []}),
         "SearchHistory": SimpleNamespace(record=lambda *args, **kwargs: nullcontext()),
@@ -600,6 +634,191 @@ def test_incident_list_preserves_confirmed_zero_and_omits_unreliable_counts():
         assert "authorized_space_count" not in result
         assert result["enabled_spaces"] == enabled
         assert remote.scope_reads == 1
+
+
+def test_incident_list_narrows_explicit_business_scope():
+    cls, remote = _load_incident_list_resource(
+        [
+            {
+                "objects": [
+                    {"scope_id": "bkcc_2", "content": {"enabled": True}},
+                    {"scope_id": "bkcc_4", "content": {"enabled": True}},
+                ],
+                "current_page": 1,
+                "has_next": False,
+            }
+        ],
+        [2, 3, 4],
+    )
+
+    result = cls().perform_request({"record_history": False, "bk_biz_ids": [2, 4, 2]})
+
+    assert remote.scope_calls == [[2, 4]]
+    assert remote.scope_reads == 1
+    assert remote.calls[0]["scope_id_list"] == ["bkcc_2", "bkcc_4"]
+    assert result["enabled_spaces"] == [2, 4]
+    assert result["authorized_space_count"] == 2
+
+
+def test_incident_list_narrowed_unauthorized_business_returns_empty_with_zero_count():
+    cls, remote = _load_incident_list_resource([], [2, 3])
+
+    result = cls().perform_request({"record_history": False, "bk_biz_ids": [4]})
+
+    assert remote.scope_calls == [[4]]
+    assert remote.scope_reads == 1
+    assert remote.calls == []
+    assert result["enabled_spaces"] == []
+    assert result["authorized_space_count"] == 0
+
+
+def test_incident_list_narrowed_disabled_space_keeps_visible_count_semantics():
+    for enabled_biz_ids, expected_count in (((2,), 1), ((2, 4), None)):
+        cls, remote = _load_incident_list_resource(
+            [
+                {
+                    "objects": [
+                        {"scope_id": f"bkcc_{biz_id}", "content": {"enabled": True}} for biz_id in enabled_biz_ids
+                    ],
+                    "current_page": 1,
+                    "has_next": False,
+                }
+            ],
+            [2, 4],
+            disabled=(4,),
+        )
+
+        result = cls().perform_request({"record_history": False, "bk_biz_ids": [2, 4]})
+
+        assert remote.scope_calls == [[2, 4]]
+        assert result["enabled_spaces"] == list(enabled_biz_ids)
+        if expected_count is None:
+            assert "authorized_space_count" not in result
+        else:
+            assert result["authorized_space_count"] == expected_count
+
+
+def test_incident_list_full_scope_requests_keep_full_lookup():
+    for scope in ([-1], [-2], [], [2, -1]):
+        cls, remote = _load_incident_list_resource(
+            [{"objects": [], "current_page": 1, "has_next": False}],
+            [2, 3],
+        )
+
+        result = cls().perform_request({"record_history": False, "bk_biz_ids": scope})
+
+        assert remote.scope_calls == [None]
+        assert remote.scope_reads == 1
+        assert result["enabled_spaces"] == []
+
+
+def test_incident_list_narrowed_infra_failure_falls_back_to_full_scope():
+    cls, remote = _load_incident_list_resource(
+        [{"objects": [{"scope_id": "bkcc_2", "content": {"enabled": True}}], "current_page": 1, "has_next": False}],
+        [2, 3],
+        narrow_error=RuntimeError("db down"),
+    )
+
+    result = cls().perform_request({"record_history": False, "bk_biz_ids": [2]})
+
+    assert remote.scope_calls == [[2], None]
+    assert remote.scope_reads == 2
+    assert result["enabled_spaces"] == [2]
+    assert result["authorized_space_count"] == 1
+
+
+def test_incident_list_provider_unavailable_propagates_without_full_fallback():
+    cls, remote = _load_incident_list_resource(
+        [],
+        [2, 3],
+        narrow_error=_FakeProviderUnavailable("iam down"),
+    )
+
+    result = cls().perform_request({"record_history": False, "bk_biz_ids": [2]})
+
+    assert remote.scope_calls == [[2]]
+    assert remote.scope_reads == 1
+    assert remote.calls == []
+    assert result["enabled_spaces"] == []
+    assert "authorized_space_count" not in result
+
+
+def test_incident_list_narrowed_external_user_and_skip_check_omit_count():
+    for options in ({"external": True}, {"skip_check": True}):
+        cls, remote = _load_incident_list_resource(
+            [{"objects": [{"scope_id": "bkcc_2", "content": {"enabled": True}}], "current_page": 1, "has_next": False}],
+            [2, 3],
+            **options,
+        )
+
+        result = cls().perform_request({"record_history": False, "bk_biz_ids": [2]})
+
+        assert remote.scope_calls == [[2]]
+        assert result["enabled_spaces"] == [2]
+        assert "authorized_space_count" not in result
+
+
+def test_incident_list_falls_back_to_full_scope_when_requested_contains_non_canonical_ids():
+    for requested in ([2, 2, "3", 2.7, True, None, ""], [2, True], [0, 2]):
+        cls, remote = _load_incident_list_resource(
+            [{"objects": [{"scope_id": "bkcc_2", "content": {"enabled": True}}], "current_page": 1, "has_next": False}],
+            [2, 3],
+        )
+
+        result = cls().perform_request({"record_history": False, "bk_biz_ids": requested})
+
+        assert remote.scope_calls == [None]
+        assert remote.scope_reads == 1
+        assert result["enabled_spaces"] == [2]
+        assert result["authorized_space_count"] == 1
+
+
+def test_incident_list_without_read_space_records_keeps_legacy_path():
+    cls, remote = _load_incident_list_resource(
+        [{"objects": [{"scope_id": "bkcc_2", "content": {"enabled": True}}], "current_page": 1, "has_next": False}],
+        [2, 3],
+        has_read_space_records=False,
+    )
+
+    result = cls().perform_request({"record_history": False, "bk_biz_ids": [2]})
+
+    assert remote.scope_calls == []
+    assert remote.scope_reads == 1
+    assert result["enabled_spaces"] == [2]
+    assert "authorized_space_count" not in result
+
+
+def test_incident_list_narrows_negative_space_biz_id():
+    cls, remote = _load_incident_list_resource(
+        [
+            {
+                "objects": [{"scope_id": "bkci_project_with_underscore", "content": {"enabled": True}}],
+                "current_page": 1,
+                "has_next": False,
+            }
+        ],
+        [-88888, 2],
+    )
+
+    result = cls().perform_request({"record_history": False, "bk_biz_ids": [-88888]})
+
+    assert remote.scope_calls == [[-88888]]
+    assert result["enabled_spaces"] == [-88888]
+    assert result["authorized_space_count"] == 1
+
+
+def test_incident_list_narrowed_incomplete_scope_omits_count():
+    cls, remote = _load_incident_list_resource(
+        [{"objects": [{"scope_id": "bkcc_2", "content": {"enabled": True}}], "current_page": 1, "has_next": False}],
+        [2, 3],
+        complete=False,
+    )
+
+    result = cls().perform_request({"record_history": False, "bk_biz_ids": [2]})
+
+    assert remote.scope_calls == [[2]]
+    assert result["enabled_spaces"] == [2]
+    assert "authorized_space_count" not in result
 
 
 def test_bk_incident_api_keeps_standard_scope_ids_when_converting_lists():

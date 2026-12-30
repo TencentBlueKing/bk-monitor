@@ -130,3 +130,11 @@ class ApmActiveProfilingViewSet(ResourceViewSet):
         ResourceRoute("POST", QueryActiveProfilingAppResource, endpoint="query_result"),
         ResourceRoute("POST", ExportActiveProfilingAppResource, endpoint="export_result"),
     ]
+
+
+class UserApmActiveProfilingViewSet(ResourceViewSet):
+    """
+    主动 Profiling 外部用户态 API，参数与返回同应用态；网关验证用户身份，按该用户校验业务访问权限
+    """
+
+    resource_routes = ApmActiveProfilingViewSet.resource_routes

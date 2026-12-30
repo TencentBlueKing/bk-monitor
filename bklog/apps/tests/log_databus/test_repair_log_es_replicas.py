@@ -2,7 +2,7 @@ from contextlib import nullcontext, redirect_stdout
 from copy import deepcopy
 from io import StringIO
 from types import SimpleNamespace
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import Mock, patch
 
 from django.core.management import CommandError, call_command
 from django.test import SimpleTestCase, override_settings
@@ -10,7 +10,6 @@ from django.test import SimpleTestCase, override_settings
 from apps.log_databus.management.commands import repair_log_es_replicas as repair
 
 
-@override_settings(BK_APP_TENANT_ID="sample", BLUEKING_BK_BIZ_ID=101, APP_CODE="unit")
 class RepairReplicaTests(SimpleTestCase):
     def mock(self, obj, name):
         patcher = patch.object(obj, name)
@@ -22,9 +21,6 @@ class RepairReplicaTests(SimpleTestCase):
         self.item = SimpleNamespace(
             pk=11,
             bk_biz_id=101,
-            bk_app_code="unit",
-            collector_config_name_en="sample",
-            collector_scenario_id=repair.CollectorScenarioEnum.CUSTOM.value,
             get_bk_biz_id=lambda: 101,
             bk_data_id=repair.BUILT_IN_MIN_DATAID,
             is_active=True,
@@ -39,7 +35,6 @@ class RepairReplicaTests(SimpleTestCase):
         self.mock(repair, "get_request_for_collector")
         self.mock(repair, "temporary_request").return_value = nullcontext()
         self.mock(repair.transaction, "atomic").return_value = nullcontext()
-        self.mock(repair, "builtin_collectors").return_value = {self.item.bk_data_id: "sample"}
         self.objects = self.mock(repair.CollectorConfig, "objects")
         self.objects.select_for_update.return_value = self.objects
         self.objects.get.return_value = self.item
@@ -124,7 +119,7 @@ class RepairReplicaTests(SimpleTestCase):
         return self.out.getvalue()
 
     def apply(self, *args):
-        return self.run_command("--all", "--builtin-only", "--builtin-es-cluster-id", "17", "--confirm", *args)
+        return self.run_command("--all", "--builtin-only", "--confirm", *args)
 
     def assert_no_writes(self):
         self.put.assert_not_called()
@@ -175,22 +170,102 @@ class RepairReplicaTests(SimpleTestCase):
         self.save.assert_not_called()
         self.local.assert_not_called()
 
-    def test_unknown_collector_requires_explicit_business_and_id(self):
-        self.item.collector_config_name_en = "custom"
-        self.assertIn("REVIEW", self.run_command("--all"))
+    def test_non_builtin_can_still_be_targeted_by_business_and_id(self):
+        self.item.bk_data_id = repair.BUILT_IN_MAX_DATAID + 1
+        repair.TransferApi.get_result_table.return_value["bk_data_id"] = self.item.bk_data_id
+        preview = self.run_command("--bk_biz_id", "101", "--collector_config_ids", "11")
+        self.assertIn("builtin=False", preview)
+        self.assertIn("WOULD_REPAIR", preview)
         self.assertIn("SKIP", self.apply())
         self.assert_no_writes()
         self.assertIn(
             "REPAIRED",
-            self.run_command(
-                "--bk_biz_id", "101", "--collector_config_ids", "11", "--builtin-es-cluster-id", "17", "--confirm"
-            ),
+            self.run_command("--bk_biz_id", "101", "--collector_config_ids", "11", "--confirm"),
         )
+
+    def test_all_previews_and_repairs_builtin_and_custom_in_one_batch(self):
+        custom = deepcopy(self.item)
+        custom.pk = 12
+        custom.bk_data_id = repair.BUILT_IN_MAX_DATAID + 1
+        custom.table_id = "sample.custom"
+        custom.index_set_id = 14
+        stopped = deepcopy(custom)
+        stopped.pk = 13
+        stopped.is_active = False
+        stopped.bk_data_id += 1
+        stopped.table_id = "sample.stopped"
+        stopped.index_set_id = 15
+        items = {item.pk: item for item in (self.item, stopped, custom)}
+        repair.get_scope.return_value = list(items)
+        rows = {self.item.pk: self.row, custom.pk: dict(self.row, index="v2_sample_custom_20300101_0")}
+        stores = {pk: deepcopy(self.storage) for pk in rows}
+
+        def select_collector(pk):
+            self.item = items[pk]
+            if self.item.is_active:
+                self.row, self.storage = rows[pk], stores[pk]
+                self.name = self.row["index"]
+                self.client.cluster.allocation_explain.return_value["index"] = self.name
+                repair.TransferApi.get_result_table.return_value.update(
+                    table_id=self.item.table_id, bk_data_id=self.item.bk_data_id
+                )
+            return self.item
+
+        self.objects.get.side_effect = select_collector
+        preview = self.run_command("--all")
+        self.assertIn("collector_config_id=11 WOULD_REPAIR", preview)
+        self.assertIn("collector_config_id=12 WOULD_REPAIR", preview)
+        self.assertIn("collector_config_id=13 SKIP 停用", preview)
+        self.assert_no_writes()
+        self.out = StringIO()
+        result = self.run_command("--all", "--confirm")
+        self.assertIn("collector_config_id=11 REPAIRED", result)
+        self.assertIn("collector_config_id=12 REPAIRED", result)
+        self.assertIn("REPAIRED=2 SKIP=1", result)
+        self.assertEqual([c.kwargs["index"] for c in self.put.call_args_list], [rows[11]["index"], rows[12]["index"]])
+        self.assertEqual([c.args[0]["table_id"] for c in self.save.call_args_list], ["sample.logs", "sample.custom"])
+        self.assertEqual({pk: item.storage_replies for pk, item in items.items()}, {11: 0, 12: 0, 13: 1})
+        self.out = StringIO()
+        self.assertIn("OK=2 SKIP=1", self.run_command("--all", "--confirm"))
+        self.assertEqual(self.put.call_count, 2)
+        self.assertEqual(self.save.call_count, 2)
+        self.assertEqual(self.local.call_count, 2)
+
+    def test_all_can_retry_custom_config_after_es_is_green(self):
+        self.item.bk_data_id = repair.BUILT_IN_MAX_DATAID + 1
+        repair.TransferApi.get_result_table.return_value["bk_data_id"] = self.item.bk_data_id
+        self.set_green()
+        flags = ("--all", "--config-only")
+        self.assertIn("WOULD_REPAIR", self.run_command(*flags))
+        self.assert_no_writes()
+        self.assertIn("REPAIRED", self.run_command(*flags, "--confirm"))
+        self.put.assert_not_called()
+        self.save.assert_called_once()
+        self.local.assert_called_once_with(storage_replies=0)
+
+    def test_all_does_not_repair_ineligible_custom_collectors(self):
+        self.item.bk_data_id = repair.BUILT_IN_MAX_DATAID + 1
+        repair.TransferApi.get_result_table.return_value["bk_data_id"] = self.item.bk_data_id
+        flags = ("--all", "--builtin-es-cluster-id", "17", "--confirm")
+        self.storage["cluster_config"]["cluster_id"] = 99
+        with self.assertRaises(CommandError):
+            self.run_command(*flags)
+        self.assertIn("BLOCKED 非目标默认集群", self.out.getvalue())
+        self.storage["cluster_config"]["cluster_id"] = 17
+        self.out = StringIO()
+        self.client.cluster.allocation_explain.return_value["node_allocation_decisions"][0]["deciders"].append(
+            {"decision": "NO", "decider": "disk_threshold"}
+        )
+        with self.assertRaises(CommandError):
+            self.run_command(*flags)
+        self.assertIn("disk_threshold", self.out.getvalue())
+        self.assert_no_writes()
 
     def test_unbounded_writes_rejected(self):
         for args in (
-            ["--all", "--confirm", "--builtin-es-cluster-id", "17"],
-            ["--all", "--builtin-only", "--confirm"],
+            ["--all", "--builtin-es-cluster-id", "-1"],
+            ["--all", "--confirm", "--builtin-es-cluster-id", "0"],
+            ["--bk_biz_id", "101", "--confirm", "--builtin-es-cluster-id", "17"],
             ["--all", "--collector_config_ids", "11", "--confirm"],
         ):
             with self.assertRaises(CommandError):
@@ -201,14 +276,26 @@ class RepairReplicaTests(SimpleTestCase):
         self.nodes = 2
         with self.assertRaises(CommandError):
             self.apply()
+        self.assertIn("BLOCKED 多数据节点集群", self.out.getvalue())
         self.nodes = 1
         self.storage["cluster_config"]["is_default_cluster"] = False
         with self.assertRaises(CommandError):
             self.apply()
-        self.storage["cluster_config"].update(is_default_cluster=True, cluster_id=99)
-        with self.assertRaises(CommandError):
-            self.apply()
+        self.assertIn("BLOCKED 非目标默认集群", self.out.getvalue())
+        self.set_green()
+        self.assertIn("SKIP 非目标默认集群", self.apply("--config-only"))
         self.assert_no_writes()
+
+    def test_optional_cluster_filter(self):
+        for args in ((), ("--confirm",)):
+            with self.assertRaises(CommandError):
+                self.run_command("--all", "--builtin-es-cluster-id", "99", *args)
+        self.assert_no_writes()
+        flags = ("--all", "--builtin-es-cluster-id", "17")
+        self.assertIn("WOULD_REPAIR", self.run_command(*flags))
+        self.assert_no_writes()
+        self.assertIn("REPAIRED", self.run_command(*flags, "--confirm"))
+        self.put.assert_called_once()
 
     def test_healthy_targets_in_red_cluster(self):
         self.cluster_status = "red"
@@ -487,10 +574,32 @@ class RepairReplicaTests(SimpleTestCase):
         self.read.assert_not_called()
         self.assert_no_writes()
 
-    def test_no_manifest_disallows_batch(self):
-        repair.builtin_collectors.return_value = {}
-        with self.assertRaises(CommandError):
-            self.apply()
+    @override_settings(ENABLE_MULTI_TENANT_MODE=False, BK_APP_TENANT_ID="system")
+    def test_default_tenant_matches_builtin_and_request(self):
+        call_command("repair_log_es_replicas", "--bk_tenant_id", "default", "--all", "--builtin-only", stdout=self.out)
+        repair.get_scope.assert_called_once_with("system", None, None)
+        repair.get_request_for_collector.assert_called_once_with(self.item, "system")
+        self.assertIn("WOULD_REPAIR", self.out.getvalue())
+        self.assert_no_writes()
+
+    def test_builtin_range_includes_both_endpoints(self):
+        for data_id in (repair.BUILT_IN_MIN_DATAID, repair.BUILT_IN_MIN_DATAID + 1, repair.BUILT_IN_MAX_DATAID):
+            with self.subTest(data_id=data_id):
+                self.item.bk_data_id = data_id
+                repair.TransferApi.get_result_table.return_value["bk_data_id"] = data_id
+                self.out = StringIO()
+                preview = self.run_command("--all", "--builtin-only")
+                self.assertIn(f"data_id={data_id} builtin=True", preview)
+                self.assertIn("WOULD_REPAIR", preview)
+        self.assert_no_writes()
+
+    def test_builtin_only_skips_missing_and_out_of_range_data_ids(self):
+        for data_id in (None, repair.BUILT_IN_MIN_DATAID - 1, repair.BUILT_IN_MAX_DATAID + 1):
+            with self.subTest(data_id=data_id):
+                self.item.bk_data_id = data_id
+                self.out = StringIO()
+                self.assertIn("SKIP 非内置", self.apply())
+        self.indices.assert_not_called()
         self.assert_no_writes()
 
     def test_auto_expand_replicas(self):
@@ -506,18 +615,6 @@ class RepairCommandTests(SimpleTestCase):
         with redirect_stdout(output):
             repair.Command().print_help("manage.py", "repair_log_es_replicas")
         self.assertIn("--builtin-es-cluster-id", output.getvalue())
-
-    @patch.dict(repair.os.environ, {"BK_LOG_BUILTIN_COLLECT_CONFIG_PATH": "manifest"})
-    def test_manifest_matches_builtin_importer(self):
-        data_id = repair.BUILT_IN_MIN_DATAID
-        entry = f"  - dataId: {data_id}\n    moduleName: unit-test\n"
-        with patch("builtins.open", mock_open(read_data="builtin_collect:\n" + entry)):
-            self.assertEqual(repair.builtin_collectors(), {data_id: "unit_test"})
-        with (
-            patch("builtins.open", mock_open(read_data="builtin_collect:\n" + entry * 2)),
-            self.assertRaises(CommandError),
-        ):
-            repair.builtin_collectors()
 
     @override_settings(ENABLE_MULTI_TENANT_MODE=False, BK_APP_TENANT_ID="sample")
     def test_reject_wrong_tenant(self):

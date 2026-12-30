@@ -121,6 +121,11 @@
       color: var(--td-text-color-primary);
       word-break: break-all;
       overflow-wrap: break-word;
+
+      .field-original-name {
+        margin-left: var(--bklog-space-4);
+        color: var(--bk-text-caption);
+      }
     }
 
     .field-badge {

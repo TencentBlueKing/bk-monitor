@@ -28,6 +28,7 @@ const { default: Fields } = loadTypeScript(
     '../../../../shared/ui/empty-status/index.vue': {},
     '../../../../app/state/services/runtime-cache.service.js': {},
     '../../../../app/state/store.type.ts': {},
+    '@/shared/lib/field-display': loadTypeScript(new URL('../src/shared/lib/field-display.ts', import.meta.url)),
     './field-item': { name: 'FieldItemFixture' },
     './update/field-setting.vue': {},
     './index.scss': {},
@@ -119,6 +120,7 @@ test('field filtering no longer calls the removed imperative tree filter API', (
   assert.equal(value.visibleFields[0].filterVisible, false);
   assert.equal(value.visibleFields[1].filterVisible, true);
   assert.equal(value.hiddenFields[0].filterVisible, true);
+  assert.equal(value.filterMethod('service', { data: value.hiddenFields[0] }), true);
 });
 
 test('field drag keeps V2 string-key ordering and event payload', () => {

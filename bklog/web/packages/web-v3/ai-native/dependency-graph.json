@@ -1332,6 +1332,7 @@
     "shared/lib/demand-import-lite.ts",
     "shared/lib/demand-import.ts",
     "shared/lib/embed-layout-query.ts",
+    "shared/lib/field-display.ts",
     "shared/lib/field-resolver.ts",
     "shared/lib/jsonp.ts",
     "shared/lib/message.ts",
@@ -3349,6 +3350,11 @@
     {
       "from": "app/state/services/field-metadata.service.js",
       "to": "app/state/default-values.ts",
+      "kind": "module"
+    },
+    {
+      "from": "app/state/services/retrieve-query.service.js",
+      "to": "shared/lib/field-display.ts",
       "kind": "module"
     },
     {
@@ -16523,6 +16529,11 @@
     },
     {
       "from": "features/retrieval/workbench/field-filter-comp/field-item.tsx",
+      "to": "shared/lib/field-display.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/field-filter-comp/field-item.tsx",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -16580,6 +16591,11 @@
       "from": "features/retrieval/workbench/field-filter-comp/index.scss",
       "to": "shared/styles/mixins/flex.scss",
       "kind": "style-or-asset"
+    },
+    {
+      "from": "features/retrieval/workbench/field-filter-comp/index.tsx",
+      "to": "shared/lib/field-display.ts",
+      "kind": "module"
     },
     {
       "from": "features/retrieval/workbench/field-filter-comp/index.tsx",
@@ -17428,6 +17444,11 @@
     },
     {
       "from": "features/retrieval/workbench/result-comp/update/field-setting.vue",
+      "to": "shared/lib/field-display.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/result-comp/update/field-setting.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -17603,6 +17624,11 @@
     },
     {
       "from": "features/retrieval/workbench/result-comp/update/table-sort.vue",
+      "to": "shared/lib/field-display.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/result-comp/update/table-sort.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -17753,6 +17779,11 @@
     },
     {
       "from": "features/retrieval/workbench/search-bar/components/common-filter-select.vue",
+      "to": "shared/lib/field-display.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-bar/components/common-filter-select.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -17819,6 +17850,11 @@
     {
       "from": "features/retrieval/workbench/search-bar/components/common-filter-select.vue",
       "to": "features/retrieval/workbench/search-bar/components/common-filter-setting.vue",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-bar/components/common-filter-setting.vue",
+      "to": "shared/lib/field-display.ts",
       "kind": "module"
     },
     {
@@ -18013,6 +18049,11 @@
     },
     {
       "from": "features/retrieval/workbench/search-bar/sql-mode/sql-query-options.vue",
+      "to": "shared/lib/field-display.ts",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-bar/sql-mode/sql-query-options.vue",
       "to": "app/state/domains/application-store.ts",
       "kind": "module"
     },
@@ -18114,6 +18155,11 @@
     {
       "from": "features/retrieval/workbench/search-bar/ui-mode/fuzzy-match-mode.vue",
       "to": "features/retrieval/workbench/components/batch-input/index.tsx",
+      "kind": "module"
+    },
+    {
+      "from": "features/retrieval/workbench/search-bar/ui-mode/ui-input-option.vue",
+      "to": "shared/lib/field-display.ts",
       "kind": "module"
     },
     {
@@ -26014,6 +26060,11 @@
     {
       "from": "shared/composables/use-field-egges.ts",
       "to": "app/state/condition-operator.ts",
+      "kind": "module"
+    },
+    {
+      "from": "shared/composables/use-field-name.ts",
+      "to": "shared/lib/field-display.ts",
       "kind": "module"
     },
     {

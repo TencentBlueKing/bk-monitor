@@ -530,6 +530,8 @@ class QuixClusteringOperationRunner:
             if not ready:
                 return False
             bkdata.require(bkdata.input_matches(resource, self.runtime.active_config), "现有聚类链路输入配置已变化")
+            if self.runtime.pending_config:
+                bkdata.check_input_fields(self.runtime, self.runtime.pending_config)
 
         def build_payload():
             if self.runtime.is_bkdata:

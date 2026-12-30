@@ -68,6 +68,9 @@ from apps.utils.log import logger
 from apps.utils.thread import MultiExecuteFunc
 from bkm_space.utils import space_uid_to_bk_biz_id
 
+ROUTE_SORT_EXCLUDED_FIELDS = frozenset({"dteventtime", "localtime", "thedate", "__shard_key__"})
+ROUTE_SORT_EXCLUDED_TYPES = frozenset({"text", "object", "nested"})
+
 INNER_COMMIT_FIELDS = ["dteventtime", "report_time"]
 INNER_PRODUCE_FIELDS = [
     "dteventtimestamp",
@@ -332,23 +335,16 @@ class UnifyQueryMappingHandler:
                 display_fields_list = [
                     _filed_obj for _filed_obj in display_fields if _filed_obj.lower() in final_fields
                 ]
-            # 字段不一致更新字段, 并防止获取mapping失败导致的final_fields_list为空进而将用户默认配置给冲掉
-            if final_fields_list and display_fields != display_fields_list:
-                user_index_set_config_obj.display_fields = display_fields_list
-                user_index_set_config_obj.save()
-
+            # 时间窗口内缺失的字段仅从响应中隐藏，不回写共享模板。
             for final_field in final_fields_list:
                 field_name = final_field["field_name"]
-                if field_name in display_fields_list:
-                    final_field["is_display"] = True
+                final_field["is_display"] = field_name in display_fields_list
             return final_fields_list, display_fields_list
 
         return final_fields_list, display_fields
 
     def get_or_create_default_config(self, scope=SearchScopeEnum.DEFAULT.value):
         """获取默认配置"""
-        # 获取当前请求用户(兼容外部用户)
-        username = get_request_external_username() or get_request_username()
         final_fields_list, display_fields = self.get_default_fields(scope=scope)
         default_sort_tag: bool = False
         # 判断是否有gseindex和_iteration_idx字段
@@ -360,18 +356,13 @@ class UnifyQueryMappingHandler:
         sort_list = self.get_default_sort_list(
             index_set_id=self.index_set_id, scenario_id=self.scenario_id, default_sort_tag=default_sort_tag
         )
-        obj, created = IndexSetFieldsConfig.objects.get_or_create(
+        obj, _ = IndexSetFieldsConfig.objects.get_or_create(
             index_set_id=self.index_set_id,
             name=DEFAULT_INDEX_SET_FIELDS_CONFIG_NAME,
             scope=scope,
             source_app_code=get_request_app_code(),
-            defaults={"display_fields": display_fields, "sort_list": sort_list},
+            defaults={"display_fields": display_fields, "sort_list": sort_list, "is_customized": False},
         )
-        # 创建的时候, 如果存在外部用户, 手动修改created_by为外部用户
-        if created:
-            obj.created_by = username
-            obj.save()
-
         return obj
 
     @property
@@ -510,6 +501,49 @@ class UnifyQueryMappingHandler:
         }
         result = UnifyQueryApi.query_field_map(params)
         return result.get("data", [])
+
+    @staticmethod
+    def is_route_sortable_field(field: dict) -> bool:
+        """判断归一化后的字段是否可作为分页稳定排序字段。"""
+        field_name = str(field.get("field_name") or "").strip().lower()
+        if not field_name or field_name in ROUTE_SORT_EXCLUDED_FIELDS:
+            return False
+        field_type = str(field.get("field_type") or "").strip().lower()
+        if not field_type or field_type in ROUTE_SORT_EXCLUDED_TYPES:
+            return False
+        return field.get("es_doc_values") is True
+
+    @staticmethod
+    def normalize_route_fields(fields: list) -> list:
+        """把 UQ field_map 原始字段归一化为只读分页排序候选。"""
+        result = []
+        for field in fields or []:
+            if not isinstance(field, dict):
+                continue
+            field_name = str(field.get("field_name") or "").strip()
+            if not field_name:
+                continue
+            normalized_field = dict(field)
+            # 先清洗类型，再对齐现有 Doris 分支（处理 dtEventTimeStamp、is_analyzed、未分词 text 等），
+            # 最后补充 SQL 类型映射（如 varchar、array、json 等）。
+            raw_field_type = normalized_field.get("field_type")
+            normalized_field["field_type"] = raw_field_type.strip().lower() if isinstance(raw_field_type, str) else ""
+            normalized_field["field_type"] = DorisFieldTypeEnum.get_es_field_type(normalized_field)
+            normalized_type = (
+                str(MixedStorageFieldTypeNormalizer.normalize_field_type(normalized_field) or "").strip().lower()
+            )
+            es_doc_values = (
+                normalized_type not in ROUTE_SORT_EXCLUDED_TYPES
+                and field_name.lower() not in ROUTE_SORT_EXCLUDED_FIELDS
+            )
+            candidate = {
+                "field_name": field_name,
+                "field_type": normalized_type,
+                "es_doc_values": es_doc_values,
+            }
+            if UnifyQueryMappingHandler.is_route_sortable_field(candidate):
+                result.append(candidate)
+        return result
 
     @classmethod
     def get_fields_by_result_tables(cls, index_set: LogIndexSet, *, required_table_ids: set[str] | None = None) -> dict:

@@ -27,18 +27,19 @@ import { Component, Inject, InjectReactive, Ref, Watch } from 'vue-property-deco
 import { Component as tsc } from 'vue-tsx-support';
 
 import axios from 'axios';
-import { Debounce } from 'monitor-common/utils/utils';
 import EmptyStatus from 'monitor-pc/components/empty-status/empty-status';
 import { handleTransformToTimestamp } from 'monitor-pc/components/time-range/utils';
 import ApmTraceSlider from 'monitor-ui/chart-plugins/plugins/apm-trace-slider';
+import { debounce } from 'throttle-debounce';
 
+import LlmSessionSlider from './components/llm-session-slider';
 import LlmTable from './components/llm-table';
 import { LLM_SESSION_TAB_QUERY_KEY, PAGE_LIMIT } from './constants';
-import { getSessionColumns, getSessionTraceColumns, getTraceColumns } from './utils/columns';
+import { getSessionColumns, getTraceColumns } from './utils/columns';
 import { fetchLlmTraceList } from './utils/query';
 import { toSessionRow, toTraceRow } from './utils/transform';
 
-import type { ILlmTraceItem, LlmRow, LlmViewMode } from './typings';
+import type { ILlmSessionDetail, ILlmTraceItem, LlmRow, LlmViewMode } from './typings';
 import type { TimeRangeType } from 'monitor-pc/components/time-range/time-range';
 import type { IViewOptions } from 'monitor-ui/chart-plugins/typings';
 
@@ -63,8 +64,7 @@ function getViewModeFromLocation(): LlmViewMode {
 /**
  * APM 服务 - LLM 会话。
  *
- * 会话视角按会话字段折叠，主行可展开出该会话的多轮 Trace；Trace 视角平铺全部 Trace。
- * 两个视角查同一个 list_traces 接口，差异只有分组字段，因此请求与转换逻辑完全共享。
+ * 两个视角共用 list_traces 接口，分别按会话 ID 和 Trace ID 分组。
  */
 @Component
 export default class LlmSession extends tsc<object> {
@@ -85,6 +85,7 @@ export default class LlmSession extends tsc<object> {
 
   viewMode: LlmViewMode = getViewModeFromLocation();
   keyword = '';
+  handleKeywordChange = debounce(300, () => this.reload());
   /** 远程排序参数：升序为字段名，降序加 - 前缀 */
   sort = '';
 
@@ -95,6 +96,7 @@ export default class LlmSession extends tsc<object> {
   noMoreData = false;
 
   tableMaxHeight = 0;
+  sessionDetail: ILlmSessionDetail | null = null;
   /** 打开 Trace 详情侧滑 */
   slideDetail: null | { appName: string; bizId?: number; traceId: string } = null;
 
@@ -118,17 +120,25 @@ export default class LlmSession extends tsc<object> {
     return this.viewOptions?.filters?.service_name ?? '';
   }
 
+  get bizId() {
+    return Number(this.bkBizId || this.$store.getters.bizId);
+  }
+
+  @Watch('bizId')
+  @Watch('appName')
+  @Watch('serviceName')
+  closeSessionDetail() {
+    if (!this.sessionDetail) return;
+    this.sessionDetail = null;
+    this.slideDetail = null;
+  }
+
   get isSessionMode() {
     return this.viewMode === 'session';
   }
 
   get columns() {
     return this.isSessionMode ? getSessionColumns() : getTraceColumns();
-  }
-
-  /** 只有会话视角需要展开区 */
-  get expandColumns() {
-    return this.isSessionMode ? getSessionTraceColumns() : undefined;
   }
 
   get searchPlaceholder() {
@@ -193,6 +203,7 @@ export default class LlmSession extends tsc<object> {
   }
 
   beforeDestroy() {
+    this.handleKeywordChange.cancel();
     this.resizeObserver?.disconnect();
     this.cancelTokenSource?.cancel?.();
     if (this.refreshIntervalInstance) {
@@ -267,15 +278,17 @@ export default class LlmSession extends tsc<object> {
 
   handleViewModeChange(mode: LlmViewMode) {
     if (this.viewMode === mode) return;
+    // 切换视角会立即查询，取消输入框尚未触发的那次搜索。
+    this.handleKeywordChange.cancel({ upcomingOnly: true });
     this.viewMode = mode;
     // 两个视角的列与排序键不同，切换时重置排序
     this.sort = '';
     this.reload();
   }
 
-  @Debounce(300)
-  handleKeywordChange() {
-    this.reload();
+  handleTraceCountClick(sessionId: string) {
+    this.keyword = sessionId;
+    this.handleViewModeChange('trace');
   }
 
   handleSortChange({ prop, order }: { order: string; prop: string }) {
@@ -294,11 +307,22 @@ export default class LlmSession extends tsc<object> {
     this.reload();
   }
 
+  handleSessionIdClick(row: LlmRow) {
+    if (!this.appName || !this.bizId || !row.sessionId) return;
+    this.sessionDetail = {
+      appName: this.appName,
+      bizId: this.bizId,
+      sessionId: row.sessionId,
+      // Trace 行的状态只表示单轮执行，不能当作整个会话的状态。
+      status: this.isSessionMode ? row.status : '',
+    };
+  }
+
   handleTraceIdClick(traceId: string) {
     if (!traceId || !this.appName) return;
     this.slideDetail = {
       appName: this.appName,
-      bizId: this.bkBizId,
+      bizId: this.bizId,
       traceId,
     };
   }
@@ -346,12 +370,13 @@ export default class LlmSession extends tsc<object> {
             key={this.viewMode}
             columns={this.columns}
             data={this.rows}
-            expandColumns={this.expandColumns}
             loading={this.loading}
             maxHeight={this.tableMaxHeight || undefined}
             scrollLoading={this.scrollLoading}
             onScrollEnd={this.handleScrollEnd}
+            onSessionIdClick={this.handleSessionIdClick}
             onSortChange={this.handleSortChange}
+            onTraceCountClick={this.handleTraceCountClick}
             onTraceIdClick={this.handleTraceIdClick}
           >
             <EmptyStatus
@@ -361,6 +386,11 @@ export default class LlmSession extends tsc<object> {
             />
           </LlmTable>
         </div>
+        <LlmSessionSlider
+          detail={this.sessionDetail}
+          onClose={this.closeSessionDetail}
+          onTraceIdClick={this.handleTraceIdClick}
+        />
         <ApmTraceSlider
           slideDetail={this.slideDetail}
           onSliderClose={this.handleSliderClose}

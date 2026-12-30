@@ -132,7 +132,8 @@ def get_strategy_config_version(config: dict[str, Any]) -> str:
 def _validate_strategy_before_write(request_data: dict[str, Any]) -> None:
     """在调用原保存 Resource 前完成可能晚于主体写入的跨模型校验。"""
     issue_config = request_data.get("issue_config")
-    if not isinstance(issue_config, dict):
+    # issue_config 没有启停交互，is_enabled=False 等于删除，不做配置校验
+    if not isinstance(issue_config, dict) or issue_config.get("is_enabled", True) is False:
         return
 
     # 原策略保存流程在主体和子配置写入后才校验 issue_config；BackendRouter 场景下事务库

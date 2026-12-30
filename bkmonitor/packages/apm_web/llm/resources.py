@@ -13,7 +13,6 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from django.conf import settings
 from django.db.models import Q
 from opentelemetry.semconv.resource import ResourceAttributes
 from opentelemetry.trace import StatusCode
@@ -25,7 +24,7 @@ from core.drf_resource import Resource, api
 
 from apm_web.handlers.metric_group import GroupEnum, MetricGroupRegistry
 from apm_web.handlers.trace_handler.query import QueryHandler, QueryStringBuilder, SpanQueryTransformer
-from apm_web.llm.adapter import adapt_spans
+from apm_web.llm.adapter import adapt_spans, message_fields
 from apm_web.llm.adapter.answer import MainCall
 from apm_web.llm.adapter.fields import (
     AGENT_CANDIDATE_Q,
@@ -36,6 +35,7 @@ from apm_web.llm.adapter.fields import (
     resolve_query_field,
     resolve_query_fields,
 )
+from apm_web.llm.builders import messages
 from apm_web.llm.builders.flow import TOKEN_FIELDS, FlowBuilder
 from apm_web.llm.builders.preview import PREVIEW_LENGTH, prepare_flow_spans
 from apm_web.llm.builders.summary import TraceSummary
@@ -426,6 +426,129 @@ class ListSpansResource(Resource):
         }
 
 
+class ListSessionMessagesResource(Resource):
+    """查询会话问答或单条 Trace 的执行过程及工具结果。"""
+
+    class RequestSerializer(serializers.Serializer):
+        bk_biz_id = serializers.IntegerField()
+        app_name = serializers.CharField()
+        mode = serializers.ChoiceField(choices=("session", "process"))
+        session_id = serializers.CharField(required=False)
+        trace_id = serializers.CharField(required=False)
+
+        def validate(self, attrs):
+            field = "session_id" if attrs["mode"] == "session" else "trace_id"
+            if not attrs.get(field):
+                raise serializers.ValidationError({field: "该字段必填"})
+            return attrs
+
+    @staticmethod
+    def _session(query: LLMQuery, entity_set: EntitySet, products: set[str], session_id: str) -> dict[str, Any]:
+        has_langfuse = LLMProduct.LANGFUSE.value in products
+        records = query.query_group_trace_list(
+            group_field="attributes.gen_ai.conversation.id",
+            group_ids=[session_id],
+            possible_group_fields=message_fields.session_keys(products),
+            extra_fields=(message_fields.LANGFUSE_TYPE,) if has_langfuse else (),
+        )
+        if len(records) >= query.QUERY_MAX_LIMIT:
+            raise serializers.ValidationError("会话达到单次查询上限，无法还原完整问答")
+        trace_ids = list(dict.fromkeys(row["trace_id"] for row in records if row.get("trace_id")))
+
+        def preview(ids: list[str], mode: str) -> list[dict[str, Any]]:
+            if not ids:
+                return []
+            fields = message_fields.query_fields(products, mode)
+            rows = query.query_trace_preview(
+                ids,
+                extra_filter=message_fields.preview_filter(products, model=mode != "session"),
+                sort=["end_time desc", "span_id desc"] if mode == "output" else list(message_fields.PREVIEW_ORDER),
+                fields=fields,
+            )
+            if mode == "session" and has_langfuse:
+                missing_roots = message_fields.missing_langfuse_roots(records, rows)
+                if missing_roots:
+                    roots = query.query_trace_preview(
+                        missing_roots,
+                        extra_filter=message_fields.LANGFUSE_ROOT_FILTER,
+                        sort=list(message_fields.PREVIEW_ORDER),
+                        fields=fields,
+                    )
+                    by_trace = {row["trace_id"]: row for row in roots}
+                    rows = [by_trace.get(row["trace_id"], row) for row in rows]
+            kind = SpanType.AGENT if mode == "session" else SpanType.LLM
+            return [s for s in message_fields.adapt_messages(rows, entity_set) if s.get("span_type") == kind]
+
+        def in_session(span: dict[str, Any]) -> bool:
+            return span["attributes"].get("gen_ai.conversation.id") in (None, "", session_id)
+
+        agents = preview(trace_ids, "session")
+        present = {s["trace_id"] for s in agents}
+        first = [s for s in agents if in_session(s)]
+        fallback = {s["trace_id"]: s["span_id"] for s in first if messages.needs_model_answer(s)}
+        missing = [tid for tid in trace_ids if tid not in present]
+        models = [s for s in preview(missing, "input") if in_session(s)]
+        first.extend(models)
+        output_ids = [s["trace_id"] for s in models] + list(fallback)
+        last = [s for s in preview(output_ids, "output") if in_session(s)]
+
+        # 主调用借用末次模型的回复时，隔着包装层的候选须沿父链确认归属。
+        indirect = {
+            s["trace_id"]: s["span_id"]
+            for s in last
+            if s["trace_id"] in fallback and s["parent_span_id"] != fallback[s["trace_id"]]
+        }
+        if indirect:
+            rows = query.query_by_group_ids(
+                OtlpKey.TRACE_ID, list(indirect), fields=message_fields.query_fields(products, "structure")
+            )
+            grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for row in rows:
+                grouped[row["trace_id"]].append(row)
+            for tid, raw in grouped.items():
+                owners, _ = messages.agent_owners(raw, message_fields.adapt_messages(raw, entity_set))
+                if tid in indirect and owners.get(indirect[tid]) == fallback[tid]:
+                    del indirect[tid]
+            last = [s for s in last if s["trace_id"] not in indirect]
+        return messages.build_session(first, last)
+
+    @staticmethod
+    def _process(query: LLMQuery, entity_set: EntitySet, products: set[str], trace_id: str) -> dict[str, Any]:
+        rows = query.query_by_group_ids(
+            OtlpKey.TRACE_ID, [trace_id], fields=message_fields.query_fields(products, "process")
+        )
+        if len(rows) >= query.QUERY_MAX_LIMIT:
+            raise serializers.ValidationError("Trace 达到单次查询上限，无法还原完整执行过程")
+        # 保留普通 Span 的父链，按执行实例去除历史路由的重复记录。
+        unique = {s["span_id"]: s for s in rows if s.get("span_id") and s["trace_id"] == trace_id}
+        raw = list(unique.values())
+        spans = message_fields.adapt_messages(raw, entity_set)
+        process = messages.ProcessBuilder(raw, spans)
+        for targets, fields in message_fields.supplements(process.output_sources(), spans, unique, entity_set):
+            extra = query.query_by_group_ids(
+                OtlpKey.TRACE_ID,
+                [trace_id],
+                extra_filter=Q(span_id__eq=list(targets)),
+                fields=("trace_id", "span_id", *fields),
+            )
+            message_fields.apply_supplement(targets, unique, extra, entity_set)
+        return process.build()
+
+    def perform_request(self, validated_request_data):
+        params = validated_request_data
+        mode, biz_id, app_name = params["mode"], params["bk_biz_id"], params["app_name"]
+        empty = {"messages": [], "links": []} if mode == "session" else {"messages": []}
+        entity_set = EntitySet(bk_biz_id=biz_id, app_name=app_name)
+        products = {resolve_product(entity_set, name) for name in entity_set.service_names} - {""}
+        if not products:
+            return empty
+        application = Application.objects.get(bk_biz_id=biz_id, app_name=app_name)
+        query = get_query(application.build_data_sources())
+        if mode == "session":
+            return self._session(query, entity_set, products, params["session_id"])
+        return self._process(query, entity_set, products, params["trace_id"])
+
+
 class ListToolCallsResource(Resource):
     """按 Trace 或会话查询标准工具调用的执行摘要。"""
 
@@ -628,8 +751,6 @@ class ListFlowsResource(Resource):
         bk_biz_id: int = validated_request_data["bk_biz_id"]
         app_name: str = validated_request_data["app_name"]
         empty_result: dict[str, Any] = {"traces": []}
-        if not (0 in settings.LLM_BIZ_LIST or bk_biz_id in settings.LLM_BIZ_LIST):
-            return empty_result
         entity_set = EntitySet(bk_biz_id=bk_biz_id, app_name=app_name)
         if not any(resolve_product(entity_set, service_name) for service_name in entity_set.service_names):
             return empty_result

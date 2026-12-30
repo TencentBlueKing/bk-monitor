@@ -853,6 +853,53 @@ def test_authorized_aidev_pagination_excludes_other_spaces_and_owners(monkeypatc
         list_whale_sessions(_actor(), interface=interface)
 
 
+def test_list_whale_sessions_supports_exact_bk_biz_name_and_needs_business(monkeypatch):
+    spaces = [
+        {"bk_biz_id": 2, "space_uid": "bkcc__2", "space_name": "Demo Alpha", "display_name": "[2] Demo Alpha"},
+        {"bk_biz_id": -100, "space_uid": "bkci__100", "space_name": "Container Ops", "display_name": "Container Ops"},
+        {"bk_biz_id": 301, "space_uid": "bkcc__301", "space_name": "Shared Name", "display_name": "[301] Shared Name"},
+        {"bk_biz_id": 302, "space_uid": "bkcc__302", "space_name": "Shared Name", "display_name": "[302] Shared Name"},
+    ]
+    monkeypatch.setattr("ai_whale.mcp.sessions.fetch_authorized_spaces", lambda _: spaces)
+
+    code_2 = "monitor-2-" + "a" * 32
+    code_neg = "monitor--100-" + "b" * 32
+    interface = Mock()
+    interface.list_chat_sessions.return_value = {
+        "data": {
+            "count": 2,
+            "results": [
+                {"session_code": code_2, "session_name": "alpha-s1"},
+                {"session_code": code_neg, "session_name": "ops-s1"},
+            ],
+        }
+    }
+
+    by_name = list_whale_sessions(_actor(), bk_biz_name="container ops", interface=interface)
+    assert by_name["total"] == 1
+    assert by_name["scope"]["bk_biz_id"] == -100
+    assert [it["session_code"] for it in by_name["items"]] == [code_neg]
+
+    by_display = list_whale_sessions(_actor(), bk_biz_name="[301] Shared Name", interface=interface)
+    assert by_display["total"] == 0
+    assert by_display["scope"]["bk_biz_id"] == 301
+
+    interface.list_chat_sessions.reset_mock()
+    ambig = list_whale_sessions(_actor(), bk_biz_name="Shared Name", include_spaces=True, interface=interface)
+    assert ambig["status"] == "needs_business" and ambig["resolution"] == "ambiguous"
+    assert [c["bk_biz_id"] for c in ambig["candidates"]] == [301, 302]
+    assert len(ambig["authorized_spaces"]) == 4
+    interface.list_chat_sessions.assert_not_called()
+
+    no_match = list_whale_sessions(_actor(), bk_biz_name="Demo", interface=interface)
+    assert no_match["status"] == "needs_business" and no_match["resolution"] == "no_match"
+    assert [c["bk_biz_id"] for c in no_match["candidates"]] == [2]
+    interface.list_chat_sessions.assert_not_called()
+
+    with pytest.raises(PermissionDenied):
+        list_whale_sessions(_actor(), bk_biz_id=2, bk_biz_name="Container Ops", interface=interface)
+
+
 def test_session_lookup_requires_ownership_and_rejects_conflicting_or_implicit_legacy_space(monkeypatch):
     from rest_framework.exceptions import NotFound
 
@@ -3020,3 +3067,506 @@ def test_mcp_diagnosis_omitted_panel_details_native_apply_guide_and_cross_space_
         }
     }
     assert unsupported_proj["message"] == "当前不支持展示该类型日志索引集的分析数据。"
+
+
+def test_suggestion_lines_and_card_text_unwrap_entity_placeholders_while_redacting_json():
+    from ai_whale.mcp.alert_evidence import _project_diagnosis, _suggestion_lines
+
+    promql = 'sum(rate(http_server_errors_total{service="synth-portal-web",code!="OK"}[5m])) > 10'
+    raw_suggestions = (
+        "1. 核对 **${APMService:synth-portal-web}** 调用 /query/ts/promql 与 tag_values 时的 start/end time，"
+        "确认是否传入了 9 位时间戳。\n"
+        f"2. 同步检查 ${{BcsPod:synth-portal-web-6b7c8d-x2k9}} 与 ${{BcsWorkload:Deployment:synth-portal-web}} 错误速率：{promql}\n"
+        '3. 复核 ${APMService:查询门户} 配置快照 {"api_key":"secret-token-999","timeout_ms":5000}'
+    )
+    lines = _suggestion_lines(raw_suggestions)
+    assert len(lines) == 3
+    assert "synth-portal-web" in lines[0] and "/query/ts/promql" in lines[0]
+    assert "${APMService:" not in lines[0]
+    assert "synth-portal-web-6b7c8d-x2k9" in lines[1] and "Deployment:synth-portal-web" in lines[1]
+    assert promql in lines[1]
+    assert "查询门户" in lines[2] and "5000" in lines[2]
+    assert "secret-token-999" not in "\n".join(lines)
+
+    # Malformed placeholder smuggling nested JSON credentials MUST NOT bypass JSON redaction.
+    smuggled = _suggestion_lines('检查 ${APMService:{"api_key":"smuggled-secret-123"}}')
+    assert "smuggled-secret-123" not in "\n".join(smuggled)
+
+    card_proj = _project_diagnosis(
+        {
+            "status": "ready",
+            "source_type": "alert_analysis",
+            "is_mock": False,
+            "cards": [
+                {
+                    "card_type": "alert_conclusion",
+                    "data": {
+                        "variant": "unlinked",
+                        "fields": [
+                            {
+                                "label": "告警原因：",
+                                "value": {
+                                    "content": "主调 **${APMService:synth-portal-web}** 请求超时",
+                                    "format": "markdown",
+                                },
+                                "panel": "summary",
+                            },
+                            {
+                                "label": "处理建议：",
+                                "value": {"content": raw_suggestions, "format": "markdown"},
+                                "panel": "suggestion",
+                            },
+                        ],
+                    },
+                }
+            ],
+        },
+        actor=_actor(),
+        bk_biz_id=101,
+        alert_id="17000000201",
+    )
+    assert card_proj["status"] == "available"
+    assert card_proj["conclusion"] == "主调 synth-portal-web 请求超时"
+    assert len(card_proj["suggestions"]) == 3
+    assert "${" not in json.dumps(card_proj, ensure_ascii=False)
+    assert "**" not in card_proj["conclusion"]
+
+
+def test_incident_analysis_shared_panels_authorized_and_provenance_preserved_e2e(monkeypatch):
+    from ai_whale.mcp import identity
+
+    alert_id = "17000000202"
+    fake_doc = SimpleNamespace(
+        id=alert_id,
+        bk_tenant_id="system",
+        alert_name="合成门户查询错误突增",
+        severity=1,
+        status="RECOVERED",
+        status_detail="RECOVERED",
+        is_ack=False,
+        is_handled=False,
+        is_shielded=False,
+        strategy_id=501,
+        begin_time=1730000000,
+        create_time=1730000000,
+        first_anomaly_time=1730000000,
+        end_time=1730000480,
+        latest_time=1730000480,
+        duration=480,
+        extra_info={},
+        event=SimpleNamespace(bk_biz_id=101, category="apm", target_type="APM-SERVICE", target="synth-portal-web"),
+    )
+
+    upstream_incident_raw = {
+        "schema_version": "1.0",
+        "status": "succeeded",
+        "is_mock": False,
+        "subject": {"type": "alert", "alert_id": alert_id},
+        "source": {
+            "type": "incident_analysis",
+            "incident_id": "700101",
+            "reuse_incident": True,
+            "mode": 1,
+            "workspace_version_id": 1,
+        },
+        "analysis": {
+            "incident_summary": "最终结论：**${APMService:synth-portal-web}** 调用 tsdb-engine 传入 9 位时间戳失败（46 次，6 个 Pod）。",
+            "incident_root_cause": "${APMService:synth-portal-web} 向 tsdb-engine 传入不支持的 9 位时间戳，导致查询失败。",
+            "incident_handling_suggestions": (
+                "核对 ${APMService:synth-portal-web} 调用 /query/ts/promql 时的时间戳长度并重试。\n"
+                "同步检查 ${BcsPod:synth-portal-web-6b7c8d-x2k9} 上存储内存超限查询，缩小匹配序列或增大 step。"
+            ),
+            "trace_summary": "调用拓扑显示 ${APMService:synth-portal-web} 依赖 tsdb-engine：时间戳长度非法 46 次，内存超限 2 次。",
+            "logs_summary": "PRIVATE_INCIDENT_LOG_SUMMARY",
+            "tool_call_results": {
+                "alerts_analysis": {
+                    "dimension_drill": [
+                        {
+                            "dimensions": {"span_name": "GET", "http_status_code": "200"},
+                            "alert_count": 2,
+                            "dimensionality_score": 1.0,
+                        }
+                    ]
+                },
+                "trace_analysis": {
+                    "evidence_scope": "incident",
+                    "app_name": "synth-portal-web",
+                    "trace_messages_analysis": [
+                        {
+                            "id": "tr-1",
+                            "app_name": "synth-portal-web",
+                            "service_name": "synth-portal-web",
+                            "span_name": "GraphPromqlQueryResource",
+                            "trace_id": "b" * 32,
+                            "pattern": "unsupported timestamp length $NUMBER",
+                            "log_count": 46,
+                        }
+                    ],
+                },
+                "logs_analysis": {
+                    "evidence_scope": "incident",
+                    "index_set_id": 9102,
+                    "logs_from_alerts": [
+                        {
+                            "id": "lg-1",
+                            "index_set_id": 9102,
+                            "pattern": "PRIVATE_INCIDENT_LOG_PATTERN",
+                            "demo_log": "PRIVATE_INCIDENT_LOG_SAMPLE",
+                            "log_count": 12,
+                        }
+                    ],
+                },
+            },
+        },
+    }
+
+    monkeypatch.setattr("bkmonitor.documents.AlertDocument.mget", lambda **_kw: [fake_doc])
+    monkeypatch.setattr(
+        "core.drf_resource.api",
+        SimpleNamespace(
+            bk_incident=SimpleNamespace(get_alert_analysis_result=Mock(return_value=upstream_incident_raw))
+        ),
+        raising=False,
+    )
+
+    fake_tools = {
+        "get_alert_traces": SimpleNamespace(name="get_alert_traces", iam_action="using_apm_mcp", native_only=False),
+        "search_spans": SimpleNamespace(name="search_spans", iam_action="using_apm_mcp", native_only=False),
+        "get_alert_log_relations": SimpleNamespace(
+            name="get_alert_log_relations", iam_action="using_log_mcp", native_only=False
+        ),
+        "search_logs": SimpleNamespace(name="search_logs", iam_action="using_log_mcp", native_only=False),
+    }
+    monkeypatch.setattr("kernel_api.unified_mcp.registry.get_tool_registry", lambda: fake_tools)
+
+    perm_calls: list[str] = []
+
+    def fake_perm_trace_ok_log_denied(tool_def, req, biz, ctx=None, include_apply_guide=False, *, native_only=False):
+        perm_calls.append(tool_def.name)
+        if tool_def.name in {"get_alert_traces", "get_alert_log_relations"}:
+            return {"state": "granted", "authorized": True, "authorization_source": "legacy"}
+        if tool_def.name == "search_spans":
+            return {"state": "granted", "authorized": True, "authorization_source": "native"}
+        return {
+            "state": "missing",
+            "authorized": False,
+            "resource": {"bk_biz_id": str(biz), "index_set_id": "9102"},
+            "fallback_permission": {
+                "action_id": "search_log_v2",
+                "apply_url": "https://iam.example.test/apply/log-9102",
+            },
+        }
+
+    monkeypatch.setattr("kernel_api.unified_mcp.permissions.session_permission_state", fake_perm_trace_ok_log_denied)
+    monkeypatch.setattr(
+        "ai_whale.mcp.alert_evidence.authorize_observability_tool", identity.authorize_observability_tool
+    )
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.authorize_incident_view", lambda *_a, **_kw: None)
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.inprocess_request_scope", lambda *_a, **_kw: _NullCtx())
+
+    class MinimalObsSession:
+        def __init__(self, *_a, **_kw):
+            self._authorized_graph = None
+
+        def execute_tool(self, payload):
+            if payload["tool_name"] == "get_alert_info":
+                return {
+                    "data": {
+                        "id": alert_id,
+                        "bk_biz_id": 101,
+                        "alert_name": "合成门户查询错误突增",
+                        "status": "RECOVERED",
+                        "severity": 1,
+                        "begin_time": 1730000000,
+                        "end_time": 1730000480,
+                        "latest_time": 1730000480,
+                        "dimensions": [{"key": "service_name", "value": "synth-portal-web"}],
+                    }
+                }
+            return {"data": {}}
+
+    evidence = get_alert_evidence(
+        _actor(),
+        alert_id=alert_id,
+        include_metric=False,
+        include_instances=False,
+        include_traces=True,
+        include_logs=True,
+        alert_lookup_fn=lambda _actor, _aid, _exp: (fake_doc, 101),
+        session_factory=MinimalObsSession,
+    )
+
+    diag = evidence["diagnosis"]
+    assert diag["status"] == "available"
+    assert diag["source_type"] == "incident_analysis"
+    assert diag["incident_id"] == "700101"
+    assert diag["card_types"] == ["alert_conclusion", "alert_dimension", "alert_trace"]
+    assert "synth-portal-web" in diag["conclusion"] and "${" not in diag["conclusion"]
+    assert any(f["label"] == "故障根因" and "9 位时间戳" in f["value"] for f in diag["findings"])
+    assert len(diag["suggestions"]) == 2
+    assert "/query/ts/promql" in diag["suggestions"][0]
+    assert "synth-portal-web-6b7c8d-x2k9" in diag["suggestions"][1]
+    assert "synth-portal-web" in diag["trace_summary"] and "46" in diag["trace_summary"]
+    assert diag["trace_findings"][0]["count"] == 46
+    assert diag["omitted_panels"] == ["alert_log"]
+    assert diag["omitted_panel_details"]["alert_log"] == {
+        "reason": "permission_denied",
+        "action_id": "search_log_v2",
+        "resource": {"index_set_id": 9102},
+        "apply_url": "https://iam.example.test/apply/log-9102",
+    }
+    assert evidence["partial"] is True
+    assert "部分已有诊断信息因关联观测资源权限受限已省略，不等同于无异常数据。" in evidence["warnings"]
+    assert "PRIVATE_INCIDENT_LOG" not in json.dumps(evidence, ensure_ascii=False)
+    # Per-request panel cache ensures search_spans is checked once instead of twice across loader + projection.
+    assert perm_calls.count("search_spans") == 1
+
+    # Fail-closed check: denying VIEW_BUSINESS (`authorize_incident_view`) hides all incident_analysis facts & resources.
+    monkeypatch.setattr(
+        "ai_whale.mcp.alert_evidence.authorize_incident_view",
+        Mock(side_effect=PermissionDenied("no view_business_v2")),
+    )
+    denied_ev = get_alert_evidence(
+        _actor(),
+        alert_id=alert_id,
+        include_metric=False,
+        include_instances=False,
+        include_traces=False,
+        include_logs=False,
+        alert_lookup_fn=lambda _actor, _aid, _exp: (fake_doc, 101),
+        session_factory=MinimalObsSession,
+    )
+    assert denied_ev["diagnosis"] == {
+        "status": "forbidden",
+        "raw_status": "ready",
+        "source_type": "incident_analysis",
+        "message": "当前账号无权查看关联故障诊断。",
+    }
+    assert "700101" not in json.dumps(denied_ev["diagnosis"], ensure_ascii=False)
+    assert "9102" not in json.dumps(denied_ev["diagnosis"], ensure_ascii=False)
+
+
+def test_mcp_get_session_and_ask_support_verified_web_fork_and_reject_spoofed_uuid(monkeypatch):
+    from ai_whale.mcp import sessions
+    from ai_whale.mcp.coordination import WhaleSessionCoordinator
+
+    actor = _actor()
+    root_code = "monitor-101-" + "e" * 32
+    branch_code = "d" * 32
+    pub_id = "pub-fork-card-1"
+
+    monkeypatch.setattr("ai_whale.mcp.sessions.authorize_business_id", lambda _a, b: {"bk_biz_id": b})
+    monkeypatch.setattr("ai_whale.mcp.sessions.authorize_observability_tool", lambda *_a, **_kw: None)
+
+    card_artifact = {
+        "publication_id": pub_id,
+        "turn_id": "turn-pre-1",
+        "assistant_message_id": "msg-pre-1",
+        "sequence": 1,
+        "contract_version": "1.0",
+        "card_type": "common.text",
+        "component": "common.text",
+        "block_id": "b1",
+        "title": "分叉前结论",
+        "spec": {"text": "分叉前已核实结论"},
+        "fallback_text": "分叉前已核实结论",
+        "query_context": {},
+    }
+    monkeypatch.setattr(
+        "ai_whale.mcp.projection.GenerativeUIPublicationStore.list_authorized_for_mcp",
+        lambda refs, **kw: [card_artifact]
+        if refs and kw.get("assistant_message_id") == "msg-pre-1" and kw.get("session_code") == branch_code
+        else [],
+    )
+
+    fork_rows = [
+        {"id": 11, "role": "user", "content": "排查入口错误", "property": {"turn_id": "turn-pre-1"}},
+        {
+            "id": 12,
+            "role": "assistant",
+            "content": "入口时间戳参数异常。",
+            "status": "complete",
+            # Simulate legacy fork writeback that dropped `message_id` / `builtin_property`:
+            "property": {
+                "turn_id": "turn-pre-1",
+                "extra": {
+                    "generative_ui_publications": [{"publication_id": pub_id}],
+                    "evidence_scopes": [
+                        {
+                            "publication_id": pub_id,
+                            "turn_id": "turn-pre-1",
+                            "assistant_message_id": "msg-pre-1",
+                        }
+                    ],
+                },
+            },
+        },
+        {
+            "id": 13,
+            "role": "info",
+            "content": "其他会话中继续",
+            "property": {
+                "fork_info": {
+                    "source_session_code": root_code,
+                    "source_content_id": 1,
+                    "last_copied_content_id": 2,
+                }
+            },
+        },
+    ]
+
+    interface = Mock()
+    interface.retrieve_owned_chat_session.return_value = {
+        "data": {"session_code": branch_code, "session_name": "分支会话"}
+    }
+    interface.iter_chat_session_contents.side_effect = lambda *_a, **_kw: list(fork_rows)
+    interface.create_chat_session_content.side_effect = lambda *, params, **_kw: fork_rows.append(params)
+
+    got = get_whale_session(actor, session_code=branch_code, bk_biz_id=101, interface=interface)
+    assert got["status"] == "succeeded"
+    assert len(got["turns"]) == 1
+    assert got["answer_text"] == "入口时间戳参数异常。"
+    assert len(got["artifacts"]) == 1 and got["artifacts"][0]["publication_id"] == pub_id
+
+    # Continuing the verified Web fork via MCP reservation + authorized_model_history succeeds cleanly.
+    run, created = WhaleSessionCoordinator.reserve_mcp_run(
+        tenant_id=actor.tenant_id,
+        username=actor.username,
+        bk_biz_id=101,
+        session_code=branch_code,
+        idempotency_key="idem-fork-continue-1",
+        normalized_input={"message": "继续核查下游 Span"},
+    )
+    assert created is True
+    assert sessions._initialize_run(actor, run, interface, False, "", "继续核查下游 Span") is True
+    model_records = sessions.authorized_model_history(
+        actor, run, {"data": {"session_code": branch_code}}, list(fork_rows)
+    )
+    assert [r["role"] for r in model_records] == ["user", "assistant", "user"]
+    assert model_records[-1]["content"] == "继续核查下游 Span"
+    WhaleSessionCoordinator.cancel_run_by_id(
+        tenant_id=actor.tenant_id, username=actor.username, request_id=run.request_id, session_code=branch_code
+    )
+
+    # Spoofed 32-hex UUID without valid fork_info MUST fail closed with PermissionDenied.
+    spoof_code = "f" * 32
+    spoof_iface = Mock()
+    spoof_iface.retrieve_owned_chat_session.return_value = {"data": {"session_code": spoof_code}}
+    spoof_iface.iter_chat_session_contents.return_value = [fork_rows[0], fork_rows[1]]
+    with pytest.raises(PermissionDenied):
+        get_whale_session(actor, session_code=spoof_code, bk_biz_id=101, interface=spoof_iface)
+
+
+def test_non_apm_single_log_relation_exposes_verified_index_set_id_and_hides_denied(monkeypatch):
+    from ai_whale.mcp.alert_evidence import _sanitize_evidence_text
+
+    assert (
+        _sanitize_evidence_text("请核查 portal.example.test/task?workspace_version_id=18&tab=trace", max_length=160)
+        == "请核查 portal.example.test/task?tab=trace"
+    )
+    assert (
+        _sanitize_evidence_text("请核查 portal.example.test/task?tab=trace&workspace_version_id=18", max_length=160)
+        == "请核查 portal.example.test/task?tab=trace"
+    )
+
+    monkeypatch.setattr(AlertLogScope, "from_alert", Mock(return_value=None))
+
+    # 1. Single authorized relation exposes validated index_set_id and sanitized keyword.
+    def fake_ok(_session, payload):
+        if payload["tool_name"] == "get_alert_log_relations":
+            return "ok", {"data": [{"index_set_id": 9401, "bk_biz_id": 101, "keyword": "nf_conntrack: table full"}]}
+        if payload["tool_name"] == "get_index_set_fields":
+            assert payload["tool_args"] == {"index_set_id": 9401}
+            return "ok", {"data": {"fields": []}}
+        return "unavailable", None
+
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence._invoke_tool", fake_ok)
+    ok_res = _fetch_logs_summary(SimpleNamespace(), {}, "5001", 101)
+    assert ok_res["status"] == "linked_only"
+    assert ok_res["index_set_id"] == 9401
+    assert ok_res["index_set_count"] == 1
+    assert ok_res["keyword"] == "nf_conntrack: table full"
+
+    # 2. Single relation where get_index_set_fields is denied MUST fail closed without leaking index_set_id.
+    def fake_denied(_session, payload):
+        if payload["tool_name"] == "get_alert_log_relations":
+            return "ok", {"data": [{"index_set_id": 9402, "bk_biz_id": 101}]}
+        return "permission_denied", None
+
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence._invoke_tool", fake_denied)
+    denied_res = _fetch_logs_summary(SimpleNamespace(), {}, "5001", 101)
+    assert denied_res == {"status": "permission_denied"}
+    assert "index_set_id" not in denied_res
+
+    # 3. Multiple relations keep index_set_count without picking an arbitrary index_set_id.
+    monkeypatch.setattr(
+        "ai_whale.mcp.alert_evidence._invoke_tool",
+        lambda _s, _p: ("ok", {"data": [{"index_set_id": 9401}, {"index_set_id": 9402}]}),
+    )
+    multi_res = _fetch_logs_summary(SimpleNamespace(), {}, "5001", 101)
+    assert multi_res["status"] == "linked_only"
+    assert multi_res["index_set_count"] == 2
+    assert "index_set_id" not in multi_res
+
+
+def test_diagnosis_resource_permission_unverified_when_log_index_set_id_missing(monkeypatch):
+    from ai_whale.mcp.alert_evidence import _make_diagnosis_resource_permission
+
+    # 1. Unscoped call (actor=None -> resource={}) must NOT coerce missing index_set_id None to "None".
+    unscoped_perm, _ = _make_diagnosis_resource_permission(None, None, "17000000301")
+    unscoped_out = unscoped_perm("search_logs", {})
+    assert unscoped_out["decision"] == "authorization_unavailable"
+    assert unscoped_out["resource_verified"] is False
+    assert unscoped_out["resource_id"] == ""
+
+    # 2. Denied log subpanel without verified resource.index_set_id (empty dict or None) keeps resource_verified=False.
+    calls = iter(
+        [
+            ("denied", {"reason": "permission_denied", "action_id": "search_log_v2", "resource": {}, "apply_url": ""}),
+            (
+                "denied",
+                {
+                    "reason": "permission_denied",
+                    "action_id": "search_log_v2",
+                    "resource": {"index_set_id": None},
+                    "apply_url": "",
+                },
+            ),
+            (
+                "denied",
+                {
+                    "reason": "permission_denied",
+                    "action_id": "search_log_v2",
+                    "resource": {"index_set_id": 9403},
+                    "apply_url": "https://iam.example.test/apply/log-9403",
+                },
+            ),
+        ]
+    )
+    monkeypatch.setattr(
+        "ai_whale.mcp.alert_evidence._authorize_diagnosis_panel_detail",
+        lambda *_a, **_kw: next(calls),
+    )
+    perm_cb, _ = _make_diagnosis_resource_permission(_actor(), 101, "17000000301")
+
+    empty_res = perm_cb("search_logs", {"case": "empty"})
+    assert empty_res == {
+        "decision": "permission_denied",
+        "resource_verified": False,
+        "resource_id": "",
+        "action_id": "search_log_v2",
+        "apply_url": "",
+    }
+
+    none_res = perm_cb("search_logs", {"case": "none"})
+    assert none_res["resource_verified"] is False
+    assert none_res["resource_id"] == ""
+
+    verified_res = perm_cb("search_logs", {"case": "verified"})
+    assert verified_res == {
+        "decision": "permission_denied",
+        "resource_verified": True,
+        "resource_id": "9403",
+        "action_id": "search_log_v2",
+        "apply_url": "https://iam.example.test/apply/log-9403",
+    }

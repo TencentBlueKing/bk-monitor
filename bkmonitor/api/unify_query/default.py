@@ -327,6 +327,7 @@ class QueryRawResource(UnifyQueryAPIResource):
         instant = serializers.BooleanField(required=False)
         order_by = serializers.ListField(allow_null=True, required=False, allow_empty=True)
         is_es_batch = serializers.BooleanField(required=False)
+        allow_partial_es_results = serializers.BooleanField(required=False)
 
     def perform_request(self, params):
         params["from"] = params.pop("_from", 0)
@@ -363,6 +364,7 @@ class QueryReferenceResource(UnifyQueryAPIResource):
         instant = serializers.BooleanField(required=False)
         order_by = serializers.ListField(allow_null=True, required=False, allow_empty=True)
         look_back_delta = serializers.CharField(required=False, default="1m")
+        allow_partial_es_results = serializers.BooleanField(required=False)
 
 
 class QueryClusterMetricsDataResource(UnifyQueryAPIResource):

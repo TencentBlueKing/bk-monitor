@@ -6,13 +6,13 @@
 
 ## 命令与报告
 
-常规升级按 `preflight` → `apply` → `results` 执行，三个命令使用同一个报告目录。
+常规升级按 `preflight` → `apply` → `results` 执行，三个命令使用同一个报告目录。常规步骤会在 JSON 旁生成同名 Markdown 报告，解压后按 preflight.md、migrate.md 和 verify.md 的顺序阅读。
 
 | 命令 | 行为和报告 |
 | --- | --- |
-| `preflight` | 检查基础环境，注册 Kafka 和 ES，检查默认 VM，列出其他已就绪 VM。写入 `preflight.json`，首次运行采集基线到 `inventory.json`。会修改存储配置，纯检查使用 `check` |
-| `apply` | `--all` 或按场景、业务、DataID 选择，重读实时配置，跳过阻塞和排除项。批量迁移、切换运行中的拨测、同步指标、按批去重刷新路由，写入 `migrate.json`。使用 `--preview` 仅写 `preview.json` |
-| `results` | 根据实际目标编号和表批量检查组件、输入和输出，写入 `verify.json`。仅显式 `--finalize` 且整批成功时交接有输出的非拨测来源，不重复逐个查询组件 |
+| `preflight` | 检查基础环境，注册 Kafka 和 ES，缺默认 VM 时先选用已有 vm_default，仍缺失则执行 sync_cluster_config 并重新检查，列出其他已就绪 VM。写入 `preflight.json`，首次通过后保存基线到 `inventory.json`。会修改存储配置，纯检查使用 `check` |
+| `apply` | `--all` 或按场景、业务、DataID 选择，重读实时配置，排除项不参与迁移，范围内有阻塞项时整批停止。批量迁移、按原 DataID 迁移拨测、同步指标、按批去重刷新路由，写入 `migrate.json`。使用 `--preview` 仅写 `preview.json` |
+| `results` | 根据实际目标编号和表批量检查组件、输入和输出，写入 `verify.json`。仅显式 `--finalize` 且整批成功时交接有输出的原地迁移来源，不重复逐个查询组件 |
 
 `apply` 只给指标分配 VM。按 `--vm-for-data-id`、`--vm-for-biz`、`--vm-for-scene`、`--vm-cluster-name`、环境默认 VM 的顺序选取。重试需保留相同的范围和分配参数。每次实际迁移会更新本目录的 `migrate.json`，每次验收会更新 `verify.json`。大批次可通过 `--route-refresh` 分开刷新表与空间。前置检查和结果检查支持 `--wait-timeout`、`--poll-interval`、`--workers` 及 `--window`。
 
@@ -43,7 +43,7 @@
 | `custom-metric`、`custom-event` | `--data-ids`、`--biz-ids` 或 `--all` | 仅指标需要 |
 | `custom-format` | `--table-ids` 或 `--all` | 否，沿用清洗配置 |
 | `container` | `--bcs-cluster-ids`、`--biz-ids` 或 `--all`，可指定 `--kind metrics/events/both` | 包含指标时需要 |
-| `uptimecheck` | `--task-ids`、`--biz-ids` 或 `--all` | 是 |
+| `uptimecheck` | `--task-ids`、`--biz-ids` 或 `--all`，按当前 DataID 原地建链。选中共享来源会作用于使用它的全部任务，不创建独立来源或重下发 | 是 |
 | `builtin-metric` | 只接受明确的 `--data-ids` | 是 |
 | `legacy-component` | `--data-ids` 或 `--all`，执行停用并清理旧配置 | 否 |
 
@@ -55,7 +55,7 @@
 
 - 批量场景的 ID 参数 `None` 表示该场景范围内全部对象，`[]` 表示不执行；传列表表示局部执行。平台内置指标、集群注册、Transfer 收尾和拨测部署要求显式列表。
 - `migrate_*` 申请/更新 V4 组件，复用已保存身份，失败后可以用原参数重跑。不以本地已有记录作为远端申请成功的证明。
-- 不修改旧 DataID 的 Kafka/Topic，不重置采集订阅，不启用停用数据源/结果表。拨测新独立 DataID 是例外：通过原有申请接口创建，并保留共享旧 DataID。
+- 不修改旧 DataID 的 Kafka/Topic，不重置采集订阅，不启用停用数据源/结果表。批量迁移按原 DataID 建链，HTTP、TCP、UDP 复用共享拨测清洗配置，ICMP 使用标准时序。启用独立接入时，新建或重新下发任务使用业务和协议对应的独立 DataID。
 - 建链不会主动改变原数据源 `created_from`，也不会清理 Transfer；`finalize_transfer()` 是独立函数，必须由调用者在核查与消费交接后显式调用。已经是 BKDATA 的来源不会被改回 BKGSE。
 - 建链会下发 Databus，**并非无副作用的 dry-run**。沿用 Transfer 消费组时会与运行中的 Transfer 分摊消费，消费交接必须由调用者安排。此模块不实现双写、停流或自动回滚。
 - 批量返回 `results`（每项成功/失败/跳过）和 `routes`。一项失败继续处理其他项，失败项可能已有部分本地或远端变更；重跑原参数恢复。`success=True` 表示函数执行成功，不等于入库或连续性验收通过。
@@ -106,7 +106,7 @@ upgrade.register_clusters(cluster_ids=[1], namespaces=["bkmonitor", "bklog"])
 | `migrate_event(data_id)` | 单个标准事件组接入，不刷新路由，保留原存储 |
 | `migrate_custom_events(data_ids=None, bk_biz_ids=None)` | 选中 EventGroup 接入，包含符合标准事件 ETL 的事件插件 |
 | `migrate_containers(cluster_ids=None, bk_biz_ids=None, vm_cluster_name=..., metrics=True, events=True)` | 非删除集群的 K8s/Custom Metric 和 K8s/Custom Event；按 DataID 去重，可仅执行指标或事件 |
-| `migrate_uptimechecks(task_ids=None, bk_biz_ids=None, vm_cluster_name=...)` | 按业务/协议去重准备独立数据链路，不修改任务标志或部署任务 |
+| `migrate_uptimechecks(task_ids=None, bk_biz_ids=None, vm_cluster_name=...)` | 仅供计划显式切换时按业务/协议去重准备独立数据链路，不修改任务标志或部署任务 |
 | `switch_uptimecheck_tasks(task_ids, deploy=False)` | 验收后切换指定任务的独立 DataID 标志；`deploy=True` 仅请求重下发当前运行中的任务，返回 `deploy_requested` 和原始接口响应 |
 | `deploy_uptimecheck_tasks(task_ids)` | 显式部署指定任务（可能启动停用任务），供选定对象下发或失败重试；不自动枚举其他任务 |
 | `finalize_transfer(data_ids)` | 调用者确认后切为 BKDATA 并删 Transfer 配置；清理失败可重入，已为 BKDATA 时仍重试清理 |
@@ -115,7 +115,7 @@ upgrade.register_clusters(cluster_ids=[1], namespaces=["bkmonitor", "bklog"])
 
 插件准备对不支持的固定 schema 默认表等情况报错，不自动改写旧表结构。普通时序多结果表应先使用对应准备入口，不能用多个同组 Databus 各自写单表。本模块不删除旧表，不提供联邦拓扑升级编排；联邦资源需要按现有专用入口处理，不能将其当作普通采集链路强制重建。
 
-拨测准备通过既有 DataID 申请接口创建缺失来源，结果表和组使用无异步建链/路由的准备路径。`switch_uptimecheck_tasks` 不确认远端入库成功；先核查链路与目标任务，再选择下发。下发异常时可使用 `deploy_uptimecheck_tasks` 显式重试，不能仅用当前任务状态推断之前是否已经下发。
+`prepare uptimecheck` 与 `apply`、`migrate` 均使用当前来源。仅在计划使用 `switch-uptime` 主动切换时，才单独调用 Python 函数 `migrate_uptimechecks()` 准备独立链路。该函数通过既有 DataID 申请接口创建缺失来源，结果表和组使用无异步建链/路由的准备路径。`switch_uptimecheck_tasks` 不确认远端入库成功；先核查链路与目标任务，再选择下发。下发异常时可使用 `deploy_uptimecheck_tasks` 显式重试，不能仅用当前任务状态推断之前是否已经下发。
 
 ## 废弃内置组件
 
@@ -161,7 +161,7 @@ upgrade.refresh_routes(spaces=[("bkcc", "2")], mode="all")
 
 ## 验证边界
 
-- `inventory` 以 DataID 为单位，按 `primary_scene` 筛选，不依据 `created_from` 判断迁移进度。明确的 bklog 命名和 APM 预计算直写 ES 来源排除。旧标准事件缺少 `es_unique_field_list` 时补空列表，保留已有选项。
+- `inventory` 以 DataID 为单位，按 `primary_scene` 筛选，不依据 `created_from` 判断迁移进度。排除 FTA 告警、GSE 内置事件、明确的 bklog 命名和 APM 预计算直写 ES 来源。旧标准事件缺少 `es_unique_field_list` 时补空列表，保留已有选项。
 - Kafka 按 GSE 实际路由手动分配分区，抽取每个非空分区末条消息，不加入业务消费组、不提交 offset。最近 180 秒内的业务时间视为近期，时间超前超过 60 秒报错。`--window` 调整输出查询窗口，不改变 Kafka 判定范围。
 - `status`、`verify` 和默认 `finalize` 共用组件检查。要求 DataLink、DataId、ResultTable、Databus 及存储绑定存在且已登记组件全部 Ok。收尾还要求当前盘点为 `pending`、来源启用、本地 DataLink 和 DataIdConfig 存在。归属已保存而 Consul 清理失败时，可再次执行清理。
 - 插件按迁移报告目标表验收，未传报告时仅检查已接 VM 的表。普通和共享 APM Trace 复用原 ES，保留既有 JSON 配置。拨测切换前检查本地 DataLink 和 AccessVMRecord。

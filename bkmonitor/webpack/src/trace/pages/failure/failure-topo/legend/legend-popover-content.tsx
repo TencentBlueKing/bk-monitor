@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/naming-convention */
 /*
  * Tencent is pleased to support the open source community by making
  * 蓝鲸智云PaaS平台 (BlueKing PaaS) available.
@@ -25,16 +24,16 @@
  * IN THE SOFTWARE.
  */
 import { defineComponent } from 'vue';
-import { useI18n } from 'vue-i18n';
 
-import { LANGUAGE_COOKIE_KEY, docCookies } from 'monitor-common/utils';
+import { docCookies, LANGUAGE_COOKIE_KEY } from 'monitor-common/utils';
+import { useI18n } from 'vue-i18n';
 
 import './legend-popover-content.scss';
 const isEn = docCookies.getItem(LANGUAGE_COOKIE_KEY) === 'en';
 interface LegendItem {
-  text: string;
-  status: string;
   fullText?: string;
+  status: string;
+  text: string;
 }
 
 export default defineComponent({
@@ -46,10 +45,10 @@ export default defineComponent({
     ];
 
     const TAG_TYPE: LegendItem[] = [
-      { text: '未恢复告警', status: 'notRestored' },
+      { text: '未恢复告警', status: 'not-restored' },
       { text: '已恢复...告警', status: 'restored', fullText: '已恢复 / 已解决 / 已失效告警' },
       { text: '根因', status: 'root' },
-      { text: '反馈的根因', status: 'feedBackRoot' },
+      { text: '反馈的根因', status: 'feedback-root' },
     ];
 
     const renderLegendItem = (node: LegendItem, isTag = false) => (
@@ -57,8 +56,8 @@ export default defineComponent({
         <span class='circle-wrap'>
           <span class={['circle', node.status]}>
             {node.status === 'error' && <i class='icon-monitor icon-mc-pod' />}
-            {['feedBackRoot', 'root'].includes(node.status) && t('根因')}
-            {isTag && ['notRestored', 'restored'].includes(node.status) && <i class='icon-monitor icon-menu-event' />}
+            {['feedback-root', 'root'].includes(node.status) && t('根因')}
+            {isTag && ['not-restored', 'restored'].includes(node.status) && <i class='icon-monitor icon-menu-event' />}
           </span>
         </span>
         {isTag ? (
@@ -69,8 +68,10 @@ export default defineComponent({
               content: node.fullText ? t(node.fullText) : '',
               extCls: 'failure-topo-dark-tooltip',
             }}
-            v-overflowText={{
+            v-overflow-tips={{
               text: node.fullText ? t(node.fullText) : t(node.text),
+              disabled: node.status === 'restored' && !isEn,
+              theme: 'dark',
             }}
           >
             {t(node.text)}
@@ -102,8 +103,9 @@ export default defineComponent({
               <span class='line' />
               <span
                 class='text-ellipse'
-                v-overflowText={{
+                v-overflow-tips={{
                   text: t('从属／未知关系'),
+                  theme: 'dark',
                 }}
               >
                 {t('从属／未知关系')}
@@ -113,8 +115,9 @@ export default defineComponent({
               <span class='line arrow' />
               <span
                 class='text-ellipse'
-                v-overflowText={{
+                v-overflow-tips={{
                   text: t('有向关系（调用／传播）'),
+                  theme: 'dark',
                 }}
               >
                 {t('有向关系（调用／传播）')}
@@ -127,8 +130,9 @@ export default defineComponent({
               <span class='line' />
               <span
                 class='text-ellipse'
-                v-overflowText={{
+                v-overflow-tips={{
                   text: t('无故障传播'),
+                  theme: 'dark',
                 }}
               >
                 {t('无故障传播')}
@@ -138,8 +142,9 @@ export default defineComponent({
               <span class='line dash' />
               <span
                 class='text-ellipse'
-                v-overflowText={{
+                v-overflow-tips={{
                   text: t('故障传播'),
+                  theme: 'dark',
                 }}
               >
                 {t('故障传播')}

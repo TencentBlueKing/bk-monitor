@@ -229,7 +229,10 @@ export default {
     },
     filterShadowTotal() {
       return useApplicationStore().filteredFieldList.filter((item) => {
-        const matchesKeyword = item.field_name?.includes(this.keyword) || item.query_alias?.includes(this.keyword);
+        const matchesKeyword =
+          item.field_name?.includes(this.keyword) ||
+          item.query_alias?.includes(this.keyword) ||
+          item.field_alias?.includes(this.keyword);
         const isInShadowVisible = this.shadowVisible.some((shadowItem) => shadowItem === item.field_name);
         return matchesKeyword && !isInShadowVisible;
       });

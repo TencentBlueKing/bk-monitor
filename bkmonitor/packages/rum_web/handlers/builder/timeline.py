@@ -230,6 +230,7 @@ _RECORD_FILTERS = {
     RumSpanType.ACTION.value: _TimelineRecordFilter(
         attributes=(
             "action.type",
+            "action.target.name",
             "action.target.tag",
             "action.frustration.type",
             "action.target.selector",

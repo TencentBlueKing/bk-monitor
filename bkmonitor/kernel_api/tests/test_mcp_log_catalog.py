@@ -509,6 +509,17 @@ def test_nested_checks_cannot_consume_or_replace_native_snapshot(log_read, share
     log_read.query.assert_called_once()
 
 
+def test_remark_permission_uses_live_owner_even_inside_read_scope(log_read, shared_cache):
+    log_read.execute()
+    log_read.catalog.return_value = [index_item(biz=8)]
+    tool = registry.get_tool_registry().get("set_log_clustering_remark")
+    with permissions.log_catalog_read_scope("tenant", "reader", 7, native_request=log_read.request):
+        with pytest.raises(PermissionDenied, match="associated space"):
+            permissions.permission_state(tool, log_read.request, 7, {"index_set_id": 11})
+        assert permissions.native_log_index_for_dispatch(7) == []
+    assert log_read.catalog.call_count == 2
+
+
 def test_write_cannot_reuse_read_snapshot(log_read, shared_cache, monkeypatch):
     log_read.execute()
     log_read.catalog.return_value = []

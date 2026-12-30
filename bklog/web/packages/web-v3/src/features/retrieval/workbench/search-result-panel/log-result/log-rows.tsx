@@ -34,7 +34,7 @@ import { getSelectionRange, restoreSelectionRange } from '@/shared/lib/selection
 // import { perfStart, perfEnd } from '@/shared/utils/performance-monitor';
 import JsonFormatter from '@/shared/global/json-formatter.vue';
 import type { RetrieveRowRenderMeta } from '@/platform/persistence/utils/retrieve-render-meta';
-import { getFieldNameByField } from '@/shared/composables/use-field-name';
+import { getFieldHeaderName } from '@/shared/composables/use-field-name';
 import useLocale from '@/shared/composables/use-locale';
 import useResizeObserve from '@/shared/composables/use-resize-observe';
 import useRetrieveEvent from '@/shared/composables/use-retrieve-event';
@@ -728,7 +728,7 @@ export default defineComponent({
       return {
         field: field.field_name,
         key: field.field_name,
-        title: getFieldNameByField(field, store),
+        title: getFieldHeaderName(field, store),
         width,
         minWidth,
         field_type: field.field_type,
@@ -2179,11 +2179,17 @@ type?: undefined; class?: undefined;
         return;
       }
 
-      const target = e.target as HTMLElement;
+      const rawTarget = e.target as Node | null;
+      const target = (rawTarget instanceof HTMLElement ? rawTarget : rawTarget?.parentElement) as HTMLElement | null;
+      if (!target) {
+        RetrieveHelper.setMousedownEvent(null);
+        return;
+      }
       const expandPanel = target.closest('.bklog-row-observe')?.querySelector('.expand-view-wrapper');
 
-      // 仅「展开图标」或「行空白」触发行展开/收起；
-      // 分词等内容点击只响应自身下拉，不联动外层 ROW。
+      // 仅「展开图标」或「行/单元格空白」触发行展开/收起；
+      // 仅拦截真正的内容与交互叶子节点，避免 .bklog-root-field / .field-value / .bklog-json-view-row 等
+      // 横向撑满整列宽度的容器把文字右侧空白点击吞掉。
       const isExpandIconClick = Boolean(target.closest('.bklog-expand-icon'));
       const isRowContentClick = Boolean(
         target.closest(
@@ -2191,17 +2197,15 @@ type?: undefined; class?: undefined;
             '.valid-text',
             '.others-text',
             '.blob-text',
-            '.segment-content',
-            '.field-value',
             '.field-name',
             '.black-mark',
-            '.bklog-root-field',
-            '.bklog-json-view-node',
-            '.bklog-json-view-row',
             '.bklog-json-view-field',
             '.bklog-json-view-text',
-            '.bklog-json-view-object',
-            '.bklog-word-segment',
+            '.bklog-json-view-symbol',
+            '.bklog-json-view-icon-expand',
+            '.bklog-json-view-icon-text',
+            '.bklog-json-view-copy',
+            '.bklog-json-view-more-rows',
             '.btn-more-action',
             '.btn-json-leaf-more',
             '.btn-original-value-action',

@@ -49,11 +49,11 @@ import type {
   IRumTimelineRecord,
   IRumTimelineScript,
   IRumTimelineSpanVM,
-  RumTimelineSortFieldType,
   IRumTimelineSupplementPanel,
   IRumTimelineSupplementSegment,
   IRumTimelineViewVM,
   IRumTimelineVitalVM,
+  RumTimelineSortFieldType,
   RumTimelineTagToneType,
 } from '../typings';
 
@@ -256,6 +256,45 @@ export function collectAllFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTime
 }
 
 /**
+ * @description 收集当前 Span 所在折叠组的展开键：当前 Span 被合并进同类折叠或收进 Action 子事件时，
+ * 默认展开所在组，保证进入详情后当前行可见。
+ */
+export function collectCurrentFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
+  return collectFoldKeysForSpan(nodes, ctx, ctx.currentSpanId);
+}
+
+/**
+ * @description 收集指定 span_id 所在折叠组的展开键：该 span 被合并进同类折叠或收进 Action 子事件时，
+ * 展开所在组即可让其行可见。
+ */
+export function collectFoldKeysForSpan(
+  nodes: IRumTimelineNode[] = [],
+  ctx: IRumTimelineFoldCtx,
+  spanId: string
+): string[] {
+  if (!spanId) return [];
+  return collectFoldGroups(nodes, ctx).reduce<string[]>((keys, group) => {
+    if (group.members.includes(spanId)) {
+      keys.push(group.key);
+    }
+    return keys;
+  }, []);
+}
+
+/**
+ * @description 收集任一命中 span_id 所在折叠组的展开键：搜索命中项被合并进同类折叠或收进 Action 子事件时，
+ * 展开所在组保证命中行可见（高亮不过滤，未命中的组保持用户设置）。
+ */
+export function collectMatchFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
+  return collectFoldGroups(nodes, ctx).reduce<string[]>((keys, group) => {
+    if (group.members.some(member => ctx.matchSpanIds.has(member))) {
+      keys.push(group.key);
+    }
+    return keys;
+  }, []);
+}
+
+/**
  * @description 按事件列表的渲染顺序收集命中 span_id：与 `buildTimelineItems` 的行序一致
  * （同层锚点行 → 同类兄弟 → 递归子事件），且始终下钻折叠组，不受 `expandedFolds` 影响。
  *
@@ -295,45 +334,6 @@ export function collectOrderedMatchIds(nodes: IRumTimelineNode[] = [], ctx: IRum
 }
 
 /**
- * @description 收集指定 span_id 所在折叠组的展开键：该 span 被合并进同类折叠或收进 Action 子事件时，
- * 展开所在组即可让其行可见。
- */
-export function collectFoldKeysForSpan(
-  nodes: IRumTimelineNode[] = [],
-  ctx: IRumTimelineFoldCtx,
-  spanId: string
-): string[] {
-  if (!spanId) return [];
-  return collectFoldGroups(nodes, ctx).reduce<string[]>((keys, group) => {
-    if (group.members.includes(spanId)) {
-      keys.push(group.key);
-    }
-    return keys;
-  }, []);
-}
-
-/**
- * @description 收集当前 Span 所在折叠组的展开键：当前 Span 被合并进同类折叠或收进 Action 子事件时，
- * 默认展开所在组，保证进入详情后当前行可见。
- */
-export function collectCurrentFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
-  return collectFoldKeysForSpan(nodes, ctx, ctx.currentSpanId);
-}
-
-/**
- * @description 收集任一命中 span_id 所在折叠组的展开键：搜索命中项被合并进同类折叠或收进 Action 子事件时，
- * 展开所在组保证命中行可见（高亮不过滤，未命中的组保持用户设置）。
- */
-export function collectMatchFoldKeys(nodes: IRumTimelineNode[] = [], ctx: IRumTimelineFoldCtx): string[] {
-  return collectFoldGroups(nodes, ctx).reduce<string[]>((keys, group) => {
-    if (group.members.some(member => ctx.matchSpanIds.has(member))) {
-      keys.push(group.key);
-    }
-    return keys;
-  }, []);
-}
-
-/**
  * @description 按 span_id 去重节点树，保留首次出现的节点
  *
  * timeline 的 `tree` 是关联图而非严格树：携带 `attributes.action.ids` 的 Resource / Error / Long Task 会挂到每个命中的 Action 下，
@@ -366,6 +366,32 @@ export function isTimelineError(record?: IRumTimelineRecord): boolean {
   );
 }
 
+/**
+ * @description 按排序态重排顶层节点：与 `buildTimelineItems` 的顶层行序一致（排序键缺失排末尾、等值稳定），
+ * 供命中项翻页定位按当前展示顺序收集时使用。
+ */
+export function sortTopLevelNodes(
+  nodes: IRumTimelineNode[],
+  field: RumTimelineSortFieldType,
+  order: RumSortOrder,
+  recordMap: Map<string, IRumTimelineRecord>
+): IRumTimelineNode[] {
+  if (!field || !order) return nodes;
+  const key = SORT_KEY_MAP[field];
+  const direction = order === 'asc' ? 1 : -1;
+  return nodes
+    .map((node, index) => ({ node, index }))
+    .sort((a, b) => {
+      const diff = compareSortValue(
+        buildSortKeys(recordMap.get(a.node.span_id))[key],
+        buildSortKeys(recordMap.get(b.node.span_id))[key],
+        direction
+      );
+      return diff === 0 ? a.index - b.index : diff;
+    })
+    .map(entry => entry.node);
+}
+
 /** 构造事件名称后的灰色徽章，口径同 timeline 接口协议 2.12.4 徽章表 */
 function buildChips(spanType: string, record?: IRumTimelineRecord): { label: string; tone: RumTimelineTagToneType }[] {
   const attributes = getAttributes(record);
@@ -383,7 +409,9 @@ function buildChips(spanType: string, record?: IRumTimelineRecord): { label: str
       break;
     }
     case 'action': {
-      if (attributes['action.type']) chips.push({ label: String(attributes['action.type']), tone: gray });
+      /** click 的「操作元素」已并入事件名称展示（见 buildSpanVM），不再重复渲染灰色 click 徽章 */
+      const actionType = String(attributes['action.type'] ?? '');
+      if (actionType && actionType !== 'click') chips.push({ label: actionType, tone: gray });
       if (attributes['action.target.tag']) chips.push({ label: `<${attributes['action.target.tag']}>`, tone: gray });
       const frustration = String(attributes['action.frustration.type'] ?? '');
       if (frustration)
@@ -465,6 +493,17 @@ function buildSupplement(spanType: string, record?: IRumTimelineRecord): IRumTim
   }
 }
 
+/** 构造事件名称：click 类型的 Action 将「操作元素」以尖括号追加在名称后，与设计稿 click <查询> 一致 */
+function buildTitle(spanType: string, origin: Record<string, any>, node: IRumTimelineNode): string {
+  const attributes: Record<string, any> = origin.attributes ?? {};
+  const base = origin.span_name || node.span_id;
+  if (spanType === 'action' && String(attributes['action.type'] ?? '') === 'click') {
+    const targetName = String(attributes['action.target.name'] ?? '').trim();
+    if (targetName) return `${base} <${targetName}>`;
+  }
+  return base;
+}
+
 /**
  * @description 遍历节点树收集折叠组：同名同类事件合并组与 Action 关联子事件组，供默认展开判断复用
  * @returns 每个折叠组的展开键与成员 span_id
@@ -499,32 +538,6 @@ function collectFoldGroups(nodes: IRumTimelineNode[], ctx: IRumTimelineFoldCtx):
   };
   walk(nodes);
   return groups;
-}
-
-/**
- * @description 按排序态重排顶层节点：与 `buildTimelineItems` 的顶层行序一致（排序键缺失排末尾、等值稳定），
- * 供命中项翻页定位按当前展示顺序收集时使用。
- */
-export function sortTopLevelNodes(
-  nodes: IRumTimelineNode[],
-  field: RumTimelineSortFieldType,
-  order: RumSortOrder,
-  recordMap: Map<string, IRumTimelineRecord>
-): IRumTimelineNode[] {
-  if (!field || !order) return nodes;
-  const key = SORT_KEY_MAP[field];
-  const direction = order === 'asc' ? 1 : -1;
-  return nodes
-    .map((node, index) => ({ node, index }))
-    .sort((a, b) => {
-      const diff = compareSortValue(
-        buildSortKeys(recordMap.get(a.node.span_id))[key],
-        buildSortKeys(recordMap.get(b.node.span_id))[key],
-        direction
-      );
-      return diff === 0 ? a.index - b.index : diff;
-    })
-    .map(entry => entry.node);
 }
 
 /** 视口尺寸文本，宽高任一缺失时返回空串 */
@@ -660,29 +673,6 @@ const SORT_KEY_MAP: Record<Exclude<RumTimelineSortFieldType, ''>, 'sortDuration'
   duration: 'sortDuration',
 };
 
-/** 行 / 节点的三个排序键：与展示文本同源，非法或缺失为 null（缺失值统一排末尾） */
-function buildSortKeys(record?: IRumTimelineRecord): {
-  sortDuration: null | number;
-  sortSize: null | number;
-  sortStartTime: null | number;
-} {
-  const origin = record?.origin_data ?? {};
-  const spanType = String(getAttributes(record).span_type ?? '');
-  return {
-    sortStartTime: isValidNumber(origin.start_time) ? Number(origin.start_time) : null,
-    sortDuration: isValidNumber(origin.elapsed_time) ? Number(origin.elapsed_time) : null,
-    sortSize: buildSortSize(spanType, record),
-  };
-}
-
-/** 比较两个排序键：缺失值（null）统一排到末尾，与方向无关；其余按 direction（1 升序 / -1 降序）比较 */
-function compareSortValue(av: null | number, bv: null | number, direction: number): number {
-  if (av === null && bv === null) return 0;
-  if (av === null) return 1;
-  if (bv === null) return -1;
-  return (av - bv) * direction;
-}
-
 /**
  * @description 按排序态重排事件列表行：只对顶层行（depth = 0）成组重排，子事件跟随父行，
  * 保持缩进引导线与吸顶分组的父子连续关系；排序键缺失值统一排末尾，等值按原始顺序稳定排列。
@@ -713,6 +703,21 @@ export function sortTimelineItems(
     .flatMap(entry => entry.group);
 }
 
+/** 行 / 节点的三个排序键：与展示文本同源，非法或缺失为 null（缺失值统一排末尾） */
+function buildSortKeys(record?: IRumTimelineRecord): {
+  sortDuration: null | number;
+  sortSize: null | number;
+  sortStartTime: null | number;
+} {
+  const origin = record?.origin_data ?? {};
+  const spanType = String(getAttributes(record).span_type ?? '');
+  return {
+    sortStartTime: isValidNumber(origin.start_time) ? Number(origin.start_time) : null,
+    sortDuration: isValidNumber(origin.elapsed_time) ? Number(origin.elapsed_time) : null,
+    sortSize: buildSortSize(spanType, record),
+  };
+}
+
 function buildSpanVM(
   node: IRumTimelineNode,
   ctx: IRumTimelineBuildCtx,
@@ -731,7 +736,7 @@ function buildSpanVM(
   return {
     spanId: node.span_id,
     spanType,
-    title: origin.span_name || node.span_id,
+    title: buildTitle(spanType, origin, node),
     /** 开始时间以微秒存储，按毫秒交给 dayjs，展示到毫秒 */
     timeText: isValidNumber(origin.start_time)
       ? dayjs.tz(Number(origin.start_time) / 1000).format('HH:mm:ss.SSS')
@@ -785,6 +790,14 @@ function buildVitalMetricsVM(data?: Record<string, any>): IRumTimelineVitalVM[] 
       hover: vital.hover,
     };
   });
+}
+
+/** 比较两个排序键：缺失值（null）统一排到末尾，与方向无关；其余按 direction（1 升序 / -1 降序）比较 */
+function compareSortValue(av: null | number, bv: null | number, direction: number): number {
+  if (av === null && bv === null) return 0;
+  if (av === null) return 1;
+  if (bv === null) return -1;
+  return (av - bv) * direction;
 }
 
 /** 按 span_id 去重统计子树中满足条件的节点数；后台可能把同一节点挂到多个父节点下 */

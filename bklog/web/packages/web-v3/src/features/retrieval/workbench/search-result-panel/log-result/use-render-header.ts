@@ -35,7 +35,7 @@ import { h, computed } from 'vue';
 import { Tooltip } from 'tdesign-vue-next';
 import type { FieldInfoItem } from '@/app/state/store.type';
 
-import { getFieldNameByField } from '@/shared/composables/use-field-name';
+import { getFieldHeaderName } from '@/shared/composables/use-field-name';
 import useLocale from '@/shared/composables/use-locale';
 
 import RetrieveHelper, { RetrieveEvent } from '@/features/retrieval/retrieve-helper';
@@ -72,7 +72,7 @@ export default () => {
 
     if (field) {
       const fieldName = field.field_name;
-      const displayName = getFieldNameByField(field, store);
+      const displayName = getFieldHeaderName(field, store);
       const fieldType = field.field_type;
       const isUnionSource = field?.tag === 'union-source';
       const fieldIcon = fieldTypeMap.value?.[fieldType]?.icon ?? 'bklog-icon bklog-unkown';
@@ -140,7 +140,7 @@ export default () => {
           h(
             Tooltip,
             {
-              content: isLackIndexFields ? unionContent : displayName,
+              content: isLackIndexFields ? `${fieldName} · ${unionContent}` : fieldName,
               destroyOnClose: true,
               overlayInnerStyle: { pointerEvents: 'none' },
             },

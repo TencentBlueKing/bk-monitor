@@ -24,6 +24,7 @@
  * IN THE SOFTWARE.
  */
 
+import { getFieldDisplayName, getFieldLabel } from '@/common/field-display';
 import { retrieveFieldAliasCacheService, retrieveFieldCacheService } from '@/storage';
 import { storeRuntimeCacheService } from '../store/services/runtime-cache.service';
 import { BK_LOG_STORAGE, FieldInfoItem } from '../store/store.type';
@@ -36,11 +37,15 @@ import { BK_LOG_STORAGE, FieldInfoItem } from '../store/store.type';
  */
 export const getFieldNameByField = (field, store) => {
   if (store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS]) {
-    return field?.query_alias || field?.field_name;
+    return getFieldDisplayName(field, store.getters.displayFieldAliasMap);
   }
 
   return field?.field_name;
 };
+
+// 表头通过悬浮提示区分同名字段，保留别名开关。
+export const getFieldHeaderName = (field, store) =>
+  store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS] ? getFieldDisplayName(field) : field.field_name;
 
 export default ({ store }) => {
   const getFieldScope = () => store.state.indexFieldInfo.field_scope || store.state.indexId || 'default';
@@ -122,7 +127,7 @@ export default ({ store }) => {
   const getFieldName = (name: string) => {
     if (store.state.storage[BK_LOG_STORAGE.SHOW_FIELD_ALIAS]) {
       const field = getStoreFieldNameIndex()[name];
-      return field?.query_alias || name;
+      return getFieldDisplayName(field, store.getters.displayFieldAliasMap) || name;
     }
     return name;
   };
@@ -189,10 +194,7 @@ export default ({ store }) => {
    */
   const getQualifiedFieldName = (fieldName: string, list?: FieldInfoItem[], withAliasFieldMap = false) => {
     const field = lookupByFieldName(fieldName, list, withAliasFieldMap);
-    if (field?.query_alias) {
-      return `${field.query_alias}(${fieldName})`;
-    }
-    return fieldName;
+    return field ? getFieldLabel(field) : fieldName;
   };
 
   /**

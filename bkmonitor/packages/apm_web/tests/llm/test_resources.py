@@ -4,7 +4,6 @@ from threading import Barrier, get_ident
 from unittest import TestCase, mock
 
 from django.db.models import Q
-from django.test import override_settings
 
 from apm_web.handlers.metric_group.define import CalculationType as MetricCalculationType
 from apm_web.llm.adapter import adapt_spans
@@ -1365,9 +1364,6 @@ class ListSpansResourceTestCase(TestCase):
 
 
 class ListFlowsResourceTestCase(TestCase):
-    def setUp(self):
-        self.enterContext(override_settings(LLM_BIZ_LIST=[11]))
-
     def test_duplicate_spans_do_not_repeat_flow_or_token_statistics(self):
         def span(span_id, parent_span_id, operation, start_time, attributes=None):
             return {
@@ -1505,24 +1501,6 @@ class ListFlowsResourceTestCase(TestCase):
                     ListFlowsResource.build_trace_flow(11, "demo", "trace-1", mock.Mock(service_names=[]))
                 self.assertEqual(prepare.call_args.args[0], records)
 
-    def test_disabled_grayscale_skips_topology_and_span_queries(self):
-        for biz_list in ([], [22]):
-            for group_field in ("trace_id", "attributes.gen_ai.conversation.id"):
-                with (
-                    self.subTest(biz_list=biz_list, group_field=group_field),
-                    override_settings(LLM_BIZ_LIST=biz_list),
-                    mock.patch("apm_web.llm.resources.EntitySet") as entity_set,
-                    mock.patch("apm_web.llm.resources.Application.objects.get") as application,
-                    mock.patch("apm_web.llm.resources.get_query") as get_query,
-                ):
-                    result = ListFlowsResource().request(
-                        {"bk_biz_id": 11, "app_name": "demo", "group_field": group_field, "group_id": "group-1"}
-                    )
-                    self.assertEqual(result, {"traces": []})
-                    entity_set.assert_not_called()
-                    application.assert_not_called()
-                    get_query.assert_not_called()
-
     def test_no_llm_service_skips_span_queries(self):
         for service_names in ([], ["web-service"]):
             entity_set = mock.Mock(service_names=service_names)
@@ -1571,7 +1549,6 @@ class ListFlowsResourceTestCase(TestCase):
         self.assertEqual(result, {"traces": []})
         summary.assert_not_called()
 
-    @override_settings(LLM_BIZ_LIST=[0])
     def test_flow_summary_uses_all_spans_and_counts_only_llm_tokens(self):
         def span(span_id, parent_span_id, start_time, end_time, attributes, status=1):
             return {

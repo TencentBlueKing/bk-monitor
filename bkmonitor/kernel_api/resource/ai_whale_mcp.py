@@ -240,6 +240,7 @@ class WhaleListSessionsResource(AIWhaleMCPResource):
 
     class RequestSerializer(StrictAIWhaleSerializer):
         bk_biz_id = StrictBizIdField(required=False, default=None, allow_null=True)
+        bk_biz_name = serializers.CharField(required=False, default="", allow_blank=True, max_length=128)
         page = StrictIntegerField(required=False, default=1, min_value=1, max_value=1000)
         page_size = StrictIntegerField(required=False, default=20, min_value=1, max_value=50)
         include_spaces = StrictBooleanField(required=False, default=False)
@@ -249,12 +250,12 @@ class WhaleListSessionsResource(AIWhaleMCPResource):
         result = list_whale_sessions(
             actor,
             bk_biz_id=validated_request_data["bk_biz_id"],
+            bk_biz_name=validated_request_data["bk_biz_name"],
             page=validated_request_data["page"],
             page_size=validated_request_data["page_size"],
             include_spaces=validated_request_data["include_spaces"],
         )
-        if validated_request_data["bk_biz_id"] is not None:
-            _record_audit_biz({"bk_biz_id": validated_request_data["bk_biz_id"]})
+        _record_audit_biz(result)
         return result
 
 
