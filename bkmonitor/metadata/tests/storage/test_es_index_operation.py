@@ -17,6 +17,7 @@ from django.utils import timezone
 from metadata.models import ESIndexOperation as Operation
 from metadata.models import ESIndexMaintenancePolicy as Policy
 from metadata.models import ESStorage, StorageClusterRecord
+from metadata.service.es_index_maintenance import confirm_index_operation
 from metadata.task.config_refresh import refresh_es_index_operations
 from metadata.task.tasks import execute_es_index_operation
 
@@ -150,7 +151,7 @@ def test_worker_allocate_one(storage, worker, mocker):
     }
     storage.save()
     Operation.mark(storage, 1, [FIRST, SECOND], "WARM")
-    indices = mocker.patch("metadata.models.storage.IndexList")
+    indices = mocker.patch("metadata.service.es_index_maintenance.IndexList")
     indices.return_value.indices = [FIRST]
     allocation = mocker.patch("metadata.models.storage.curator.Allocation")
     worker.cluster.state.return_value = {
@@ -480,7 +481,7 @@ def test_confirm_all_copies_on_target(storage, worker, state, tier, expected):
             "indices": {FIRST: {"shards": {"0": [{"state": "STARTED", "node": "a"}, {"state": state, "node": "b"}]}}}
         },
     }
-    assert storage.confirm_index_operation(task) is expected
+    assert confirm_index_operation(task) is expected
 
 
 def test_seconds_followup_for_small_delete(storage, worker):
@@ -549,7 +550,7 @@ def test_interrupted_before_request_requeues(storage, worker, mocker, reason, me
             "allocation_type": "require",
         }
         storage.save()
-        mocker.patch("metadata.models.storage.IndexList").return_value.indices = [FIRST]
+        mocker.patch("metadata.service.es_index_maintenance.IndexList").return_value.indices = [FIRST]
     Operation.mark(storage, 1, [FIRST], reason)
     getattr(worker.indices, method).side_effect = SystemExit()
     with pytest.raises(SystemExit):
@@ -588,8 +589,8 @@ def test_confirm_missing_routing_or_node(storage, worker, exists):
     )
     worker.cluster.state.return_value = {}
     worker.indices.exists.return_value = exists
-    assert storage.confirm_index_operation(task) is (not exists)
+    assert confirm_index_operation(task) is (not exists)
     worker.cluster.state.return_value = {
         "routing_table": {"indices": {FIRST: {"shards": {"0": [{"state": "STARTED", "node": "gone"}]}}}}
     }
-    assert storage.confirm_index_operation(task) is False
+    assert confirm_index_operation(task) is False

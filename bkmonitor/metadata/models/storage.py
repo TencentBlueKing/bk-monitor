@@ -21,7 +21,6 @@ import tempfile
 import time
 import traceback
 from contextlib import ExitStack
-from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any, Self
 
 import arrow
@@ -68,6 +67,7 @@ from core.prometheus import metrics
 from metadata import config
 from metadata.models import constants
 from metadata.models.influxdb_cluster import InfluxDBTool
+from metadata.service import es_index_maintenance
 from metadata.utils import consul_tools, es_tools, go_time, influxdb_tools
 from metadata.utils.redis_tools import RedisTools
 
@@ -4079,7 +4079,7 @@ class ESStorage(models.Model, StorageResultTable):
         return latest, candidates
 
     @staticmethod
-    def _empty_from_stats(candidates, stats):
+    def _empty_from_stats(candidates, stats, *, final=False):
         """None 表示需要补查。分片失败和明确的空响应均不产生删除候选。"""
         if stats is None:
             return None
@@ -4095,7 +4095,8 @@ class ESStorage(models.Model, StorageResultTable):
             primary = stats.get("indices", {}).get(name, {}).get("primaries", {})
             indexing = primary.get("indexing", {})
             values = (primary.get("docs", {}).get("count"), indexing.get("index_total"), indexing.get("index_current"))
-            if None in values:
+            # 轮转统计缺字段时补查，最终统计仍缺字段时仅跳过该索引。
+            if None in values and not final:
                 return None
             if values == (0, 0, 0):
                 empty.append(name)
@@ -4123,12 +4124,19 @@ class ESStorage(models.Model, StorageResultTable):
         if allow_missing:
             # 别名复查后索引仍可能消失，缺失的索引不能按零文档处理。
             candidates = [name for name in candidates if name in stats.get("indices", {})]
-        return self._empty_from_stats(candidates, stats) or []
+        return self._empty_from_stats(candidates, stats, final=True) or []
 
     def _cleanup_scope(self, names):
         # 候选过多时沿用原有通配符，避免超长请求或逐索引补查。
         targets = ",".join(names)
         return targets if len(targets) <= 3072 else self.search_format_v2()
+
+    def _refresh_candidate_aliases(self, names):
+        """快照期间写别名可能回绑。即使请求回退到通配符，也只保留本轮候选。"""
+        fresh = self.es_client.indices.get_alias(
+            index=self._cleanup_scope(names), ignore_unavailable=True, allow_no_indices=True
+        )
+        return {name: fresh[name] for name in names if name in fresh}
 
     def clean_index_v2(
         self,
@@ -4205,18 +4213,13 @@ class ESStorage(models.Model, StorageResultTable):
                 )
             ]
             if targets:
-                fresh = self.es_client.indices.get_alias(
-                    index=self._cleanup_scope(targets), ignore_unavailable=True, allow_no_indices=True
-                )
+                fresh = self._refresh_candidate_aliases(targets)
                 for name in targets:
-                    if name in fresh:
-                        alias_list[name] = fresh[name]
-                    else:
+                    if name not in fresh:
                         alias_list.pop(name, None)
                         filter_result.pop(name, None)
-                filter_result.update(
-                    self.group_expired_alias({n: fresh[n] for n in targets if n in fresh}, self.retention)
-                )
+                alias_list.update(fresh)
+                filter_result.update(self.group_expired_alias(fresh, self.retention))
 
         logger.info(
             "clean_index_v2: table_id->[%s] in es->[%s] got filter_result ->[%s]",
@@ -4273,7 +4276,7 @@ class ESStorage(models.Model, StorageResultTable):
 
         if mark_only:
             eligible = {name: alias_list[name] for name in filter_result if name not in long_term_storage_indices}
-            self._plan_cleanup(eligible, plan_ahead_days, index_stats, filter_result)
+            es_index_maintenance.plan_cleanup(self, eligible, plan_ahead_days, index_stats, filter_result)
             return True
 
         for index_name, alias_info in filter_result.items():
@@ -4889,65 +4892,6 @@ class ESStorage(models.Model, StorageResultTable):
 
         return filter_result
 
-    def _maintenance_times(self, aliases, ahead_days, days):
-        """仅在日期保护或别名可能到期时重算对应索引，使用原有表时间语义。"""
-        table_now = self.now
-        now = django_timezone.now()
-        yield now, table_now, aliases
-        if not ahead_days:
-            return
-        last_day = django_timezone.localdate(now, django_timezone.get_default_timezone()) + datetime.timedelta(
-            days=ahead_days
-        )
-        changes = {}
-        for name, info in aliases.items():
-            match = self.index_re_v2.fullmatch(name)
-            if not match:
-                continue
-            stamps = [self.get_alias_datetime_str(alias) for alias in info["aliases"]]
-            for stamp in [match["datetime"], *stamps]:
-                if not stamp:
-                    continue
-                try:
-                    date = datetime_str_to_datetime(stamp, self.date_format, self.time_zone)
-                except ValueError:
-                    continue
-                due = date + datetime.timedelta(days=days)
-                at = now + (due - table_now)
-                if at > now and django_timezone.localdate(at, django_timezone.get_default_timezone()) <= last_day:
-                    changes.setdefault(due, {})[name] = info
-        for due, subset in sorted(changes.items()):
-            yield now + (due - table_now), due, subset
-
-    def _plan_cleanup(self, aliases, ahead_days, index_stats, current_groups):
-        delay = self.retention + ES_ALIAS_EXPIRED_DELAY_DAYS
-        for at, when, subset in self._maintenance_times(aliases, ahead_days, delay):
-            groups = (
-                current_groups
-                if subset is aliases
-                else self.group_expired_alias(subset, self.retention, evaluation_time=when)
-            )
-            deletes, remove_aliases = [], []
-            for name in subset:
-                group = groups[name]
-                if when.strftime(self.date_format) in name or self._is_ahead_index_without_alias(name, subset, when):
-                    continue
-                if group["not_expired_alias"]:
-                    if group["expired_alias"]:
-                        remove_aliases.append(name)
-                else:
-                    if ahead_days and not subset[name]["aliases"]:
-                        stamp = self.index_re_v2.fullmatch(name)["datetime"]
-                        if datetime_str_to_datetime(
-                            stamp, self.date_format, self.time_zone
-                        ) > when - datetime.timedelta(days=delay):
-                            continue
-                    deletes.append(name)
-            for reason, names in (("EXPIRED", deletes), ("ALIAS", remove_aliases)):
-                ESIndexOperation.mark(
-                    self, self.storage_cluster_id, names, reason, scheduled_at=at, index_stats=index_stats
-                )
-
     def _reallocation_candidates(self, alias_list, evaluation_time=None):
         when = evaluation_time or self.now
         filter_result = self.group_expired_alias(
@@ -4968,194 +4912,6 @@ class ESStorage(models.Model, StorageResultTable):
             and not self._is_ahead_index_without_alias(index_name, alias_list, when)
         ]
 
-    def _eligible_for_queued_delete(self, task, aliases):
-        """复用过期别名规则，执行阶段不修改任何别名。"""
-        name = task.index_name
-        groups = self.group_expired_alias(aliases, self.retention)
-        if name not in groups or groups[name]["not_expired_alias"]:
-            return False
-        if self.now.strftime(self.date_format) in name:
-            return False
-        if task.reason == "HISTORY":
-            return True
-        if self._is_ahead_index_without_alias(name, aliases):
-            return False
-        # 别名已移除时不能仅凭空的别名集合判过期，保留期可能在排队期间被延长。
-        if not aliases[name]["aliases"]:
-            stamp = self.index_re_v2.fullmatch(name)["datetime"]
-            index_time = datetime_str_to_datetime(stamp, self.date_format, self.time_zone)
-            if index_time > self.now - datetime.timedelta(days=self.retention + ES_ALIAS_EXPIRED_DELAY_DAYS):
-                return False
-        return (
-            not self.have_snapshot_conf
-            or EsSnapshotIndice.objects.filter(
-                bk_tenant_id=self.bk_tenant_id, table_id=self.table_id, index_name=name
-            ).exists()
-        )
-
-    def execute_index_operation(self, task, check_lease, *, config=None):
-        """按最新配置和目标集群状态复判。条件失效取消，查询异常交给任务层重试。"""
-
-        def submit(request, target=None, **kwargs):
-            # 请求返回或连接中断后才记录提交。进程提前退出时由恢复路径重新复判。
-            try:
-                response = request(index=name, **kwargs)
-            except Exception:
-                task.submitting(target)
-                raise
-            task.submitting(target)
-            return response.get("acknowledged")
-
-        name = task.index_name
-        if task.reason in ("HISTORY", "HISTORY_ALIAS"):
-            if (
-                task.cluster_id == self.storage_cluster_id
-                or not StorageClusterRecord.objects.filter(
-                    bk_tenant_id=self.bk_tenant_id,
-                    table_id=self.table_id,
-                    cluster_id=task.cluster_id,
-                    is_current=False,
-                    is_deleted=False,
-                ).exists()
-            ):
-                return False
-            client = es_tools.get_client(bk_tenant_id=self.bk_tenant_id, cluster_id=task.cluster_id)
-        else:
-            if self.storage_cluster_id != task.cluster_id:
-                return False
-            client = self.es_client
-
-        deleting = not task.warm
-        if deleting:
-            try:
-                long_term_indices = json.loads(self.long_term_storage_settings or "[]")
-            except (TypeError, ValueError):
-                long_term_indices = []
-            if not isinstance(long_term_indices, list):
-                long_term_indices = []
-            if name in long_term_indices or not self.can_delete():
-                return False
-
-        if task.reason == "EMPTY":
-            # 比较最新索引需要读取同表别名，文档与未刷新写入统计只查询目标索引。
-            _, candidates = self.get_rotation_state()
-            if name not in candidates or not self._get_empty_indices([name], index=name):
-                return False
-        else:
-            try:
-                aliases = client.indices.get_alias(index=name)
-            except (elasticsearch5.NotFoundError, elasticsearch.NotFoundError, elasticsearch6.NotFoundError):
-                return False
-            if name not in aliases:
-                return False
-            if task.operation == ESIndexOperation.DELETE_ALIAS:
-                if self.now.strftime(self.date_format) in name:
-                    return False
-                group = self.group_expired_alias(aliases, self.retention).get(name)
-                if not group or not group["not_expired_alias"] or not group["expired_alias"]:
-                    return False
-                expired = group["expired_alias"]
-                check_lease()
-                return submit(client.indices.delete_alias, {"aliases": expired}, name=",".join(expired))
-            if deleting:
-                if not self._eligible_for_queued_delete(task, aliases):
-                    return False
-            elif self.warm_phase_days <= 0 or name not in self._reallocation_candidates(aliases):
-                return False
-
-        if deleting:
-            if config and config.get("size_intervals"):
-                try:
-                    info = client.indices.stats(index=name, metric="store")
-                    task.index_size_bytes = info["indices"][name]["total"]["store"]["size_in_bytes"]
-                except (
-                    KeyError,
-                    TimeoutError,
-                    elasticsearch.ElasticsearchException,
-                    elasticsearch5.ElasticsearchException,
-                    elasticsearch6.ElasticsearchException,
-                ):
-                    task.index_size_bytes = None
-            check_lease()
-            try:
-                return submit(client.indices.delete)
-            except (elasticsearch5.NotFoundError, elasticsearch.NotFoundError, elasticsearch6.NotFoundError):
-                # 上一次请求超时但 ES 已完成删除。
-                return True
-
-        settings = {
-            k: self.warm_phase_settings[k] for k in ("allocation_attr_name", "allocation_attr_value", "allocation_type")
-        }
-        ilo = IndexList(client, index_names=[name])
-        ilo.filter_allocated(
-            key=settings["allocation_attr_name"],
-            value=settings["allocation_attr_value"],
-            allocation_type=settings["allocation_type"],
-        )
-        check_lease()
-        if not ilo.indices:
-            # 分配规则已写入不代表迁移完成。
-            task.submitting(settings)
-            return True
-        ilo.filter_closed()
-        if not ilo.indices:
-            return False
-        # Curator.do_action 不返回 acknowledged。单索引按相同规则提交并保留响应。
-        key = f"index.routing.allocation.{settings['allocation_type']}.{settings['allocation_attr_name']}"
-        return submit(client.indices.put_settings, settings, body={key: settings["allocation_attr_value"]})
-
-    @staticmethod
-    def confirm_index_operation(task):
-        """只确认提交时的目标。确认期限内不重复提交。"""
-        client = es_tools.get_client(bk_tenant_id=task.bk_tenant_id, cluster_id=task.cluster_id)
-        name = task.index_name
-        if task.operation == ESIndexOperation.DELETE:
-            return client.indices.exists(index=name) is False
-        try:
-            if task.operation == ESIndexOperation.DELETE_ALIAS:
-                aliases = client.indices.get_alias(index=name)[name]["aliases"]
-                return not set(task.target["aliases"]).intersection(aliases)
-            state = client.cluster.state(
-                index=name,
-                metric="routing_table,nodes",
-                filter_path="routing_table.indices.*.shards,nodes.*.attributes,nodes.*.name,nodes.*.transport_address",
-            )
-        except (elasticsearch5.NotFoundError, elasticsearch.NotFoundError, elasticsearch6.NotFoundError):
-            return True
-        routing = state.get("routing_table", {}).get("indices", {}).get(name)
-        if not routing:
-            return client.indices.exists(index=name) is False
-        target = task.target
-        key = target["allocation_attr_name"]
-        patterns = str(target["allocation_attr_value"]).split(",")
-        shards = routing.get("shards", {})
-        for copies in shards.values():
-            if not copies:
-                return False
-            for copy in copies:
-                if copy.get("state") != "STARTED":
-                    return False
-                node = state.get("nodes", {}).get(copy.get("node"))
-                if not node:
-                    return False
-                host = node.get("transport_address", "").rpartition(":")[0]
-                attrs = dict(
-                    node.get("attributes", {}), _name=node.get("name", ""), _id=copy["node"], _ip=host, _publish_ip=host
-                )
-                matches = any(fnmatchcase(attrs.get(key, ""), v.strip()) for v in patterns)
-                if matches == (target["allocation_type"] == "exclude"):
-                    return False
-        return bool(shards)
-
-    def _allocate_indices(self, ilo):
-        warm = self.warm_phase_settings
-        curator.Allocation(
-            ilo=ilo,
-            key=warm["allocation_attr_name"],
-            value=warm["allocation_attr_value"],
-            allocation_type=warm["allocation_type"],
-        ).do_action()
-
     def reallocate_index(
         self, *, mark_only=False, alias_list=None, index_stats=None, plan_ahead_days=0, latest_index_name=None
     ):
@@ -5172,17 +4928,19 @@ class ESStorage(models.Model, StorageResultTable):
         allocation_type = warm_phase_settings["allocation_type"]
 
         # 获取索引对应的别名
+        reuse_direct = alias_list is not None and not mark_only
         if alias_list is None:
             alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
         if latest_index_name is not None:
             alias_list = {name: info for name, info in alias_list.items() if name != latest_index_name}
-        planned = {}
-        for at, when, subset in self._maintenance_times(
-            alias_list, plan_ahead_days if mark_only else 0, self.warm_phase_days
-        ):
-            for name in self._reallocation_candidates(subset, when):
-                planned.setdefault(name, at)
-        reallocate_index_list = list(planned)
+        if mark_only:
+            planned = es_index_maintenance.plan_reallocation(self, alias_list, plan_ahead_days)
+            reallocate_index_list = list(planned)
+        else:
+            reallocate_index_list = self._reallocation_candidates(alias_list)
+            if reuse_direct and reallocate_index_list:
+                fresh = self._refresh_candidate_aliases(reallocate_index_list)
+                reallocate_index_list = self._reallocation_candidates(fresh)
 
         logger.info(
             "reallocate_index: table_id->[%s] reallocate_index_list->[%s],now try to reallocate.",
@@ -5224,29 +4982,18 @@ class ESStorage(models.Model, StorageResultTable):
         )
 
         if mark_only:
-            batches = {}
-            shard_counts = {}
-            for name in ilo.indices:
-                if name in planned:
-                    batches.setdefault(planned[name], []).append(name)
-                    # Curator 已经取到每个索引的主分片及副本配置，无需额外查询。
-                    info = ilo.index_info.get(name, {})
-                    if info.get("number_of_shards") and info.get("number_of_replicas") is not None:
-                        shard_counts[name] = int(info["number_of_shards"]) * (1 + int(info["number_of_replicas"]))
-            for at, names in batches.items():
-                ESIndexOperation.mark(
-                    self,
-                    self.storage_cluster_id,
-                    names,
-                    "WARM",
-                    scheduled_at=at,
-                    index_stats=index_stats,
-                    shard_counts=shard_counts,
-                )
+            es_index_maintenance.mark_reallocation(self, ilo, planned, index_stats)
             return
 
         try:
-            self._allocate_indices(ilo)
+            # 执行 allocation 动作
+            allocation = curator.Allocation(
+                ilo=ilo,
+                key=allocation_attr_name,
+                value=allocation_attr_value,
+                allocation_type=allocation_type,
+            )
+            allocation.do_action()
         except curator.NoIndices:
             # 过滤后索引列表为空，则返回
             if not ilo.indices:

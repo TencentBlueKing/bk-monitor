@@ -1166,3 +1166,54 @@ def test_stats_retries_missing_index_with_real_client(es_storage, es, mocker):
         f"/{scope}/_stats/docs,indexing",
         f"/{es_storage.search_format_v2()}/_stats/docs,indexing",
     ]
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("rebound", [False, True])
+def test_direct_rotation_rechecks_warm_candidates_without_planning(es_storage, rotation, mocker, rebound):
+    from metadata.models import ESIndexOperation
+
+    old = "v2_2_bklog_test_rotation_20241001_0"
+    rotation.docs[old] = 1
+    rotation.aliases["2_bklog_test_rotation_20241001_read"] = {old}
+    del es_storage.current_index_info
+    index_list = enable_warm(es_storage, mocker)
+    index_list.return_value.indices = [old]
+    allocate = mocker.patch("metadata.models.storage.curator.Allocation")
+    planner = mocker.patch("metadata.service.es_index_maintenance._maintenance_times")
+    if rebound:
+        es_storage.clean_snapshot.side_effect = lambda: rotation.aliases.update({EXPECTED_CURRENT_ALIAS: {old}})
+    _manage_es_storage(es_storage)
+    planner.assert_not_called()
+    assert not ESIndexOperation.objects.exists()
+    rotation.get_alias.assert_called_with(index=old, ignore_unavailable=True, allow_no_indices=True)
+    if rebound:
+        index_list.assert_not_called()
+        allocate.assert_not_called()
+    else:
+        index_list.assert_called_once_with(rotation, index_names=[old])
+        index_list.return_value.filter_allocated.assert_called_once()
+        allocate.return_value.do_action.assert_called_once()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_direct_cleanup_skips_only_incomplete_stats(es_storage, rotation):
+    incomplete = "v2_2_bklog_test_rotation_20241015_8"
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    rotation.aliases[READ_ALIAS].add(incomplete)
+    rotation.docs[incomplete] = 0
+    rotation.indexing[incomplete] = {"index_total": 0}
+    del es_storage.current_index_info
+    _manage_es_storage(es_storage)
+    rotation.delete.assert_called_once_with(index=OLD_INDEX)
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_policy_lookup_failure_does_not_block_rotation_or_snapshot(es_storage, rotation, mocker):
+    policy = mocker.patch("metadata.task.tasks.ESIndexMaintenancePolicy.resolve", side_effect=RuntimeError())
+    _manage_es_storage(es_storage)
+    policy.assert_called_once()
+    assert rotation.aliases[EXPECTED_CURRENT_ALIAS] == {LATEST_INDEX}
+    es_storage.create_snapshot.assert_called_once()
+    rotation.delete.assert_not_called()
+    es_storage.reallocate_index.assert_not_called()

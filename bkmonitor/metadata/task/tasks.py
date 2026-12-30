@@ -62,6 +62,7 @@ from metadata.models.vm.record import AccessVMRecord
 from metadata.models.vm.utils import (
     create_bkbase_data_link,
 )
+from metadata.service import es_index_maintenance
 from metadata.tools.constants import TASK_FINISHED_SUCCESS, TASK_STARTED
 from metadata.utils import consul_tools
 
@@ -370,7 +371,7 @@ def execute_es_index_operation(cluster_id: int):
 def _submit_es_task(task, cfg, check):
     storage = models.ESStorage.objects.filter(bk_tenant_id=task.bk_tenant_id, table_id=task.table_id).first()
     try:
-        acknowledged = storage and storage.execute_index_operation(task, check, config=cfg)
+        acknowledged = storage and es_index_maintenance.execute_index_operation(storage, task, check, config=cfg)
     except Exception as exc:
         check()
         logger.exception("ES index operation failed: task=%s", task.pk)
@@ -391,7 +392,7 @@ def _submit_es_task(task, cfg, check):
 
 def _confirm_es_task(task, cfg, check):
     try:
-        done = models.ESStorage.confirm_index_operation(task)
+        done = es_index_maintenance.confirm_index_operation(task)
     except Exception as exc:
         done = False
         task.last_error = type(exc).__name__
@@ -629,8 +630,6 @@ def _manage_es_storage(es_storage: models.ESStorage):
             )
             return
 
-        policy = ESIndexMaintenancePolicy.resolve(es_storage.storage_cluster_id)
-        mark_only = policy["enabled"]
         # 只复用本 RT 本轮的查询。初始最新索引可能刚就绪并接管写入，整轮保留。
         aliases = es_storage.es_client.indices.get_alias(index=es_storage.search_format_v2())
         latest, cleanup_candidates = es_storage.rotation_candidates(aliases)
@@ -654,12 +653,13 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
+        policy = ESIndexMaintenancePolicy.resolve(es_storage.storage_cluster_id)
         scan_args = dict(
-            mark_only=mark_only,
+            mark_only=policy["enabled"],
             alias_list=aliases,
             index_stats=stats or None,
             latest_index_name=latest,
-            plan_ahead_days=policy["plan_ahead_days"] if mark_only else 0,
+            plan_ahead_days=policy["plan_ahead_days"],
         )
         es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates, **scan_args)
 
