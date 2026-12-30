@@ -699,9 +699,16 @@ def test_many_empty_indices_reuse_stats_and_continue_after_delete_failure(es_sto
 
 
 @pytest.mark.django_db(databases="__all__")
-@pytest.mark.parametrize("empty_count", [0, 150])
-def test_rotation_query_count_is_independent_of_empty_indices(es_storage, rotation, mocker, empty_count):
-    """走真实的轮转决策和别名更新路径，统计整轮的 ES 读取次数。"""
+@pytest.mark.parametrize("empty_count", [0, 1, 150])
+@pytest.mark.parametrize("mark_only", [False, True])
+def test_rotation_query_count(es_storage, rotation, mocker, empty_count, mark_only):
+    """轮转扫描复用全量查询。仅直接删除时批量复判。"""
+    from metadata.models import ESIndexMaintenancePolicy, ESIndexOperation
+
+    es_storage.storage_cluster_id = 1
+    if mark_only:
+        ESIndexMaintenancePolicy.objects.create(cluster_id=1, enabled=True)
+    enable_warm(es_storage, mocker)
     del es_storage.current_index_info
     mocker.stop(es_storage.update_index_v2)
     mocker.patch.object(es_storage, "refresh_from_db")
@@ -713,12 +720,18 @@ def test_rotation_query_count_is_independent_of_empty_indices(es_storage, rotati
 
     _manage_es_storage(es_storage)
 
-    assert rotation.delete.call_count == empty_count
+    assert rotation.delete.call_count == (0 if mark_only else empty_count)
+    assert ESIndexOperation.objects.filter(reason="EMPTY").count() == (empty_count if mark_only else 0)
     assert rotation.updated == [EXPECTED_CURRENT_ALIAS, EXPECTED_FUTURE_ALIAS]
-    assert rotation.stats.call_count == 3
-    assert all(call.kwargs["index"] == es_storage.search_format_v2() for call in rotation.stats.call_args_list)
-    # 轮转前后各读一次，两个别名各读两次。
-    assert rotation.get_alias.call_count == 6
+    verify = int(not mark_only and empty_count > 0)
+    assert rotation.stats.call_count == 2 + verify
+    assert rotation.stats.call_args_list[:2] == [mock.call(index=es_storage.search_format_v2())] * 2
+    # 一次全量别名查询，两个指定别名各读两次。
+    assert rotation.get_alias.call_count == 5 + verify
+    if verify:
+        scope = older[0] if empty_count == 1 else es_storage.search_format_v2()
+        rotation.stats.assert_called_with(index=scope, metric="docs,indexing")
+        rotation.get_alias.assert_called_with(index=scope)
     rotation.count.assert_not_called()
     rotation.refresh.assert_not_called()
 
@@ -984,3 +997,117 @@ def test_plan_warm_tomorrow_does_not_submit(es_storage, rotation, mocker):
     assert ESIndexOperation.objects.get().shard_count == 4
     assert ESIndexOperation.take_next(1, {}) is None
     submit.assert_not_called()
+
+
+def enable_warm(es_storage, mocker):
+    mocker.stop(es_storage.reallocate_index)
+    es_storage.warm_phase_days = 7
+    es_storage.warm_phase_settings = {
+        "allocation_attr_name": "tier",
+        "allocation_attr_value": "cold",
+        "allocation_type": "include",
+    }
+    curator = mocker.patch("metadata.models.storage.IndexList")
+    curator.return_value.indices = []
+    return curator
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("mark_only", [False, True])
+@pytest.mark.parametrize("hourly", [False, True])
+def test_latest_survives_until_ready(es_storage, rotation, rotate_index, mocker, mark_only, hourly):
+    from metadata.models import ESIndexMaintenancePolicy, ESIndexOperation
+
+    es_storage.storage_cluster_id = 1
+    if mark_only:
+        ESIndexMaintenancePolicy.objects.create(cluster_id=1, enabled=True)
+    mocker.patch.object(ESStorage, "have_snapshot_conf", new_callable=mock.PropertyMock, return_value=False)
+    curator = enable_warm(es_storage, mocker)
+    es_storage.warm_phase_days = 1 if hourly else 7
+    es_storage.slice_gap = 0
+    if hourly:
+        es_storage.date_format = "%Y%m%d%H"
+    start = es_storage.now.replace(hour=23)
+    stamp = start.strftime(es_storage.date_format)
+    old, latest = [f"v2_2_bklog_test_rotation_{stamp}_{i}" for i in (9, 10)]
+    rotation.docs = {old: 1}
+    rotation.aliases = {f"write_{stamp}_2_bklog_test_rotation": {old}}
+
+    def create(name):
+        rotation.docs[name] = 0
+        return {"acknowledged": True}
+
+    es_storage._create_index_with_retry.side_effect = create
+    es_storage.is_index_ready.return_value = False
+    es_storage.slice_size = 0
+    with mock.patch.object(ESStorage, "now", start):
+        _manage_es_storage(es_storage)
+    assert latest in rotation.docs
+    es_storage.slice_size = 10
+    step = timedelta(hours=1) if hourly else timedelta(days=1)
+    for n in range(1, 4):
+        now = start + n * step
+        alias = f"write_{now.strftime(es_storage.date_format)}_2_bklog_test_rotation"
+        es_storage.is_index_ready.return_value = n == 3
+        with mock.patch.object(ESStorage, "now", now):
+            _manage_es_storage(es_storage)
+        assert all(c.kwargs["index"] != latest for c in rotation.delete.call_args_list)
+        assert not ESIndexOperation.objects.filter(index_name=latest).exists()
+        assert all(latest not in c.kwargs["index_names"] for c in curator.call_args_list)
+        assert (latest in rotation.aliases.get(alias, set())) == (n == 3)
+    es_storage._create_index_with_retry.assert_called_once_with(latest)
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("change", ["visible", "unrefreshed", "rebound"])
+def test_direct_rechecks_after_snapshot(es_storage, rotation, change):
+    del es_storage.current_index_info
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+
+    def change_during_snapshot():
+        if change == "rebound":
+            rotation.aliases[EXPECTED_CURRENT_ALIAS] = {OLD_INDEX}
+        else:
+            rotation.docs[OLD_INDEX] = int(change == "visible")
+            rotation.indexing[OLD_INDEX] = {"index_total": 1, "index_current": 0}
+
+    es_storage.create_snapshot.side_effect = change_during_snapshot
+    _manage_es_storage(es_storage)
+    rotation.get_alias.assert_called_with(index=OLD_INDEX)
+    assert rotation.stats.call_count == (1 if change == "rebound" else 2)
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_direct_cleanup_updates_shared_aliases(es_storage, rotation, mocker):
+    mocker.patch.object(ESStorage, "have_snapshot_conf", new_callable=mock.PropertyMock, return_value=False)
+    curator = enable_warm(es_storage, mocker)
+    old, mixed = ["v2_2_bklog_test_rotation_20240101_" + str(i) for i in range(2)]
+    expired = "2_bklog_test_rotation_20240101_read"
+    rotation.docs = {old: 1, mixed: 1, LATEST_INDEX: 0}
+    rotation.aliases = {expired: {old, mixed}, READ_ALIAS: {mixed}}
+    rotation.delete_alias = mock.Mock()
+    aliases = rotation.get_alias(index=es_storage.search_format_v2())
+    es_storage.clean_index_v2(alias_list=aliases, latest_index_name=LATEST_INDEX)
+    rotation.delete.assert_called_once_with(index=old)
+    rotation.delete_alias.assert_called_once_with(index=mixed, name=expired)
+    assert old not in aliases
+    assert set(aliases[mixed]["aliases"]) == {READ_ALIAS}
+    es_storage.reallocate_index(alias_list=aliases, latest_index_name=LATEST_INDEX)
+    curator.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_standalone_cleanup_can_delete_last_index(es_storage, rotation, mocker):
+    mocker.patch.object(ESStorage, "have_snapshot_conf", new_callable=mock.PropertyMock, return_value=False)
+    name = "v2_2_bklog_test_rotation_20240101_0"
+    rotation.docs = {name: 1}
+    es_storage.clean_index_v2()
+    rotation.delete.assert_called_once_with(index=name)
+
+
+def test_explicit_empty_results_are_reused(es_storage, rotation):
+    assert es_storage.get_rotation_state(alias_list={}) == (False, set())
+    assert es_storage._get_empty_indices([OLD_INDEX], index_stats={}) == []
+    rotation.stats.assert_not_called()
+    rotation.get_alias.assert_not_called()

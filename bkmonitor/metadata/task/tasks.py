@@ -630,27 +630,21 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         policy = ESIndexMaintenancePolicy.resolve(es_storage.storage_cluster_id)
         mark_only = policy["enabled"]
-        rotation_args = {}
-        scan_args = {}
-        if mark_only:
-            aliases = es_storage.es_client.indices.get_alias(index=es_storage.search_format_v2())
-            stats = {}
-            rotation_args["stats_out"] = stats
-            scan_args = dict(alias_list=aliases, index_stats=stats, plan_ahead_days=policy["plan_ahead_days"])
-            index_exists, cleanup_candidates = es_storage.get_rotation_state(alias_list=aliases)
-        else:
-            index_exists, cleanup_candidates = es_storage.get_rotation_state()
-        if not index_exists:
+        # 只复用本 RT 本轮的查询。初始最新索引可能刚就绪并接管写入，整轮保留。
+        aliases = es_storage.es_client.indices.get_alias(index=es_storage.search_format_v2())
+        latest, cleanup_candidates = es_storage.rotation_candidates(aliases)
+        stats = {}
+        if latest is None:
             #   如果该table_id的index在es中不存在，说明要走初始化流程
             logger.info(
                 "manage_es_storage:table_id->[%s] found no index in es,will create new one", es_storage.table_id
             )
-            es_storage.create_index_and_aliases(es_storage.slice_gap, **rotation_args)
+            es_storage.create_index_and_aliases(es_storage.slice_gap, stats_out=stats)
         else:
             # 否则走更新流程
             logger.info("manage_es_storage:table_id->[%s] found index in es,now try to update it", es_storage.table_id)
             es_storage.update_index_and_aliases(
-                ahead_time=es_storage.slice_gap, cleanup_candidates=cleanup_candidates, **rotation_args
+                ahead_time=es_storage.slice_gap, cleanup_candidates=cleanup_candidates, stats_out=stats
             )
 
         # 创建快照
@@ -659,7 +653,14 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
-        es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates, mark_only=mark_only, **scan_args)
+        scan_args = dict(
+            mark_only=mark_only,
+            alias_list=aliases,
+            index_stats=stats or None,
+            latest_index_name=latest,
+            plan_ahead_days=policy["plan_ahead_days"] if mark_only else 0,
+        )
+        es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates, **scan_args)
 
         # 清理历史ES集群中的过期Index
         logger.info("manage_es_storage:table_id->[%s] try to clean index in old es cluster", es_storage.table_id)
@@ -671,7 +672,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 重新分配索引数据
         logger.info("manage_es_storage:table_id->[%s] try to reallocate index", es_storage.table_id)
-        es_storage.reallocate_index(mark_only=mark_only, **scan_args)
+        es_storage.reallocate_index(**scan_args)
 
         logger.info(f"manage_es_storage:es_storage->[{es_storage.table_id}] cron task success")
     except RetryError as e:

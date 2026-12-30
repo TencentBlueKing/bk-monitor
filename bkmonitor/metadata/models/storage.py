@@ -4062,57 +4062,59 @@ class ESStorage(models.Model, StorageResultTable):
     def get_rotation_state(self, alias_list=None) -> tuple[bool, set[str]]:
         """轮转前只按别名筛选旧索引。是否为空留到实际清理前再判断。"""
         aliases = self.es_client.indices.get_alias(index=self.search_format_v2()) if alias_list is None else alias_list
+        latest, candidates = self.rotation_candidates(aliases)
+        return latest is not None, candidates
+
+    def rotation_candidates(self, aliases) -> tuple[str | None, set[str]]:
+        """按日期和数值序号找出本轮最新索引，同时排除仍可能写入的旧索引。"""
         index_re = self.index_re_v2
         matches = {name: match for name in aliases if (match := index_re.fullmatch(name))}
-        if len(matches) < 2:
-            return bool(matches), set()
-
-        # 最新索引可能还在等待绑定别名。本轮开始时仍有写别名的索引，下一轮再处理。
-        latest = max(matches, key=lambda name: (matches[name]["datetime"], int(matches[name]["index"])))
+        latest = max(matches, key=lambda name: (matches[name]["datetime"], int(matches[name]["index"])), default=None)
         read_alias_re = self.read_alias_re
         candidates = {
             name
             for name in matches
             if name != latest and all(read_alias_re.fullmatch(alias) for alias in aliases[name]["aliases"])
         }
-        return True, candidates
+        return latest, candidates
 
-    def _get_empty_indices(self, candidates: list[str], *, index=None, index_stats=None) -> list[str]:
-        """一次读取主分片统计。尚未 refresh 的写入可能在 docs.count 中不可见。"""
-        if not candidates:
+    @staticmethod
+    def _empty_from_stats(candidates, stats):
+        """None 表示需要补查。分片失败和明确的空响应均不产生删除候选。"""
+        if stats is None:
+            return None
+        if not stats:
             return []
-
-        stats = index_stats or {}
         shards = stats.get("_shards")
-        if shards and not {"successful", "total"} <= shards.keys():
-            shards = None
-        if shards and shards["successful"] != shards["total"]:
-            return []
-
-        def incomplete(name):
-            primary = stats.get("indices", {}).get(name, {}).get("primaries", {})
-            return (
-                "count" not in primary.get("docs", {})
-                or not {"index_total", "index_current"} <= primary.get("indexing", {}).keys()
-            )
-
-        if not shards or any(incomplete(name) for name in candidates):
-            stats = self.es_client.indices.stats(index=index or self.search_format_v2(), metric="docs,indexing")
-        shards = stats["_shards"]
+        if not shards or not {"successful", "total"} <= shards.keys():
+            return None
         if shards["successful"] != shards["total"]:
             return []
-
-        empty_indices = []
+        empty = []
         for name in candidates:
-            primary = stats["indices"].get(name, {}).get("primaries", {})
+            primary = stats.get("indices", {}).get(name, {}).get("primaries", {})
             indexing = primary.get("indexing", {})
-            if (
-                primary.get("docs", {}).get("count") == 0
-                and indexing.get("index_total") == 0
-                and indexing.get("index_current") == 0
-            ):
-                empty_indices.append(name)
-        return empty_indices
+            values = (primary.get("docs", {}).get("count"), indexing.get("index_total"), indexing.get("index_current"))
+            if None in values:
+                return None
+            if values == (0, 0, 0):
+                empty.append(name)
+        return empty
+
+    def _get_empty_indices(self, candidates: list[str], *, index=None, index_stats=None) -> list[str]:
+        """复用主分片统计。缺少字段时仅补查一次，未知写入量不能当作零。"""
+        if not candidates:
+            return []
+        empty = self._empty_from_stats(candidates, index_stats)
+        if empty is not None:
+            return empty
+        stats = self.es_client.indices.stats(index=index or self.search_format_v2(), metric="docs,indexing")
+        return self._empty_from_stats(candidates, stats) or []
+
+    def _cleanup_scope(self, names):
+        # 候选过多时沿用原有通配符，避免超长请求或逐索引补查。
+        targets = ",".join(names)
+        return targets if len(targets) <= 3072 else self.search_format_v2()
 
     def clean_index_v2(
         self,
@@ -4122,6 +4124,7 @@ class ESStorage(models.Model, StorageResultTable):
         alias_list=None,
         index_stats=None,
         plan_ahead_days=0,
+        latest_index_name=None,
     ):
         """清理轮转前已换下的空索引、过期别名和过期索引。"""
         # 没有快照任务可以直接删除
@@ -4158,7 +4161,7 @@ class ESStorage(models.Model, StorageResultTable):
                 )
                 long_term_storage_indices = []
 
-        # 轮转前的数据仅供生成候选，执行阶段读取实时状态。
+        reuse_direct = alias_list is not None and not mark_only
         if alias_list is None:
             alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
 
@@ -4166,6 +4169,39 @@ class ESStorage(models.Model, StorageResultTable):
         now_datetime_str = self.now.strftime(self.date_format)
 
         filter_result = self.group_expired_alias(alias_list, self.retention)
+        filter_result.pop(latest_index_name, None)
+        if reuse_direct:
+            # 快照期间可能重新绑定写别名或写入。旧统计只排除已知非空索引，
+            # 仅对可能直接变更的索引复查别名，真正删除前用快照后的统计判空。
+            candidates = filter_result.keys() & (cleanup_candidates or set())
+            candidates.difference_update(long_term_storage_indices)
+            possible = self._empty_from_stats(candidates, index_stats)
+            cleanup_candidates = candidates if possible is None else set(possible)
+            targets = [
+                name
+                for name, group in filter_result.items()
+                if name not in long_term_storage_indices
+                and (
+                    name in cleanup_candidates
+                    or (
+                        now_datetime_str not in name
+                        and not self._is_ahead_index_without_alias(name, alias_list)
+                        and (group["expired_alias"] or not group["not_expired_alias"])
+                    )
+                )
+            ]
+            if targets:
+                fresh = self.es_client.indices.get_alias(index=self._cleanup_scope(targets))
+                for name in targets:
+                    if name in fresh:
+                        alias_list[name] = fresh[name]
+                    else:
+                        alias_list.pop(name, None)
+                        filter_result.pop(name, None)
+                filter_result.update(
+                    self.group_expired_alias({n: fresh[n] for n in targets if n in fresh}, self.retention)
+                )
+
         logger.info(
             "clean_index_v2: table_id->[%s] in es->[%s] got filter_result ->[%s]",
             self.table_id,
@@ -4185,7 +4221,7 @@ class ESStorage(models.Model, StorageResultTable):
             )
         )
 
-        # 灰度扫描可复用轮转前数据，仅用于标记。执行器再检查最新写绑定和写入统计。
+        # 标记任务由执行器复判。直接清理只复查初筛留下的目标。
         if cleanup_candidates:
             read_alias_re = self.read_alias_re
             candidates = [
@@ -4196,7 +4232,11 @@ class ESStorage(models.Model, StorageResultTable):
                 and all(read_alias_re.fullmatch(alias) for alias in alias_list[name]["aliases"])
             ]
             try:
-                empty_indices = self._get_empty_indices(candidates, index_stats=index_stats)
+                if reuse_direct:
+                    scope = self._cleanup_scope(candidates) if index_stats is not None else None
+                    empty_indices = self._get_empty_indices(candidates, index=scope)
+                else:
+                    empty_indices = self._get_empty_indices(candidates, index_stats=index_stats)
             except Exception:
                 logger.exception("clean_index_v2: failed to check empty indices for table->[%s]", self.table_id)
                 empty_indices = []
@@ -4210,6 +4250,7 @@ class ESStorage(models.Model, StorageResultTable):
                     continue
                 try:
                     self.es_client.indices.delete(index=name)
+                    alias_list.pop(name, None)
                     logger.info("clean_index_v2: deleted replaced empty index->[%s]", name)
                 except Exception:
                     logger.exception("clean_index_v2: failed to delete empty index->[%s]", name)
@@ -4255,6 +4296,8 @@ class ESStorage(models.Model, StorageResultTable):
                         alias_info["expired_alias"],
                     )
                     self.es_client.indices.delete_alias(index=index_name, name=",".join(alias_info["expired_alias"]))
+                    for alias in alias_info["expired_alias"]:
+                        alias_list[index_name]["aliases"].pop(alias, None)
                     logger.warning(
                         "clean_index_v2::table_id->[%s] delete_alias_list->[%s] is deleted.",
                         self.table_id,
@@ -4278,6 +4321,7 @@ class ESStorage(models.Model, StorageResultTable):
                 continue
             try:
                 self.es_client.indices.delete(index=index_name)
+                alias_list.pop(index_name, None)
                 logger.info("clean_index_v2:table_id->[%s] index->[%s] is deleted.", self.table_id, index_name)
             except (
                 elasticsearch5.ElasticsearchException,
@@ -5088,7 +5132,9 @@ class ESStorage(models.Model, StorageResultTable):
             allocation_type=warm["allocation_type"],
         ).do_action()
 
-    def reallocate_index(self, *, mark_only=False, alias_list=None, index_stats=None, plan_ahead_days=0):
+    def reallocate_index(
+        self, *, mark_only=False, alias_list=None, index_stats=None, plan_ahead_days=0, latest_index_name=None
+    ):
         """
         重新分配索引所在的节点
         """
@@ -5104,6 +5150,8 @@ class ESStorage(models.Model, StorageResultTable):
         # 获取索引对应的别名
         if alias_list is None:
             alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
+        if latest_index_name is not None:
+            alias_list = {name: info for name, info in alias_list.items() if name != latest_index_name}
         planned = {}
         for at, when, subset in self._maintenance_times(
             alias_list, plan_ahead_days if mark_only else 0, self.warm_phase_days
