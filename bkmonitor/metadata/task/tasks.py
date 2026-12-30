@@ -400,14 +400,15 @@ def _confirm_es_task(task, cfg, check):
     if done:
         task.finish()
         return
+    now = timezone.now()
+    deadline = task.submitted_at + timedelta(seconds=cfg.get("confirm_timeout_seconds", 10800))
+    if now >= deadline:
+        logger.error("ES operation still unconfirmed: cluster=%s task=%s", task.cluster_id, task.pk)
+        task.finish("ConfirmationTimeout")
+        return
     task.status = task.CONFIRMING
     seconds = cfg.get("confirm_interval_seconds", 60 if task.warm else 10)
-    if timezone.now() - task.submitted_at >= timedelta(seconds=cfg.get("confirm_timeout_seconds", 10800)):
-        if task.last_error != "ConfirmationTimeout":
-            logger.error("ES operation still unconfirmed: cluster=%s task=%s", task.cluster_id, task.pk)
-        task.last_error = "ConfirmationTimeout"
-        seconds = max(seconds, 300)
-    task.next_check_at = timezone.now() + timedelta(seconds=max(1, seconds))
+    task.next_check_at = min(deadline, now + timedelta(seconds=max(1, seconds)))
     task.save()
 
 

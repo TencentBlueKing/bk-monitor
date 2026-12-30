@@ -492,20 +492,75 @@ def test_seconds_followup_for_small_delete(storage, worker):
     worker.indices.delete.assert_called_once_with(index=FIRST)
 
 
-def test_pending_confirm_timeout_does_not_free_slot(storage, worker):
+@pytest.mark.parametrize("status", [Operation.RUNNING, Operation.CONFIRMING])
+def test_confirmation_timeout_releases_slot(storage, worker, status):
     Policy.objects.update(delete_config={"confirm_timeout_seconds": 1})
     Operation.mark(storage, 1, [FIRST, SECOND], "EXPIRED")
     task = Operation.take_next(1, {})
     task.submitting()
     past = timezone.now() - timedelta(minutes=2)
-    Operation.objects.filter(pk=task.pk).update(next_check_at=past, submitted_at=past)
+    Operation.objects.filter(pk=task.pk).update(status=status, next_check_at=past, submitted_at=past)
     worker.indices.exists.return_value = True
     execute_es_index_operation(1)
     task.refresh_from_db()
-    assert task.status == Operation.CONFIRMING
+    assert task.status == Operation.PENDING
     assert task.last_error == "ConfirmationTimeout"
-    assert Operation.take_next(1, {}) is None
+    assert task.next_check_at is None
+    assert task.next_retry_at > timezone.now()
+    assert Operation.take_next(1, {}).index_name == SECOND
     worker.indices.delete.assert_not_called()
+
+
+def test_unapplied_delete_retries_after_confirmation_deadline(storage, worker, mocker):
+    clock = mocker.patch("metadata.models.es_index_operation.timezone.now", return_value=timezone.now())
+    Policy.objects.update(delete_config={"confirm_timeout_seconds": 5, "confirm_interval_seconds": 60})
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    worker.indices.delete.side_effect = [TimeoutError(), {"acknowledged": True}]
+    worker.indices.exists.side_effect = [True, True, False]
+    execute_es_index_operation(1)
+    task = Operation.objects.get()
+    assert task.next_check_at == clock.return_value + timedelta(seconds=5)
+    clock.return_value = task.next_check_at
+    execute_es_index_operation(1)
+    task.refresh_from_db()
+    assert task.status == Operation.PENDING
+    worker.indices.delete.assert_called_once()
+    clock.return_value = task.next_retry_at
+    execute_es_index_operation(1)
+    task.refresh_from_db()
+    assert task.status == Operation.DONE
+    assert worker.indices.delete.call_count == 2
+    assert worker.indices.get_alias.call_count == 2
+
+
+@pytest.mark.parametrize("reason,method", [("EXPIRED", "delete"), ("ALIAS", "delete_alias"), ("WARM", "put_settings")])
+def test_interrupted_before_request_requeues(storage, worker, mocker, reason, method):
+    if reason == "ALIAS":
+        worker.indices.get_alias.side_effect = None
+        worker.indices.get_alias.return_value = {
+            FIRST: {"aliases": {"demo_table_20000101_read": {}, f"demo_table_{storage.now:%Y%m%d}_read": {}}}
+        }
+    elif reason == "WARM":
+        storage.warm_phase_days = 1
+        storage.warm_phase_settings = {
+            "allocation_attr_name": "tier",
+            "allocation_attr_value": "cold",
+            "allocation_type": "require",
+        }
+        storage.save()
+        mocker.patch("metadata.models.storage.IndexList").return_value.indices = [FIRST]
+    Operation.mark(storage, 1, [FIRST], reason)
+    getattr(worker.indices, method).side_effect = SystemExit()
+    with pytest.raises(SystemExit):
+        execute_es_index_operation(1)
+    task = Operation.objects.get()
+    assert task.submitted_at is None
+    Operation.objects.update(next_check_at=timezone.now())
+    execute_es_index_operation(1)
+    task.refresh_from_db()
+    assert task.status == Operation.PENDING
+    assert task.last_error == "Interrupted"
+    assert task.next_retry_at is not None
 
 
 def test_summary_dedup_and_size_refresh(storage):

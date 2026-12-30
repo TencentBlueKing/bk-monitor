@@ -4979,6 +4979,17 @@ class ESStorage(models.Model, StorageResultTable):
 
     def execute_index_operation(self, task, check_lease, *, config=None):
         """按最新配置和目标集群状态复判。条件失效取消，查询异常交给任务层重试。"""
+
+        def submit(request, target=None, **kwargs):
+            # 请求返回或连接中断后才记录提交。进程提前退出时由恢复路径重新复判。
+            try:
+                response = request(index=name, **kwargs)
+            except Exception:
+                task.submitting(target)
+                raise
+            task.submitting(target)
+            return response.get("acknowledged")
+
         name = task.index_name
         if task.reason in ("HISTORY", "HISTORY_ALIAS"):
             if (
@@ -5029,8 +5040,7 @@ class ESStorage(models.Model, StorageResultTable):
                     return False
                 expired = group["expired_alias"]
                 check_lease()
-                task.submitting({"aliases": expired})
-                return client.indices.delete_alias(index=name, name=",".join(expired)).get("acknowledged")
+                return submit(client.indices.delete_alias, {"aliases": expired}, name=",".join(expired))
             if deleting:
                 if not self._eligible_for_queued_delete(task, aliases):
                     return False
@@ -5051,9 +5061,8 @@ class ESStorage(models.Model, StorageResultTable):
                 ):
                     task.index_size_bytes = None
             check_lease()
-            task.submitting()
             try:
-                return client.indices.delete(index=name).get("acknowledged")
+                return submit(client.indices.delete)
             except (elasticsearch5.NotFoundError, elasticsearch.NotFoundError, elasticsearch6.NotFoundError):
                 # 上一次请求超时但 ES 已完成删除。
                 return True
@@ -5077,14 +5086,11 @@ class ESStorage(models.Model, StorageResultTable):
             return False
         # Curator.do_action 不返回 acknowledged。单索引按相同规则提交并保留响应。
         key = f"index.routing.allocation.{settings['allocation_type']}.{settings['allocation_attr_name']}"
-        task.submitting(settings)
-        return client.indices.put_settings(index=name, body={key: settings["allocation_attr_value"]}).get(
-            "acknowledged"
-        )
+        return submit(client.indices.put_settings, settings, body={key: settings["allocation_attr_value"]})
 
     @staticmethod
     def confirm_index_operation(task):
-        """只确认提交时的目标。无法确定结果时保持在途，不重新提交。"""
+        """只确认提交时的目标。确认期限内不重复提交。"""
         client = es_tools.get_client(bk_tenant_id=task.bk_tenant_id, cluster_id=task.cluster_id)
         name = task.index_name
         if task.operation == ESIndexOperation.DELETE:
