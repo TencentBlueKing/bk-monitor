@@ -4110,8 +4110,16 @@ class ESStorage(models.Model, StorageResultTable):
         empty = self._empty_from_stats(candidates, index_stats)
         if empty is not None:
             return empty
-        options = {"ignore_unavailable": True, "allow_no_indices": True} if allow_missing else {}
-        stats = self.es_client.indices.stats(index=index or self.search_format_v2(), metric="docs,indexing", **options)
+        scope = index or self.search_format_v2()
+        try:
+            stats = self.es_client.indices.stats(index=scope, metric="docs,indexing")
+        except (elasticsearch5.NotFoundError, elasticsearch6.NotFoundError, elasticsearch.NotFoundError):
+            if not allow_missing:
+                raise
+            # ES 5/6/7 的 stats 不支持忽略缺失索引的关键字参数，按名称复查遇到 404 时回退一次。
+            if scope == self.search_format_v2():
+                return []
+            stats = self.es_client.indices.stats(index=self.search_format_v2(), metric="docs,indexing")
         if allow_missing:
             # 别名复查后索引仍可能消失，缺失的索引不能按零文档处理。
             candidates = [name for name in candidates if name in stats.get("indices", {})]
