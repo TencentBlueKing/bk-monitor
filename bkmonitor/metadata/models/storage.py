@@ -4257,7 +4257,7 @@ class ESStorage(models.Model, StorageResultTable):
 
         return True
 
-    def clean_history_es_index(self, *, mark_cluster_ids=None):
+    def clean_history_es_index(self):
         """
         清理过期的写入别名及 index 的操作，支持对所有关联的集群进行清理。
         如果某个集群内不再存在该采集项的数据，则将对应的 StorageClusterRecord 中的 is_deleted 设置为 True。
@@ -4360,11 +4360,7 @@ class ESStorage(models.Model, StorageResultTable):
             has_active_indices = False
             pending = []
             aliases_to_clean = []
-            mark_only = (
-                cluster_id in mark_cluster_ids
-                if mark_cluster_ids is not None
-                else ESIndexMaintenancePolicy.resolve(cluster_id)["enabled"]
-            )
+            mark_only = ESIndexMaintenancePolicy.resolve(cluster_id)["enabled"]
             for index_name, alias_info in filter_result.items():
                 # 跳过回溯索引
                 if index_name.startswith(self.restore_index_prefix):
