@@ -34,15 +34,16 @@ const root = path.join(trace, 'pages/alarm-center/common-detail/components/alarm
 test('告警详情和配置摘要各自加载组件私有样式，单独复用时不依赖外层页面', () => {
   const summary = path.join(trace, 'pages/alarm-governance/components');
   // 只约束确有私有样式的视图。状态转发组件和纯逻辑文件无需创建空样式。
+  const components = path.join(root, 'components');
   const owners = [
     [root, 'governance', '.adg-panel'],
-    [root, 'governance-card', '.adg-header', '.adg-popover-content'],
-    [root, 'action-result', '.adg-notice'],
-    [root, 'group-link', '.adg-group-name'],
-    [root, 'governance-skeleton', '.adg-skeleton'],
-    [root, 'conditions', '.adg-conditions'],
-    [root, 'rule-diff', '.adg-diff'],
-    [root, 'rule-mode-config', '.adg-mode-config'],
+    [path.join(components, 'governance-card'), 'governance-card', '.adg-header', '.adg-popover-content'],
+    [path.join(components, 'action-result'), 'action-result', '.adg-notice'],
+    [path.join(components, 'group-link'), 'group-link', '.adg-group-name'],
+    [path.join(components, 'governance-skeleton'), 'governance-skeleton', '.adg-skeleton'],
+    [path.join(components, 'conditions'), 'conditions', '.adg-conditions'],
+    [path.join(components, 'rule-diff'), 'rule-diff', '.adg-diff'],
+    [path.join(components, 'rule-mode-config'), 'rule-mode-config', '.adg-mode-config'],
     [summary, 'action-summary', '.ag-mode'],
     [summary, 'summary-fields', '.ag-summary-line'],
   ];
@@ -91,8 +92,8 @@ function loader(mocks = {}) {
 }
 
 const load = loader();
-const { buildGovernance } = load('./model');
-const { readSnapshot, compareRule, diffRule } = load('./snapshot');
+const { buildGovernance } = load('./utils/model');
+const { readSnapshot, compareRule, diffRule } = load('./utils/snapshot');
 const { readRule } = load('@/pages/alarm-governance/transform');
 
 const condition = { field: 'tags.team', method: 'eq', condition: '', value: ['orders'] };
@@ -284,7 +285,7 @@ test('按现归属查组，同组请求合并，管理权限和组权限同时�
       return { id, bk_biz_id: 2, name: 'moved', priority: 100, edit_allowed: true, dispatch_config_version: 2 };
     },
   };
-  const { createDetailService } = loader(serviceModules(api))('./service');
+  const { createDetailService } = loader(serviceModules(api))('./services/service');
   const service = createDetailService(2, new AbortController().signal);
   assert.equal((await service.current(row, { view: false })).state, 'forbidden');
   assert.deepEqual(calls, []);
@@ -305,7 +306,7 @@ test('403、404/410 规则不存在与其他读取失败分别处理', async () 
     if (status) throw { status };
     return snapshot(id, 8, [notice], { bk_biz_id: 3 });
   } };
-  const service = loader(serviceModules(api))('./service').createDetailService(2, new AbortController().signal);
+  const service = loader(serviceModules(api))('./services/service').createDetailService(2, new AbortController().signal);
   for (const [code, state] of [[403, 'forbidden'], [410, 'not-found'], [404, 'not-found'], [0, 'unavailable']]) {
     status = code;
     assert.equal((await service.current(row, granted)).state, state);
@@ -322,7 +323,7 @@ test('404 展示规则不存在或已删除且不再提供重试，其他读取�
   const model = buildGovernance(data);
   const card = model.cards.find(item => item.mode === 'dispatch');
   const load = loader({
-    './hooks/use-governance': {
+    '../../hooks/use-governance': {
       useDetailGovernance: () => ({
         model,
         bizId: { value: 2 },
@@ -340,7 +341,7 @@ test('404 展示规则不存在或已删除且不再提供重试，其他读取�
     dayjs: { default: local('dayjs') },
   });
   const { renderToString } = local('vue/server-renderer');
-  const html = await renderToString(vue.createSSRApp(load('./governance-card').default, { card, timezone: 'Asia/Shanghai' }));
+  const html = await renderToString(vue.createSSRApp(load('./components/governance-card/governance-card').default, { card, timezone: 'Asia/Shanghai' }));
   const rows = html.split('<div class="adg-rule"').slice(1);
   const row11 = rows.find(item => item.includes('规则 #11'));
   const row12 = rows.find(item => item.includes('规则 #12'));
@@ -731,7 +732,7 @@ function diffModules() {
     },
   });
   const load = loader({
-    './hooks/use-governance': {
+    '../../hooks/use-governance': {
       useDetailGovernance: () => ({
         names: {
           teams: new Map([[10, '采集负责人'], [11, '安全运营组']]),
@@ -748,7 +749,7 @@ function diffModules() {
   });
   const { renderToString } = local('vue/server-renderer');
   return async props => {
-    const app = vue.createSSRApp(load('./rule-diff').default, props);
+    const app = vue.createSSRApp(load('./components/rule-diff/rule-diff').default, props);
     return renderToString(app);
   };
 }
@@ -871,7 +872,7 @@ test('差异弹窗按入口处理方式过滤配置行，当前处理方式无�
 test('governanceUrl 按独立入口与微前端宿主生成列表页和编辑页地址', () => {
   const prevLocation = globalThis.location;
   try {
-    const { governanceUrl } = loader({ dayjs: { default: () => ({}) } })('./presentation');
+    const { governanceUrl } = loader({ dayjs: { default: () => ({}) } })('./utils/presentation');
     globalThis.location = { origin: 'http://127.0.0.1:7002', pathname: '/', hash: '#/alarm-center' };
     assert.equal(governanceUrl(11), 'http://127.0.0.1:7002/?bizId=11#/alarm-governance');
     assert.equal(governanceUrl(11, '?groupId=497'), 'http://127.0.0.1:7002/?bizId=11#/alarm-governance?groupId=497');
@@ -898,7 +899,7 @@ function configModules(access = { view: true }) {
     fields: new Map(),
   };
   const load = loader({
-    './hooks/use-governance': { useDetailGovernance: () => ({ access, names }) },
+    '../../hooks/use-governance': { useDetailGovernance: () => ({ access, names }) },
     'vue-i18n': { useI18n: () => ({ t }) },
     window: { i18n: { t } },
     dayjs: { default: dayjs },
@@ -925,7 +926,7 @@ const firstRow = (info, mode) => {
 
 test('配置项生效情况只在有明确证据时置灰，属性缺少裁决时标为未知', () => {
   const { load, t } = configModules();
-  const { fieldState } = load('./presentation');
+  const { fieldState } = load('./utils/presentation');
   const row = {
     attributes: true,
     hit: { attributes_selected: false },
@@ -958,7 +959,7 @@ test('规则展开区只展示当前处理方式的配置，未生效项置灰�
     },
     dispatch_result: { ai_analysis: ai, noise: false, noise_scopes: [] },
   };
-  const dispatch = await render('./rule-mode-config', { row: firstRow(info, 'dispatch'), mode: 'dispatch' });
+  const dispatch = await render('./components/rule-mode-config/rule-mode-config', { row: firstRow(info, 'dispatch'), mode: 'dispatch' });
   for (const value of ['负责人告警组', '采集负责人', '流程套餐', '数据库异常跟进流程', '追加标签', 'area:demo', '致命']) {
     assert.ok(dispatch.includes(value), value);
   }
@@ -970,7 +971,7 @@ test('规则展开区只展示当前处理方式的配置，未生效项置灰�
   assert.match(dispatch, /data-tip="未生效 · 未入选"/);
   assert.doesNotMatch(dispatch.replace(/data-tip="[^"]*"/g, ''), /未生效/);
 
-  const aiHtml = await render('./rule-mode-config', { row: firstRow(info, 'ai'), mode: 'ai' });
+  const aiHtml = await render('./components/rule-mode-config/rule-mode-config', { row: firstRow(info, 'ai'), mode: 'ai' });
   assert.ok(aiHtml.includes('chat-a') && aiHtml.includes('chat-i'));
   assert.ok(!aiHtml.includes('采集负责人') && !aiHtml.includes('流程套餐') && !aiHtml.includes('致命'));
   assert.ok(!aiHtml.includes('adg-field-state'));
@@ -982,27 +983,27 @@ test('属性是否入选缺少裁决时标为未知而不置灰，缺少快照�
     matched_rules: [hit(11, 7, 100, ['notice'])],
     rule_snaps: { 11: snapshot(11, 7, [notice], { user_groups: [10], alert_severity: 2 }) },
   };
-  const html = await render('./rule-mode-config', { row: firstRow(info, 'dispatch'), mode: 'dispatch' });
+  const html = await render('./components/rule-mode-config/rule-mode-config', { row: firstRow(info, 'dispatch'), mode: 'dispatch' });
   assert.match(html, /adg-field-state unknown/);
   assert.match(html, /data-tip="是否入选未知"/);
   assert.doesNotMatch(html, /adg-field-state muted/);
 
-  const missing = await render('./rule-mode-config', { row: { ...firstRow(info, 'dispatch'), rule: undefined }, mode: 'dispatch' });
+  const missing = await render('./components/rule-mode-config/rule-mode-config', { row: { ...firstRow(info, 'dispatch'), rule: undefined }, mode: 'dispatch' });
   assert.ok(missing.includes('当时配置不可用'));
 });
 
 test('组名点击统一跳转治理页，无查看权限或组 ID 无效时降级为纯文本', async () => {
   const group = { id: 7, name: 'group 7', priority: 100, state: 'active', rows: [{}, {}] };
-  const withView = await configModules({ view: true }).render('./group-link', { group });
+  const withView = await configModules({ view: true }).render('./components/group-link/group-link', { group });
   // 多规则组同样可跳转，且名称与打开图标共用一个可点击的父节点。
   assert.match(withView, /<span class="adg-group-link" title="跳转至告警治理查看"><span class="adg-group-name">group 7<\/span><img class="adg-open"/);
   assert.doesNotMatch(withView, /aria-expanded|<button/);
   for (const access of [{ view: false }, null]) {
-    const html = await configModules(access).render('./group-link', { group });
+    const html = await configModules(access).render('./components/group-link/group-link', { group });
     assert.match(html, /<span class="adg-group-name">group 7<\/span>/);
     assert.doesNotMatch(html, /adg-open|<button/);
   }
-  const invalid = await configModules({ view: true }).render('./group-link', { group: { ...group, id: 0 } });
+  const invalid = await configModules({ view: true }).render('./components/group-link/group-link', { group: { ...group, id: 0 } });
   assert.doesNotMatch(invalid, /adg-open|<button/);
 });
 

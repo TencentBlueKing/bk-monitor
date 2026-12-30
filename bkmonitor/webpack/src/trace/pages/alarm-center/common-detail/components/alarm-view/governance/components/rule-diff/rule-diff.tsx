@@ -29,19 +29,19 @@ import { Button, Dialog } from 'bkui-vue';
 import { bkZIndexManager } from 'bkui-vue/lib/shared';
 import { useI18n } from 'vue-i18n';
 
-import { scopeLabels } from './action-result';
-import Conditions from './conditions';
-import { useDetailGovernance } from './hooks/use-governance';
-import { diffRule } from './snapshot';
+import { scopeLabels } from '../action-result/action-result';
+import Conditions from '../conditions/conditions';
+import { useDetailGovernance } from '../../hooks/use-governance';
+import { diffRule } from '../../utils/snapshot';
 import { summaryFields } from '@/pages/alarm-governance/components/summary-fields';
 import { tagText } from '@/pages/alarm-governance/transform';
 import { modeNames, severityIcons, severityNames } from '@/pages/alarm-governance/utils/rules';
 
-import type { RuleRow } from './model';
+import type { RuleRow } from '../../utils/model';
 import type { Condition, Mode, NoiseScope, Rule, RuleGroup, Upgrade } from '@/pages/alarm-governance/typings';
 
 import './rule-diff.scss';
-import './shared.scss';
+import '../../styles/shared.scss';
 
 interface ConfigRow {
   changed: boolean;

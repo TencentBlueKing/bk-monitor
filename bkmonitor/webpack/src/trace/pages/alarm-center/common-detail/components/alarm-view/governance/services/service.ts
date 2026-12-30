@@ -26,13 +26,13 @@
 import { getAssignConditionKeys } from 'monitor-api/modules/assign';
 import { retrieveAssignGroup, retrieveAssignRule } from 'monitor-api/modules/model';
 
-import { type Comparison, compareRule } from './snapshot';
+import { type Comparison, compareRule } from '../utils/snapshot';
 import { isDetailForbidden } from '@/pages/alarm-center/services/detail-error';
 import { governanceReference, validRule } from '@/pages/alarm-governance/services/reference';
 import { readGroup, readRule } from '@/pages/alarm-governance/transform';
 import { canEdit } from '@/pages/alarm-governance/utils/rules';
 
-import type { RuleRow } from './model';
+import type { RuleRow } from '../utils/model';
 import type {
   Access,
   AssignConditionKey,

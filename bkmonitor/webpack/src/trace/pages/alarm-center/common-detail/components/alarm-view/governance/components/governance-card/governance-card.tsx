@@ -29,19 +29,19 @@ import { Loading } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 import { type TippyComponent, Tippy } from 'vue-tippy';
 
-import ActionResult from './action-result';
-import infoIcon from './assets/info.svg';
-import Conditions from './conditions';
-import GroupLink from './group-link';
-import { useDetailGovernance } from './hooks/use-governance';
-import { type GovernanceCard, type RuleGroupResult, type RuleRow, isEffective } from './model';
-import { effectLabels, governanceUrl, groupTitle, matchTime, ruleReasons } from './presentation';
-import RuleDiffDialog from './rule-diff';
-import RuleModeConfig from './rule-mode-config';
+import ActionResult from '../action-result/action-result';
+import infoIcon from '../../assets/info.svg';
+import Conditions from '../conditions/conditions';
+import GroupLink from '../group-link/group-link';
+import { useDetailGovernance } from '../../hooks/use-governance';
+import { type GovernanceCard, type RuleGroupResult, type RuleRow, isEffective } from '../../utils/model';
+import { effectLabels, governanceUrl, groupTitle, matchTime, ruleReasons } from '../../utils/presentation';
+import RuleDiffDialog from '../rule-diff/rule-diff';
+import RuleModeConfig from '../rule-mode-config/rule-mode-config';
 import { modeNames } from '@/pages/alarm-governance/utils/rules';
 
 import './governance-card.scss';
-import './shared.scss';
+import '../../styles/shared.scss';
 
 export default defineComponent({
   name: 'AlarmGovernanceCard',

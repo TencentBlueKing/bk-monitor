@@ -32,7 +32,7 @@ import { DetailLoadStatus } from '../../detail-loading';
 import AlarmRecords from './alarm-records';
 import DimensionAnalysis from './dimension-analysis';
 import AlarmCharts from './echarts/alarm-charts';
-import GovernanceSkeleton from './governance/governance-skeleton';
+import GovernanceSkeleton from './governance/components/governance-skeleton/governance-skeleton';
 import { ALARM_CENTER_VIEW_TAB_MAP } from '@/pages/alarm-center/utils/constant';
 
 import type { AlarmDetail } from '../../../typings/detail';

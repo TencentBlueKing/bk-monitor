@@ -25,8 +25,8 @@
  */
 import { type InjectionKey, computed, inject, onScopeDispose, shallowReactive, shallowRef, watch } from 'vue';
 
-import { type RuleRow, buildGovernance, isEffective } from '../model';
-import { type CurrentRule, createDetailService } from '../service';
+import { type RuleRow, buildGovernance, isEffective } from '../utils/model';
+import { type CurrentRule, createDetailService } from '../services/service';
 
 import type { AlarmDetail } from '@/pages/alarm-center/typings/detail';
 import type { Access, Rule, Translate } from '@/pages/alarm-governance/typings';

@@ -2,15 +2,15 @@ import { type PropType, defineComponent } from 'vue';
 
 import { useI18n } from 'vue-i18n';
 
-import fatalIcon from './assets/fatal.svg';
-import { useDetailGovernance } from './hooks/use-governance';
-import { type GovernanceCard, isEffective } from './model';
+import fatalIcon from '../../assets/fatal.svg';
+import { useDetailGovernance } from '../../hooks/use-governance';
+import { type GovernanceCard, isEffective } from '../../utils/model';
 import { summaryFields } from '@/pages/alarm-governance/components/summary-fields';
 import { tagText } from '@/pages/alarm-governance/transform';
 
 import type { NoiseScope } from '@/pages/alarm-governance/typings';
 
-import './shared.scss';
+import '../../styles/shared.scss';
 import './action-result.scss';
 
 export const scopeLabels: Record<NoiseScope, string> = { ai: '不执行 AI 分析', dispatch: '不执行告警分派' };

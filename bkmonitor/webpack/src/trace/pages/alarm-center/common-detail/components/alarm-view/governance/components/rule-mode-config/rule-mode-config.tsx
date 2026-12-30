@@ -27,17 +27,17 @@ import { type PropType, type VNode, defineComponent, resolveDirective, withDirec
 
 import { useI18n } from 'vue-i18n';
 
-import { scopeLabels } from './action-result';
-import { useDetailGovernance } from './hooks/use-governance';
-import { type FieldKey, fieldState } from './presentation';
+import { scopeLabels } from '../action-result/action-result';
+import { useDetailGovernance } from '../../hooks/use-governance';
+import { type FieldKey, fieldState } from '../../utils/presentation';
 import { summaryFields } from '@/pages/alarm-governance/components/summary-fields';
 import { tagText } from '@/pages/alarm-governance/transform';
 
-import type { RuleRow } from './model';
+import type { RuleRow } from '../../utils/model';
 import type { Mode } from '@/pages/alarm-governance/typings';
 
 import './rule-mode-config.scss';
-import './shared.scss';
+import '../../styles/shared.scss';
 
 /**
  * 单条规则在本次匹配时的配置，只展示当前卡片处理方式相关的字段。

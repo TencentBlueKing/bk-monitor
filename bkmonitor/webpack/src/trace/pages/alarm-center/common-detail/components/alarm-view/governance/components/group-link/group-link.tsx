@@ -27,12 +27,12 @@ import { type PropType, defineComponent } from 'vue';
 
 import { useI18n } from 'vue-i18n';
 
-import openIcon from './assets/open.svg';
-import { useDetailGovernance } from './hooks/use-governance';
-import { groupTitle } from './presentation';
+import openIcon from '../../assets/open.svg';
+import { useDetailGovernance } from '../../hooks/use-governance';
+import { groupTitle } from '../../utils/presentation';
 import PriorityBadge from '@/pages/alarm-governance/components/priority-badge';
 
-import type { RuleGroupResult } from './model';
+import type { RuleGroupResult } from '../../utils/model';
 
 import './group-link.scss';
 
