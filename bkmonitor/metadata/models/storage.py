@@ -996,7 +996,7 @@ class ClusterInfo(models.Model):
                 for config in ClusterConfig.objects.filter(
                     namespace=BKBASE_NAMESPACE_BK_MONITOR, kind=DataLinkKind.VMSTORAGE.value
                 )
-                if config.origin_config.get("vm_query")
+                if (config.origin_config or {}).get("vm_query")
             }
         redis_client = RedisTools().client
         expected_keys = {f"{cls.REDIS_PREFIX_KEY}:{cluster_id}" for cluster_id in storage_by_id}
