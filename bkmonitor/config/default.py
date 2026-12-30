@@ -2128,6 +2128,10 @@ ENABLED_TARGET_CACHE_BK_BIZ_IDS = []
 # k8s灰度列表，关闭灰度: [0] 或删除该配置
 K8S_V2_BIZ_LIST = []
 
+# 指标视图首屏的 namespace 历史查询。并发需按统一查询容量单独开启。
+K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS = ["network", "performance"]
+K8S_NAMESPACE_HISTORY_WORKERS = 1
+
 # RUM 灰度列表，关闭灰度: [0] 或删除该配置
 RUM_BIZ_LIST = []
 

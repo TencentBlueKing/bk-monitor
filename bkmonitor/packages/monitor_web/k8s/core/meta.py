@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from contextlib import contextmanager
 from typing import Any
 
+from django.conf import settings
 from django.db.models import F, Max, Min, Value
 from django.db.models.functions import Concat
 from django.utils.functional import cached_property
@@ -35,10 +36,11 @@ from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
     K8S_HISTORY_WINDOW_SECONDS,
     K8S_RECENT_WINDOW_SECONDS,
-    empty_network_history_windows,
+    empty_namespace_history_windows,
     get_k8s_query_bounds,
     get_k8s_recent_point,
     get_k8s_short_window,
+    query_history_windows,
     query_k8s_promql_series,
 )
 
@@ -406,6 +408,7 @@ class K8sResourceMeta:
         *,
         count_mode="total",
         sort_series=None,
+        chart_scenario=None,
     ):
         """按排序列取资源。滚动列表多取一个候选探测下一页，图表只取 TopK。"""
         try:
@@ -449,23 +452,40 @@ class K8sResourceMeta:
                 # 按同一网格划分左闭右开区间，避免不足一分钟的尾差触发额外求值。
                 first, _ = get_k8s_query_bounds(start_time, end_time)
                 boundary, _ = get_k8s_query_bounds(query_start, end_time)
+                day = K8S_HISTORY_WINDOW_SECONDS
+                windows = range(boundary, first, -day)
+                if not windows:
+                    return
+                lower = max(first, boundary - day)
+                batch = query(lower, boundary, topk)
+                yield batch
+
+                # 消费方可在首日结束后停止。其余日期仅跳过已确认没有新资源的日段。
                 skip = set()
-                for index, upper in enumerate(range(boundary, first, -K8S_HISTORY_WINDOW_SECONDS)):
-                    if upper in skip:
-                        continue
-                    lower = max(first, upper - K8S_HISTORY_WINDOW_SECONDS)
-                    batch = query(lower, upper, topk)
-                    yield batch
-                    # 展示行不足时必须跨段比较。只缺下一页依据时仍按原逻辑逐段早停。
-                    if (
-                        index == 0
-                        and isinstance(self, K8sNamespaceMeta)
-                        and count_mode == "has_more"
-                        and method == "sum"
-                        and len(series) < page_size
-                        and lower - first >= 2 * K8S_HISTORY_WINDOW_SECONDS
-                    ):
-                        skip = self._empty_network_windows(order_by.lstrip("-"), series, batch, first, lower)
+                if (
+                    isinstance(self, K8sNamespaceMeta)
+                    and method == "sum"
+                    and len(series) < page_size
+                    and lower - first >= 2 * day
+                    and (
+                        count_mode == "has_more"
+                        or (chart_scenario and chart_scenario in settings.K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS)
+                    )
+                ):
+                    skip = self._empty_namespace_windows(
+                        order_by.lstrip("-"), series, batch, first, lower, chart_scenario
+                    )
+
+                remaining = (upper for upper in windows[1:] if upper not in skip)
+                workers = str(settings.K8S_NAMESPACE_HISTORY_WORKERS) if chart_scenario else "1"
+                if workers not in {"2", "3", "4"}:
+                    for upper in remaining:
+                        yield query(max(first, upper - day), upper, topk)
+                    return
+                # 过滤器可能持有可变状态，在请求线程构造一次，工作线程只接收查询参数。
+                promql = self.meta_prom_by_sort(order_by=order_by, page_size=topk)
+                bounds = [(max(first, upper - day), upper) for upper in remaining]
+                yield from query_history_windows(self.bk_biz_id, promql, bounds, int(workers))
 
             current, historical, empty = self._classify_promql_series(batches(), page_size, count_mode)
             reverse = order_by.startswith("-")
@@ -1587,14 +1607,17 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
         self.column_mapping = {"pod_name": "name", "service": "name", "ingress": "name"}
         return self.get_from_meta()
 
-    def _empty_network_windows(self, column, tail, recent, first, upper) -> set[int]:
+    def _empty_namespace_windows(self, column, tail, recent, first, upper, chart_scenario) -> set[int]:
         # 只为小集合做一次探测，限制排除正则的规模和单次查询覆盖的天数。
         if not 0 < len(tail) <= 20 or len(tail) != len(recent) or upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
             return set()
-        # 仅处理直接从网络计数器按 namespace 聚合的列，不推断关联或比率的历史身份。
+        # 仅处理直接从计数器按 namespace 聚合的列，不推断关联或比率的历史身份。
         if self.federated_resource_filter is not None:
             return set()
-        if column not in {
+        if chart_scenario == "performance":
+            if column != "container_cpu_usage_seconds_total":
+                return set()
+        elif column not in {
             "nw_container_network_receive_bytes_total",
             "nw_container_network_transmit_bytes_total",
             "nw_container_network_receive_packets_total",
@@ -1625,8 +1648,10 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
             return set()
         # 已见时序的最后有效点不会再变。排除条件仅用于存在性探测，绝不能下推到 TopK 排序。
         names = "|".join(escape_promql_regex(ns) for ns in sorted(known))
-        selector = f'{self.clean_metric_name(column)}{{{self.pod_filters.filter_string()},namespace!~"^({names})$"}}'
-        return empty_network_history_windows(self.bk_biz_id, selector, first, upper, tail.table_ids)
+        # 与 tpl_prom_with_rate / nw_tpl_prom_with_rate 使用相同的原始选择器。
+        filters = self.filter if chart_scenario == "performance" else self.pod_filters
+        selector = f'{self.clean_metric_name(column)}{{{filters.filter_string()},namespace!~"^({names})$"}}'
+        return empty_namespace_history_windows(self.bk_biz_id, selector, first, upper, tail.table_ids)
 
     def nw_tpl_prom_with_rate(self, metric_name, exclude="container_exclude"):
         metric_name = self.clean_metric_name(metric_name)
