@@ -48,12 +48,13 @@ from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.models import ArchiveConfig, CollectorConfig, RestoreConfig
 from apps.log_search.constants import (
     DEFAULT_TIME_FIELD,
+    IndexSetDataType,
     InnerTag,
     TimeFieldTypeEnum,
     TimeFieldUnitEnum,
 )
 from apps.log_search.handlers.index_set import IndexSetHandler
-from apps.log_search.models import LogIndexSetData, Scenario
+from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario
 from apps.utils.db import array_group, array_hash
 from apps.utils.function import ignored
 from apps.utils.local import get_local_param, get_request_username
@@ -78,6 +79,51 @@ class ArchiveHandler:
     def to_user_time_format(cls, time):
         return format_user_time_zone(time, get_local_param("time_zone"))
 
+    @staticmethod
+    def _get_index_set_data_queryset(index_set_id):
+        """获取索引集归档关联的结果表明细。
+
+        仅当索引集本身已软删除时回退读取历史明细，兼容已归档配置的删除与回溯；
+        活跃索引集继续使用默认 Manager 过滤软删记录，避免将历史已删结果表写入归档配置。
+
+        :param index_set_id: 索引集 ID
+        :return: LogIndexSetData 查询集（仅 type=result_table）
+        """
+        index_set_deleted = LogIndexSet.origin_objects.filter(
+            index_set_id=int(index_set_id),
+            is_deleted=True,
+        ).exists()
+        manager = LogIndexSetData.origin_objects if index_set_deleted else LogIndexSetData.objects
+        return manager.filter(
+            index_set_id=int(index_set_id),
+            type=IndexSetDataType.RESULT_TABLE.value,
+        )
+
+    @staticmethod
+    def _get_index_set_data_objs(index_set_ids):
+        """批量获取索引集归档关联的结果表明细。
+
+        固定 2 次查询：一次查询已软删索引集 ID，一次查询 origin_objects 明细；
+        活跃索引集在 Python 侧过滤掉软删明细，已软删索引集返回历史明细。
+
+        :param index_set_ids: 索引集 ID 列表
+        :return: 满足归档明细口径的 LogIndexSetData 对象列表
+        """
+        index_set_ids = [int(item) for item in index_set_ids]
+        if not index_set_ids:
+            return []
+        deleted_index_set_ids = set(
+            LogIndexSet.origin_objects.filter(
+                index_set_id__in=index_set_ids,
+                is_deleted=True,
+            ).values_list("index_set_id", flat=True)
+        )
+        rows = LogIndexSetData.origin_objects.filter(
+            index_set_id__in=index_set_ids,
+            type=IndexSetDataType.RESULT_TABLE.value,
+        )
+        return [row for row in rows if not row.is_deleted or row.index_set_id in deleted_index_set_ids]
+
     @classmethod
     def list(cls, archives):
         """
@@ -95,7 +141,7 @@ class ArchiveHandler:
                 table_ids.append(_obj.table_id)
             else:
                 index_set_ids.append(_obj.instance_id)
-        log_index_set_data_objs = LogIndexSetData.objects.filter(index_set_id__in=index_set_ids)
+        log_index_set_data_objs = cls._get_index_set_data_objs(index_set_ids)
         index_set_table_ids = [_obj.result_table_id for _obj in log_index_set_data_objs]
 
         table_ids.extend(index_set_table_ids)
@@ -136,7 +182,7 @@ class ArchiveHandler:
         """
         if self.archive.instance_type == ArchiveInstanceType.INDEX_SET.value:
             table_ids = list(
-                LogIndexSetData.objects.filter(index_set_id=self.archive.instance_id).values_list(
+                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
                     "result_table_id", flat=True
                 )
             )
@@ -254,7 +300,7 @@ class ArchiveHandler:
             TransferApi.delete_result_table_snapshot({"table_id": self.archive.table_id})
         else:
             table_ids = list(
-                LogIndexSetData.objects.filter(index_set_id=self.archive.instance_id).values_list(
+                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
                     "result_table_id", flat=True
                 )
             )
@@ -431,7 +477,7 @@ class ArchiveHandler:
         result_errors = list()
         if self.archive.instance_type == ArchiveInstanceType.INDEX_SET.value:
             table_ids = list(
-                LogIndexSetData.objects.filter(index_set_id=self.archive.instance_id).values_list(
+                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
                     "result_table_id", flat=True
                 )
             )
@@ -522,7 +568,7 @@ class ArchiveHandler:
         index_set_name = _("[回溯]") + index_set_name
         if self.archive.instance_type == ArchiveInstanceType.INDEX_SET.value:
             table_ids = list(
-                LogIndexSetData.objects.filter(index_set_id=self.archive.instance_id).values_list(
+                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
                     "result_table_id", flat=True
                 )
             )
@@ -704,7 +750,7 @@ class ArchiveHandler:
     def archive_state(self):
         if self.archive.instance_type == ArchiveInstanceType.INDEX_SET.value:
             table_ids = list(
-                LogIndexSetData.objects.filter(index_set_id=self.archive.instance_id).values_list(
+                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
                     "result_table_id", flat=True
                 )
             )
