@@ -142,3 +142,76 @@ class TestBuildBinding(SimpleTestCase):
         runtime = LogClusteringRuntime(index_set_id=1, kafka_binding=KAFKA_BINDING)
 
         self.assertNotIn("max_message_bytes", build_binding(runtime, build_clustering_config("log", [])))
+
+
+class TestNestedNegativeFilterCompatibility(SimpleTestCase):
+    def test_keeps_missing_field_branch_inside_its_original_condition(self):
+        conditions = [
+            {"fields_name": "category", "op": "=", "value": "wanted"},
+            {"fields_name": "meta.disabled", "op": "!=", "value": ["yes", "unknown"], "logic_operator": "and"},
+            {"fields_name": "labels.name", "op": "not contains", "value": "fixture", "logic_operator": "or"},
+            {"fields_name": "info.partition", "op": "not_starts_with", "value": "tmp-", "logic_operator": "and"},
+        ]
+
+        converted = convert_filter_rules(conditions)
+
+        self.assertEqual(converted[0], {"key": "category", "method": "eq", "value": ["wanted"], "condition": ""})
+        for pos, method, values in (
+            (1, "neq", ["yes", "unknown"]),
+            (2, "exclude", ["fixture"]),
+            (3, "not_starts_with", ["tmp-"]),
+        ):
+            condition = conditions[pos]
+            key = condition["fields_name"]
+            self.assertEqual(
+                converted[pos],
+                {
+                    "condition": condition["logic_operator"],
+                    "rules": [
+                        {"key": key, "method": "not_exists", "value": [], "condition": ""},
+                        {"key": key, "method": method, "value": values, "condition": "or"},
+                    ],
+                },
+            )
+
+    def test_legacy_not_like_is_grouped_using_the_resolved_method(self):
+        for pattern, method in (
+            ("token", "neq"),
+            ("%token%", "exclude"),
+            ("token%", "not_starts_with"),
+            ("%token", "not_ends_with"),
+        ):
+            with self.subTest(pattern=pattern):
+                key = "info.name"
+                positive = convert_filter_rules([{"fields_name": key, "op": "LIKE", "value": pattern}])[0]
+                negative = convert_filter_rules([{"fields_name": key, "op": "NOT LIKE", "value": pattern}])[0]
+                self.assertNotIn("rules", positive)
+                self.assertEqual(positive["value"], ["token"])
+                self.assertEqual(negative["condition"], "")
+                self.assertEqual(
+                    negative["rules"],
+                    [
+                        {"key": key, "method": "not_exists", "value": [], "condition": ""},
+                        {"key": key, "method": method, "value": ["token"], "condition": "or"},
+                    ],
+                )
+
+    def test_top_level_is_strict_and_explicit_boolean_can_override_default(self):
+        top = {"fields_name": "label", "op": "!=", "value": "discard"}
+        nested = {**top, "fields_name": "meta.label", "match_missing": False}
+        self.assertEqual(convert_filter_rules([top])[0]["method"], "neq")
+        self.assertEqual(convert_filter_rules([nested])[0]["method"], "neq")
+        self.assertEqual(convert_filter_rules([{**top, "match_missing": True}])[0]["rules"][0]["method"], "not_exists")
+        for rule in ({**top, "match_missing": "false"}, {**top, "match_missing": True, "op": "="}):
+            with self.subTest(rule=rule), self.assertRaises(QuixClusteringParamsInvalidException):
+                convert_filter_rules([rule])
+
+    def test_leaf_limit_accounts_for_expansion(self):
+        negative = {"fields_name": "meta.label", "op": "not_ends_with", "value": "suffix"}
+        positive = {"fields_name": "class", "op": "=", "value": "wanted"}
+        self.assertEqual(len(convert_filter_rules([negative] * 25)), 25)
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            convert_filter_rules([negative] * 25 + [positive])
+        self.assertEqual(len(convert_filter_rules([positive] * 50)), 50)
+        with self.assertRaises(QuixClusteringParamsInvalidException):
+            convert_filter_rules([positive] * 51)
