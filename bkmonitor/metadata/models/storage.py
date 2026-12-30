@@ -4824,8 +4824,15 @@ class ESStorage(models.Model, StorageResultTable):
             client = self.es_client
 
         deleting = task.operation == ESIndexOperation.DELETE
-        if deleting and (name in json.loads(self.long_term_storage_settings or "[]") or not self.can_delete()):
-            return False
+        if deleting:
+            try:
+                long_term_indices = json.loads(self.long_term_storage_settings or "[]")
+            except (TypeError, ValueError):
+                long_term_indices = []
+            if not isinstance(long_term_indices, list):
+                long_term_indices = []
+            if name in long_term_indices or not self.can_delete():
+                return False
 
         if task.reason == "EMPTY":
             # 比较最新索引需要读取同表别名，文档与未刷新写入统计只查询目标索引。

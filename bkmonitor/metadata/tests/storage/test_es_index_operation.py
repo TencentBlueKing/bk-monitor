@@ -67,18 +67,33 @@ def test_intervals_and_cooldown_restart(storage, mocker):
     assert Operation.take_next(1, {}).operation == Operation.DELETE
 
 
-def test_retry_does_not_reset_on_rotation(storage, mocker):
+@pytest.mark.parametrize("reason", ["EXPIRED", "HISTORY", "WARM"])
+def test_rotation_preserves_pending_retries_and_reopens_failed(storage, mocker, reason):
     clock = mocker.patch("metadata.models.es_index_operation.timezone.now", return_value=timezone.now())
-    Operation.mark(storage, 1, ["a"], "EXPIRED")
+    Operation.mark(storage, 1, ["a"], reason)
     for attempt in range(1, 4):
         task = Operation.take_next(1, {})
         task.finish("Timeout")
-        Operation.mark(storage, 1, ["a"], "EXPIRED")
-        assert Operation.take_next(1, {}) is None
-        clock.return_value += timedelta(minutes=attempt)
+        if attempt < 3:
+            retry_at = task.next_retry_at
+            Operation.mark(storage, 1, ["a"], reason)
+            task.refresh_from_db()
+            assert task.attempts == attempt
+            assert task.next_retry_at == retry_at
+            assert Operation.take_next(1, {}) is None
+        clock.return_value += timedelta(minutes=2)
     task.refresh_from_db()
     assert task.status == Operation.FAILED
     assert task.attempts == 3
+    assert Operation.take_next(1, {}) is None
+
+    Operation.mark(storage, 1, ["a"], reason)
+    task.refresh_from_db()
+    assert task.status == Operation.PENDING
+    assert task.attempts == 0
+    assert task.last_error == ""
+    assert task.finished_at is None
+    assert Operation.take_next(1, {}).pk == task.pk
 
 
 def test_interrupted_request_honors_cooldown(storage):
@@ -170,6 +185,16 @@ def test_worker_timeout_then_missing_index(storage, worker, mocker):
     clock.return_value += timedelta(minutes=1)
     execute_es_index_operation(1)
     assert Operation.objects.get().status == Operation.CANCELLED
+
+
+@pytest.mark.parametrize("raw", ["{", "null", "42", f'"{FIRST}"', f'{{"{FIRST}": true}}'])
+def test_invalid_long_term_settings_do_not_block_expiry(storage, worker, raw):
+    storage.long_term_storage_settings = raw
+    storage.save()
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    execute_es_index_operation(1)
+    worker.indices.delete.assert_called_once_with(index=FIRST)
+    assert Operation.objects.get().status == Operation.DONE
 
 
 @pytest.mark.parametrize("change", ["retention", "write_alias", "long_term", "cluster", "missing", "snapshot"])
