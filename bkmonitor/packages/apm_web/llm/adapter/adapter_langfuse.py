@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from django.db.models import Q
+
 from constants.apm import LLMProduct
 
 from .fields import OPERATION_NAME_ALIASES, MessageFields
@@ -44,6 +46,10 @@ MESSAGE_FIELDS = MessageFields(
     tool=("langfuse.observation.input",),
 )
 
+OBSERVATION_TYPE = "attributes.langfuse.observation.type"
+ROOT_TYPES = ("span", "agent", "chain")
+APP_ROOT_FILTER = Q(**{"attributes.langfuse.internal.is_app_root": "true", OBSERVATION_TYPE: list(ROOT_TYPES)})
+
 
 def _parse(value: Any) -> Any:
     if not isinstance(value, str):
@@ -58,7 +64,7 @@ def is_app_root(attrs: dict[str, Any]) -> bool:
     # 同一轮的 event 也可能带根标记，不能用它判定回答。
     if attrs.get("langfuse.internal.is_app_root") is not True:
         return False
-    return str(attrs.get("langfuse.observation.type", "")).lower() in ("span", "agent", "chain")
+    return str(attrs.get("langfuse.observation.type", "")).lower() in ROOT_TYPES
 
 
 def _text_part(value: Any) -> dict[str, Any] | None:

@@ -49,6 +49,7 @@ _TOOL_FIELDS = (
     "gen_ai.tool.call.result",
 )
 _SESSION_ID = "attributes.gen_ai.conversation.id"
+PREVIEW_ORDER = ("start_time asc", "end_time desc", "span_id asc")
 
 _PRODUCT_FIELDS = {
     LLMProduct.AGENTLENS.value: adapter_agentlens.MESSAGE_FIELDS,
@@ -107,11 +108,6 @@ def preview_filter(products: Collection[str], *, model: bool = False) -> Q:
             condition |= Q(**{"attributes.traceloop.span.kind": ["agent", "workflow"]})
             condition |= Q(**{"attributes.chain.type": ["workflow"]}) | Q(span_name="chain.workflow")
     return condition
-
-
-def preview_order(products: Collection[str]) -> list[str]:
-    root = ["attributes.langfuse.internal.is_app_root desc"] if LLMProduct.LANGFUSE.value in products else []
-    return [*root, "start_time asc", "end_time desc", "span_id asc"]
 
 
 def adapt_messages(raw: list[Span], entity_set: EntitySet) -> list[Span]:

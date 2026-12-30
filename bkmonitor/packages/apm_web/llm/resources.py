@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import logging
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
+from itertools import chain
 from typing import Any
 
 from django.db.models import Q
@@ -24,7 +25,7 @@ from core.drf_resource import Resource, api
 
 from apm_web.handlers.metric_group import GroupEnum, MetricGroupRegistry
 from apm_web.handlers.trace_handler.query import QueryHandler, QueryStringBuilder, SpanQueryTransformer
-from apm_web.llm.adapter import adapt_spans, message_fields
+from apm_web.llm.adapter import adapt_spans, adapter_langfuse, message_fields
 from apm_web.llm.adapter.answer import MainCall
 from apm_web.llm.adapter.fields import (
     AGENT_CANDIDATE_Q,
@@ -53,6 +54,28 @@ from bkmonitor.utils.time_tools import TIME_ABBREVIATION_MATCH
 
 
 logger = logging.getLogger(__name__)
+
+
+def _prefer_langfuse_roots(
+    query: LLMQuery, previews: list[dict[str, Any]], trace_ids: set[str], fields: Sequence[str] = ()
+) -> list[dict[str, Any]]:
+    """部分索引没有根标记的映射，不能用它排序。复用首尾已命中的根，仅对其余 Langfuse 调用批量补查。"""
+    if not trace_ids:
+        return previews
+    roots = [row for row in previews if adapter_langfuse.is_app_root(row["attributes"])]
+    missing = trace_ids.intersection(row["trace_id"] for row in previews) - {row["trace_id"] for row in roots}
+    if missing:
+        roots.extend(
+            query.query_trace_preview(
+                sorted(missing),
+                extra_filter=adapter_langfuse.APP_ROOT_FILTER,
+                sort=list(message_fields.PREVIEW_ORDER),
+                fields=fields,
+            )
+        )
+    # 没有根标记的历史数据保留原来的时间预览。
+    found = {row["trace_id"] for row in roots}
+    return roots + [row for row in previews if row["trace_id"] not in found]
 
 
 class ListTracesResource(Resource):
@@ -113,14 +136,9 @@ class ListTracesResource(Resource):
             name for name, span_type in SPAN_TYPES.items() if span_type in {SpanType.AGENT, SpanType.LLM}
         ]
         extra_filter: Q = operation_query(product, operations)
-        # Langfuse 的会话、用户与首轮问答只挂在应用根节点上，而子 Span 可能与根节点同时开始、晚于根节点结束，
-        # 仅按时间排序选不中根节点；未上报该字段的 Span 排在最后，没有根节点时退回按时间选取。
-        root_first: list[str] = (
-            ["attributes.langfuse.internal.is_app_root desc"] if product == LLMProduct.LANGFUSE.value else []
-        )
         # 保留纯模型 Trace 的首尾预览；时间相同时优先选覆盖范围更大的外层 Agent。
-        input_sort = [*root_first, "start_time asc", "end_time desc"]
-        output_sort = [*root_first, "end_time desc", "start_time asc"]
+        input_sort = ["start_time asc", "end_time desc"]
+        output_sort = ["end_time desc", "start_time asc"]
         # 统计按需查询并去重；get() 传播异常，不能把失败伪装成空预览或零 Token。
         cal_types = tuple(dict.fromkeys(cal_types))
         preview_options: dict[str, Any] = {}
@@ -163,6 +181,8 @@ class ListTracesResource(Resource):
             }
             error_trace_ids: set[str] = {record[OtlpKey.TRACE_ID] for record in errors.get()}
 
+        if product == LLMProduct.LANGFUSE.value:
+            previews = _prefer_langfuse_roots(span_query, previews, set(trace_ids), **preview_options)
         spans_by_trace: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         for span in previews:
             trace_id = span[OtlpKey.TRACE_ID]
@@ -444,10 +464,12 @@ class ListSessionMessagesResource(Resource):
 
     @staticmethod
     def _session(query: LLMQuery, entity_set: EntitySet, products: set[str], session_id: str) -> dict[str, Any]:
+        has_langfuse = LLMProduct.LANGFUSE.value in products
         records = query.query_group_trace_list(
             group_field="attributes.gen_ai.conversation.id",
             group_ids=[session_id],
             possible_group_fields=message_fields.session_keys(products),
+            extra_fields=(adapter_langfuse.OBSERVATION_TYPE,) if has_langfuse else (),
         )
         if len(records) >= query.QUERY_MAX_LIMIT:
             raise serializers.ValidationError("会话达到单次查询上限，无法还原完整问答")
@@ -456,12 +478,21 @@ class ListSessionMessagesResource(Resource):
         def preview(ids: list[str], mode: str) -> list[dict[str, Any]]:
             if not ids:
                 return []
+            fields = message_fields.query_fields(products, mode)
             rows = query.query_trace_preview(
                 ids,
                 extra_filter=message_fields.preview_filter(products, model=mode != "session"),
-                sort=["end_time desc", "span_id desc"] if mode == "output" else message_fields.preview_order(products),
-                fields=message_fields.query_fields(products, mode),
+                sort=["end_time desc", "span_id desc"] if mode == "output" else list(message_fields.PREVIEW_ORDER),
+                fields=fields,
             )
+            if mode == "session" and has_langfuse:
+                # 跨服务时，会话 ID 所在的 Span 和按时间选中的 Agent 可能来自不同产品。
+                langfuse_ids = {
+                    row["trace_id"]
+                    for row in chain(records, rows)
+                    if row.get("trace_id") and LLMQuery.get_field_value(row, adapter_langfuse.OBSERVATION_TYPE)
+                }
+                rows = _prefer_langfuse_roots(query, rows, langfuse_ids, fields)
             kind = SpanType.AGENT if mode == "session" else SpanType.LLM
             return [s for s in message_fields.adapt_messages(rows, entity_set) if s.get("span_type") == kind]
 

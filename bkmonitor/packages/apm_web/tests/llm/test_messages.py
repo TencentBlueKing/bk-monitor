@@ -343,6 +343,58 @@ def test_session_fetches_only_one_agent_per_turn_and_checks_session(query):
     assert ListSessionMessagesResource().request(params)["messages"] == []
 
 
+@pytest.mark.parametrize("cross_service", [False, True])
+def test_mixed_application_only_checks_roots_for_langfuse_traces(query, cross_service):
+    topology = SimpleNamespace(
+        service_names=["demo", "other"],
+        get_system=lambda name: {"is_support_llm": True, "product": "default" if name == "demo" else "langfuse"},
+    )
+    records = [{"trace_id": "standard"}]
+    main = span("main", "invoke_agent", **{INPUT: [text_message("user", "standard")]})
+    agents = [{**main, "trace_id": "standard"}]
+    results = [agents]
+    if cross_service:
+        root = _product_spans("langfuse")[0]
+        root["resource"]["service.name"] = "other"
+        records.append({"trace_id": "trace", "attributes.langfuse.observation.type": "span"})
+        agents.append(main)
+        results.append([root])
+    query.query_group_trace_list.return_value = records
+    query.query_trace_preview.side_effect = results
+    with patch("apm_web.llm.resources.EntitySet", return_value=topology):
+        data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
+    assert "attributes.langfuse.observation.type" in query.query_group_trace_list.call_args.kwargs["extra_fields"]
+    assert [m["content"] for m in data["messages"]] == (["q", "a", "standard"] if cross_service else ["standard"])
+    for call in query.query_trace_preview.call_args_list:
+        assert call.kwargs["sort"] == ["start_time asc", "end_time desc", "span_id asc"]
+    if cross_service:
+        assert query.query_trace_preview.call_args.args == (["trace"],)
+    else:
+        query.query_trace_preview.assert_called_once()
+
+
+@pytest.mark.parametrize("query", ["langfuse"], indirect=True)
+def test_session_prefers_langfuse_roots_in_one_batch_and_keeps_unmarked_agents(query):
+    root = _product_spans("langfuse")[0]
+    child = span("child", "", "root")
+    child["attributes"] = {"langfuse.observation.type": "agent", "langfuse.observation.input": "child"}
+    unmarked = {
+        **child,
+        "trace_id": "unmarked",
+        "attributes": {**child["attributes"], "langfuse.observation.input": "q2"},
+    }
+    query.query_group_trace_list.return_value = [{"trace_id": "trace"}, {"trace_id": "unmarked"}]
+    query.query_trace_preview.side_effect = [[child, unmarked], [root]]
+    data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
+    assert [m["content"] for m in data["messages"]] == ["q", "a", "q2"]
+    first, second = query.query_trace_preview.call_args_list
+    assert set(second.args[0]) == {"trace", "unmarked"}
+    assert second.kwargs["fields"] == first.kwargs["fields"]
+    filters = {c["key"]: c["value"] for c in q_to_conditions(second.kwargs["extra_filter"])}
+    assert filters["attributes.langfuse.internal.is_app_root"] == ["true"]
+    assert set(filters["attributes.langfuse.observation.type"]) == {"span", "agent", "chain"}
+
+
 def test_process_queries_once_and_fails_instead_of_returning_partial_trace(query):
     row = model("m", "root")
     query.query_by_group_ids.return_value = [span("root", "invoke_agent"), row, row, tool("t", "root")]
@@ -475,6 +527,7 @@ def test_single_model_can_be_both_previews_after_projection(query, request):
         ]
 
     def preview(ids, *, extra_filter, sort, fields):
+        assert all(not field.startswith("attributes.") for field in sort)
         if query.query_trace_preview.call_count == 1:
             return []
         if sort[0] == "end_time desc":
@@ -484,9 +537,12 @@ def test_single_model_can_be_both_previews_after_projection(query, request):
         return _project([chat], fields)
 
     query.query_group_trace_list.return_value = [{"trace_id": "trace"}]
+    if product == "langfuse":
+        query.query_group_trace_list.return_value[0]["attributes.langfuse.observation.type"] = "generation"
     query.query_trace_preview.side_effect = preview
     data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
     assert [m["content"] for m in data["messages"]] == ["q", "answer"]
+    assert query.query_trace_preview.call_count == 3
     query.query_by_group_ids.assert_not_called()
 
 

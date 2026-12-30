@@ -269,7 +269,41 @@ class FlowLoadingTests(TestCase):
             aborted_attrs=attrs,
         )
         for call in self.query.query_trace_preview.call_args_list:
-            self.assertEqual(call.kwargs["sort"][0], "attributes.langfuse.internal.is_app_root desc")
+            self.assertIn(call.kwargs["sort"][0], ("start_time asc", "end_time desc"))
+
+    def test_langfuse_list_reuses_root_when_child_ends_later(self):
+        root = {
+            **self.source,
+            "attributes": {
+                "langfuse.observation.type": "span",
+                "langfuse.internal.is_app_root": True,
+                "langfuse.observation.output": "回答",
+            },
+        }
+        child = {
+            **self.source,
+            "span_id": "child",
+            "end_time": 3,
+            "attributes": {"langfuse.observation.type": "generation", "langfuse.observation.output": "中间结果"},
+        }
+        self.topology.get_system.return_value = {"is_support_llm": True, "product": "langfuse"}
+        self.query.query_trace_preview.side_effect = lambda ids, **kw: [
+            child if kw["sort"][0] == "end_time desc" else root
+        ]
+        self.query.query_trace_errors.return_value = []
+        item = next(
+            ListTracesResource.iter_trace_items(
+                bk_biz_id=11,
+                app_name="demo",
+                span_query=self.query,
+                entity_set=self.topology,
+                trace_ids=["trace-1"],
+                product="langfuse",
+                cal_types=(),
+            )
+        )
+        self.assertEqual(self.query.query_trace_preview.call_count, 2)
+        self.assertEqual((item["output"], item["end_time"]), ("回答", 2))
 
     def test_legacy_aidev_agent_does_not_override_span_error_after_conversion(self):
         self.topology.get_system.return_value = {"is_support_llm": True, "product": "aidev"}
