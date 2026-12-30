@@ -15,7 +15,7 @@ import pytest
 from django.utils import timezone
 
 from metadata.models import ESIndexOperation as Operation
-from metadata.models import ESStorage
+from metadata.models import ESStorage, StorageClusterRecord
 from metadata.task.config_refresh import refresh_es_index_operations
 from metadata.task.tasks import execute_es_index_operation
 
@@ -105,20 +105,26 @@ def test_dispatch_and_pause(storage, mocker, settings):
     dispatch.assert_called_once_with(1)
 
 
+FIRST = "v2_demo_table_20000101_0"
+SECOND = "v2_demo_table_20000102_0"
+
+
 @pytest.fixture
 def worker(settings, mocker):
     settings.ES_INDEX_MAINTENANCE_CONFIG = {"cluster_ids": [1]}
     mocker.patch("metadata.task.tasks.renewing_share_lock", side_effect=lambda *a: nullcontext(lambda: None))
-    return mocker.patch("metadata.models.storage.es_tools.get_client").return_value
+    client = mocker.patch("metadata.models.storage.es_tools.get_client").return_value
+    client.indices.get_alias.side_effect = lambda index: {index: {"aliases": {}}}
+    return client
 
 
 def test_worker_targets_one_index(storage, worker, settings):
-    Operation.mark(storage, 1, ["a", "b"], "EXPIRED")
+    Operation.mark(storage, 1, [FIRST, SECOND], "EXPIRED")
     execute_es_index_operation(1)
     execute_es_index_operation(1)
-    worker.indices.delete.assert_called_once_with(index="a")
-    assert Operation.objects.get(index_name="a").status == Operation.DONE
-    assert Operation.objects.get(index_name="b").status == Operation.PENDING
+    worker.indices.delete.assert_called_once_with(index=FIRST)
+    assert Operation.objects.get(index_name=FIRST).status == Operation.DONE
+    assert Operation.objects.get(index_name=SECOND).status == Operation.PENDING
     settings.ES_INDEX_MAINTENANCE_CONFIG["overrides"] = {"1": {"delete_interval_seconds": 0}}
     execute_es_index_operation(1)
     assert worker.indices.delete.call_count == 2
@@ -132,18 +138,18 @@ def test_worker_allocate_one(storage, worker, mocker):
         "allocation_type": "require",
     }
     storage.save()
-    Operation.mark(storage, 1, ["a", "b"], "WARM")
+    Operation.mark(storage, 1, [FIRST, SECOND], "WARM")
     indices = mocker.patch("metadata.models.storage.IndexList")
-    indices.return_value.indices = ["a"]
+    indices.return_value.indices = [FIRST]
     allocation = mocker.patch("metadata.models.storage.curator.Allocation")
     execute_es_index_operation(1)
-    indices.assert_called_once_with(worker, index_names=["a"])
+    indices.assert_called_once_with(worker, index_names=[FIRST])
     allocation.return_value.do_action.assert_called_once_with()
-    assert Operation.objects.get(index_name="a").status == Operation.DONE
+    assert Operation.objects.get(index_name=FIRST).status == Operation.DONE
 
 
 def test_worker_no_lock_or_blacklisted(storage, worker, settings, mocker):
-    Operation.mark(storage, 1, ["a"], "EMPTY")
+    Operation.mark(storage, 1, [FIRST], "EMPTY")
     settings.ES_CLUSTER_BLACKLIST = [1]
     execute_es_index_operation(1)
     settings.ES_CLUSTER_BLACKLIST = []
@@ -157,10 +163,105 @@ def test_worker_timeout_then_missing_index(storage, worker, mocker):
     from elasticsearch import NotFoundError
 
     clock = mocker.patch("metadata.models.es_index_operation.timezone.now", return_value=timezone.now())
-    Operation.mark(storage, 1, ["a"], "EXPIRED")
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
     worker.indices.delete.side_effect = [TimeoutError(), NotFoundError(404, "missing", None)]
     execute_es_index_operation(1)
     assert Operation.objects.get().last_error == "TimeoutError"
     clock.return_value += timedelta(minutes=1)
     execute_es_index_operation(1)
+    assert Operation.objects.get().status == Operation.CANCELLED
+
+
+@pytest.mark.parametrize("change", ["retention", "write_alias", "long_term", "cluster", "missing", "snapshot"])
+def test_cancel_expired_when_conditions_change(storage, worker, change, mocker):
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    if change == "retention":
+        yesterday = (storage.now - timedelta(days=2)).strftime("%Y%m%d")
+        worker.indices.get_alias.side_effect = lambda index: {index: {"aliases": {f"demo_table_{yesterday}_read": {}}}}
+        storage.retention = 30
+    elif change == "write_alias":
+        alias = f"write_{storage.now:%Y%m%d}_demo_table"
+        worker.indices.get_alias.side_effect = lambda index: {index: {"aliases": {alias: {}}}}
+    elif change == "long_term":
+        storage.long_term_storage_settings = f'["{FIRST}"]'
+    elif change == "cluster":
+        storage.storage_cluster_id = 2
+    elif change == "missing":
+        worker.indices.get_alias.side_effect = lambda index: {}
+    elif change == "snapshot":
+        mocker.patch.object(ESStorage, "can_delete", return_value=True)
+        mocker.patch.object(ESStorage, "have_snapshot_conf", new_callable=mocker.PropertyMock, return_value=True)
+    storage.save()
+    execute_es_index_operation(1)
+    worker.indices.delete.assert_not_called()
+    assert Operation.objects.get().status == Operation.CANCELLED
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_empty_index_rechecks_unrefreshed_writes(storage, worker, written):
+    Operation.mark(storage, 1, [FIRST], "EMPTY")
+    worker.indices.get_alias.side_effect = lambda index: {FIRST: {"aliases": {}}, SECOND: {"aliases": {}}}
+    primary = {"docs": {"count": 0}, "indexing": {"index_total": int(written), "index_current": 0}}
+    worker.indices.stats.return_value = {
+        "_shards": {"successful": 1, "total": 1},
+        "indices": {FIRST: {"primaries": primary}},
+    }
+    execute_es_index_operation(1)
+    worker.indices.stats.assert_called_once_with(index=FIRST, metric="docs,indexing")
+    if written:
+        worker.indices.delete.assert_not_called()
+    else:
+        worker.indices.delete.assert_called_once_with(index=FIRST)
+
+
+@pytest.mark.parametrize("moved_back", [True, False])
+def test_history_rechecks_target(storage, worker, moved_back):
+    storage.storage_cluster_id = 2
+    storage.save()
+    record = StorageClusterRecord.objects.create(table_id=storage.table_id, cluster_id=1, is_current=False)
+    Operation.mark(storage, 1, [FIRST], "HISTORY")
+    if moved_back:
+        record.is_current = True
+        record.save()
+        storage.storage_cluster_id = 1
+        storage.save()
+    execute_es_index_operation(1)
+    if moved_back:
+        worker.indices.delete.assert_not_called()
+    else:
+        worker.indices.delete.assert_called_once_with(index=FIRST)
+
+
+def test_recheck_failure_retries_without_deleting(storage, worker):
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    worker.indices.get_alias.side_effect = TimeoutError()
+    execute_es_index_operation(1)
+    worker.indices.delete.assert_not_called()
+    assert Operation.objects.get().status == Operation.PENDING
+
+
+def test_cancel_disabled_reallocation(storage, worker, mocker):
+    Operation.mark(storage, 1, [FIRST], "WARM")
+    allocation = mocker.patch("metadata.models.storage.curator.Allocation")
+    execute_es_index_operation(1)
+    allocation.assert_not_called()
+    assert Operation.objects.get().status == Operation.CANCELLED
+
+
+def test_retention_extended_after_alias_removal(storage, worker):
+    recent = f"v2_demo_table_{storage.now - timedelta(days=10):%Y%m%d}_0"
+    Operation.mark(storage, 1, [recent], "EXPIRED")
+    storage.retention = 30
+    storage.save()
+    execute_es_index_operation(1)
+    worker.indices.delete.assert_not_called()
+    assert Operation.objects.get().status == Operation.CANCELLED
+
+
+def test_latest_empty_index_is_preserved(storage, worker):
+    Operation.mark(storage, 1, [SECOND], "EMPTY")
+    worker.indices.get_alias.side_effect = lambda index: {FIRST: {"aliases": {}}, SECOND: {"aliases": {}}}
+    execute_es_index_operation(1)
+    worker.indices.stats.assert_not_called()
+    worker.indices.delete.assert_not_called()
     assert Operation.objects.get().status == Operation.CANCELLED

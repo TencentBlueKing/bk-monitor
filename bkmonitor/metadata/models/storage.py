@@ -4054,12 +4054,12 @@ class ESStorage(models.Model, StorageResultTable):
         }
         return True, candidates
 
-    def _get_empty_indices(self, candidates: list[str]) -> list[str]:
+    def _get_empty_indices(self, candidates: list[str], *, index=None) -> list[str]:
         """一次读取主分片统计。尚未 refresh 的写入可能在 docs.count 中不可见。"""
         if not candidates:
             return []
 
-        stats = self.es_client.indices.stats(index=self.search_format_v2(), metric="docs,indexing")
+        stats = self.es_client.indices.stats(index=index or self.search_format_v2(), metric="docs,indexing")
         shards = stats["_shards"]
         if shards["successful"] != shards["total"]:
             return []
@@ -4768,11 +4768,84 @@ class ESStorage(models.Model, StorageResultTable):
 
         return filter_result
 
-    def execute_index_operation(self, task, check_lease):
-        """队列只操作指定物理索引，不能重跑整表轮转。"""
+    def _reallocation_candidates(self, alias_list):
+        filter_result = self.group_expired_alias(alias_list, self.warm_phase_days, need_delay_delete_alias=False)
+
+        # 生成从当前日期到 warm_phase_days 天内的日期字符串列表
+        date_range = [
+            (self.now - datetime.timedelta(days=day)).strftime(self.date_format) for day in range(self.warm_phase_days)
+        ]
+
+        # 如果存在未过期的别名，那说明这个索引仍在被写入，不能把它切换到冷节点,新增double_check，若包含未过期的索引，不应降冷
+        return [
+            index_name
+            for index_name, alias in filter_result.items()
+            if not alias["not_expired_alias"]
+            and not any(date in index_name for date in date_range)
+            and not self._is_ahead_index_without_alias(index_name, alias_list)
+        ]
+
+    def _eligible_for_queued_delete(self, task, aliases):
+        """复用过期别名规则，执行阶段不修改任何别名。"""
         name = task.index_name
-        client = es_tools.get_client(bk_tenant_id=self.bk_tenant_id, cluster_id=task.cluster_id)
-        if task.operation == ESIndexOperation.DELETE:
+        groups = self.group_expired_alias(aliases, self.retention)
+        if name not in groups or groups[name]["not_expired_alias"]:
+            return False
+        if self.now.strftime(self.date_format) in name or self._is_ahead_index_without_alias(name, aliases):
+            return False
+        # 别名已移除时不能仅凭空的别名集合判过期，保留期可能在排队期间被延长。
+        if not aliases[name]["aliases"]:
+            stamp = self.index_re_v2.fullmatch(name)["datetime"]
+            index_time = datetime_str_to_datetime(stamp, self.date_format, self.time_zone)
+            if index_time > self.now - datetime.timedelta(days=self.retention + ES_ALIAS_EXPIRED_DELAY_DAYS):
+                return False
+        if task.reason == "HISTORY":
+            return True
+        return not self.have_snapshot_conf or EsSnapshotIndice.objects.filter(
+            bk_tenant_id=self.bk_tenant_id, table_id=self.table_id, index_name=name
+        ).exists()
+
+    def execute_index_operation(self, task, check_lease):
+        """按最新配置和目标集群状态复判。条件失效取消，查询异常交给任务层重试。"""
+        name = task.index_name
+        if task.reason == "HISTORY":
+            if task.cluster_id == self.storage_cluster_id or not StorageClusterRecord.objects.filter(
+                bk_tenant_id=self.bk_tenant_id,
+                table_id=self.table_id,
+                cluster_id=task.cluster_id,
+                is_current=False,
+                is_deleted=False,
+            ).exists():
+                return False
+            client = es_tools.get_client(bk_tenant_id=self.bk_tenant_id, cluster_id=task.cluster_id)
+        else:
+            if self.storage_cluster_id != task.cluster_id:
+                return False
+            client = self.es_client
+
+        deleting = task.operation == ESIndexOperation.DELETE
+        if deleting and (name in json.loads(self.long_term_storage_settings or "[]") or not self.can_delete()):
+            return False
+
+        if task.reason == "EMPTY":
+            # 比较最新索引需要读取同表别名，文档与未刷新写入统计只查询目标索引。
+            _, candidates = self.get_rotation_state()
+            if name not in candidates or not self._get_empty_indices([name], index=name):
+                return False
+        else:
+            try:
+                aliases = client.indices.get_alias(index=name)
+            except (elasticsearch5.NotFoundError, elasticsearch.NotFoundError, elasticsearch6.NotFoundError):
+                return False
+            if name not in aliases:
+                return False
+            if deleting:
+                if not self._eligible_for_queued_delete(task, aliases):
+                    return False
+            elif self.warm_phase_days <= 0 or name not in self._reallocation_candidates(aliases):
+                return False
+
+        if deleting:
             check_lease()
             try:
                 client.indices.delete(index=name)
@@ -4819,21 +4892,7 @@ class ESStorage(models.Model, StorageResultTable):
         # 获取索引对应的别名
         alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
 
-        filter_result = self.group_expired_alias(alias_list, self.warm_phase_days, need_delay_delete_alias=False)
-
-        # 生成从当前日期到 warm_phase_days 天内的日期字符串列表
-        date_range = [
-            (self.now - datetime.timedelta(days=day)).strftime(self.date_format) for day in range(self.warm_phase_days)
-        ]
-
-        # 如果存在未过期的别名，那说明这个索引仍在被写入，不能把它切换到冷节点,新增double_check，若包含未过期的索引，不应降冷
-        reallocate_index_list = [
-            index_name
-            for index_name, alias in filter_result.items()
-            if not alias["not_expired_alias"]
-            and not any(date in index_name for date in date_range)
-            and not self._is_ahead_index_without_alias(index_name, alias_list)
-        ]
+        reallocate_index_list = self._reallocation_candidates(alias_list)
 
         logger.info(
             "reallocate_index: table_id->[%s] reallocate_index_list->[%s],now try to reallocate.",
