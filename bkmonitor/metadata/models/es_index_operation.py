@@ -147,7 +147,7 @@ class ESIndexOperation(models.Model):
         )
 
     @classmethod
-    def mark(cls, storage, cluster_id, indices, reason, *, scheduled_at=None, index_stats=None, shard_counts=None):
+    def mark(cls, storage, cluster_id, indices, reason, *, scheduled_at=None, index_sizes=None, shard_counts=None):
         if not indices:
             return
         now = timezone.now()
@@ -191,13 +191,13 @@ class ESIndexOperation(models.Model):
             target={},
         )
         today.filter(status__in=[cls.FAILED, cls.CANCELLED]).exclude(index_name__in=existing).update(**values)
-        stats = (index_stats or {}).get("indices", {})
+        index_sizes = index_sizes or {}
         shard_counts = shard_counts or {}
         # 只更新尚未领取的计划估算，避免用重扫覆盖重试状态、领取时间或提交结果。
         existing.update(today.values_list("index_name", flat=True))
         changed = []
         for row in today.filter(status=cls.PENDING, attempts=0):
-            size = stats.get(row.index_name, {}).get("total", {}).get("store", {}).get("size_in_bytes")
+            size = index_sizes.get(row.index_name)
             count = shard_counts.get(row.index_name, row.shard_count)
             if size is None:
                 size = row.index_size_bytes
@@ -215,7 +215,7 @@ class ESIndexOperation(models.Model):
                     plan_date=day,
                     **values,
                     shard_count=shard_counts.get(name),
-                    index_size_bytes=stats.get(name, {}).get("total", {}).get("store", {}).get("size_in_bytes"),
+                    index_size_bytes=index_sizes.get(name),
                 )
                 for name in indices
                 if name not in existing

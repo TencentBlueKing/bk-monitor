@@ -12,9 +12,7 @@ import json
 from datetime import datetime, timedelta
 from unittest import mock
 
-import elasticsearch
 import elasticsearch5
-import elasticsearch6
 import pytest
 from dateutil import tz
 from elasticsearch import NotFoundError
@@ -463,7 +461,7 @@ def rotation(es_storage, mocker, settings):
     client.cat = mock.Mock()
     client.docs = {OLD_INDEX: 0, LATEST_INDEX: 0}
 
-    def get_alias(name=None, index=None, **kwargs):
+    def get_alias(name=None, index=None):
         if name:
             return AliasES.get_alias(client, name=name)
         return {
@@ -692,11 +690,8 @@ def test_many_empty_indices_reuse_stats_and_continue_after_delete_failure(es_sto
     # 清理时先查别名，再统一判空，紧接着发起删除。
     calls.assert_has_calls(
         [
-            mock.call.get_alias(index=es_storage.search_format_v2(), ignore_unavailable=True, allow_no_indices=True),
-            mock.call.stats(
-                index=es_storage.search_format_v2(),
-                metric="docs,indexing",
-            ),
+            mock.call.get_alias(index=es_storage.search_format_v2()),
+            mock.call.stats(index=es_storage.search_format_v2(), metric="docs,indexing"),
             mock.call.delete(index=OLD_INDEX),
         ]
     )
@@ -704,16 +699,9 @@ def test_many_empty_indices_reuse_stats_and_continue_after_delete_failure(es_sto
 
 
 @pytest.mark.django_db(databases="__all__")
-@pytest.mark.parametrize("empty_count", [0, 1, 150])
-@pytest.mark.parametrize("mark_only", [False, True])
-def test_rotation_query_count(es_storage, rotation, mocker, empty_count, mark_only):
-    """轮转扫描复用全量查询。仅直接删除时批量复判。"""
-    from metadata.models import ESIndexMaintenancePolicy, ESIndexOperation
-
-    es_storage.storage_cluster_id = 1
-    if mark_only:
-        ESIndexMaintenancePolicy.objects.create(cluster_id=1, enabled=True)
-    enable_warm(es_storage, mocker)
+@pytest.mark.parametrize("empty_count", [0, 150])
+def test_rotation_query_count_is_independent_of_empty_indices(es_storage, rotation, mocker, empty_count):
+    """走真实的轮转决策和别名更新路径，统计整轮的 ES 读取次数。"""
     del es_storage.current_index_info
     mocker.stop(es_storage.update_index_v2)
     mocker.patch.object(es_storage, "refresh_from_db")
@@ -725,18 +713,12 @@ def test_rotation_query_count(es_storage, rotation, mocker, empty_count, mark_on
 
     _manage_es_storage(es_storage)
 
-    assert rotation.delete.call_count == (0 if mark_only else empty_count)
-    assert ESIndexOperation.objects.filter(reason="EMPTY").count() == (empty_count if mark_only else 0)
+    assert rotation.delete.call_count == empty_count
     assert rotation.updated == [EXPECTED_CURRENT_ALIAS, EXPECTED_FUTURE_ALIAS]
-    verify = int(not mark_only and empty_count > 0)
-    assert rotation.stats.call_count == 2 + verify
-    assert rotation.stats.call_args_list[:2] == [mock.call(index=es_storage.search_format_v2())] * 2
-    # 一次全量别名查询，两个指定别名各读两次。
-    assert rotation.get_alias.call_count == 5 + verify
-    if verify:
-        scope = older[0] if empty_count == 1 else es_storage.search_format_v2()
-        rotation.stats.assert_called_with(index=scope, metric="docs,indexing")
-        rotation.get_alias.assert_called_with(index=scope, ignore_unavailable=True, allow_no_indices=True)
+    assert rotation.stats.call_count == 3
+    assert all(call.kwargs["index"] == es_storage.search_format_v2() for call in rotation.stats.call_args_list)
+    # 轮转前后各读一次，两个别名各读两次。
+    assert rotation.get_alias.call_count == 6
     rotation.count.assert_not_called()
     rotation.refresh.assert_not_called()
 
@@ -916,38 +898,7 @@ def test_rotation_marks_replaced_empty_index(es_storage, rotation, settings):
 
 
 @pytest.mark.django_db(databases="__all__")
-def test_gray_scan_reuses_rotation_aliases_and_stats(es_storage, rotation, mocker):
-    from metadata.models import ESIndexMaintenancePolicy, ESIndexOperation
-
-    es_storage.storage_cluster_id = 1
-    ESIndexMaintenancePolicy.objects.create(cluster_id=1, enabled=True)
-    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
-    del es_storage.current_index_info
-    mocker.stop(es_storage.reallocate_index)
-    es_storage.warm_phase_days = 7
-    es_storage.warm_phase_settings = {
-        "allocation_attr_name": "tier",
-        "allocation_attr_value": "cold",
-        "allocation_type": "include",
-    }
-    alias = mocker.spy(rotation, "get_alias")
-    _manage_es_storage(es_storage)
-    assert ESIndexOperation.objects.get().reason == "EMPTY"
-    assert sum(c.kwargs.get("index") == es_storage.search_format_v2() for c in alias.call_args_list) == 1
-    rotation.stats.assert_called_once_with(index=es_storage.search_format_v2())
-    rotation.delete.assert_not_called()
-
-
-@pytest.mark.parametrize("partial", [False, True])
-def test_reuse_partial_or_missing_stats(es_storage, rotation, partial):
-    stats = {"_shards": {"successful": 0 if partial else 1, "total": 1}, "indices": {}}
-    names = es_storage._get_empty_indices([OLD_INDEX], index_stats=stats)
-    assert names == ([] if partial else [OLD_INDEX])
-    assert rotation.stats.call_count == int(not partial)
-
-
-@pytest.mark.django_db(databases="__all__")
-def test_plan_tomorrow_reuses_stats_without_es_mutation(es_storage, rotation):
+def test_plan_tomorrow_estimates_size_without_es_mutation(es_storage, rotation):
     from metadata.models import ESIndexOperation
     from metadata.models.storage import ES_ALIAS_EXPIRED_DELAY_DAYS
 
@@ -956,8 +907,12 @@ def test_plan_tomorrow_reuses_stats_without_es_mutation(es_storage, rotation):
     stamp = (es_storage.now.replace(day=16) - timedelta(days=2 + ES_ALIAS_EXPIRED_DELAY_DAYS)).strftime("%Y%m%d")
     name = f"v2_2_bklog_test_rotation_{stamp}_0"
     aliases = {name: {"aliases": {f"2_bklog_test_rotation_{stamp}_read": {}}}}
-    stats = {"indices": {name: {"total": {"store": {"size_in_bytes": 123}}}}}
-    es_storage.clean_index_v2(mark_only=True, alias_list=aliases, index_stats=stats, plan_ahead_days=1)
+    rotation.get_alias.side_effect = None
+    rotation.get_alias.return_value = aliases
+    rotation.stats.side_effect = None
+    rotation.stats.return_value = {"indices": {name: {"total": {"store": {"size_in_bytes": 123}}}}}
+    es_storage.clean_index_v2(mark_only=True, plan_ahead_days=1)
+    rotation.stats.assert_called_once_with(index=es_storage.search_format_v2(), metric="store")
     task = ESIndexOperation.objects.get()
     assert task.index_size_bytes == 123
     assert task.reason == "EXPIRED"
@@ -973,8 +928,10 @@ def test_gray_alias_cleanup_is_only_marked(es_storage, rotation):
     es_storage.retention = 7
     old = "v2_2_bklog_test_rotation_20240901_0"
     aliases = {old: {"aliases": {READ_ALIAS: {}, "2_bklog_test_rotation_20240901_read": {}}}}
+    rotation.get_alias.side_effect = None
+    rotation.get_alias.return_value = aliases
     with mock.patch.object(rotation, "delete_alias", create=True) as remove:
-        es_storage.clean_index_v2(mark_only=True, alias_list=aliases)
+        es_storage.clean_index_v2(mark_only=True)
         remove.assert_not_called()
     assert ESIndexOperation.objects.get().operation == ESIndexOperation.DELETE_ALIAS
     rotation.delete.assert_not_called()
@@ -992,14 +949,16 @@ def test_plan_warm_tomorrow_does_not_submit(es_storage, rotation, mocker):
         "allocation_attr_value": "cold",
         "allocation_type": "include",
     }
-    aliases = {OLD_INDEX: {"aliases": {READ_ALIAS: {}}}}
+    rotation.get_alias.side_effect = None
+    rotation.get_alias.return_value = {OLD_INDEX: {"aliases": {READ_ALIAS: {}}}}
     index_list = mocker.patch("metadata.models.storage.IndexList").return_value
     index_list.indices = [OLD_INDEX]
-    index_list.index_info = {OLD_INDEX: {"number_of_shards": "2", "number_of_replicas": "1"}}
+    index_list.index_info = {OLD_INDEX: {"number_of_shards": "2", "number_of_replicas": "1", "size_in_bytes": 23}}
     submit = mocker.patch("metadata.models.storage.curator.Allocation")
-    es_storage.reallocate_index(mark_only=True, alias_list=aliases, plan_ahead_days=1)
+    es_storage.reallocate_index(mark_only=True, plan_ahead_days=1)
     assert ESIndexOperation.objects.get().operation == ESIndexOperation.REALLOCATE
     assert ESIndexOperation.objects.get().shard_count == 4
+    assert ESIndexOperation.objects.get().index_size_bytes == 23
     assert ESIndexOperation.take_next(1, {}) is None
     submit.assert_not_called()
 
@@ -1078,28 +1037,9 @@ def test_direct_rechecks_after_snapshot(es_storage, rotation, change):
 
     es_storage.create_snapshot.side_effect = change_during_snapshot
     _manage_es_storage(es_storage)
-    rotation.get_alias.assert_called_with(index=OLD_INDEX, ignore_unavailable=True, allow_no_indices=True)
+    rotation.get_alias.assert_called_with(index=es_storage.search_format_v2())
     assert rotation.stats.call_count == (1 if change == "rebound" else 2)
     rotation.delete.assert_not_called()
-
-
-@pytest.mark.django_db(databases="__all__")
-def test_direct_cleanup_updates_shared_aliases(es_storage, rotation, mocker):
-    mocker.patch.object(ESStorage, "have_snapshot_conf", new_callable=mock.PropertyMock, return_value=False)
-    curator = enable_warm(es_storage, mocker)
-    old, mixed = ["v2_2_bklog_test_rotation_20240101_" + str(i) for i in range(2)]
-    expired = "2_bklog_test_rotation_20240101_read"
-    rotation.docs = {old: 1, mixed: 1, LATEST_INDEX: 0}
-    rotation.aliases = {expired: {old, mixed}, READ_ALIAS: {mixed}}
-    rotation.delete_alias = mock.Mock()
-    aliases = rotation.get_alias(index=es_storage.search_format_v2())
-    es_storage.clean_index_v2(alias_list=aliases, latest_index_name=LATEST_INDEX)
-    rotation.delete.assert_called_once_with(index=old)
-    rotation.delete_alias.assert_called_once_with(index=mixed, name=expired)
-    assert old not in aliases
-    assert set(aliases[mixed]["aliases"]) == {READ_ALIAS}
-    es_storage.reallocate_index(alias_list=aliases, latest_index_name=LATEST_INDEX)
-    curator.assert_not_called()
 
 
 @pytest.mark.django_db(databases="__all__")
@@ -1109,63 +1049,6 @@ def test_standalone_cleanup_can_delete_last_index(es_storage, rotation, mocker):
     rotation.docs = {name: 1}
     es_storage.clean_index_v2()
     rotation.delete.assert_called_once_with(index=name)
-
-
-def test_explicit_empty_results_are_reused(es_storage, rotation):
-    assert es_storage.get_rotation_state(alias_list={}) == (False, set())
-    assert es_storage._get_empty_indices([OLD_INDEX], index_stats={}) == []
-    rotation.stats.assert_not_called()
-    rotation.get_alias.assert_not_called()
-
-
-@pytest.mark.django_db(databases="__all__")
-@pytest.mark.parametrize("stage", ["get_alias", "stats"])
-def test_direct_cleanup_skips_disappeared_index(es_storage, rotation, stage):
-    missing = "v2_2_bklog_test_rotation_20241015_8"
-    rotation.docs[missing] = 0
-    rotation.aliases[READ_ALIAS].add(missing)
-    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
-    aliases = rotation.get_alias(index=es_storage.search_format_v2())
-    stats = rotation.stats(index=es_storage.search_format_v2())
-    request = getattr(rotation, stage)
-    original = request.side_effect
-
-    def disappear(index, **kwargs):
-        if stage == "get_alias":
-            assert kwargs == {"ignore_unavailable": True, "allow_no_indices": True}
-        else:
-            assert kwargs == {"metric": "docs,indexing"}
-        assert set(index.split(",")) == {OLD_INDEX, missing}
-        rotation.docs.pop(missing)
-        return original(index=index, **kwargs)
-
-    request.side_effect = disappear
-    es_storage.clean_index_v2(
-        {OLD_INDEX, missing}, alias_list=aliases, index_stats=stats, latest_index_name=LATEST_INDEX
-    )
-    rotation.delete.assert_called_once_with(index=OLD_INDEX)
-
-
-@pytest.mark.parametrize("es", [elasticsearch5, elasticsearch6, elasticsearch])
-def test_stats_retries_missing_index_with_real_client(es_storage, es, mocker):
-    client = es.Elasticsearch()
-    es_storage.es_client = client
-    missing = "v2_2_bklog_test_rotation_20241015_8"
-    primary = {"docs": {"count": 0}, "indexing": {"index_total": 0, "index_current": 0}}
-    stats = {
-        "_shards": {"successful": 2, "total": 2},
-        "indices": {name: {"primaries": primary} for name in (OLD_INDEX, LATEST_INDEX)},
-    }
-    request = mocker.patch.object(
-        client.transport, "perform_request", side_effect=[es.NotFoundError(404, "missing", {}), stats]
-    )
-    names = [OLD_INDEX, missing]
-    scope = ",".join(names)
-    assert es_storage._get_empty_indices(names, index=scope, allow_missing=True) == [OLD_INDEX]
-    assert [call.args[1] for call in request.call_args_list] == [
-        f"/{scope}/_stats/docs,indexing",
-        f"/{es_storage.search_format_v2()}/_stats/docs,indexing",
-    ]
 
 
 @pytest.mark.django_db(databases="__all__")
@@ -1186,7 +1069,7 @@ def test_direct_rotation_rechecks_warm_candidates_without_planning(es_storage, r
     _manage_es_storage(es_storage)
     planner.assert_not_called()
     assert not ESIndexOperation.objects.exists()
-    rotation.get_alias.assert_called_with(index=old, ignore_unavailable=True, allow_no_indices=True)
+    rotation.get_alias.assert_called_with(index=es_storage.search_format_v2())
     if rebound:
         index_list.assert_not_called()
         allocate.assert_not_called()
@@ -1217,3 +1100,38 @@ def test_policy_lookup_failure_does_not_block_rotation_or_snapshot(es_storage, r
     es_storage.create_snapshot.assert_called_once()
     rotation.delete.assert_not_called()
     es_storage.reallocate_index.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("mark_only", [False, True])
+def test_cleanup_and_warm_read_current_aliases(es_storage, rotation, mocker, mark_only):
+    from metadata.models import ESIndexMaintenancePolicy, ESIndexOperation
+
+    es_storage.storage_cluster_id = 1
+    if mark_only:
+        ESIndexMaintenancePolicy.objects.create(cluster_id=1, enabled=True)
+    enable_warm(es_storage, mocker)
+    del es_storage.current_index_info
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    stats = rotation.stats.side_effect
+
+    def read_stats(index, metric=None):
+        if metric == "store":
+            raise TimeoutError
+        return stats(index=index, metric=metric)
+
+    rotation.stats.side_effect = read_stats
+    _manage_es_storage(es_storage)
+    scope = es_storage.search_format_v2()
+    assert rotation.get_alias.call_args_list.count(mock.call(index=scope)) == 3
+    assert rotation.stats.call_args_list == [
+        mock.call(index=scope),
+        mock.call(index=scope, metric="docs,indexing"),
+    ] + ([mock.call(index=scope, metric="store")] if mark_only else [])
+    if mark_only:
+        task = ESIndexOperation.objects.get()
+        assert task.reason == "EMPTY" and task.index_size_bytes is None
+        rotation.delete.assert_not_called()
+    else:
+        rotation.delete.assert_called_once_with(index=OLD_INDEX)
+        assert not ESIndexOperation.objects.exists()

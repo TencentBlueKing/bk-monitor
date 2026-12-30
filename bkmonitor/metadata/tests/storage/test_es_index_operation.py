@@ -568,8 +568,7 @@ def test_interrupted_before_request_requeues(storage, worker, mocker, reason, me
 def test_summary_dedup_and_size_refresh(storage):
     Operation.mark(storage, 1, [FIRST], "ALIAS")
     Operation.mark(storage, 1, [FIRST, SECOND], "WARM")
-    stats = {"indices": {FIRST: {"total": {"store": {"size_in_bytes": 23}}}}}
-    Operation.mark(storage, 1, [FIRST], "WARM", index_stats=stats)
+    Operation.mark(storage, 1, [FIRST], "WARM", index_sizes={FIRST: 23})
     rows = list(Operation.plan_summary(1, timezone.localdate()))
     alias, warm = rows
     assert alias["size_bytes"] is None

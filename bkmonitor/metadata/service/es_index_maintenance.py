@@ -56,7 +56,28 @@ def _maintenance_times(storage, aliases, ahead_days, days):
         yield now + (due - table_now), due, subset
 
 
-def plan_cleanup(storage, aliases, ahead_days, index_stats, current_groups):
+def _plan_sizes(storage):
+    """仅生成删除计划时独立估算容量，统计不可用不阻塞标记。"""
+    try:
+        stats = storage.es_client.indices.stats(index=storage.search_format_v2(), metric="store")
+    except (
+        TimeoutError,
+        elasticsearch.ElasticsearchException,
+        elasticsearch5.ElasticsearchException,
+        elasticsearch6.ElasticsearchException,
+    ):
+        return {}
+    return {
+        name: info.get("total", {}).get("store", {}).get("size_in_bytes")
+        for name, info in stats.get("indices", {}).items()
+    }
+
+
+def plan_cleanup(storage, aliases, ahead_days, current_groups, empty_indices):
+    sizes = None
+    if empty_indices:
+        sizes = _plan_sizes(storage)
+        ESIndexOperation.mark(storage, storage.storage_cluster_id, empty_indices, "EMPTY", index_sizes=sizes)
     delay = storage.retention + ES_ALIAS_EXPIRED_DELAY_DAYS
     for at, when, subset in _maintenance_times(storage, aliases, ahead_days, delay):
         groups = (
@@ -80,9 +101,16 @@ def plan_cleanup(storage, aliases, ahead_days, index_stats, current_groups):
                     ) > when - datetime.timedelta(days=delay):
                         continue
                 deletes.append(name)
+        if deletes and sizes is None:
+            sizes = _plan_sizes(storage)
         for reason, names in (("EXPIRED", deletes), ("ALIAS", remove_aliases)):
             ESIndexOperation.mark(
-                storage, storage.storage_cluster_id, names, reason, scheduled_at=at, index_stats=index_stats
+                storage,
+                storage.storage_cluster_id,
+                names,
+                reason,
+                scheduled_at=at,
+                index_sizes=sizes if reason == "EXPIRED" else None,
             )
 
 
@@ -94,7 +122,8 @@ def plan_reallocation(storage, aliases, ahead_days):
     return planned
 
 
-def mark_reallocation(storage, ilo, planned, index_stats):
+def mark_reallocation(storage, ilo, planned):
+    sizes = {}
     batches = {}
     shard_counts = {}
     for name in ilo.indices:
@@ -102,6 +131,7 @@ def mark_reallocation(storage, ilo, planned, index_stats):
             batches.setdefault(planned[name], []).append(name)
             # Curator 已经取到每个索引的主分片及副本配置，无需额外查询。
             info = ilo.index_info.get(name, {})
+            sizes[name] = info.get("size_in_bytes")
             if info.get("number_of_shards") and info.get("number_of_replicas") is not None:
                 shard_counts[name] = int(info["number_of_shards"]) * (1 + int(info["number_of_replicas"]))
     for at, names in batches.items():
@@ -111,7 +141,7 @@ def mark_reallocation(storage, ilo, planned, index_stats):
             names,
             "WARM",
             scheduled_at=at,
-            index_stats=index_stats,
+            index_sizes=sizes,
             shard_counts=shard_counts,
         )
 
