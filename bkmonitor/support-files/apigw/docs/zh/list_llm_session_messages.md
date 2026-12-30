@@ -49,7 +49,7 @@
 
 两种模式的 `data.messages` 均采用小鲸 `@blueking/chat-helper` 的 `IMessageApi[]` 格式。`session` 另返回监控侧的 `data.links`，用于按消息 ID 定位 Trace。
 
-监控页面提供单轮详情入口，点击后请求 `process`。将过程消息插在本轮最终回复之前，再调用小鲸的转换函数。小鲸默认收起已加载的过程，展开工具时直接展示参数和结果。
+监控页面提供单轮详情入口，点击后请求 `process`。将过程消息插在本轮最终回复之前，再调用小鲸的转换函数。小鲸默认收起已加载的过程，展开工具时直接展示描述、参数和结果。
 
 ```ts
 import { transferMessageApi2Message, type IMessageApi } from '@blueking/chat-helper'
@@ -87,8 +87,9 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | --- | --- | --- |
 | id | string | 关联工具结果的调用 ID |
 | type | string | 固定为 `function` |
-| function | object | 工具名称、参数和类型 |
+| function | object | 工具名称、描述、参数和类型 |
 | function.name | string | 工具名称 |
+| function.description | string | 可选。仅当工具 Span 的 `gen_ai.tool.description` 有非空文本时返回 |
 | function.arguments | string | 工具 Span 记录的参数。对象按 JSON 序列化，未上报时为空字符串 |
 | function.function_type | string | 可选。工具类型可取 `function`、`skill`、`mcp` 或 `subagent` |
 
@@ -159,6 +160,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
             "type": "function",
             "function": {
               "name": "get_time",
+              "description": "查询指定时区的当前时间",
               "arguments": "{\"zone\":\"UTC+8\"}"
             }
           }

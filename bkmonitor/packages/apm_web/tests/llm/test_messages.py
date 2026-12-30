@@ -145,6 +145,14 @@ def test_process_includes_tool_arguments_output_and_error():
     assert json.loads(error["content"]) == {"ok": False}
 
 
+@pytest.mark.parametrize("description", ["  \n", 123])
+def test_process_omits_blank_or_non_text_tool_description(description):
+    execution = tool("exec", "root")
+    execution["attributes"]["gen_ai.tool.description"] = description
+    data = build_process([span("root", "invoke_agent"), model("m", "root"), execution], DEFAULT)
+    assert "description" not in data["messages"][0]["tool_calls"][0]["function"]
+
+
 def test_aidev_legacy_agent_uses_the_model_output():
     agent = span("root", "agent.execution")
     agent["attributes"] = {"agent.session.input": "q"}
@@ -300,6 +308,7 @@ def test_session_fetches_only_one_agent_per_turn_and_checks_session(query):
     assert query.query_trace_preview.call_args.args == (["trace"],)
     options = query.query_trace_preview.call_args.kwargs
     assert "attributes.gen_ai.tool.call.result" not in options["fields"]
+    assert "attributes.gen_ai.tool.description" not in options["fields"]
     conditions = {c["key"]: c["value"] for c in q_to_conditions(options["extra_filter"])}
     assert conditions["attributes.gen_ai.operation.name"] == ["invoke_agent", "invoke_workflow"]
     assert conditions["attributes.traceloop.span.kind"] == ["agent", "workflow"]
@@ -317,13 +326,15 @@ def test_process_queries_once_and_fails_instead_of_returning_partial_trace(query
     query.query_by_group_ids.assert_called_once()
     args, kwargs = query.query_by_group_ids.call_args
     assert args == ("trace_id", ["trace"]) and set(kwargs) == {"fields"}
-    assert {"status.message", "attributes.gen_ai.tool.call.arguments", "attributes.gen_ai.tool.call.result"}.issubset(
-        kwargs["fields"]
-    )
+    assert {
+        "status.message",
+        "attributes.gen_ai.tool.description",
+        "attributes.gen_ai.tool.call.arguments",
+        "attributes.gen_ai.tool.call.result",
+    }.issubset(kwargs["fields"])
     assert not {
         "events",
         "attributes.gen_ai.input.messages",
-        "attributes.gen_ai.tool.description",
         "attributes.gen_ai.tool.definitions",
     }.intersection(kwargs["fields"])
     query.QUERY_MAX_LIMIT = 4
@@ -617,6 +628,7 @@ def _product_spans(product):
         )
         execution["attributes"].update({"gen_ai.tool.call.arguments": args, "gen_ai.tool.call.result": "ok"})
     execution["attributes"]["gen_ai.tool.call.id"] = "shared"
+    execution["attributes"]["gen_ai.tool.description"] = "按编号查询记录"
     answer.update(start_time=4000, end_time=5000)
     root.update(start_time=1, end_time=6000)
     return [root, step, execution, answer]
@@ -676,6 +688,7 @@ def test_product_message_round_trip_after_query_projection(query, request):
     ]
     call, result = process["messages"][-2:]
     assert call["tool_calls"][0]["id"] == result["tool_call_id"]
+    assert call["tool_calls"][0]["function"]["description"] == "按编号查询记录"
     assert json.loads(call["tool_calls"][0]["function"]["arguments"]) == {"n": 1}
     assert result["content"] == "ok"
 

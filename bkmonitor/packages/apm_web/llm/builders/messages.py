@@ -110,6 +110,8 @@ def _tool_messages(tool: Span, part: dict[str, Any]) -> list[dict[str, Any]]:
     prefix = f"{tool['trace_id']}/{tool['span_id']}"
     call_id = f"{prefix}/call"
     function = {"name": name, "arguments": _string(attrs.get("gen_ai.tool.call.arguments", ""))}
+    if isinstance(description := attrs.get("gen_ai.tool.description"), str) and description.strip():
+        function["description"] = description
     if attrs.get("gen_ai.tool.type") in ("skill", "mcp", "subagent", "function"):
         function["function_type"] = attrs["gen_ai.tool.type"]
     call = {"id": call_id, "type": "function", "function": function}

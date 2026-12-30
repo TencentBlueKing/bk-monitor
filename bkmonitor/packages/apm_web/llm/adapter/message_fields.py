@@ -42,6 +42,7 @@ _BASE_FIELDS = (
 _TOOL_FIELDS = (
     "gen_ai.tool.call.id",
     "gen_ai.tool.name",
+    "gen_ai.tool.description",
     "gen_ai.tool.type",
     "gen_ai.tool.call.arguments",
     "gen_ai.tool.call.result",
