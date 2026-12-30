@@ -4791,7 +4791,11 @@ class ESStorage(models.Model, StorageResultTable):
         groups = self.group_expired_alias(aliases, self.retention)
         if name not in groups or groups[name]["not_expired_alias"]:
             return False
-        if self.now.strftime(self.date_format) in name or self._is_ahead_index_without_alias(name, aliases):
+        if self.now.strftime(self.date_format) in name:
+            return False
+        if task.reason == "HISTORY":
+            return True
+        if self._is_ahead_index_without_alias(name, aliases):
             return False
         # 别名已移除时不能仅凭空的别名集合判过期，保留期可能在排队期间被延长。
         if not aliases[name]["aliases"]:
@@ -4799,8 +4803,6 @@ class ESStorage(models.Model, StorageResultTable):
             index_time = datetime_str_to_datetime(stamp, self.date_format, self.time_zone)
             if index_time > self.now - datetime.timedelta(days=self.retention + ES_ALIAS_EXPIRED_DELAY_DAYS):
                 return False
-        if task.reason == "HISTORY":
-            return True
         return not self.have_snapshot_conf or EsSnapshotIndice.objects.filter(
             bk_tenant_id=self.bk_tenant_id, table_id=self.table_id, index_name=name
         ).exists()

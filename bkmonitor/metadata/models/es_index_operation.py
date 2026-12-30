@@ -71,7 +71,7 @@ class ESIndexOperation(models.Model):
             batch_size=500,
         )
         # 同一轮中索引仍在 ES，降冷扫描不能覆盖待删标记。重复扫描保留重试次数和排队时间。
-        replace = Q(status=cls.CANCELLED) | Q(status=cls.FAILED, operation=operation)
+        replace = Q(status__in=[cls.CANCELLED, cls.FAILED])
         if operation == cls.DELETE:
             replace |= Q(operation=cls.REALLOCATE)
         else:

@@ -290,3 +290,36 @@ def test_latest_empty_index_is_preserved(storage, worker):
     worker.indices.stats.assert_not_called()
     worker.indices.delete.assert_not_called()
     assert Operation.objects.get().status == Operation.CANCELLED
+
+
+@pytest.mark.parametrize("still_expired", [False, True])
+def test_warm_scan_after_failed_delete(storage, still_expired):
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    Operation.objects.filter(index_name=FIRST).update(status=Operation.FAILED, attempts=3)
+    if still_expired:
+        Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    Operation.mark(storage, 1, [FIRST], "WARM")
+
+    task = Operation.objects.get()
+    assert task.status == Operation.PENDING
+    assert task.attempts == 0
+    assert task.operation == (Operation.DELETE if still_expired else Operation.REALLOCATE)
+    assert task.reason == ("EXPIRED" if still_expired else "WARM")
+
+
+@pytest.mark.parametrize("days", [-1, 0, 1])
+@pytest.mark.parametrize("history", [True, False])
+def test_unaliased_index_protection_by_cluster(storage, worker, days, history):
+    if history:
+        storage.storage_cluster_id = 2
+        storage.save()
+        StorageClusterRecord.objects.create(table_id=storage.table_id, cluster_id=1, is_current=False)
+    name = f"v2_demo_table_{storage.now + timedelta(days=days):%Y%m%d}_0"
+    Operation.mark(storage, 1, [name], "HISTORY" if history else "EXPIRED")
+    execute_es_index_operation(1)
+    if history and days != 0:
+        worker.indices.delete.assert_called_once_with(index=name)
+        assert Operation.objects.get().status == Operation.DONE
+    else:
+        worker.indices.delete.assert_not_called()
+        assert Operation.objects.get().status == Operation.CANCELLED
