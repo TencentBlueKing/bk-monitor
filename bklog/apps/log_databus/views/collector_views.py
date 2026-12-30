@@ -20,6 +20,7 @@ the project delivered to anyone in the future.
 """
 
 import base64
+import re
 
 from django.conf import settings
 from django.db.models import Q
@@ -116,9 +117,17 @@ class CollectorViewSet(ModelViewSet):
     search_fields = ("collector_config_name", "table_id", "bk_biz_id")
     ordering_fields = ("updated_at", "updated_by", "collector_config_id")
 
+    def check_permissions(self, request):
+        if self.action == "add_trpc_tag":
+            # 实例鉴权会用路径参数查采集项，须先校验 AutoField 主键。
+            collector_id = str(self.kwargs[self.lookup_field])
+            if not re.fullmatch(r"[1-9][0-9]{0,9}", collector_id) or int(collector_id) > 2**31 - 1:
+                raise ValidationError(_("采集项 ID 必须为有效的正整数"))
+        return super().check_permissions(request)
+
     def get_permissions(self):
-        # 清洗配置和命名空间授权需要采集项管理权限。
-        if self.action in ("update_or_create_clean_config", "authorized_namespaces"):
+        # 这些写操作必须检查采集项管理权限，不允许通过查询白名单跳过。
+        if self.action in ("update_or_create_clean_config", "authorized_namespaces", "add_trpc_tag"):
             return [InstanceActionPermission([ActionEnum.MANAGE_COLLECTION], ResourceEnum.COLLECTION)]
 
         with ignored(Exception, log_exception=True):
@@ -2080,6 +2089,11 @@ class CollectorViewSet(ModelViewSet):
             data["bk_app_code"] = auth_info["bk_app_code"]
         data.pop("space_uid", "")  # 移除space_uid，在serializer已经转换为了bk_biz_id
         return Response(CollectorHandler().custom_create(**data))
+
+    @detail_route(methods=["POST"])
+    def add_trpc_tag(self, request, collector_config_id):
+        """为存量自定义上报补充 tRPC 标签，不更新采集或存储配置。"""
+        return Response(CollectorHandler.add_trpc_tag(collector_config_id))
 
     @detail_route(methods=["POST"])
     def custom_update(self, request, collector_config_id):

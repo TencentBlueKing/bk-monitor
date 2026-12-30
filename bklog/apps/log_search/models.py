@@ -51,6 +51,7 @@ from apps.feature_toggle.handlers.toggle import feature_switch
 from apps.log_clustering.constants import PatternEnum, YearOnYearEnum
 from apps.log_databus.constants import DORIS_CLUSTER_TYPE, EsSourceType
 from apps.log_search.constants import (
+    MAX_REPORT_TAGS,
     ASYNC_EXPORT_SCENE_ID,
     DEFAULT_INDEX_SET_FIELDS_CONFIG_NAME,
     DEFAULT_TIME_FIELD,
@@ -1160,11 +1161,36 @@ class LogIndexSet(SoftDeleteModel):
         remaining = existing.difference(map(str, previous))
         current = {str(IndexSetTag.get_tag_id(name, **source)) for name in sorted(set(names))}
         if remaining | current != existing:
-            index.tag_ids = sorted(remaining | current)
-            field = cls._meta.get_field("tag_ids")
-            if len(field.get_prep_value(index.tag_ids)) > field.max_length:
-                raise ValidationError(_("索引集标签过多，请减少上报标签数量"))
-            index.save(update_fields=["tag_ids"])
+            index._save_report_tag_ids(sorted(remaining | current))
+
+    def append_report_tag(self, name: str, *, dry_run: bool = False) -> bool:
+        """返回是否需要追加。写入时调用方须持有索引集行锁。"""
+        source = {"tag_type": TAG_TYPE_INNER, "space_uid": self.space_uid, "value": "report"}
+        existing = [str(pk) for pk in self.tag_ids or []]
+        tags = IndexSetTag.objects.filter(**source)
+        tag_id = tags.filter(name=name).values_list("pk", flat=True).first()
+        if tag_id is not None and str(tag_id) in existing:
+            return False
+        if tags.filter(pk__in=existing).count() >= MAX_REPORT_TAGS:
+            raise ValidationError(_("上报标签数量已达上限"))
+        if dry_run:
+            # 新标签尚无主键，按 AutoField 最长的十位数预留空间，不推进自增序列。
+            self._validate_report_tag_ids([*existing, str(tag_id) if tag_id is not None else "2147483647"])
+            return True
+        if tag_id is None:
+            tag_id = IndexSetTag.get_tag_id(name, **source)
+        self._save_report_tag_ids([*existing, str(tag_id)])
+        return True
+
+    def _validate_report_tag_ids(self, tag_ids):
+        field = self._meta.get_field("tag_ids")
+        if len(field.get_prep_value(tag_ids)) > field.max_length:
+            raise ValidationError(_("索引集标签过多，请减少上报标签数量"))
+
+    def _save_report_tag_ids(self, tag_ids):
+        self._validate_report_tag_ids(tag_ids)
+        self.tag_ids = tag_ids
+        self.save(update_fields=["tag_ids"])
 
     @classmethod
     def delete_tag_by_name(cls, index_set_id, tag_name):

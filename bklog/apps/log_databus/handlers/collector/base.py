@@ -729,6 +729,50 @@ class CollectorHandler:
         if "allocation_min_days" in fields and str(storage.get("warm_phase_days")) != str(allocation_min_days):
             raise StorageSnapshotChanged()
 
+    @staticmethod
+    @transaction.atomic
+    def add_trpc_tag(collector_config_id, *, expected=None, dry_run=False):
+        """预览使用普通查询。执行时依次锁定采集项和索引集，重新核对绑定。"""
+        collectors = CollectorConfig.objects.all()
+        indexes = LogIndexSet.objects.all()
+        if not dry_run:
+            collectors = collectors.select_for_update()
+            indexes = indexes.select_for_update()
+        try:
+            collector = collectors.get(pk=collector_config_id, is_deleted=False)
+        except CollectorConfig.DoesNotExist:
+            raise CollectorConfigNotExistException()
+
+        if not collector.is_custom_scenario or not collector.index_set_id:
+            raise ValidationError(_("仅支持已关联索引集的自定义上报采集项"))
+        if collector.custom_type not in (CustomTypeEnum.LOG.value, CustomTypeEnum.OTLP_LOG.value):
+            raise ValidationError(_("仅支持普通日志和 OTLP 日志自定义上报采集项"))
+        space_uid = bk_biz_id_to_space_uid(collector.bk_biz_id)
+        if not space_uid:
+            raise ValidationError(_("采集项所属空间不存在"))
+        try:
+            index = indexes.get(
+                pk=collector.index_set_id, collector_config_id=collector.pk, space_uid=space_uid, is_deleted=False
+            )
+        except LogIndexSet.DoesNotExist:
+            raise ValidationError(_("采集项关联的索引集不存在或归属不匹配"))
+
+        if expected is not None:
+            # 迁移清单来自 APM，需额外校验数据源和启用状态。
+            if collector.custom_type != CustomTypeEnum.OTLP_LOG.value or expected != (
+                collector.bk_biz_id,
+                index.pk,
+                collector.bk_data_id,
+            ):
+                raise ValidationError(_("APM 数据源与采集项不匹配"))
+            if not collector.is_active or not index.is_active:
+                return {"index_set_id": index.pk, "skipped": "inactive"}
+        if dry_run:
+            return {"index_set_id": index.pk, "would_add": index.append_report_tag("trpc", dry_run=True)}
+
+        added = index.append_report_tag("trpc")
+        return {"index_set_id": index.pk, "added": added}
+
     @serialize_collector_update
     def custom_update(
         self,
