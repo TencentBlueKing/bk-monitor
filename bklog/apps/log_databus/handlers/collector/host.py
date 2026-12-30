@@ -30,7 +30,10 @@ from apps.constants import UserOperationActionEnum, UserOperationTypeEnum
 from apps.decorators import user_operation_record
 from apps.exceptions import ApiRequestError, ApiResultError
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
-from apps.feature_toggle.plugins.constants import FEATURE_COLLECTOR_ITSM
+from apps.feature_toggle.plugins.constants import (
+    FEATURE_COLLECTOR_ITSM,
+    FEATURE_LOG_V4_DATA_LINK,
+)
 from apps.log_databus.models import CollectorConfig, CollectorStartRecovery
 from apps.log_databus.serializers import (
     FastCollectorCreateSerializer,
@@ -89,6 +92,20 @@ class HostCollectorHandler(CollectorHandler):
     FAST_UPDATE_SERIALIZER = FastCollectorUpdateSerializer
     CREATE_SERIALIZER = CollectorCreateSerializer
     UPDATE_SERIALIZER = CollectorUpdateSerializer
+
+    def _update_or_create_host_data_id(self, params: dict) -> int:
+        if self.data.etl_processor == ETLProcessorChoices.BKBASE.value:
+            # 兼容平台账号
+            if params.get("platform_username"):
+                setattr(self.data, "__platform_username", params["platform_username"])
+            transfer_data_id = self.update_or_create_data_id(
+                self.data, etl_processor=ETLProcessorChoices.TRANSFER.value
+            )
+            # V4 链路下监控元数据侧直接创建 DataSource，跳过已下线的 BKBase V3 deploy_plan
+            if FeatureToggleObject.switch(FEATURE_LOG_V4_DATA_LINK, self.data.get_bk_biz_id()):
+                return transfer_data_id
+            return self.update_or_create_data_id(self.data, bk_data_id=transfer_data_id)
+        return self.update_or_create_data_id(self.data)
 
     @property
     def use_nodeman_v3(self) -> bool:
@@ -445,17 +462,7 @@ class HostCollectorHandler(CollectorHandler):
 
                 # 2.2 meta-创建或更新数据源
                 if params.get("is_allow_alone_data_id", True):
-                    if self.data.etl_processor == ETLProcessorChoices.BKBASE.value:
-                        # 兼容平台账号
-                        if params.get("platform_username"):
-                            setattr(self.data, "__platform_username", params["platform_username"])
-                        # 创建
-                        transfer_data_id = self.update_or_create_data_id(
-                            self.data, etl_processor=ETLProcessorChoices.TRANSFER.value
-                        )
-                        self.data.bk_data_id = self.update_or_create_data_id(self.data, bk_data_id=transfer_data_id)
-                    else:
-                        self.data.bk_data_id = self.update_or_create_data_id(self.data)
+                    self.data.bk_data_id = self._update_or_create_host_data_id(params)
                     self.data.save()
 
             except IntegrityError:
@@ -645,13 +652,7 @@ class HostCollectorHandler(CollectorHandler):
                     )
 
             if params.get("is_allow_alone_data_id", True):
-                if self.data.etl_processor == ETLProcessorChoices.BKBASE.value:
-                    transfer_data_id = self.update_or_create_data_id(
-                        self.data, etl_processor=ETLProcessorChoices.TRANSFER.value
-                    )
-                    self.data.bk_data_id = self.update_or_create_data_id(self.data, bk_data_id=transfer_data_id)
-                else:
-                    self.data.bk_data_id = self.update_or_create_data_id(self.data)
+                self.data.bk_data_id = self._update_or_create_host_data_id(params)
                 self.data.save()
 
         except IntegrityError:
@@ -1618,13 +1619,7 @@ class HostCollectorHandler(CollectorHandler):
 
                 # 更新数据源
                 if params.get("is_allow_alone_data_id", True):
-                    if self.data.etl_processor == ETLProcessorChoices.BKBASE.value:
-                        transfer_data_id = self.update_or_create_data_id(
-                            self.data, etl_processor=ETLProcessorChoices.TRANSFER.value
-                        )
-                        self.data.bk_data_id = self.update_or_create_data_id(self.data, bk_data_id=transfer_data_id)
-                    else:
-                        self.data.bk_data_id = self.update_or_create_data_id(self.data)
+                    self.data.bk_data_id = self._update_or_create_host_data_id(params)
                     self.data.save()
 
             except Exception as e:

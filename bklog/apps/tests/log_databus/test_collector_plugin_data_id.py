@@ -12,8 +12,9 @@ from apps.api import BkDataAccessApi, TransferApi
 from apps.exceptions import ApiResultError
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject, Toggle
 from apps.log_databus.constants import ETLProcessorChoices
+from apps.log_databus.handlers.collector.host import HostCollectorHandler
 from apps.log_databus.handlers.collector_plugin.bkbase import BKBaseCollectorPluginHandler
-from apps.log_databus.models import CollectorPlugin
+from apps.log_databus.models import CollectorConfig, CollectorPlugin
 
 
 class TestCollectorPluginDataId(TestCase):
@@ -182,3 +183,129 @@ class TestCollectorPluginDataId(TestCase):
             },
         )
         self.create_data_id.assert_not_called()
+
+
+class TestHostCollectorPluginInstanceDataId(TestCase):
+    def setUp(self):
+        self.get_data_id = self.enterContext(patch.object(TransferApi, "get_data_id", side_effect=ApiResultError))
+        self.enterContext(patch.object(TransferApi, "get_result_table", side_effect=ApiResultError))
+        self.create_data_id = self.enterContext(
+            patch.object(TransferApi, "create_data_id", return_value={"bk_data_id": 2001})
+        )
+        self.modify_data_id = self.enterContext(patch.object(TransferApi, "modify_data_id"))
+        self.deploy_post = self.enterContext(
+            patch.object(BkDataAccessApi, "deploy_plan_post", return_value={"raw_data_id": 2001})
+        )
+        self.deploy_put = self.enterContext(patch.object(BkDataAccessApi, "deploy_plan_put"))
+        self.enterContext(patch("apps.models.get_request_username", return_value="test_operator"))
+        self.enterContext(
+            patch("apps.log_databus.handlers.collector.host.get_request_username", return_value="test_operator")
+        )
+        self.enterContext(patch("apps.log_databus.handlers.collector.host.user_operation_record.delay"))
+        self.enterContext(patch("apps.log_databus.handlers.collector.host.async_create_bkdata_data_id.delay"))
+        self.enterContext(patch.object(HostCollectorHandler, "_cat_illegal_ips"))
+        self.enterContext(patch.object(HostCollectorHandler, "get_data_link_id", return_value=0))
+        self.enterContext(patch.object(HostCollectorHandler, "_authorization_collector"))
+        self.enterContext(patch.object(HostCollectorHandler, "_send_create_notify"))
+        self.enterContext(patch.object(HostCollectorHandler, "_update_or_create_subscription"))
+        self.enterContext(patch.object(HostCollectorHandler, "diff_target_nodes", return_value={}))
+        self.enterContext(patch.object(CollectorConfig, "create_index_set"))
+        self.get_toggle = self.enterContext(
+            patch.object(
+                FeatureToggleObject,
+                "toggle",
+                return_value=Toggle(name="log_v4_data_link", status="debug", biz_id_white_list=[1, -1]),
+            )
+        )
+        self.instance_params = {
+            "bk_biz_id": 2,
+            "bkdata_biz_id": 1,
+            "collector_config_name": "主机审计采集",
+            "collector_config_name_en": "host_audit_log",
+            "collector_scenario_id": "row",
+            "category_id": "application",
+            "target_object_type": "HOST",
+            "target_node_type": "INSTANCE",
+            "target_nodes": [{"ip": "127.0.0.1", "bk_cloud_id": 0}],
+            "data_encoding": "UTF-8",
+            "description": "主机审计日志",
+            "environment": "linux",
+            "etl_processor": ETLProcessorChoices.BKBASE.value,
+            "is_allow_alone_data_id": True,
+            "params": {"paths": ["/var/log/audit.log"], "conditions": {"type": "none"}},
+        }
+
+    def create_host_instance(self, **overrides):
+        params = dict(self.instance_params, **overrides)
+        result = HostCollectorHandler().update_or_create(params)
+        config = CollectorConfig.objects.get(pk=result["collector_config_id"])
+        self.assertEqual(config.bk_data_id, 2001)
+        return config
+
+    def test_create_v4_host_instance_skips_v3_deploy_plan(self):
+        config = self.create_host_instance()
+
+        self.assertEqual(config.bk_biz_id, 2)
+        self.assertEqual(config.bkdata_biz_id, 1)
+        self.assertEqual(self.create_data_id.call_args.args[0]["created_from"], "bkdata")
+        self.deploy_post.assert_not_called()
+        self.deploy_put.assert_not_called()
+
+    def test_create_non_v4_host_instance_keeps_v3_deploy_plan(self):
+        self.create_host_instance(bk_biz_id=1, bkdata_biz_id=2)
+
+        self.assertNotIn("created_from", self.create_data_id.call_args.args[0])
+        self.assertEqual(self.deploy_post.call_args.args[0]["access_raw_data"]["preassigned_data_id"], 2001)
+        self.deploy_put.assert_not_called()
+
+    def test_update_v4_host_instance_skips_v3_deploy_plan_put(self):
+        config = self.create_host_instance()
+        self.get_data_id.side_effect = None
+        self.get_data_id.return_value = {"bk_data_id": 2001}
+        self.create_data_id.reset_mock()
+        self.modify_data_id.reset_mock()
+
+        HostCollectorHandler(config.pk).update_or_create(dict(self.instance_params, description="更新描述"))
+
+        self.assertEqual(self.modify_data_id.call_args.args[0]["data_id"], 2001)
+        self.create_data_id.assert_not_called()
+        self.deploy_post.assert_not_called()
+        self.deploy_put.assert_not_called()
+
+    def test_update_non_v4_host_instance_keeps_v3_deploy_plan_put(self):
+        config = self.create_host_instance(bk_biz_id=1, bkdata_biz_id=2)
+        self.get_data_id.side_effect = None
+        self.get_data_id.return_value = {"bk_data_id": 2001}
+        self.deploy_post.reset_mock()
+
+        HostCollectorHandler(config.pk).update_or_create(
+            dict(self.instance_params, bk_biz_id=1, bkdata_biz_id=2, description="更新描述")
+        )
+
+        self.assertEqual(self.deploy_put.call_args.args[0]["raw_data_id"], 2001)
+        self.deploy_post.assert_not_called()
+
+    def test_only_create_or_update_model_and_fast_update_honor_v4_toggle(self):
+        only_params = dict(
+            self.instance_params, collector_config_name="仅模型采集", collector_config_name_en="host_only_model"
+        )
+        result = HostCollectorHandler().only_create_or_update_model(only_params)
+        config = CollectorConfig.objects.get(pk=result["collector_config_id"])
+        self.assertEqual(config.bk_data_id, 2001)
+        self.assertEqual(self.create_data_id.call_args.args[0]["created_from"], "bkdata")
+        self.deploy_post.assert_not_called()
+        self.deploy_put.assert_not_called()
+
+        self.get_data_id.side_effect = None
+        self.get_data_id.return_value = {"bk_data_id": 2001}
+        self.modify_data_id.reset_mock()
+        HostCollectorHandler(config.pk).fast_update(
+            {
+                "description": "fast_update描述",
+                "update_clean_config": False,
+                "is_allow_alone_data_id": True,
+            }
+        )
+        self.assertEqual(self.modify_data_id.call_args.args[0]["data_id"], 2001)
+        self.deploy_post.assert_not_called()
+        self.deploy_put.assert_not_called()
