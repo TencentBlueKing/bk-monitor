@@ -96,7 +96,24 @@ def _string(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def _tool_messages(tool: Span, part: dict[str, Any]) -> list[dict[str, Any]]:
+def _tool_description(tool: Span, model: Span, name: str) -> str | None:
+    """同名工具的定义可能随模型调用变化，只在发起本次调用的模型中查找。"""
+    description = tool["attributes"].get("gen_ai.tool.description")
+    if isinstance(description, str) and description.strip():
+        return description
+    definitions = model["attributes"].get("gen_ai.tool.definitions")
+    if not isinstance(definitions, list):
+        return None
+    for item in definitions:
+        if not isinstance(item, dict) or item.get("name") != name:
+            continue
+        description = item.get("description")
+        if isinstance(description, str) and description.strip():
+            return description
+    return None
+
+
+def _tool_messages(tool: Span, part: dict[str, Any], model: Span) -> list[dict[str, Any]]:
     """按小鲸的 tool_calls 和 tool_call_id 配对，一次返回调用及结果。"""
     attrs = tool["attributes"]
     name = attrs.get("gen_ai.tool.name") or part.get("name")
@@ -110,6 +127,8 @@ def _tool_messages(tool: Span, part: dict[str, Any]) -> list[dict[str, Any]]:
     prefix = f"{tool['trace_id']}/{tool['span_id']}"
     call_id = f"{prefix}/call"
     function = {"name": name, "arguments": _string(attrs.get("gen_ai.tool.call.arguments", ""))}
+    if description := _tool_description(tool, model, part.get("name") or name):
+        function["description"] = description
     if attrs.get("gen_ai.tool.type") in ("skill", "mcp", "subagent", "function"):
         function["function_type"] = attrs["gen_ai.tool.type"]
     call = {"id": call_id, "type": "function", "function": function}
@@ -227,7 +246,7 @@ class ProcessBuilder:
                 tool = self.tools.get(key) if calls[key] == 1 else None
                 # 历史消息中孤立的 tool_calls 会被小鲸显示为仍在调用。
                 if tool:
-                    messages.extend(_tool_messages(tool, part))
+                    messages.extend(_tool_messages(tool, part, model))
             elif kind in ("reasoning", "thinking") and (text := _text(part)):
                 messages.append(_message(mid, "reasoning", [text]))
             elif kind in (None, "", "text", "output_text") and (text := _text(part)):

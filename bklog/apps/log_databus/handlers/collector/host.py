@@ -30,8 +30,11 @@ from apps.constants import UserOperationActionEnum, UserOperationTypeEnum
 from apps.decorators import user_operation_record
 from apps.exceptions import ApiRequestError, ApiResultError
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject
-from apps.feature_toggle.plugins.constants import FEATURE_COLLECTOR_ITSM
-from apps.log_databus.models import CollectorConfig, CollectorStartRecovery
+from apps.feature_toggle.plugins.constants import (
+    FEATURE_COLLECTOR_ITSM,
+    FEATURE_LOG_V4_DATA_LINK,
+)
+from apps.log_databus.models import CollectorConfig, CollectorPlugin, CollectorStartRecovery
 from apps.log_databus.serializers import (
     FastCollectorCreateSerializer,
     FastCollectorUpdateSerializer,
@@ -89,6 +92,30 @@ class HostCollectorHandler(CollectorHandler):
     FAST_UPDATE_SERIALIZER = FastCollectorUpdateSerializer
     CREATE_SERIALIZER = CollectorCreateSerializer
     UPDATE_SERIALIZER = CollectorUpdateSerializer
+
+    def _use_v4_host_data_id(self, params: dict) -> bool:
+        if (
+            not params.get("is_allow_alone_data_id", True)
+            or self.data.etl_processor != ETLProcessorChoices.BKBASE.value
+        ):
+            return False
+        if not FeatureToggleObject.switch(FEATURE_LOG_V4_DATA_LINK, self.data.get_bk_biz_id()):
+            return False
+        # 通用更新接口不带插件参数，只有独立 DataID 才走本分支。
+        if "is_allow_alone_data_id" not in params and self.data.collector_plugin_id:
+            return CollectorPlugin.objects.filter(
+                pk=self.data.collector_plugin_id, is_allow_alone_data_id=True
+            ).exists()
+        return True
+
+    def _update_or_create_host_data_id(self, use_v4: bool) -> int:
+        if self.data.etl_processor != ETLProcessorChoices.BKBASE.value:
+            return self.update_or_create_data_id(self.data)
+        transfer_data_id = self.update_or_create_data_id(self.data, etl_processor=ETLProcessorChoices.TRANSFER.value)
+        # V4 由监控元数据注册 DataSource，无需再调用 V3 deploy_plan。
+        if use_v4:
+            return transfer_data_id
+        return self.update_or_create_data_id(self.data, bk_data_id=transfer_data_id)
 
     @property
     def use_nodeman_v3(self) -> bool:
@@ -352,9 +379,12 @@ class HostCollectorHandler(CollectorHandler):
                 )
             )
         # 判断是否已存在同bk_data_name, result_table_id
+        use_v4_data_id = self.data is not None and self._use_v4_host_data_id(params)
+        # 实例更新可能不带 bkdata_biz_id，查重和元数据按名称查询必须使用同一业务。
         bkdata_biz_id = params.get("bkdata_biz_id") or bk_biz_id
         bk_data_name = self.build_bk_data_name(
-            bk_biz_id=bkdata_biz_id, collector_config_name_en=collector_config_name_en
+            bk_biz_id=self.data.get_bk_biz_id() if use_v4_data_id else bkdata_biz_id,
+            collector_config_name_en=collector_config_name_en,
         )
         result_table_id = self.build_result_table_id(
             bk_biz_id=bkdata_biz_id, collector_config_name_en=collector_config_name_en
@@ -391,6 +421,7 @@ class HostCollectorHandler(CollectorHandler):
                     )
                     model_fields["collector_scenario_id"] = params["collector_scenario_id"]
                     self.data = CollectorConfig.objects.create(**model_fields)
+                    use_v4_data_id = self._use_v4_host_data_id(params)
                     is_create = True
                     # 创建索引集，并添加到归属索引集中
                     index_set = self.data.create_index_set()
@@ -445,17 +476,9 @@ class HostCollectorHandler(CollectorHandler):
 
                 # 2.2 meta-创建或更新数据源
                 if params.get("is_allow_alone_data_id", True):
-                    if self.data.etl_processor == ETLProcessorChoices.BKBASE.value:
-                        # 兼容平台账号
-                        if params.get("platform_username"):
-                            setattr(self.data, "__platform_username", params["platform_username"])
-                        # 创建
-                        transfer_data_id = self.update_or_create_data_id(
-                            self.data, etl_processor=ETLProcessorChoices.TRANSFER.value
-                        )
-                        self.data.bk_data_id = self.update_or_create_data_id(self.data, bk_data_id=transfer_data_id)
-                    else:
-                        self.data.bk_data_id = self.update_or_create_data_id(self.data)
+                    if self.data.etl_processor == ETLProcessorChoices.BKBASE.value and params.get("platform_username"):
+                        setattr(self.data, "__platform_username", params["platform_username"])
+                    self.data.bk_data_id = self._update_or_create_host_data_id(use_v4_data_id)
                     self.data.save()
 
             except IntegrityError:
@@ -483,7 +506,8 @@ class HostCollectorHandler(CollectorHandler):
             )
         finally:
             if (
-                params.get("is_allow_alone_data_id", True)
+                not use_v4_data_id
+                and params.get("is_allow_alone_data_id", True)
                 and params.get("etl_processor") != ETLProcessorChoices.BKBASE.value
             ):
                 # 创建数据平台data_id
@@ -586,7 +610,11 @@ class HostCollectorHandler(CollectorHandler):
                 )
             )
         # 判断是否已存在同bk_data_name, result_table_id
-        bk_data_name = self.build_bk_data_name(bk_biz_id=bk_biz_id, collector_config_name_en=collector_config_name_en)
+        use_v4_data_id = self.data is not None and self._use_v4_host_data_id(params)
+        bk_data_name = self.build_bk_data_name(
+            bk_biz_id=self.data.get_bk_biz_id() if use_v4_data_id else bk_biz_id,
+            collector_config_name_en=collector_config_name_en,
+        )
         result_table_id = self.build_result_table_id(
             bk_biz_id=bk_biz_id, collector_config_name_en=collector_config_name_en
         )
@@ -620,6 +648,7 @@ class HostCollectorHandler(CollectorHandler):
                     }
                 )
                 self.data = CollectorConfig.objects.create(**model_fields)
+                use_v4_data_id = self._use_v4_host_data_id(params)
                 is_create = True
             else:
                 _collector_config_name = self.data.collector_config_name
@@ -645,13 +674,7 @@ class HostCollectorHandler(CollectorHandler):
                     )
 
             if params.get("is_allow_alone_data_id", True):
-                if self.data.etl_processor == ETLProcessorChoices.BKBASE.value:
-                    transfer_data_id = self.update_or_create_data_id(
-                        self.data, etl_processor=ETLProcessorChoices.TRANSFER.value
-                    )
-                    self.data.bk_data_id = self.update_or_create_data_id(self.data, bk_data_id=transfer_data_id)
-                else:
-                    self.data.bk_data_id = self.update_or_create_data_id(self.data)
+                self.data.bk_data_id = self._update_or_create_host_data_id(use_v4_data_id)
                 self.data.save()
 
         except IntegrityError:
@@ -1549,6 +1572,7 @@ class HostCollectorHandler(CollectorHandler):
         if self.data and not self.data.is_active:
             raise CollectorActiveException()
         update_clean_config = params.pop("update_clean_config", True)
+        use_v4_data_id = self._use_v4_host_data_id(params)
         bkdata_biz_id = self.data.bkdata_biz_id if self.data.bkdata_biz_id else self.data.bk_biz_id
         bk_data_name = self.build_bk_data_name(
             bk_biz_id=bkdata_biz_id, collector_config_name_en=self.data.collector_config_name_en
@@ -1618,13 +1642,7 @@ class HostCollectorHandler(CollectorHandler):
 
                 # 更新数据源
                 if params.get("is_allow_alone_data_id", True):
-                    if self.data.etl_processor == ETLProcessorChoices.BKBASE.value:
-                        transfer_data_id = self.update_or_create_data_id(
-                            self.data, etl_processor=ETLProcessorChoices.TRANSFER.value
-                        )
-                        self.data.bk_data_id = self.update_or_create_data_id(self.data, bk_data_id=transfer_data_id)
-                    else:
-                        self.data.bk_data_id = self.update_or_create_data_id(self.data)
+                    self.data.bk_data_id = self._update_or_create_host_data_id(use_v4_data_id)
                     self.data.save()
 
             except Exception as e:
@@ -1662,7 +1680,8 @@ class HostCollectorHandler(CollectorHandler):
                 task_id_list = self.data.task_id_list
         finally:
             if (
-                params.get("is_allow_alone_data_id", True)
+                not use_v4_data_id
+                and params.get("is_allow_alone_data_id", True)
                 and params.get("etl_processor") != ETLProcessorChoices.BKBASE.value
             ):
                 # 创建数据平台data_id

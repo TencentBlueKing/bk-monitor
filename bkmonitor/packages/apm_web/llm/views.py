@@ -55,7 +55,10 @@ class LLMViewSet(ResourceViewSet):
             "POST",
             ListSessionMessagesResource,
             endpoint="list_session_messages",
-            decorators=[method_decorator(decorator_from_middleware(NegotiatedGZipMiddleware))],
+            decorators=[
+                user_visit_record,
+                method_decorator(decorator_from_middleware(NegotiatedGZipMiddleware)),
+            ],
         ),
         ResourceRoute("POST", ListToolCallsResource, endpoint="list_tool_calls"),
         ResourceRoute(

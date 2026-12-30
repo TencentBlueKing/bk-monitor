@@ -444,10 +444,12 @@ class ListSessionMessagesResource(Resource):
 
     @staticmethod
     def _session(query: LLMQuery, entity_set: EntitySet, products: set[str], session_id: str) -> dict[str, Any]:
+        has_langfuse = LLMProduct.LANGFUSE.value in products
         records = query.query_group_trace_list(
             group_field="attributes.gen_ai.conversation.id",
             group_ids=[session_id],
             possible_group_fields=message_fields.session_keys(products),
+            extra_fields=(message_fields.LANGFUSE_TYPE,) if has_langfuse else (),
         )
         if len(records) >= query.QUERY_MAX_LIMIT:
             raise serializers.ValidationError("会话达到单次查询上限，无法还原完整问答")
@@ -456,12 +458,24 @@ class ListSessionMessagesResource(Resource):
         def preview(ids: list[str], mode: str) -> list[dict[str, Any]]:
             if not ids:
                 return []
+            fields = message_fields.query_fields(products, mode)
             rows = query.query_trace_preview(
                 ids,
                 extra_filter=message_fields.preview_filter(products, model=mode != "session"),
-                sort=["end_time desc", "span_id desc"] if mode == "output" else message_fields.preview_order(products),
-                fields=message_fields.query_fields(products, mode),
+                sort=["end_time desc", "span_id desc"] if mode == "output" else list(message_fields.PREVIEW_ORDER),
+                fields=fields,
             )
+            if mode == "session" and has_langfuse:
+                missing_roots = message_fields.missing_langfuse_roots(records, rows)
+                if missing_roots:
+                    roots = query.query_trace_preview(
+                        missing_roots,
+                        extra_filter=message_fields.LANGFUSE_ROOT_FILTER,
+                        sort=list(message_fields.PREVIEW_ORDER),
+                        fields=fields,
+                    )
+                    by_trace = {row["trace_id"]: row for row in roots}
+                    rows = [by_trace.get(row["trace_id"], row) for row in rows]
             kind = SpanType.AGENT if mode == "session" else SpanType.LLM
             return [s for s in message_fields.adapt_messages(rows, entity_set) if s.get("span_type") == kind]
 

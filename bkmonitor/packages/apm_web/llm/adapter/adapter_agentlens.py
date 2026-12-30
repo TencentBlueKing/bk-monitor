@@ -50,7 +50,7 @@ MESSAGE_FIELDS = MessageFields(
     structure=("gen_ai.span.kind",),
     inputs=("gen_ai.prompts.*", "input.value"),
     outputs=("gen_ai.completion.*",),
-    summary=ALIASES["gen_ai.tool.name"],
+    summary=(*ALIASES["gen_ai.tool.name"], "gen_ai.request.functions.*.name", "gen_ai.request.functions.*.description"),
     tool=("tool.input", "tool.output", "input.value", "traceloop.entity.input", "traceloop.entity.output"),
 )
 

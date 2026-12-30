@@ -14,6 +14,7 @@
 
   .llm-session-slider-header {
     display: flex;
+    column-gap: 11px;
     align-items: center;
     height: 52px;
     font-size: 12px;
@@ -31,7 +32,6 @@
     .session-status {
       position: relative;
       padding-left: 11px;
-      margin-left: 11px;
 
       &::before {
         position: absolute;
@@ -70,6 +70,37 @@
           border: 1px solid #ea3636;
           border-radius: 50%;
         }
+      }
+    }
+
+    .session-skills-link {
+      flex-shrink: 0;
+      padding: 3px 8px;
+      margin-left: auto;
+      border-radius: 4px;
+      transition:
+        color 0.15s,
+        background-color 0.15s;
+
+      .bk-link-text {
+        font-size: 12px;
+      }
+
+      .bk-link-icon {
+        width: 14px;
+        font-size: 10px;
+        text-align: center;
+      }
+
+      &:hover,
+      &:focus-visible {
+        color: #1768ef;
+        background-color: #edf4ff;
+      }
+
+      &:focus-visible {
+        outline: 2px solid #3a84ff;
+        outline-offset: 1px;
       }
     }
   }
