@@ -61,6 +61,7 @@ from apps.log_databus.constants import (
 )
 from apps.log_databus.models import CleanTemplate, CollectorConfig, CollectorPlugin
 from apps.log_search.constants import (
+    MAX_REPORT_TAGS,
     CollectorScenarioEnum,
     ConditionFilterTypeEnum,
     ConditionTypeEnum,
@@ -1761,7 +1762,7 @@ class CustomCollectorBaseSerializer(CollectorETLParamsFieldSerializer, ParentInd
     tags = serializers.ListField(
         label=_("标签列表"),
         required=False,
-        max_length=32,
+        max_length=MAX_REPORT_TAGS,
         child=serializers.CharField(max_length=64),
     )
 

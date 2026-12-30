@@ -49,6 +49,9 @@ from apps.utils.custom_report import render_otlp_report_config
 from bkm_space.define import SpaceTypeEnum
 
 
+MAX_REPORT_TAGS = 32
+
+
 class InnerTag(ChoicesEnum):
     TRACE = "trace"
     RESTORING = "restoring"

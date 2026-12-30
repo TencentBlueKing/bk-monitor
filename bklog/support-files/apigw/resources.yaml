@@ -2388,6 +2388,28 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn:
+  /{collector_config_id}/databus_add_trpc_tag/:
+    post:
+      operationId: databus_add_trpc_tag
+      description: 为自定义上报补充 tRPC 标签
+      tags:
+      - 采集项
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          name: default
+          method: post
+          path: /api/v1/databus/collectors/{collector_config_id}/add_trpc_tag/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn:
   /retry_bcs_collector/{rule_id}/:
     post:
       operationId: retry_bcs_collector

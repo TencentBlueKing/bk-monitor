@@ -1635,7 +1635,8 @@ class IndexSetHandler(APIModel):
                     )
 
             self.data.query_alias_settings = alias_settings
-            self.data.save()
+            # 字段查询期间可能已补标，避免把缓存的旧 tag_ids 写回。
+            self.data.save(update_fields=["query_alias_settings", "updated_at", "updated_by"])
             objs = self.data.get_log_index_set_data()
             collector_rts = list(CollectorConfig.objects.filter(is_nanos=True).values_list("table_id", flat=True))
             for obj in objs:
