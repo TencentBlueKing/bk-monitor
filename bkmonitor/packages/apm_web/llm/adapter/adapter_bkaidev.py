@@ -80,7 +80,7 @@ MESSAGE_FIELDS = MessageFields(
     structure=("llm.request.type", "traceloop.span.kind", "chain.type"),
     inputs=("llm.input", "agent.session.input", "gen_ai.prompt.*", "traceloop.entity.input"),
     outputs=("llm.output", "agent.session.output", "gen_ai.completion.*"),
-    summary=(*ALIASES["gen_ai.tool.name"], "traceloop.entity.name"),
+    summary=(*ALIASES["gen_ai.tool.name"], "traceloop.entity.name", "gen_ai.request.tools"),
     tool=("tool.input", "tool.output", "input.value", "output.value", "traceloop.entity.input"),
 )
 

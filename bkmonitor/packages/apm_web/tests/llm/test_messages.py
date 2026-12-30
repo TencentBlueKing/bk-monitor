@@ -30,6 +30,7 @@ DEFAULT_AIDEV = cast(
 )
 INPUT = "gen_ai.input.messages"
 OUTPUT = "gen_ai.output.messages"
+DEFINITIONS = "gen_ai.tool.definitions"
 CALL = {"type": "tool_call", "id": "shared", "name": "lookup", "arguments": {"n": 1}}
 
 
@@ -143,6 +144,38 @@ def test_process_includes_tool_arguments_output_and_error():
     assert error["tool_call_id"] == invocation["id"]
     assert (error["status"], error["error"], error["duration"]) == ("error", "failed", 2.5)
     assert json.loads(error["content"]) == {"ok": False}
+
+
+@pytest.mark.parametrize("description", ["  \n", 123])
+def test_process_omits_blank_or_non_text_tool_description(description):
+    execution = tool("exec", "root")
+    execution["attributes"]["gen_ai.tool.description"] = description
+    data = build_process([span("root", "invoke_agent"), model("m", "root"), execution], DEFAULT)
+    assert "description" not in data["messages"][0]["tool_calls"][0]["function"]
+
+
+def test_process_uses_only_the_calling_models_tool_definitions():
+    first = model("first", "root", {**CALL, "id": "one"})
+    first["attributes"][DEFINITIONS] = [{"name": "lookup", "description": "第一轮定义"}]
+    second = model("second", "root")
+    second["attributes"][DEFINITIONS] = json.dumps(
+        [
+            {"name": "other", "description": "其他工具"},
+            {"type": "function", "function": {"name": "lookup", "description": "第二轮定义"}},
+        ]
+    )
+    one, two = tool("one", "root"), tool("two", "root")
+    one["attributes"].update({"gen_ai.tool.call.id": "one", "gen_ai.tool.description": "工具自身描述"})
+    two["attributes"]["gen_ai.tool.description"] = " "
+    rows = [span("root", "invoke_agent"), first, one, second, two]
+    messages = build_process(rows, DEFAULT)["messages"]
+    assert [m["tool_calls"][0]["function"]["description"] for m in messages if "tool_calls" in m] == [
+        "工具自身描述",
+        "第二轮定义",
+    ]
+
+    second["attributes"][DEFINITIONS] = [{"name": "other", "description": "其他工具"}]
+    assert "description" not in build_process(rows, DEFAULT)["messages"][2]["tool_calls"][0]["function"]
 
 
 def test_aidev_legacy_agent_uses_the_model_output():
@@ -300,12 +333,66 @@ def test_session_fetches_only_one_agent_per_turn_and_checks_session(query):
     assert query.query_trace_preview.call_args.args == (["trace"],)
     options = query.query_trace_preview.call_args.kwargs
     assert "attributes.gen_ai.tool.call.result" not in options["fields"]
+    assert "attributes.gen_ai.tool.description" not in options["fields"]
+    assert "attributes.gen_ai.tool.definitions" not in options["fields"]
     conditions = {c["key"]: c["value"] for c in q_to_conditions(options["extra_filter"])}
     assert conditions["attributes.gen_ai.operation.name"] == ["invoke_agent", "invoke_workflow"]
     assert conditions["attributes.traceloop.span.kind"] == ["agent", "workflow"]
     assert "agent.execution" in {v for c in q_to_conditions(options["extra_filter"]) for v in c["value"]}
     agent["attributes"]["gen_ai.conversation.id"] = "other"
     assert ListSessionMessagesResource().request(params)["messages"] == []
+
+
+@pytest.mark.parametrize("cross_service", [False, True])
+def test_mixed_application_only_checks_roots_for_langfuse_traces(query, cross_service):
+    topology = SimpleNamespace(
+        service_names=["demo", "other"],
+        get_system=lambda name: {"is_support_llm": True, "product": "default" if name == "demo" else "langfuse"},
+    )
+    records = [{"trace_id": "standard"}]
+    main = span("main", "invoke_agent", **{INPUT: [text_message("user", "standard")]})
+    agents = [{**main, "trace_id": "standard"}]
+    results = [agents]
+    if cross_service:
+        root = _product_spans("langfuse")[0]
+        root["resource"]["service.name"] = "other"
+        records.append({"trace_id": "trace", "attributes.langfuse.observation.type": "span"})
+        agents.append(main)
+        results.append([root])
+    query.query_group_trace_list.return_value = records
+    query.query_trace_preview.side_effect = results
+    with patch("apm_web.llm.resources.EntitySet", return_value=topology):
+        data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
+    assert "attributes.langfuse.observation.type" in query.query_group_trace_list.call_args.kwargs["extra_fields"]
+    assert [m["content"] for m in data["messages"]] == (["q", "a", "standard"] if cross_service else ["standard"])
+    for call in query.query_trace_preview.call_args_list:
+        assert call.kwargs["sort"] == ["start_time asc", "end_time desc", "span_id asc"]
+    if cross_service:
+        assert query.query_trace_preview.call_args.args == (["trace"],)
+    else:
+        query.query_trace_preview.assert_called_once()
+
+
+@pytest.mark.parametrize("query", ["langfuse"], indirect=True)
+def test_session_prefers_langfuse_roots_in_one_batch_and_keeps_unmarked_agents(query):
+    root = _product_spans("langfuse")[0]
+    child = span("child", "", "root")
+    child["attributes"] = {"langfuse.observation.type": "agent", "langfuse.observation.input": "child"}
+    unmarked = {
+        **child,
+        "trace_id": "unmarked",
+        "attributes": {**child["attributes"], "langfuse.observation.input": "q2"},
+    }
+    query.query_group_trace_list.return_value = [{"trace_id": "trace"}, {"trace_id": "unmarked"}]
+    query.query_trace_preview.side_effect = [[child, unmarked], [root]]
+    data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
+    assert [m["content"] for m in data["messages"]] == ["q", "a", "q2"]
+    first, second = query.query_trace_preview.call_args_list
+    assert set(second.args[0]) == {"trace", "unmarked"}
+    assert second.kwargs["fields"] == first.kwargs["fields"]
+    filters = {c["key"]: c["value"] for c in q_to_conditions(second.kwargs["extra_filter"])}
+    assert filters["attributes.langfuse.internal.is_app_root"] == ["true"]
+    assert set(filters["attributes.langfuse.observation.type"]) == {"span", "agent", "chain"}
 
 
 def test_process_queries_once_and_fails_instead_of_returning_partial_trace(query):
@@ -317,14 +404,17 @@ def test_process_queries_once_and_fails_instead_of_returning_partial_trace(query
     query.query_by_group_ids.assert_called_once()
     args, kwargs = query.query_by_group_ids.call_args
     assert args == ("trace_id", ["trace"]) and set(kwargs) == {"fields"}
-    assert {"status.message", "attributes.gen_ai.tool.call.arguments", "attributes.gen_ai.tool.call.result"}.issubset(
-        kwargs["fields"]
-    )
+    assert {
+        "status.message",
+        "attributes.gen_ai.tool.description",
+        "attributes.gen_ai.tool.definitions",
+        "attributes.gen_ai.tool.call.arguments",
+        "attributes.gen_ai.tool.call.result",
+    }.issubset(kwargs["fields"])
     assert not {
         "events",
         "attributes.gen_ai.input.messages",
-        "attributes.gen_ai.tool.description",
-        "attributes.gen_ai.tool.definitions",
+        "attributes.gen_ai.system_instructions",
     }.intersection(kwargs["fields"])
     query.QUERY_MAX_LIMIT = 4
     with pytest.raises(serializers.ValidationError):
@@ -437,6 +527,7 @@ def test_single_model_can_be_both_previews_after_projection(query, request):
         ]
 
     def preview(ids, *, extra_filter, sort, fields):
+        assert all(not field.startswith("attributes.") for field in sort)
         if query.query_trace_preview.call_count == 1:
             return []
         if sort[0] == "end_time desc":
@@ -446,9 +537,12 @@ def test_single_model_can_be_both_previews_after_projection(query, request):
         return _project([chat], fields)
 
     query.query_group_trace_list.return_value = [{"trace_id": "trace"}]
+    if product == "langfuse":
+        query.query_group_trace_list.return_value[0]["attributes.langfuse.observation.type"] = "generation"
     query.query_trace_preview.side_effect = preview
     data = ListSessionMessagesResource().request({**REQUEST, "mode": "session", "session_id": "s"})
     assert [m["content"] for m in data["messages"]] == ["q", "answer"]
+    assert query.query_trace_preview.call_count == 3
     query.query_by_group_ids.assert_not_called()
 
 
@@ -562,6 +656,8 @@ def _product_spans(product):
         }
         step["attributes"] = {
             "gen_ai.span.kind": "LLM",
+            "gen_ai.request.functions.0.name": "lookup",
+            "gen_ai.request.functions.0.description": "按编号查询记录",
             "gen_ai.completion.0.content": "step",
             "gen_ai.completion.0.tool_calls.0.id": "shared",
             "gen_ai.completion.0.tool_calls.0.function.name": "lookup",
@@ -580,7 +676,11 @@ def _product_spans(product):
             "agent.session.input": "q",
             "agent.session.output": "a",
         }
-        step["attributes"] = {"traceloop.span.kind": "llm", "traceloop.entity.output": [output]}
+        step["attributes"] = {
+            "traceloop.span.kind": "llm",
+            "traceloop.entity.output": [output],
+            "gen_ai.request.tools": [{"function": {"name": "lookup", "description": "按编号查询记录"}}],
+        }
         answer["attributes"] = {"traceloop.span.kind": "llm", "llm.output": "a"}
         execution["attributes"] = {"tool.name": "lookup", "tool.input": args, "tool.output": "ok"}
     elif product == "langfuse":
@@ -603,7 +703,10 @@ def _product_spans(product):
         root["attributes"]["gen_ai.session_id"] = "s"
         root["events"] = [event("invoke_agent_request", "q"), event("invoke_agent_response", "a")]
         step["attributes"].pop(OUTPUT)
-        step["events"] = [event("choice", output)]
+        step["events"] = [
+            event("choice", output),
+            event("tools", [{"name": "lookup", "description": "按编号查询记录"}]),
+        ]
         answer["attributes"].pop(OUTPUT)
         answer["events"] = [event("choice", "a")]
         execution["events"] = [event("tool_call_args", args), event("tool_response", "ok")]
@@ -617,16 +720,21 @@ def _product_spans(product):
         )
         execution["attributes"].update({"gen_ai.tool.call.arguments": args, "gen_ai.tool.call.result": "ok"})
     execution["attributes"]["gen_ai.tool.call.id"] = "shared"
+    if product in ("default", "langfuse"):
+        step["attributes"][DEFINITIONS] = [{"name": "lookup", "description": "按编号查询记录"}]
     answer.update(start_time=4000, end_time=5000)
     root.update(start_time=1, end_time=6000)
     return [root, step, execution, answer]
 
 
 @pytest.mark.parametrize("query", LLMProduct.values, indirect=True)
-def test_product_message_round_trip_after_query_projection(query, request):
+@pytest.mark.parametrize("tool_description", [None, "工具自身描述"])
+def test_product_message_round_trip_after_query_projection(query, request, tool_description):
     product = request.node.callspec.params["query"]
     rows = _product_spans(product)
-    root = rows[0]
+    root, _, execution, _ = rows
+    if tool_description:
+        execution["attributes"]["gen_ai.tool.description"] = tool_description
 
     def preview(ids, *, extra_filter, sort, fields):
         assert any(
@@ -676,6 +784,7 @@ def test_product_message_round_trip_after_query_projection(query, request):
     ]
     call, result = process["messages"][-2:]
     assert call["tool_calls"][0]["id"] == result["tool_call_id"]
+    assert call["tool_calls"][0]["function"]["description"] == (tool_description or "按编号查询记录")
     assert json.loads(call["tool_calls"][0]["function"]["arguments"]) == {"n": 1}
     assert result["content"] == "ok"
 
