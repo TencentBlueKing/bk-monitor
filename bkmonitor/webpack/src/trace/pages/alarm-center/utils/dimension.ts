@@ -11,8 +11,8 @@
  * ---------------------------------------------------
  * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
  * documentation files (the "Software"), to deal in the Software without restriction, including without limitation
- * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software,
- * and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+ * to permit persons to whom the Software is furnished to do so, subject to the following conditions:
  *
  * The above copyright notice and this permission notice shall be included in all copies or substantial portions of
  * the Software.
@@ -23,46 +23,11 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
-import { defineComponent } from 'vue';
+import type { IDimension } from '../typings';
 
-import { useI18n } from 'vue-i18n';
-
-export default defineComponent({
-  name: 'FollowUpLinkResultContent',
-  props: {
-    /** 关联 Issue ID */
-    issueId: {
-      type: String,
-      default: '',
-    },
-    /** 关联 Issue 名称 */
-    issueName: {
-      type: String,
-      default: '',
-    },
-  },
-  emits: {
-    openIssueDetail: (issueId: string) => typeof issueId === 'string',
-  },
-  setup() {
-    const { t } = useI18n();
-
-    return { t };
-  },
-  render() {
-    return (
-      <div class='alarm-follow-up-result-dialog__content'>
-        <div>
-          <span>{this.t('当前告警已关联')} </span>
-          <span
-            class='alarm-follow-up-result-dialog__issue-name'
-            onClick={() => this.$emit('openIssueDetail', this.issueId)}
-          >
-            {this.issueName}
-          </span>
-          <span>。</span>
-        </div>
-      </div>
-    );
-  },
-});
+/** 格式化维度展示文案 */
+export function formatDimension(item: IDimension): string {
+  const key = item.display_key || item.key || '';
+  const value = item.display_value || item.value || '';
+  return `${key}（${value}）`;
+}

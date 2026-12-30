@@ -25,7 +25,7 @@
  */
 import { computed, shallowRef, watch } from 'vue';
 
-import type { IDimension } from '../../../../../typings';
+import type { IDimension } from '../../typings';
 
 /** 已选列表槽位：item 为 null 表示该项已移除，但保留原位置占位 */
 export interface DimensionSlot {

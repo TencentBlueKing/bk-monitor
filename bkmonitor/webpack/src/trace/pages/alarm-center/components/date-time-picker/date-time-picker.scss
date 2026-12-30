@@ -1,6 +1,12 @@
 /* stylelint-disable selector-class-pattern */
-.issue-deadline-picker-popper,
-.issue-shield-picker-popper {
+.alarm-center-date-time-picker-popper {
+  position: fixed !important;
+  top: 50vh !important;
+  left: 50vw !important;
+  z-index: 3000 !important;
+  margin: 0 !important;
+  transform: translate(-50%, -50%) !important;
+
   .bk-time-picker-header {
     box-sizing: border-box;
     display: flex;

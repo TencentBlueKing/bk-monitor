@@ -28,11 +28,11 @@ import { type PropType, defineComponent } from 'vue';
 import { Radio } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import LinkExistingIssue, { type LinkExistingIssueItem } from '../../../../components/link-existing-issue/link-existing-issue';
-import CreateIssueForm from './components/create-issue-form';
-import FollowUpErrorAlert from './components/follow-up-error-alert';
+import CreateIssueForm from './create/create-issue-form';
+import LinkIssueSelector from './link/link-issue-selector';
 import { toFollowUpValidationHandle } from './validation';
 
+import type { LinkExistingIssueItem } from '../../../../components/link-existing-issue/link-existing-issue';
 import type { AlertIssueItem, FollowMode, FollowUpAlertDetail, FollowUpValidationHandleRef } from './types';
 
 export default defineComponent({
@@ -88,11 +88,6 @@ export default defineComponent({
       type: String,
       default: '',
     },
-    /** 提交失败状态 */
-    submitError: {
-      type: Boolean,
-      default: false,
-    },
   },
   emits: {
     'update:followMode': (mode: FollowMode) => mode === 'create' || mode === 'link',
@@ -100,7 +95,6 @@ export default defineComponent({
     selectChange: (val: LinkExistingIssueItem | null) => val === null || typeof val === 'object',
     bannerIssueClick: (issue: AlertIssueItem) => Boolean(issue),
     bannerClose: () => true,
-    dismissSubmitError: () => true,
   },
   setup(props, { emit }) {
     const { t } = useI18n();
@@ -162,11 +156,6 @@ export default defineComponent({
       emit('bannerClose');
     }
 
-    /** 关闭提交失败提示 */
-    function handleDismissSubmitError() {
-      emit('dismissSubmitError');
-    }
-
     return {
       t,
       setSelectRef,
@@ -179,7 +168,6 @@ export default defineComponent({
       handleSelectedIssueChange,
       handleBannerIssueClick,
       handleCloseBanner,
-      handleDismissSubmitError,
     };
   },
   render() {
@@ -230,13 +218,13 @@ export default defineComponent({
         </div>
         <div class='follow-up-form__content'>
           <div style={{ display: isLink ? '' : 'none' }}>
-            <LinkExistingIssue
+            <LinkIssueSelector
               ref={this.setSelectRef}
               autoOpen={isLink && !this.selectedId}
               bizId={this.bizId}
-              disabled={this.relatedLoading}
               modelValue={this.selectedId}
               relatedIssueIds={this.relatedIssueIds}
+              relatedLoading={this.relatedLoading}
               onChange={this.handleSelectedIssueChange}
               onUpdate:modelValue={this.handleSelectedIdChange}
             />
@@ -248,7 +236,6 @@ export default defineComponent({
             />
           </div>
         </div>
-        {this.submitError ? <FollowUpErrorAlert onClose={this.handleDismissSubmitError} /> : undefined}
       </div>
     );
   },

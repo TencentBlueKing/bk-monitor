@@ -25,11 +25,13 @@
 */
 import { type PropType, defineComponent, shallowRef, watch } from 'vue';
 
-import dayjs from 'dayjs';
 import { useI18n } from 'vue-i18n';
 
+import ExpectedResolveTimePicker, {
+  type ExpectedResolveTimePickerHandle,
+} from '../../../../../components/expected-resolve-time-picker/expected-resolve-time-picker';
+import { formatCurrentTime, formatUnixTime } from '../../../../../utils/time';
 import { type IssueShieldFormState, createDefaultIssueShieldState } from '../composables/use-issue-shield';
-import IssueDeadlineField, { type IssueDeadlineFieldHandle } from './issue-deadline-field';
 import IssueRemindReceiversField, { type IssueRemindReceiversFieldHandle } from './issue-remind-receivers-field';
 import IssueShieldField, { type IssueShieldFieldHandle } from './issue-shield-field';
 
@@ -42,12 +44,6 @@ import type {
 } from '../types';
 
 import './create-issue-form.scss';
-
-/** 格式化屏蔽规则时间为接口要求的 YYYY-MM-DD HH:mm:ss */
-function formatShieldDateTime(timestamp: null | number): string {
-  if (!timestamp) return '';
-  return dayjs.tz(timestamp * 1000, getTimezone()).format('YYYY-MM-DD HH:mm:ss');
-}
 
 /** 获取默认超时通知提醒人：默认取告警负责人，告警无负责人时兜底当前用户 */
 function getDefaultRemindReceivers(alertDetail?: FollowUpAlertDetail | null): RemindReceiver[] {
@@ -72,12 +68,6 @@ function getDefaultRemindReceivers(alertDetail?: FollowUpAlertDetail | null): Re
     : [];
 }
 
-/** 获取当前时区 */
-function getTimezone(): string {
-  const context = window as Window & { timezone?: string };
-  return context.timezone || dayjs.tz.guess();
-}
-
 export default defineComponent({
   name: 'CreateIssueForm',
   props: {
@@ -98,7 +88,7 @@ export default defineComponent({
       createDefaultIssueShieldState(props.alertDetail?.dimensions || [], null, t('告警认领屏蔽'))
     );
     /** 预期解决时间模块实例 */
-    let deadlineRef: IssueDeadlineFieldHandle | null = null;
+    let deadlineRef: ExpectedResolveTimePickerHandle | null = null;
     /** 超时通知提醒人模块实例 */
     let remindReceiversRef: IssueRemindReceiversFieldHandle | null = null;
     /** 快捷屏蔽模块实例 */
@@ -106,7 +96,7 @@ export default defineComponent({
 
     /** 记录预期解决时间模块实例 */
     function setDeadlineRef(el: unknown) {
-      deadlineRef = (el as IssueDeadlineFieldHandle | null) ?? null;
+      deadlineRef = (el as ExpectedResolveTimePickerHandle | null) ?? null;
     }
 
     /** 记录超时通知提醒人模块实例 */
@@ -176,8 +166,8 @@ export default defineComponent({
       const endTimestamp = shield.end_time ?? expectedResolveTime.value;
       const payload: CreateIssueShieldPayload = {
         enabled: true,
-        begin_time: dayjs().tz(getTimezone()).format('YYYY-MM-DD HH:mm:ss'),
-        end_time: formatShieldDateTime(endTimestamp),
+        begin_time: formatCurrentTime('YYYY-MM-DD HH:mm:ss'),
+        end_time: endTimestamp ? formatUnixTime(endTimestamp, 'YYYY-MM-DD HH:mm:ss') : '',
         description: shield.description,
         cycle_config: {
           type: 1,
@@ -235,7 +225,7 @@ export default defineComponent({
   render() {
     return (
       <div class='create-issue-form'>
-        <IssueDeadlineField
+        <ExpectedResolveTimePicker
           ref={this.setDeadlineRef}
           v-model={this.expectedResolveTime}
         />

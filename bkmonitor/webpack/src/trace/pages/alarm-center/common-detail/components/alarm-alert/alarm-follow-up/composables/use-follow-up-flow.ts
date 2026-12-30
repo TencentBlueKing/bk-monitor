@@ -25,10 +25,10 @@
  */
 import { computed, onScopeDispose, shallowRef, watch } from 'vue';
 
-import dayjs from 'dayjs';
 import { useI18n } from 'vue-i18n';
 
 import { IssueStatusEnum } from '../../../../../alarm-issues/constant';
+import { formatDateTimeText, formatUnixTime } from '../../../../../utils/time';
 
 import type { LinkExistingIssueItem } from '../../../../../components/link-existing-issue/link-existing-issue';
 import type {
@@ -81,15 +81,10 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     return { kind: 'form', fromSummary: fromSummary.value };
   });
 
-  /** 获取当前时区 */
-  function getTimezone(): string {
-    return (window as Window & { timezone?: string }).timezone || dayjs.tz.guess();
-  }
-
   /** 格式化 Unix 秒为完成态展示时间 */
   function formatResultTime(timestamp: null | number): string {
     if (!timestamp) return '--';
-    return dayjs.tz(timestamp * 1000, getTimezone()).format('YYYY-MM-DD HH:mm Z');
+    return formatUnixTime(timestamp);
   }
 
   /** 摘要态预期解决时间文案 */
@@ -127,7 +122,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
         ? t('{names}等', { names: dimensionNames.slice(0, 2).join('、') })
         : dimensionNames.join('、');
     const strategy = props.alertDetail?.strategy_name || props.alertDetail?.extra_info?.strategy?.name || '--';
-    const endTime = shield.end_time ? dayjs.tz(shield.end_time, getTimezone()).format('YYYY-MM-DD HH:mm Z') : '';
+    const endTime = shield.end_time ? formatDateTimeText(shield.end_time) : '';
     return {
       remind_receiver_names: remindReceiverNames,
       shield: {
@@ -471,9 +466,6 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
 
   return {
     dialogView,
-    viewMode,
-    summaryLinkMode,
-    confirmCreateShow,
     followMode,
     selectedId,
     alertFound: related.alertFound,
@@ -489,8 +481,6 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     currentShieldView: shields.currentShieldView,
     showBanner,
     submitLoading: submit.submitLoading,
-    resultShow: submit.resultShow,
-    resultMode: submit.resultMode,
     resultIssueId: submit.resultIssueId,
     resultIssueName: submit.resultIssueName,
     resultShieldError: submit.resultShieldError,

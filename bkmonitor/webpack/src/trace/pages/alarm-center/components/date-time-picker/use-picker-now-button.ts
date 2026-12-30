@@ -28,6 +28,8 @@ import { nextTick, onBeforeUnmount, onMounted } from 'vue';
 import dayjs from 'dayjs';
 import { useI18n } from 'vue-i18n';
 
+import { getTimezone } from '../../utils/time';
+
 const NOW_BUTTON_CLASS = 'issue-picker-now-btn';
 
 /** 将指定日期选择器时间面板的时/分/秒切换为当前时间 */
@@ -86,10 +88,4 @@ export function usePickerNowButton(popperClass: string) {
     observer?.disconnect();
     observer = null;
   });
-}
-
-/** 获取当前时区 */
-function getTimezone(): string {
-  const context = window as Window & { timezone?: string };
-  return context.timezone || dayjs.tz.guess();
 }

@@ -28,9 +28,10 @@ import { type PropType, defineComponent, nextTick } from 'vue';
 import { Button, Dialog, Input } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import { useDimensionTransfer } from '../composables/use-dimension-transfer';
+import { formatDimension } from '../../utils/dimension';
+import { useDimensionTransfer } from './use-dimension-transfer';
 
-import type { IDimension } from '../../../../../typings';
+import type { IDimension } from '../../typings';
 
 import './dimension-select-dialog.scss';
 
@@ -85,13 +86,6 @@ export default defineComponent({
 
     /** 内部主动关闭时忽略 Dialog 回传的关闭事件，避免重复触发 cancel */
     let closingByAction = false;
-
-    /** 格式化维度展示文案 */
-    function formatDimension(item: IDimension) {
-      const key = item.display_key || item.key || '';
-      const value = item.display_value || item.value || '';
-      return `${key}（${value}）`;
-    }
 
     /** 关闭弹窗 */
     function closeDialog(triggerCancel: boolean) {

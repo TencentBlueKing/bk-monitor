@@ -25,23 +25,26 @@
 */
 import { type PropType, defineComponent, nextTick, onMounted, shallowRef, watch } from 'vue';
 
-import { DatePicker, Input } from 'bkui-vue';
+import { Input } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import { type IssueDeadlineMode, type IssueDeadlineModeOption, useIssueDeadline } from '../composables/use-issue-deadline';
-import { usePickerNowButton } from '../composables/use-picker-now-button';
+import DateTimePicker, { type DateTimePickerHandle } from '../date-time-picker/date-time-picker';
+import {
+  type ExpectedResolveTimeMode,
+  type ExpectedResolveTimeModeOption,
+  useExpectedResolveTime,
+} from './use-expected-resolve-time';
 
-import './issue-date-picker.scss';
-import './issue-deadline-field.scss';
+import './expected-resolve-time-picker.scss';
 
-/** 预期解决时间模块校验/重置句柄 */
-export interface IssueDeadlineFieldHandle {
+/** 预期解决时间选择器校验/重置句柄 */
+export interface ExpectedResolveTimePickerHandle {
   reset: () => void;
   validate: () => boolean;
 }
 
 export default defineComponent({
-  name: 'IssueDeadlineField',
+  name: 'ExpectedResolveTimePicker',
   props: {
     /** 预期解决时间（Unix 秒，v-model） */
     modelValue: {
@@ -50,7 +53,7 @@ export default defineComponent({
     },
     /** 默认期限选项 */
     defaultMode: {
-      type: String as PropType<IssueDeadlineMode>,
+      type: String as PropType<ExpectedResolveTimeMode>,
       default: '1d',
     },
   },
@@ -59,19 +62,18 @@ export default defineComponent({
   },
   setup(props, { emit }) {
     const { t } = useI18n();
-    usePickerNowButton('issue-deadline-picker-popper');
-    const deadline = useIssueDeadline({
+    const deadline = useExpectedResolveTime({
       defaultMode: props.defaultMode,
       onChange: value => emit('update:modelValue', value),
     });
     /** 自定义日历是否已挂载（点击自定义后挂载并打开，但未确认前不切换选中态） */
     const customPickerMounted = shallowRef(false);
     /** 自定义日期时间选择器实例 */
-    let datePickerRef: null | { focus?: () => void } = null;
+    let datePickerRef: DateTimePickerHandle | null = null;
 
     /** 记录日期时间选择器实例 */
     function setDatePickerRef(el: unknown) {
-      datePickerRef = (el as null | { focus?: () => void }) ?? null;
+      datePickerRef = (el as DateTimePickerHandle | null) ?? null;
     }
 
     onMounted(() => {
@@ -109,9 +111,8 @@ export default defineComponent({
     }
 
     /** 选择期限选项；选择自定义时显示自定义行并打开日历，确认后再切换选中态 */
-    function handleSelectMode(nextMode: IssueDeadlineMode) {
+    function handleSelectMode(nextMode: ExpectedResolveTimeMode) {
       if (nextMode === 'custom') {
-        deadline.prepareCustomPicker();
         customPickerMounted.value = true;
         nextTick(() => {
           datePickerRef?.focus?.();
@@ -123,8 +124,8 @@ export default defineComponent({
     }
 
     /** 日历中确认自定义时间后再高亮自定义选项 */
-    function handleCustomDateTimeConfirm() {
-      deadline.confirmCustomDateTime();
+    function handleCustomDateTimeConfirm(value: string) {
+      deadline.handleCustomDateTimeConfirm(value);
     }
 
     /** 自定义日历关闭时，未确认则收起自定义行并保留原选项 */
@@ -138,7 +139,7 @@ export default defineComponent({
     }
 
     /** 渲染期限选项 */
-    function renderOption(option: IssueDeadlineModeOption) {
+    function renderOption(option: ExpectedResolveTimeModeOption) {
       const isSelected = deadline.mode.value === option.value;
       return (
         <button
@@ -206,22 +207,14 @@ export default defineComponent({
         {this.mode === 'custom' || this.customPickerMounted ? (
           <div class='issue-deadline-field__extra'>
             <span>{this.t('自定义')}</span>
-            <DatePicker
+            <DateTimePicker
               ref={this.setDatePickerRef}
-              class='issue-deadline-field__date-picker'
-              appendToBody={true}
               behavior='simplicity'
-              clearable={false}
-              disabledDate={this.disabledDate}
-              extPopoverCls='issue-deadline-picker-popper'
-              format='yyyy-MM-dd HH:mm'
-              modelValue={this.pendingCustomDateTime}
+              modelValue={this.customDateTime}
+              pickerClass='issue-deadline-field__date-picker'
               placeholder={this.t('请选择日期时间')}
-              placement='bottom-start'
-              type='datetime'
-              onChange={this.handleCustomDateTimeChange}
-              onOpen-change={this.handleCustomPickerOpenChange}
-              onPick-success={this.handleCustomDateTimeConfirm}
+              onConfirm={this.handleCustomDateTimeConfirm}
+              onOpenChange={this.handleCustomPickerOpenChange}
             />
           </div>
         ) : undefined}

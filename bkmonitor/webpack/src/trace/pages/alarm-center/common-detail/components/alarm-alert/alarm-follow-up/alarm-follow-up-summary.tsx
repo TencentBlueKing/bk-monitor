@@ -28,13 +28,13 @@ import { type PropType, defineComponent } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { ISSUES_STATUS_MAP } from '../../../../alarm-issues/constant';
-import LinkExistingIssue, {
-  type LinkExistingIssueItem,
-  type LinkExistingIssueRemindReceiver,
-} from '../../../../components/link-existing-issue/link-existing-issue';
-import FollowUpErrorAlert from './components/follow-up-error-alert';
+import LinkIssueSelector from './link/link-issue-selector';
 import { toFollowUpValidationHandle } from './validation';
 
+import type {
+  LinkExistingIssueItem,
+  LinkExistingIssueRemindReceiver,
+} from '../../../../components/link-existing-issue/link-existing-issue';
 import type { AlertIssueItem, FollowUpValidationHandleRef } from './types';
 
 export default defineComponent({
@@ -110,16 +110,10 @@ export default defineComponent({
       type: Array as PropType<LinkExistingIssueRemindReceiver[]>,
       default: () => [],
     },
-    /** 提交失败状态 */
-    submitError: {
-      type: Boolean,
-      default: false,
-    },
   },
   emits: {
     summaryIssueClick: (issue: AlertIssueItem) => Boolean(issue),
     viewActiveIssueDetail: () => true,
-    dismissSubmitError: () => true,
     'update:selectedId': (val: string) => typeof val === 'string',
     selectChange: (val: LinkExistingIssueItem | null) => val === null || typeof val === 'object',
   },
@@ -162,11 +156,6 @@ export default defineComponent({
       emit('selectChange', val);
     }
 
-    /** 关闭提交失败提示 */
-    function handleDismissSubmitError() {
-      emit('dismissSubmitError');
-    }
-
     /** 渲染顶部已关联 Issue 链接行 */
     const renderSummaryLinks = () => (
       <div class='follow-up-summary__links-row'>
@@ -203,7 +192,6 @@ export default defineComponent({
       handleViewActiveIssueDetail,
       handleSelectedIdChange,
       handleSelectedIssueChange,
-      handleDismissSubmitError,
     };
   },
   render() {
@@ -223,18 +211,17 @@ export default defineComponent({
           {this.readPartial ? this.renderPartialNotice(true) : undefined}
           {this.renderSummaryLinks()}
           <div class='follow-up-summary__selector'>
-            <LinkExistingIssue
+            <LinkIssueSelector
               ref={this.setSelectRef}
               autoOpen={!this.selectedId}
               bizId={this.bizId}
-              disabled={this.relatedLoading}
               modelValue={this.selectedId}
               relatedIssueIds={this.relatedIssueIds}
+              relatedLoading={this.relatedLoading}
               onChange={this.handleSelectedIssueChange}
               onUpdate:modelValue={this.handleSelectedIdChange}
             />
           </div>
-          {this.submitError ? <FollowUpErrorAlert onClose={this.handleDismissSubmitError} /> : undefined}
         </div>
       );
     }
@@ -315,7 +302,6 @@ export default defineComponent({
         >
           {this.t('查看 {name} 详情', { name: this.activeSummaryIssue.name })}
         </span>
-        {this.submitError ? <FollowUpErrorAlert onClose={this.handleDismissSubmitError} /> : undefined}
       </div>
     );
   },

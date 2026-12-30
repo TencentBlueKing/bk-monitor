@@ -155,35 +155,6 @@ export interface FollowUpAlertDetail {
   };
 }
 
-/** 底部操作栏按钮配置 */
-export interface FollowUpDialogFooterButton {
-  className?: string;
-  disabled?: boolean;
-  key: string;
-  label: string;
-  loading?: boolean;
-  primary?: boolean;
-  onClick: () => void;
-}
-
-/** 底部操作栏配置 */
-export interface FollowUpDialogFooterConfig {
-  buttons?: FollowUpDialogFooterButton[];
-  cancelDisabled?: boolean;
-  cancelLabel?: string;
-  footerClass: string;
-  submitting?: boolean;
-  submittingText?: string;
-  onSubmittingCancel?: () => void;
-}
-
-/** 弹窗外壳元信息 */
-export interface FollowUpDialogMeta {
-  className: string;
-  title: string;
-  width: number;
-}
-
 /** 弹窗基础 props */
 export interface FollowUpDialogProps {
   alertDetail?: FollowUpAlertDetail | null;
