@@ -66,6 +66,7 @@ function loader(mocks = {}) {
       assert.ok(fs.existsSync(path.resolve(from, name)), 'Missing asset ' + name);
       return { default: name };
     }
+    if (name === 'bkui-vue/lib/shared') return { bkZIndexManager: { getModalNextIndex: () => 2001 } };
     if (name === 'lodash') return require(name);
     if (name === 'vue') return vue;
     if (!name.startsWith('.') && !name.startsWith('@/')) throw new Error('Unexpected dependency ' + name);
@@ -620,6 +621,51 @@ test('规则差异按字段返回匹配时与当前值，并标记变更项', ()
   assert.equal(diff.dispatch.severity.changed, false);
 });
 
+test('规则差异与配置比较保持动态分组展开、通知角色和旧标噪快照可比性一致', () => {
+  const group = { id: 7, name: 'group 7', priority: 100 };
+  const match = hit(11, 7, 100, ['notice'], { group_name: 'group 7' });
+  const main = snapshot(11, 7, [notice], { user_groups: [10], user_type: 'main' });
+  const follower = snapshot(11, 7, [notice], { user_groups: [10], user_type: 'follower' });
+  assert.equal(compareRule(main, follower, match, group), 'changed');
+  const roleDiff = diffRule(main, readRule(follower), match, group);
+  assert.equal(roleDiff.dispatch.userType.changed, true);
+  assert.equal(roleDiff.dispatch.userType.before, 'main');
+  assert.equal(roleDiff.dispatch.userType.after, 'follower');
+  assert.equal(roleDiff.dispatch.teams.changed, false);
+
+  const before = snapshot(11, 7, [notice], { user_groups: [10], conditions: [condition] });
+  const after = snapshot(11, 7, [notice], {
+    user_groups: [11],
+    conditions: [condition, { field: 'dynamic_group', method: 'eq', condition: '', value: ['orders'] }],
+  });
+  assert.equal(compareRule(before, after, match, group), 'changed');
+  const groupDiff = diffRule(before, readRule(after), match, group);
+  assert.equal(groupDiff.conditions.changed, false);
+  assert.equal(groupDiff.dispatch.teams.changed, true);
+  const configured = snapshot(11, 7, [notice], {
+    user_groups: [10],
+    conditions: [condition],
+    configured_conditions: [condition],
+  });
+  const configuredAfter = snapshot(11, 7, [notice], {
+    user_groups: [10],
+    conditions: [condition, { field: 'dynamic_group', method: 'eq', condition: '', value: ['orders'] }],
+  });
+  assert.equal(diffRule(configured, readRule(configuredAfter), match, group).conditions.changed, true);
+
+  const noiseGroup = { id: 7, name: 'group 7', priority: 120 };
+  const noiseMatch = hit(11, 7, 100, ['noise'], { group_name: 'group 7' });
+  const oldNoise = snapshot(11, 7, [{ action_type: 'noise', remark: 'old remark' }]);
+  const newNoise = snapshot(11, 7, [], {
+    dispatch_config: { noise: true, noise_scopes: ['dispatch'], noise_remark: 'new remark' },
+  });
+  assert.equal(compareRule(oldNoise, newNoise, noiseMatch, noiseGroup), 'changed');
+  const noiseDiff = diffRule(oldNoise, readRule(newNoise), noiseMatch, noiseGroup);
+  assert.equal(noiseDiff.priority.changed, true);
+  assert.equal(noiseDiff.noise.scopes.changed, false);
+  assert.equal(noiseDiff.noise.remark.changed, false);
+});
+
 test('规则差异覆盖启停状态、AI 通知群与降噪配置', () => {
   const group = { id: 7, name: 'group 7', priority: 100 };
   const match = hit(11, 7, 100, ['ai_analysis']);
@@ -737,9 +783,28 @@ test('差异弹窗按三列表格展示字段、配置与变更高亮', async ()
     '100', '120', '采集负责人', '安全运营组', '数据库异常跟进流程', '致命']) {
     assert.ok(html.includes(value), value);
   }
+  assert.ok(!html.includes('告警组角色'));
   assert.match(html, /adg-diff-field-name is-changed[^>]*>规则组优先级/);
   assert.match(html, /adg-diff-field-name is-changed[^>]*>告警组/);
   assert.doesNotMatch(html, /adg-diff-field-name is-changed[^>]*>流程套餐/);
+});
+
+test('差异弹窗在告警组角色变化时高亮角色行并移除弱提示', async () => {
+  const group = { id: 7, name: 'group 7', priority: 100 };
+  const match = hit(11, 7, 100, ['notice'], { group_name: 'group 7' });
+  const before = snapshot(11, 7, [notice], { user_groups: [10], user_type: 'main' });
+  const after = snapshot(11, 7, [notice], { user_groups: [10], user_type: 'follower' });
+  const html = await diffModules()({
+    row: { hit: match, snapshot: before },
+    rule: readRule(after),
+    group,
+    mode: 'dispatch',
+  });
+  for (const value of ['告警组角色', '负责人告警组', '关注组', '告警组', '采集负责人']) {
+    assert.ok(html.includes(value), value);
+  }
+  assert.match(html, /adg-diff-field-name is-changed[^>]*>告警组角色/);
+  assert.ok(!html.includes('当前处理方式配置未变更，规则其他配置有变化'));
 });
 
 test('差异弹窗按入口处理方式过滤配置行，当前处理方式无变化时展示弱提示', async () => {

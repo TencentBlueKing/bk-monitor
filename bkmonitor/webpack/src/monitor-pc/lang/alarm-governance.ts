@@ -274,4 +274,5 @@ export default {
   规则组优先级: 'Rule group priority',
   规则启停状态: 'Rule status',
   匹配条件: 'Match conditions',
+  告警组角色: 'Alert group role',
 };

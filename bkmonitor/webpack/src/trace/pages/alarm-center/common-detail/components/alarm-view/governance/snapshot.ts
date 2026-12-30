@@ -66,6 +66,7 @@ export interface RuleDiff {
     tags: RuleDiffValue<RuleTag[]>;
     teams: RuleDiffValue<number[]>;
     upgrade: RuleDiffValue<Upgrade>;
+    userType: RuleDiffValue<SavedRuleDTO['user_type']>;
   };
   noise: {
     active: boolean;
@@ -197,6 +198,12 @@ export function diffRule(
   const validSeverity = !!snapshot && snapshot.alert_severity != null;
   const validEnabled = !!snapshot && snapshot.is_enabled != null;
   const validConditions = !!snapshot && (snapshotConditions(snapshot)?.length ?? 0) > 0;
+  const expandedConditions =
+    !!snapshot && !snapshot.configured_conditions && current.conditions.some(item => item.field === 'dynamic_group');
+  const comparableConditions =
+    !!thenRule &&
+    validConditions &&
+    !(expandedConditions && !thenRule.conditions.some(item => item.field === 'dynamic_group'));
 
   const thenName = snapshot?.group_name || hit.group_name || undefined;
   const thenPriority = hit.priority != null ? hit.priority : undefined;
@@ -214,6 +221,7 @@ export function diffRule(
 
   const thenNoise = thenRule && validActions ? thenRule.noise : undefined;
   const nowNoise = current.noise;
+  const comparableNoise = !!thenRule && validActions && !(thenNoise && !thenNoise.scopes.length);
 
   return {
     nowRule: current,
@@ -232,7 +240,7 @@ export function diffRule(
     conditions: same(
       thenRule && validConditions ? thenRule.conditions : undefined,
       current.conditions,
-      !!thenRule && validConditions
+      comparableConditions
     ),
     modes: same(thenModes, nowModes, !!thenRule && validActions),
     dispatch: {
@@ -242,6 +250,11 @@ export function diffRule(
         dispatchTeams(current),
         !!thenRule && validTeams
       ),
+      userType: {
+        before: snapshot?.user_type,
+        after: current.userType,
+        changed: !!snapshot?.user_type && !!current.userType && snapshot.user_type !== current.userType,
+      },
       process: same(
         thenRule && validActions ? dispatchProcess(thenRule) : undefined,
         dispatchProcess(current),
@@ -276,15 +289,11 @@ export function diffRule(
     },
     noise: {
       active: !!(thenNoise || nowNoise),
-      scopes: same(
-        thenNoise ? thenNoise.scopes : undefined,
-        nowNoise ? nowNoise.scopes : undefined,
-        !!thenRule && validActions
-      ),
+      scopes: same(thenNoise ? thenNoise.scopes : undefined, nowNoise ? nowNoise.scopes : undefined, comparableNoise),
       remark: {
         before: thenNoise?.remark,
         after: nowNoise?.remark,
-        changed: !!thenRule && validActions && (thenNoise?.remark ?? '').trim() !== (nowNoise?.remark ?? '').trim(),
+        changed: comparableNoise && (thenNoise?.remark ?? '').trim() !== (nowNoise?.remark ?? '').trim(),
       },
     },
   };

@@ -26,6 +26,7 @@
 import { type PropType, defineComponent } from 'vue';
 
 import { Button, Dialog } from 'bkui-vue';
+import { bkZIndexManager } from 'bkui-vue/lib/shared';
 import { useI18n } from 'vue-i18n';
 
 import { scopeLabels } from './action-result';
@@ -63,7 +64,9 @@ export default defineComponent({
   setup() {
     const { t } = useI18n();
     const { names } = useDetailGovernance();
-    return { t, names };
+    // 弹窗随打开挂载，挂载时同步取一次层级：高于已打开的详情侧栏，且遮罩首帧即有层级，避免 isShow 初始为 true 时遮罩层级滞后导致的闪烁
+    const zIndex = bkZIndexManager.getModalNextIndex();
+    return { t, names, zIndex };
   },
   render() {
     const { t, names, mode } = this;
@@ -88,6 +91,10 @@ export default defineComponent({
         dash()
       );
     const teamTags = (ids?: number[]) => tags(ids ? teamNames(ids) : undefined);
+    const role = (value?: string) => {
+      const label = value === 'follower' ? '关注组' : value ? '负责人告警组' : '';
+      return label ? <span>{t(label)}</span> : dash();
+    };
     const conditions = (value?: Condition[]) => {
       if (value === undefined) return <span class='adg-muted'>{t('匹配条件不可用')}</span>;
       if (!value.length) return dash();
@@ -167,6 +174,9 @@ export default defineComponent({
         teamTags(diff.dispatch.teams.after),
         diff.dispatch.teams.changed
       );
+      if (diff.dispatch.userType.changed) {
+        add('userType', t('告警组角色'), role(diff.dispatch.userType.before), role(diff.dispatch.userType.after), true);
+      }
       if (noticeVisible) {
         add(
           'notice',
@@ -393,7 +403,7 @@ export default defineComponent({
         headerAlign='left'
         isShow={true}
         title={t('查看差异')}
-        zIndex={2000}
+        zIndex={this.zIndex}
         onUpdate:isShow={(show: boolean) => {
           if (!show) this.$emit('close');
         }}
