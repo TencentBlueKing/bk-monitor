@@ -4101,14 +4101,20 @@ class ESStorage(models.Model, StorageResultTable):
                 empty.append(name)
         return empty
 
-    def _get_empty_indices(self, candidates: list[str], *, index=None, index_stats=None) -> list[str]:
+    def _get_empty_indices(
+        self, candidates: list[str], *, index=None, index_stats=None, allow_missing=False
+    ) -> list[str]:
         """复用主分片统计。缺少字段时仅补查一次，未知写入量不能当作零。"""
         if not candidates:
             return []
         empty = self._empty_from_stats(candidates, index_stats)
         if empty is not None:
             return empty
-        stats = self.es_client.indices.stats(index=index or self.search_format_v2(), metric="docs,indexing")
+        options = {"ignore_unavailable": True, "allow_no_indices": True} if allow_missing else {}
+        stats = self.es_client.indices.stats(index=index or self.search_format_v2(), metric="docs,indexing", **options)
+        if allow_missing:
+            # 别名复查后索引仍可能消失，缺失的索引不能按零文档处理。
+            candidates = [name for name in candidates if name in stats.get("indices", {})]
         return self._empty_from_stats(candidates, stats) or []
 
     def _cleanup_scope(self, names):
@@ -4191,7 +4197,9 @@ class ESStorage(models.Model, StorageResultTable):
                 )
             ]
             if targets:
-                fresh = self.es_client.indices.get_alias(index=self._cleanup_scope(targets))
+                fresh = self.es_client.indices.get_alias(
+                    index=self._cleanup_scope(targets), ignore_unavailable=True, allow_no_indices=True
+                )
                 for name in targets:
                     if name in fresh:
                         alias_list[name] = fresh[name]
@@ -4234,7 +4242,7 @@ class ESStorage(models.Model, StorageResultTable):
             try:
                 if reuse_direct:
                     scope = self._cleanup_scope(candidates) if index_stats is not None else None
-                    empty_indices = self._get_empty_indices(candidates, index=scope)
+                    empty_indices = self._get_empty_indices(candidates, index=scope, allow_missing=True)
                 else:
                     empty_indices = self._get_empty_indices(candidates, index_stats=index_stats)
             except Exception:
@@ -5106,23 +5114,25 @@ class ESStorage(models.Model, StorageResultTable):
             )
         except (elasticsearch5.NotFoundError, elasticsearch.NotFoundError, elasticsearch6.NotFoundError):
             return True
-        routing = state["routing_table"]["indices"].get(name)
+        routing = state.get("routing_table", {}).get("indices", {}).get(name)
         if not routing:
             return client.indices.exists(index=name) is False
         target = task.target
         key = target["allocation_attr_name"]
         patterns = str(target["allocation_attr_value"]).split(",")
-        shards = routing["shards"]
+        shards = routing.get("shards", {})
         for copies in shards.values():
             if not copies:
                 return False
             for copy in copies:
-                if copy["state"] != "STARTED":
+                if copy.get("state") != "STARTED":
                     return False
-                node = state["nodes"][copy["node"]]
+                node = state.get("nodes", {}).get(copy.get("node"))
+                if not node:
+                    return False
                 host = node.get("transport_address", "").rpartition(":")[0]
                 attrs = dict(
-                    node.get("attributes", {}), _name=node["name"], _id=copy["node"], _ip=host, _publish_ip=host
+                    node.get("attributes", {}), _name=node.get("name", ""), _id=copy["node"], _ip=host, _publish_ip=host
                 )
                 matches = any(fnmatchcase(attrs.get(key, ""), v.strip()) for v in patterns)
                 if matches == (target["allocation_type"] == "exclude"):

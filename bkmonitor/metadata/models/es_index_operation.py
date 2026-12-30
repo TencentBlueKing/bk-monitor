@@ -60,7 +60,7 @@ class ESIndexMaintenancePolicy(models.Model):
         tenant = None
         if any(owner for owner, _ in rows):
             tenant = ClusterInfo.objects.filter(cluster_id=cluster_id).values_list("bk_tenant_id", flat=True).first()
-        for key in [("", 0), (tenant, 0), (tenant, cluster_id), ("", cluster_id)]:
+        for key in [("", 0), (tenant, 0), ("", cluster_id), (tenant, cluster_id)]:
             row = rows.get(key)
             if row is None:
                 continue

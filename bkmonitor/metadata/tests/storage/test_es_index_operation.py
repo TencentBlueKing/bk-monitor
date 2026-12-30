@@ -343,10 +343,11 @@ def test_policy_inherits_defaults_and_explicit_zero(mocker):
     assert not Policy.resolve(1)["enabled"]
     Policy.objects.create(enabled=True, delete_config={"interval_seconds": 60, "max_concurrency": 2})
     Policy.objects.create(bk_tenant_id="owner", paused=True, delete_config={"interval_seconds": 5})
+    Policy.objects.create(cluster_id=1, paused=True, delete_config={"interval_seconds": 10, "max_concurrency": 3})
     Policy.objects.create(bk_tenant_id="owner", cluster_id=1, paused=False, delete_config={"interval_seconds": 0})
     resolved = Policy.resolve(1)
     assert resolved["enabled"] and not resolved["paused"]
-    assert resolved["delete_config"] == {"interval_seconds": 0, "max_concurrency": 2}
+    assert resolved["delete_config"] == {"interval_seconds": 0, "max_concurrency": 3}
     assert Policy.resolve(2)["paused"]
 
 
@@ -575,3 +576,20 @@ def test_summary_dedup_and_size_refresh(storage):
     assert warm["size_bytes"] == 23
     assert warm["unknown_size"] == 1
     assert warm["unknown_shards"] == 2
+
+
+@pytest.mark.parametrize("exists", [False, True])
+def test_confirm_missing_routing_or_node(storage, worker, exists):
+    task = Operation(
+        operation=Operation.REALLOCATE,
+        index_name=FIRST,
+        cluster_id=1,
+        target={"allocation_attr_name": "tier", "allocation_attr_value": "cold", "allocation_type": "exclude"},
+    )
+    worker.cluster.state.return_value = {}
+    worker.indices.exists.return_value = exists
+    assert storage.confirm_index_operation(task) is (not exists)
+    worker.cluster.state.return_value = {
+        "routing_table": {"indices": {FIRST: {"shards": {"0": [{"state": "STARTED", "node": "gone"}]}}}}
+    }
+    assert storage.confirm_index_operation(task) is False

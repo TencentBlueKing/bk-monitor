@@ -461,7 +461,7 @@ def rotation(es_storage, mocker, settings):
     client.cat = mock.Mock()
     client.docs = {OLD_INDEX: 0, LATEST_INDEX: 0}
 
-    def get_alias(name=None, index=None):
+    def get_alias(name=None, index=None, **kwargs):
         if name:
             return AliasES.get_alias(client, name=name)
         return {
@@ -471,7 +471,7 @@ def rotation(es_storage, mocker, settings):
 
     client.indexing = {}
 
-    def stats(index, metric=None):
+    def stats(index, metric=None, **kwargs):
         return {
             "_shards": {"successful": len(client.docs), "total": len(client.docs)},
             "indices": {
@@ -518,7 +518,9 @@ def test_skip_index_until_round_after_write_alias_switch(es_storage, rotation, c
     with mock.patch.object(ESStorage, "now", next_round):
         _manage_es_storage(es_storage)
     client.refresh.assert_not_called()
-    client.stats.assert_called_once_with(index=es_storage.search_format_v2(), metric="docs,indexing")
+    client.stats.assert_called_once_with(
+        index=es_storage.search_format_v2(), metric="docs,indexing", ignore_unavailable=True, allow_no_indices=True
+    )
     client.delete.assert_called_once_with(index=OLD_INDEX)
     client.count.assert_not_called()
 
@@ -642,7 +644,9 @@ def test_write_completed_during_snapshot_keeps_old_index(es_storage, rotation, v
 
     es_storage.create_snapshot.side_effect = finish_write
     _manage_es_storage(es_storage)
-    rotation.stats.assert_called_once_with(index=es_storage.search_format_v2(), metric="docs,indexing")
+    rotation.stats.assert_called_once_with(
+        index=es_storage.search_format_v2(), metric="docs,indexing", ignore_unavailable=True, allow_no_indices=True
+    )
     rotation.delete.assert_not_called()
 
 
@@ -685,13 +689,20 @@ def test_many_empty_indices_reuse_stats_and_continue_after_delete_failure(es_sto
     calls.attach_mock(client.delete, "delete")
     _manage_es_storage(es_storage)
     client.refresh.assert_not_called()
-    client.stats.assert_called_once_with(index=es_storage.search_format_v2(), metric="docs,indexing")
+    client.stats.assert_called_once_with(
+        index=es_storage.search_format_v2(), metric="docs,indexing", ignore_unavailable=True, allow_no_indices=True
+    )
     assert client.delete.call_args_list == [mock.call(index=name) for name in [OLD_INDEX, *previous]]
     # 清理时先查别名，再统一判空，紧接着发起删除。
     calls.assert_has_calls(
         [
-            mock.call.get_alias(index=es_storage.search_format_v2()),
-            mock.call.stats(index=es_storage.search_format_v2(), metric="docs,indexing"),
+            mock.call.get_alias(index=es_storage.search_format_v2(), ignore_unavailable=True, allow_no_indices=True),
+            mock.call.stats(
+                index=es_storage.search_format_v2(),
+                metric="docs,indexing",
+                ignore_unavailable=True,
+                allow_no_indices=True,
+            ),
             mock.call.delete(index=OLD_INDEX),
         ]
     )
@@ -730,8 +741,10 @@ def test_rotation_query_count(es_storage, rotation, mocker, empty_count, mark_on
     assert rotation.get_alias.call_count == 5 + verify
     if verify:
         scope = older[0] if empty_count == 1 else es_storage.search_format_v2()
-        rotation.stats.assert_called_with(index=scope, metric="docs,indexing")
-        rotation.get_alias.assert_called_with(index=scope)
+        rotation.stats.assert_called_with(
+            index=scope, metric="docs,indexing", ignore_unavailable=True, allow_no_indices=True
+        )
+        rotation.get_alias.assert_called_with(index=scope, ignore_unavailable=True, allow_no_indices=True)
     rotation.count.assert_not_called()
     rotation.refresh.assert_not_called()
 
@@ -1073,7 +1086,7 @@ def test_direct_rechecks_after_snapshot(es_storage, rotation, change):
 
     es_storage.create_snapshot.side_effect = change_during_snapshot
     _manage_es_storage(es_storage)
-    rotation.get_alias.assert_called_with(index=OLD_INDEX)
+    rotation.get_alias.assert_called_with(index=OLD_INDEX, ignore_unavailable=True, allow_no_indices=True)
     assert rotation.stats.call_count == (1 if change == "rebound" else 2)
     rotation.delete.assert_not_called()
 
@@ -1111,3 +1124,28 @@ def test_explicit_empty_results_are_reused(es_storage, rotation):
     assert es_storage._get_empty_indices([OLD_INDEX], index_stats={}) == []
     rotation.stats.assert_not_called()
     rotation.get_alias.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("stage", ["get_alias", "stats"])
+def test_direct_cleanup_skips_disappeared_index(es_storage, rotation, stage):
+    missing = "v2_2_bklog_test_rotation_20241015_8"
+    rotation.docs[missing] = 0
+    rotation.aliases[READ_ALIAS].add(missing)
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    aliases = rotation.get_alias(index=es_storage.search_format_v2())
+    stats = rotation.stats(index=es_storage.search_format_v2())
+    request = getattr(rotation, stage)
+    original = request.side_effect
+
+    def disappear(index, ignore_unavailable, allow_no_indices, **kwargs):
+        assert ignore_unavailable and allow_no_indices
+        assert set(index.split(",")) == {OLD_INDEX, missing}
+        rotation.docs.pop(missing)
+        return original(index=index, **kwargs)
+
+    request.side_effect = disappear
+    es_storage.clean_index_v2(
+        {OLD_INDEX, missing}, alias_list=aliases, index_stats=stats, latest_index_name=LATEST_INDEX
+    )
+    rotation.delete.assert_called_once_with(index=OLD_INDEX)
