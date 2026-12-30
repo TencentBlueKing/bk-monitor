@@ -349,6 +349,8 @@ class AguiSessionHistory:
         self.model_records = None
         self.alert_reader = None
         self.evidence_scopes = EvidenceScopes()
+        self.resumed_interrupt_id = ""
+        self.resumed_interrupt_scope_key = ""
 
     def set_agent_trace_id(self, trace_id):
         if valid_trace_id(trace_id):
@@ -359,6 +361,56 @@ class AguiSessionHistory:
 
     def set_artifacts(self, artifacts: list[dict]):
         self.pending_artifacts = list(artifacts or [])
+
+    def write_interrupt_record(self, payload: dict) -> tuple[str, int | str | None]:
+        """Persist a pending ``role='interrupt'`` row and distinguish confirmed, rejected, and unknown writes."""
+        if callable(self.write_guard) and not self.write_guard():
+            self.failed = True
+            logger.warning(
+                "AG-UI interrupt write blocked after losing run ownership: session_code=%s turn_id=%s",
+                self.session_code,
+                self.turn_id,
+            )
+            return "rejected", None
+        prop = payload.get("property") if isinstance(payload, dict) else None
+        builtin = prop.get("builtin_property") if isinstance(prop, dict) else None
+        if not isinstance(payload, dict) or payload.get("role") != "interrupt" or not isinstance(builtin, dict):
+            self.failed = True
+            logger.error("AG-UI interrupt payload invalid before write")
+            return "rejected", None
+        try:
+            response = self.api.create_chat_session_content(json=payload, headers={"X-BKAIDEV-USER": self.username})
+        except Exception as error:
+            self.failed = True
+            logger.error("AG-UI interrupt history write unconfirmed, error_type=%s", type(error).__name__)
+            return "unknown", None
+        if not isinstance(response, dict):
+            self.failed = True
+            logger.error("AG-UI interrupt history write returned non-dict response")
+            return "unknown", None
+        if response.get("result") is False:
+            self.failed = True
+            logger.error("AG-UI interrupt history write rejected by platform")
+            return "rejected", None
+        data = response.get("data")
+        if not isinstance(data, dict) or not data.get("id"):
+            self.failed = True
+            logger.error("AG-UI interrupt history write missing confirmed id")
+            return "unknown", None
+        stored = (data.get("property") or {}).get("builtin_property") or data
+        if any(not _value_matches_stored(value, stored.get(key)) for key, value in builtin.items()):
+            self.failed = True
+            logger.error("AG-UI interrupt protocol fields were not retained")
+            return "unknown", None
+        if "role" in data and str(data.get("role") or "") != "interrupt":
+            self.failed = True
+            logger.error("AG-UI interrupt role was not retained")
+            return "unknown", None
+        if "content" in data and not _value_matches_stored(payload.get("content"), data.get("content")):
+            self.failed = True
+            logger.error("AG-UI interrupt content was not retained")
+            return "unknown", None
+        return "persisted", data["id"]
 
     def _write(self, role, content, message_id, *, status="complete", extra=None, artifacts=None, **builtin):
         if callable(self.write_guard) and not self.write_guard():

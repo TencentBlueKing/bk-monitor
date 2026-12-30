@@ -14,7 +14,7 @@ from django.conf import settings
 from django.core.cache import cache
 from rest_framework.exceptions import NotFound
 
-from ai_agent.services.agui import cache_mutex
+from ai_agent.services.agui import ChatRun, cache_mutex, set_chat_cache
 from ai_agent.services.agui_history import (
     EVIDENCE_SCOPES_KEY,
     history_list,
@@ -183,12 +183,37 @@ def get_interrupt_store():
         _INTERRUPT_STORE = InterruptStateStore(
             AtomicKeyValueSteerBackend(
                 getter=lambda key: cache.get(key),
-                setter=lambda key, value, ttl: cache.set(key, value, timeout=ttl),
+                setter=lambda key, value, ttl: set_chat_cache(key, value, ttl),
                 deleter=lambda key: cache.delete(key),
                 mutex=cache_mutex,
             )
         )
     return _INTERRUPT_STORE
+
+
+def delete_interrupt_record(store, scope_key: str, interrupt_id: str) -> None:
+    """Remove an unconfirmed interrupt entry so unpersisted writes leave no phantom cache state."""
+
+    def _remove(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, None]:
+        if not isinstance(state, dict):
+            return state, None
+        records = dict(state.get("records") or {})
+        records.pop(interrupt_id, None)
+        continuations = dict(state.get("continuations") or {})
+        continuations.pop(interrupt_id, None)
+        if not records and not continuations:
+            return None, None
+        updated = dict(state)
+        updated["records"] = records
+        if continuations:
+            updated["continuations"] = continuations
+        else:
+            updated.pop("continuations", None)
+        if updated.get("latest_interrupt_id") == interrupt_id:
+            updated["latest_interrupt_id"] = next(reversed(records), "")
+        return updated, None
+
+    store.backend.mutate(scope_key, _remove, ttl_seconds=store.ttl_seconds)
 
 
 def interrupt_scope_key(*, username: str, session_code: str, tenant_id: str | None = None) -> str:
@@ -1286,6 +1311,160 @@ def get_monitor_agent_version() -> dict[str, str]:
     )
 
 
+def _get_interrupt_continuation(store, scope_key: str, interrupt_id: str) -> dict[str, Any] | None:
+    def _read(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        if not isinstance(state, Mapping):
+            return state, None
+        continuations = state.get("continuations")
+        raw = continuations.get(interrupt_id) if isinstance(continuations, Mapping) else None
+        return state, (deepcopy(dict(raw)) if isinstance(raw, Mapping) else None)
+
+    return store.backend.mutate(scope_key, _read, ttl_seconds=store.ttl_seconds)
+
+
+def _save_interrupt_continuation(
+    store,
+    scope_key: str,
+    interrupt_id: str,
+    continuation: Mapping[str, Any],
+) -> dict[str, Any]:
+    snapshot = deepcopy(dict(continuation))
+
+    def _put(state: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]]:
+        current = dict(state or {})
+        continuations = dict(current.get("continuations") or {})
+        continuations[interrupt_id] = snapshot
+        current["continuations"] = continuations
+        return current, deepcopy(snapshot)
+
+    return store.backend.mutate(scope_key, _put, ttl_seconds=store.ttl_seconds)
+
+
+def _claim_interrupt_continuation_start(
+    store,
+    scope_key: str,
+    interrupt_id: str,
+    *,
+    session_code: str,
+    username: str,
+    run_id: str = "",
+) -> tuple[dict[str, Any], bool]:
+    """Transition ``settled -> starting`` or return ``(_, True)`` when continuation already started/completed."""
+    from hermes_core.whale import WhaleInterruptConflictError
+
+    active_owner = cache.get(ChatRun.session_key(session_code, username))
+    cleaned_run_id = str(run_id or "")
+
+    def _cas(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, tuple[dict[str, Any], bool]]:
+        current = dict(state or {})
+        continuations = dict(current.get("continuations") or {})
+        raw = continuations.get(interrupt_id)
+        if not isinstance(raw, Mapping):
+            return state, ({}, True)
+        cont = deepcopy(dict(raw))
+        phase = str(cont.get("phase") or "settled")
+        cont_run_id = str(cont.get("run_id") or "")
+        if phase in {"started", "completed"}:
+            if cont_run_id and active_owner == cont_run_id and cont_run_id != cleaned_run_id:
+                raise WhaleInterruptConflictError("当前中断续答正在执行中，请勿重复提交")
+            return state, (cont, True)
+        if phase == "starting" and cont_run_id and active_owner == cont_run_id and cont_run_id != cleaned_run_id:
+            raise WhaleInterruptConflictError("当前中断续答正在启动中，请勿重复提交")
+        cont["phase"] = "starting"
+        cont["run_id"] = cleaned_run_id
+        continuations[interrupt_id] = cont
+        current["continuations"] = continuations
+        return current, (deepcopy(cont), False)
+
+    return store.backend.mutate(scope_key, _cas, ttl_seconds=store.ttl_seconds)
+
+
+def confirm_monitor_interrupt_continuation_started(
+    scope_key: str,
+    interrupt_id: str,
+    *,
+    run_id: str = "",
+) -> None:
+    """Mark a settled interrupt's LLM continuation as launched so duplicate resumes become no-ops."""
+    store = get_interrupt_store()
+    cleaned_run_id = str(run_id or "")
+
+    def _confirm(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, None]:
+        if not isinstance(state, Mapping):
+            return state, None
+        continuations = dict(state.get("continuations") or {})
+        raw = continuations.get(interrupt_id)
+        if not isinstance(raw, Mapping):
+            return state, None
+        cont = dict(raw)
+        if cont.get("phase") != "completed":
+            cont["phase"] = "started"
+            if cleaned_run_id:
+                cont["run_id"] = cleaned_run_id
+        continuations[interrupt_id] = cont
+        return {**dict(state), "continuations": continuations}, None
+
+    store.backend.mutate(scope_key, _confirm, ttl_seconds=store.ttl_seconds)
+
+
+def complete_monitor_interrupt_continuation(
+    scope_key: str,
+    interrupt_id: str,
+    *,
+    run_id: str = "",
+) -> None:
+    """Mark a settled interrupt's LLM continuation as completed."""
+    store = get_interrupt_store()
+    cleaned_run_id = str(run_id or "")
+
+    def _complete(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, None]:
+        if not isinstance(state, Mapping):
+            return state, None
+        continuations = dict(state.get("continuations") or {})
+        raw = continuations.get(interrupt_id)
+        if not isinstance(raw, Mapping):
+            return state, None
+        cont = dict(raw)
+        cont["phase"] = "completed"
+        if cleaned_run_id:
+            cont["run_id"] = cleaned_run_id
+        continuations[interrupt_id] = cont
+        return {**dict(state), "continuations": continuations}, None
+
+    store.backend.mutate(scope_key, _complete, ttl_seconds=store.ttl_seconds)
+
+
+def rollback_monitor_interrupt_continuation(
+    scope_key: str,
+    interrupt_id: str,
+    *,
+    run_id: str = "",
+) -> None:
+    """Revert ``starting/started -> settled`` when continuation setup aborts before streaming begins."""
+    store = get_interrupt_store()
+    cleaned_run_id = str(run_id or "")
+
+    def _rollback(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, None]:
+        if not isinstance(state, Mapping):
+            return state, None
+        continuations = dict(state.get("continuations") or {})
+        raw = continuations.get(interrupt_id)
+        if not isinstance(raw, Mapping):
+            return state, None
+        cont = dict(raw)
+        cont_run_id = str(cont.get("run_id") or "")
+        if cont.get("phase") in {"starting", "started"} and (
+            not cleaned_run_id or not cont_run_id or cont_run_id == cleaned_run_id
+        ):
+            cont["phase"] = "settled"
+            cont["run_id"] = ""
+            continuations[interrupt_id] = cont
+            return {**dict(state), "continuations": continuations}, None
+        return state, None
+
+    store.backend.mutate(scope_key, _rollback, ttl_seconds=store.ttl_seconds)
+
+
 def settle_monitor_interrupt_resume(
     interface,
     *,
@@ -1295,11 +1474,14 @@ def settle_monitor_interrupt_resume(
     top_level_input: str = "",
     persist_input: bool = True,
     bk_biz_id=None,
+    preclaimed_run_id: str = "",
+    verified_records: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Settle a pending ``ask_user_question`` or ``tool_approval`` interrupt before continuing ``chat_completion``."""
+    """Settle a pending ``ask_user_question`` or ``tool_approval`` interrupt with two-phase continuation recovery."""
     from uuid import uuid4
 
     from hermes_core.whale import (
+        WhaleInterruptConflictError,
         build_agui_interrupt_resumed_snapshot,
         build_settled_interrupt_content_update,
         resolve_user_question_resume,
@@ -1309,10 +1491,16 @@ def settle_monitor_interrupt_resume(
     from ai_agent.services import agui_api
 
     tenant_id = current_request_tenant_id()
-    interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
-    records = [
-        row for row in interface.iter_chat_session_contents(session_code, username=username) if isinstance(row, dict)
-    ]
+    if verified_records is None:
+        interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
+        records = [
+            row
+            for row in interface.iter_chat_session_contents(session_code, username=username)
+            if isinstance(row, dict)
+        ]
+    else:
+        records = [dict(row) for row in verified_records if isinstance(row, Mapping)]
+
     store = get_interrupt_store()
     s_key = interrupt_scope_key(username=username, session_code=session_code, tenant_id=tenant_id)
 
@@ -1321,127 +1509,259 @@ def settle_monitor_interrupt_resume(
     ).strip()
     stored_rec = store.get(s_key, interrupt_id=req_int_id or None)
 
-    def _upgrade_persisted_interrupt_row(rec, resolution: str) -> None:
-        target_row = None
+    def _latest_user_turn_id(fallback_turn_id: str = "") -> str:
+        return fallback_turn_id or next(
+            (
+                str((r.get("property") or {}).get("turn_id") or "")
+                for r in reversed(records)
+                if r.get("role") == "user" and (r.get("property") or {}).get("turn_id")
+            ),
+            uuid4().hex,
+        )
+
+    def _has_persisted_message_id(target_msg_id: str) -> bool:
+        if not target_msg_id:
+            return False
         for row in reversed(records):
-            if str(row.get("role") or "") != "interrupt":
-                continue
-            b_prop = (row.get("property") or {}).get("builtin_property") or {}
-            if rec.content_id is not None and str(row.get("id") or "") == str(rec.content_id):
-                target_row = row
-                break
-            if str(b_prop.get("interrupt_id") or "") == rec.interrupt_id:
-                target_row = row
-                break
-        if target_row is not None and target_row.get("id") is not None:
-            upd = build_settled_interrupt_content_update(target_row, record=rec, resolution=resolution)
-            interface.update_verified_session_contents(
-                session_code,
-                [{"id": target_row["id"], **upd}],
-                username=username,
-                verified_records=records,
+            prop = row.get("property") if isinstance(row.get("property"), Mapping) else {}
+            b_prop = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), Mapping) else {}
+            if str(b_prop.get("message_id") or row.get("message_id") or "") == target_msg_id:
+                return True
+        return False
+
+    def _sync_settled_interrupt_history(rec, cont: dict[str, Any]) -> dict[str, Any]:
+        updated_cont = dict(cont)
+        if not updated_cont.get("interrupt_row_upgraded"):
+            target_row = None
+            for row in reversed(records):
+                if str(row.get("role") or "") != "interrupt":
+                    continue
+                b_prop = (row.get("property") or {}).get("builtin_property") or {}
+                if rec.content_id is not None and str(row.get("id") or "") == str(rec.content_id):
+                    target_row = row
+                    break
+                if str(b_prop.get("interrupt_id") or "") == rec.interrupt_id:
+                    target_row = row
+                    break
+            if target_row is not None and target_row.get("id") is not None:
+                if str(target_row.get("status") or "") != "complete":
+                    upd = build_settled_interrupt_content_update(
+                        target_row,
+                        record=rec,
+                        resolution=str(updated_cont.get("resolution") or rec.resolution or "resolved"),
+                    )
+                    responses = interface.update_verified_session_contents(
+                        session_code,
+                        [{"id": target_row["id"], **upd}],
+                        username=username,
+                        verified_records=records,
+                    )
+                    if (
+                        not isinstance(responses, list)
+                        or len(responses) != 1
+                        or not isinstance(responses[0], dict)
+                        or responses[0].get("result") is False
+                    ):
+                        raise RuntimeError("中断记录状态更新未确认")
+            updated_cont["interrupt_row_upgraded"] = True
+            updated_cont = _save_interrupt_continuation(store, s_key, rec.interrupt_id, updated_cont)
+
+        persist_kind = str(updated_cont.get("persist_message_kind") or "none")
+        target_msg_id = str(updated_cont.get("message_id") or "")
+        msg_text = str(updated_cont.get("message_text") or "")
+        if persist_kind in {"hidden_user", "top_level_user"} and not updated_cont.get("resume_message_persisted"):
+            if not _has_persisted_message_id(target_msg_id):
+                if persist_kind == "top_level_user":
+                    msg_params, _ = agui_api.manual_message(
+                        {
+                            "session_code": session_code,
+                            "role": "user",
+                            "content": msg_text,
+                            "status": "complete",
+                            "property": {
+                                "turn_id": str(updated_cont.get("turn_id") or uuid4().hex),
+                                "builtin_property": {"message_id": target_msg_id},
+                            },
+                        },
+                        session_code=session_code,
+                        username=username,
+                        bk_biz_id=bk_biz_id,
+                    )
+                else:
+                    msg_params = {
+                        "session_code": session_code,
+                        "role": "hidden-user",
+                        "status": "complete",
+                        "content": msg_text,
+                        "property": {
+                            "turn_id": str(updated_cont.get("turn_id") or _latest_user_turn_id(rec.turn_id)),
+                            "builtin_property": {"message_id": target_msg_id},
+                        },
+                    }
+                resp = interface.create_chat_session_content(params=msg_params, username=username)
+                resp_data = resp.get("data") if isinstance(resp, dict) else None
+                if (
+                    not isinstance(resp, dict)
+                    or resp.get("result") is False
+                    or not isinstance(resp_data, dict)
+                    or not resp_data.get("id")
+                ):
+                    raise RuntimeError("续答消息写入未确认")
+            updated_cont["resume_message_persisted"] = True
+            updated_cont = _save_interrupt_continuation(store, s_key, rec.interrupt_id, updated_cont)
+        return updated_cont
+
+    rec = None
+    cont: dict[str, Any] | None = None
+
+    if stored_rec is not None and stored_rec.state == "complete":
+        rec = stored_rec
+        cont = _get_interrupt_continuation(store, s_key, rec.interrupt_id)
+        if cont is None:
+            return {
+                "already_settled": True,
+                "interrupt_id": rec.interrupt_id,
+                "scope_key": s_key,
+                "opening_events": [build_agui_interrupt_resumed_snapshot(rec.message_id)],
+            }
+        active_owner = cache.get(ChatRun.session_key(session_code, username))
+        cont_run_id = str(cont.get("run_id") or "")
+        if cont.get("phase") in {"started", "completed"}:
+            if cont_run_id and active_owner == cont_run_id and cont_run_id != str(preclaimed_run_id or ""):
+                raise WhaleInterruptConflictError("当前中断续答正在执行中，请勿重复提交")
+            return {
+                "already_settled": True,
+                "interrupt_id": rec.interrupt_id,
+                "scope_key": s_key,
+                "opening_events": cont.get("opening_events") or [build_agui_interrupt_resumed_snapshot(rec.message_id)],
+            }
+        if (
+            cont.get("phase") == "starting"
+            and cont_run_id
+            and active_owner == cont_run_id
+            and cont_run_id != str(preclaimed_run_id or "")
+        ):
+            raise WhaleInterruptConflictError("当前中断续答正在启动中，请勿重复提交")
+
+    if cont is None:
+        if stored_rec is not None and stored_rec.kind == "tool_approval":
+            approval_tools: dict[str, Any] = getattr(settings, "AI_WHALE_APPROVAL_TOOL_HANDLERS", {}) or {}
+            outcome = verify_and_execute_approved_tool(
+                store,
+                scope_key=s_key,
+                interrupt_id=stored_rec.interrupt_id,
+                tool_registry=approval_tools,
             )
+            rec = outcome.record
+            opening_snapshot = build_agui_interrupt_resumed_snapshot(rec.message_id)
+            if outcome.already_settled:
+                cont = _get_interrupt_continuation(store, s_key, rec.interrupt_id)
+                if cont is None or cont.get("phase") in {"started", "completed"}:
+                    return {
+                        "already_settled": True,
+                        "interrupt_id": rec.interrupt_id,
+                        "scope_key": s_key,
+                        "opening_events": [opening_snapshot],
+                    }
+            else:
+                turn_id = _latest_user_turn_id(rec.turn_id)
+                cont = _save_interrupt_continuation(
+                    store,
+                    s_key,
+                    rec.interrupt_id,
+                    {
+                        "phase": "settled",
+                        "run_id": "",
+                        "resolution": outcome.approval_status,
+                        "continuation_prompt": outcome.continuation_prompt,
+                        "opening_events": [opening_snapshot],
+                        "persist_message_kind": "hidden_user",
+                        "message_text": outcome.continuation_prompt,
+                        "turn_id": turn_id,
+                        "message_id": f"resume_{rec.interrupt_id}",
+                        "interrupt_row_upgraded": False,
+                        "resume_message_persisted": False,
+                    },
+                )
+        else:
+            decision = resolve_user_question_resume(
+                store,
+                scope_key=s_key,
+                resume_data=resume_data,
+                top_level_input=top_level_input,
+                session_contents=records,
+            )
+            rec = decision.record
+            opening_snapshot = build_agui_interrupt_resumed_snapshot(rec.message_id)
+            if decision.already_settled:
+                cont = _get_interrupt_continuation(store, s_key, rec.interrupt_id)
+                if cont is None or cont.get("phase") in {"started", "completed"}:
+                    return {
+                        "already_settled": True,
+                        "interrupt_id": rec.interrupt_id,
+                        "scope_key": s_key,
+                        "opening_events": [opening_snapshot],
+                    }
+            else:
+                if decision.use_top_level_input and top_level_input.strip() and persist_input:
+                    fresh_turn_id = uuid4().hex
+                    persist_kind = "top_level_user"
+                    msg_text = top_level_input.strip()
+                    msg_id = f"user_{fresh_turn_id}"
+                    turn_id = fresh_turn_id
+                    continuation_prompt = ""
+                elif decision.persist_hidden_user and decision.hidden_user_text:
+                    turn_id = _latest_user_turn_id(rec.turn_id)
+                    persist_kind = "hidden_user"
+                    msg_text = decision.hidden_user_text
+                    msg_id = f"resume_{rec.interrupt_id}"
+                    continuation_prompt = decision.hidden_user_text
+                else:
+                    turn_id = rec.turn_id
+                    persist_kind = "none"
+                    msg_text = ""
+                    msg_id = ""
+                    continuation_prompt = decision.hidden_user_text
+                cont = _save_interrupt_continuation(
+                    store,
+                    s_key,
+                    rec.interrupt_id,
+                    {
+                        "phase": "settled",
+                        "run_id": "",
+                        "resolution": decision.resolution,
+                        "continuation_prompt": continuation_prompt,
+                        "opening_events": [opening_snapshot],
+                        "persist_message_kind": persist_kind,
+                        "message_text": msg_text,
+                        "turn_id": turn_id,
+                        "message_id": msg_id,
+                        "interrupt_row_upgraded": False,
+                        "resume_message_persisted": False,
+                    },
+                )
 
-    if stored_rec is not None and stored_rec.kind == "tool_approval":
-        approval_tools: dict[str, Any] = getattr(settings, "AI_WHALE_APPROVAL_TOOL_HANDLERS", {}) or {}
-        outcome = verify_and_execute_approved_tool(
-            store,
-            scope_key=s_key,
-            interrupt_id=stored_rec.interrupt_id,
-            tool_registry=approval_tools,
-        )
-        opening_snapshot = build_agui_interrupt_resumed_snapshot(outcome.record.message_id)
-        if outcome.already_settled:
-            return {"already_settled": True, "opening_events": [opening_snapshot]}
-        _upgrade_persisted_interrupt_row(outcome.record, outcome.approval_status)
-        turn_id = outcome.record.turn_id or next(
-            (
-                str((r.get("property") or {}).get("turn_id") or "")
-                for r in reversed(records)
-                if r.get("role") == "user" and (r.get("property") or {}).get("turn_id")
-            ),
-            uuid4().hex,
-        )
-        interface.create_chat_session_content(
-            params={
-                "session_code": session_code,
-                "role": "hidden-user",
-                "status": "complete",
-                "content": outcome.continuation_prompt,
-                "property": {
-                    "turn_id": turn_id,
-                    "builtin_property": {"message_id": f"resume_{outcome.record.interrupt_id}"},
-                },
-            },
-            username=username,
-        )
-        return {
-            "already_settled": False,
-            "opening_events": [opening_snapshot],
-            "continuation_prompt": outcome.continuation_prompt,
-        }
-
-    decision = resolve_user_question_resume(
+    cont = _sync_settled_interrupt_history(rec, cont)
+    claimed_cont, already_started = _claim_interrupt_continuation_start(
         store,
-        scope_key=s_key,
-        resume_data=resume_data,
-        top_level_input=top_level_input,
-        session_contents=records,
+        s_key,
+        rec.interrupt_id,
+        session_code=session_code,
+        username=username,
+        run_id=preclaimed_run_id,
     )
-    opening_snapshot = build_agui_interrupt_resumed_snapshot(decision.record.message_id)
-    if decision.already_settled:
-        return {"already_settled": True, "opening_events": [opening_snapshot]}
-
-    _upgrade_persisted_interrupt_row(decision.record, decision.resolution)
-
-    if decision.use_top_level_input and top_level_input.strip() and persist_input:
-        fresh_turn_id = uuid4().hex
-        msg_params, _ = agui_api.manual_message(
-            {
-                "session_code": session_code,
-                "role": "user",
-                "content": top_level_input.strip(),
-                "status": "complete",
-                "property": {
-                    "turn_id": fresh_turn_id,
-                    "builtin_property": {"message_id": f"user_{fresh_turn_id}"},
-                },
-            },
-            session_code=session_code,
-            username=username,
-            bk_biz_id=bk_biz_id,
-        )
-        interface.create_chat_session_content(params=msg_params, username=username)
+    if already_started:
         return {
-            "already_settled": False,
-            "opening_events": [opening_snapshot],
-            "continuation_prompt": "",
+            "already_settled": True,
+            "interrupt_id": rec.interrupt_id,
+            "scope_key": s_key,
+            "opening_events": claimed_cont.get("opening_events")
+            or [build_agui_interrupt_resumed_snapshot(rec.message_id)],
         }
-
-    if decision.persist_hidden_user and decision.hidden_user_text:
-        turn_id = decision.record.turn_id or next(
-            (
-                str((r.get("property") or {}).get("turn_id") or "")
-                for r in reversed(records)
-                if r.get("role") == "user" and (r.get("property") or {}).get("turn_id")
-            ),
-            uuid4().hex,
-        )
-        interface.create_chat_session_content(
-            params={
-                "session_code": session_code,
-                "role": "hidden-user",
-                "status": "complete",
-                "content": decision.hidden_user_text,
-                "property": {
-                    "turn_id": turn_id,
-                    "builtin_property": {"message_id": f"resume_{decision.record.interrupt_id}"},
-                },
-            },
-            username=username,
-        )
     return {
         "already_settled": False,
-        "opening_events": [opening_snapshot],
-        "continuation_prompt": decision.hidden_user_text,
+        "interrupt_id": rec.interrupt_id,
+        "scope_key": s_key,
+        "opening_events": claimed_cont.get("opening_events") or [],
+        "continuation_prompt": str(claimed_cont.get("continuation_prompt") or ""),
     }

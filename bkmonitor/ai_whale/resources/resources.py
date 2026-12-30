@@ -775,149 +775,215 @@ class CreateChatCompletionResource(Resource):
 
         opening_agui_events = None
         resumed_prompt = None
-        if agui_api.enabled():
-            from ai_whale.mcp.sessions import web_history_access
+        resumed_interrupt_id = None
+        resumed_interrupt_scope_key = None
+        preclaimed_run = None
+        try:
+            if agui_api.enabled():
+                from ai_whale.mcp.sessions import web_history_access
 
-            if streaming and not hermes:
-                raise serializers.ValidationError("AG-UI 会话模式需要选择 Hermes 执行内核")
+                if streaming and not hermes:
+                    raise serializers.ValidationError("AG-UI 会话模式需要选择 Hermes 执行内核")
 
-            # 2. Check pending flow_agent resume marker (from POST user_operation flow_node_retry / flow_node_skip).
-            if streaming and hermes:
-                try:
-                    from hermes_core.whale import WhaleFlowError, stream_flow_task_events
+                # 2. Check pending flow_agent resume marker (from POST user_operation flow_node_retry / flow_node_skip).
+                if streaming and hermes:
+                    try:
+                        from hermes_core.whale import WhaleFlowError, stream_flow_task_events
 
+                        from ai_agent.services.whale_capabilities import (
+                            current_request_tenant_id,
+                            current_request_ticket,
+                            get_flow_binding_store,
+                        )
+
+                        flow_store = get_flow_binding_store()
+                        flow_resume = flow_store.consume_resume_pending(
+                            tenant_id=current_request_tenant_id(),
+                            session_code=session_code,
+                        )
+                        if flow_resume is not None:
+                            from django.http import StreamingHttpResponse
+
+                            aidev_interface.retrieve_owned_chat_session(
+                                session_code, username=username, access_only=True
+                            )
+                            flow_gen = stream_flow_task_events(
+                                aidev_interface.api_client,
+                                binding_store=flow_store,
+                                task_id=flow_resume.task_id,
+                                session_code=session_code,
+                                username=username,
+                                tenant_id=current_request_tenant_id(),
+                                bk_ticket=current_request_ticket(),
+                                is_resume=True,
+                                resume_action=flow_resume.resume_action,
+                            )
+                            resp = StreamingHttpResponse(flow_gen, content_type="text/event-stream")
+                            resp["Cache-Control"] = "no-cache"
+                            resp["X-Accel-Buffering"] = "no"
+                            return resp
+                    except ImportError:
+                        pass
+                    except WhaleFlowError as exc:
+                        raise serializers.ValidationError(str(exc)) from None
+
+                # 3. Pre-claim ChatRun execution lock BEFORE settling HITL interrupt resume.
+                raw_resume = execute_kwargs.get("resume")
+                if streaming and hermes and isinstance(raw_resume, Mapping):
+                    from django.http import JsonResponse, StreamingHttpResponse
+                    from rest_framework.exceptions import NotFound
+
+                    from hermes_core.whale import WhaleInterruptConflictError, WhaleInterruptError
+
+                    from ai_agent.services.agui import encode_event
                     from ai_agent.services.whale_capabilities import (
-                        current_request_tenant_id,
-                        current_request_ticket,
-                        get_flow_binding_store,
+                        confirm_monitor_interrupt_continuation_started,
+                        rollback_monitor_interrupt_continuation,
+                        settle_monitor_interrupt_resume,
                     )
 
-                    flow_store = get_flow_binding_store()
-                    flow_resume = flow_store.consume_resume_pending(
-                        tenant_id=current_request_tenant_id(),
-                        session_code=session_code,
-                    )
-                    if flow_resume is not None:
-                        from django.http import StreamingHttpResponse
+                    try:
+                        aidev_interface.retrieve_owned_chat_session(
+                            session_code, username=username, access_only=agui_api.enabled()
+                        )
+                    except NotFound as exc:
+                        raise serializers.ValidationError("会话不可用") from exc
 
-                        aidev_interface.retrieve_owned_chat_session(session_code, username=username, access_only=True)
-                        flow_gen = stream_flow_task_events(
-                            aidev_interface.api_client,
-                            binding_store=flow_store,
-                            task_id=flow_resume.task_id,
+                    initial_records = [
+                        row
+                        for row in aidev_interface.iter_chat_session_contents(session_code, username=username)
+                        if isinstance(row, dict)
+                    ]
+                    latest_user = next((row for row in reversed(initial_records) if row.get("role") == "user"), None)
+                    last_row = initial_records[-1] if initial_records else None
+                    ChatRun.reconcile_web(
+                        session_code,
+                        username,
+                        lambda: [r for r in (latest_user, last_row) if r is not None],
+                    )
+                    try:
+                        preclaimed_run = ChatRun(session_code, username, user_message=latest_user)
+                    except ValueError as error:
+                        raise serializers.ValidationError(str(error)) from None
+
+                    try:
+                        settled = settle_monitor_interrupt_resume(
+                            aidev_interface,
                             session_code=session_code,
                             username=username,
-                            tenant_id=current_request_tenant_id(),
-                            bk_ticket=current_request_ticket(),
-                            is_resume=True,
-                            resume_action=flow_resume.resume_action,
+                            resume_data=raw_resume,
+                            top_level_input=top_level_input,
+                            persist_input=bool(execute_kwargs.get("persist_input", True)),
+                            bk_biz_id=bk_biz_id,
+                            preclaimed_run_id=preclaimed_run.run_id,
+                            verified_records=initial_records,
                         )
-                        resp = StreamingHttpResponse(flow_gen, content_type="text/event-stream")
+                    except WhaleInterruptConflictError as exc:
+                        return JsonResponse(
+                            {"result": False, "code": "INTERRUPT_CONFLICT", "message": str(exc), "data": None},
+                            status=409,
+                        )
+                    except WhaleInterruptError as exc:
+                        raise serializers.ValidationError(str(exc)) from None
+
+                    if settled.get("already_settled"):
+                        rid = uuid4().hex
+
+                        def _noop_settled_stream():
+                            yield encode_event({"type": "RUN_STARTED", "threadId": session_code, "runId": rid})
+                            for ev in settled.get("opening_events") or ():
+                                yield encode_event(ev)
+                            yield encode_event(
+                                {
+                                    "type": "RUN_FINISHED",
+                                    "threadId": session_code,
+                                    "runId": rid,
+                                    "outcome": {"type": "success"},
+                                }
+                            )
+                            yield "data: [DONE]\n\n"
+
+                        resp = StreamingHttpResponse(_noop_settled_stream(), content_type="text/event-stream")
                         resp["Cache-Control"] = "no-cache"
-                        resp["X-Accel-Buffering"] = "no"
                         return resp
-                except ImportError:
-                    pass
-                except WhaleFlowError as exc:
-                    raise serializers.ValidationError(str(exc)) from None
 
-            # 3. Settle HITL interrupt resume (ask_user_question / tool_approval) before prepare_history.
-            raw_resume = execute_kwargs.get("resume")
-            if streaming and hermes and isinstance(raw_resume, Mapping):
-                from django.http import JsonResponse, StreamingHttpResponse
-
-                from hermes_core.whale import WhaleInterruptConflictError, WhaleInterruptError
-
-                from ai_agent.services.agui import encode_event
-                from ai_agent.services.whale_capabilities import settle_monitor_interrupt_resume
+                    opening_agui_events = settled.get("opening_events")
+                    resumed_prompt = settled.get("continuation_prompt") or None
+                    resumed_interrupt_id = settled.get("interrupt_id") or None
+                    resumed_interrupt_scope_key = settled.get("scope_key") or None
+                    effective_msg_id = None
 
                 try:
-                    settled = settle_monitor_interrupt_resume(
+                    history_filter, alert_reader = (
+                        web_history_access(session_code, username, bk_biz_id) if hermes else (None, None)
+                    )
+                    history, run = agui_api.prepare_history(
                         aidev_interface,
-                        session_code=session_code,
-                        username=username,
-                        resume_data=raw_resume,
-                        top_level_input=top_level_input,
-                        persist_input=bool(execute_kwargs.get("persist_input", True)),
+                        session_code,
+                        username,
+                        effective_msg_id,
                         bk_biz_id=bk_biz_id,
+                        run=preclaimed_run,
+                        history_filter=history_filter,
+                        alert_reader=alert_reader,
                     )
-                except WhaleInterruptConflictError as exc:
-                    return JsonResponse(
-                        {"result": False, "code": "INTERRUPT_CONFLICT", "message": str(exc), "data": None},
-                        status=409,
-                    )
-                except WhaleInterruptError as exc:
-                    raise serializers.ValidationError(str(exc)) from None
-
-                if settled.get("already_settled"):
-                    rid = uuid4().hex
-
-                    def _noop_settled_stream():
-                        yield encode_event({"type": "RUN_STARTED", "threadId": session_code, "runId": rid})
-                        for ev in settled.get("opening_events") or ():
-                            yield encode_event(ev)
-                        yield encode_event(
-                            {
-                                "type": "RUN_FINISHED",
-                                "threadId": session_code,
-                                "runId": rid,
-                                "outcome": {"type": "success"},
-                            }
-                        )
-                        yield "data: [DONE]\n\n"
-
-                    resp = StreamingHttpResponse(_noop_settled_stream(), content_type="text/event-stream")
-                    resp["Cache-Control"] = "no-cache"
-                    return resp
-
-                opening_agui_events = settled.get("opening_events")
-                resumed_prompt = settled.get("continuation_prompt") or None
-                effective_msg_id = None
-
+                    preclaimed_run = None  # `run` now owns the reservation handle.
+                    if history is not None and resumed_interrupt_id and resumed_interrupt_scope_key:
+                        history.resumed_interrupt_id = resumed_interrupt_id
+                        history.resumed_interrupt_scope_key = resumed_interrupt_scope_key
+                except ValueError as error:
+                    raise serializers.ValidationError(str(error)) from None
+            completion_extra = {}
+            if requested_model is not None:
+                completion_extra["model"] = requested_model
+            if requested_effort is not ...:
+                completion_extra["reasoning_effort"] = requested_effort
+            if opening_agui_events is not None:
+                completion_extra["opening_agui_events"] = opening_agui_events
+            if resumed_prompt is not None:
+                completion_extra["resumed_prompt"] = resumed_prompt
             try:
-                history_filter, alert_reader = (
-                    web_history_access(session_code, username, bk_biz_id) if hermes else (None, None)
-                )
-                history, run = agui_api.prepare_history(
-                    aidev_interface,
-                    session_code,
-                    username,
-                    effective_msg_id,
+                active_run_id = getattr(run, "run_id", "") if run is not None else ""
+                response = aidev_interface.create_chat_completion(
+                    session_code=session_code,
+                    execute_kwargs=execute_kwargs,
+                    agent_code=agent_code,
+                    username=username,
+                    temperature=settings.AIDEV_AGENT_LLM_DEFAULT_TEMPERATURE,
+                    switch_agent_by_scene=switch_agent_by_scene,
+                    agui_history=history if hermes else None,
+                    agui_run=run if streaming else None,
                     bk_biz_id=bk_biz_id,
-                    history_filter=history_filter,
-                    alert_reader=alert_reader,
+                    allow_manual_alert_submission=True,
+                    **completion_extra,
                 )
+                if resumed_interrupt_id and resumed_interrupt_scope_key:
+                    confirm_monitor_interrupt_continuation_started(
+                        resumed_interrupt_scope_key,
+                        resumed_interrupt_id,
+                        run_id=active_run_id,
+                    )
+                    resumed_interrupt_id = None
+                if streaming:
+                    run = None  # The response iterator now owns cleanup.
+                return response
             except ValueError as error:
                 raise serializers.ValidationError(str(error)) from None
-        completion_extra = {}
-        if requested_model is not None:
-            completion_extra["model"] = requested_model
-        if requested_effort is not ...:
-            completion_extra["reasoning_effort"] = requested_effort
-        if opening_agui_events is not None:
-            completion_extra["opening_agui_events"] = opening_agui_events
-        if resumed_prompt is not None:
-            completion_extra["resumed_prompt"] = resumed_prompt
-        try:
-            response = aidev_interface.create_chat_completion(
-                session_code=session_code,
-                execute_kwargs=execute_kwargs,
-                agent_code=agent_code,
-                username=username,
-                temperature=settings.AIDEV_AGENT_LLM_DEFAULT_TEMPERATURE,
-                switch_agent_by_scene=switch_agent_by_scene,
-                agui_history=history if hermes else None,
-                agui_run=run if streaming else None,
-                bk_biz_id=bk_biz_id,
-                allow_manual_alert_submission=True,
-                **completion_extra,
-            )
-            if streaming:
-                run = None  # The response iterator now owns cleanup.
-            return response
-        except ValueError as error:
-            raise serializers.ValidationError(str(error)) from None
         finally:
+            if resumed_interrupt_id and resumed_interrupt_scope_key:
+                from ai_agent.services.whale_capabilities import rollback_monitor_interrupt_continuation
+
+                rollback_id = getattr(run, "run_id", "") if run is not None else getattr(preclaimed_run, "run_id", "")
+                try:
+                    rollback_monitor_interrupt_continuation(
+                        resumed_interrupt_scope_key,
+                        resumed_interrupt_id,
+                        run_id=rollback_id,
+                    )
+                except Exception:
+                    pass
+            if preclaimed_run is not None:
+                preclaimed_run.close()
             if run is not None:
                 run.close()
 

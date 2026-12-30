@@ -402,6 +402,7 @@ def _events(
     text_started = False
     completed = False
     hitl_interrupt_record = None
+    interrupt_persisted = False
     direct_answer = None
     followup_answer = None
     failed_tool = False
@@ -659,29 +660,63 @@ def _events(
                             followup_answer = "".join(history.text[1])
                 history.finish(interrupted=interrupted, publication_message_id=message_id)
                 if hitl_interrupt_record is not None and not interrupted and not history.failed:
+                    from hermes_core.whale import build_persisted_interrupt_session_content
+
+                    from ai_agent.services.whale_capabilities import (
+                        delete_interrupt_record,
+                        get_interrupt_store,
+                        interrupt_scope_key,
+                    )
+
+                    store = get_interrupt_store()
+                    eff_int_key = captured_interrupt_key or interrupt_scope_key(
+                        username=history.username,
+                        session_code=session_code,
+                    )
+                    cache_saved = False
                     try:
-                        from hermes_core.whale import build_persisted_interrupt_session_content
+                        store.save(eff_int_key, hitl_interrupt_record)
+                        cache_saved = True
+                    except Exception as error:
+                        interrupted = True
+                        logger.error("AG-UI interrupt cache persistence failed, error_type=%s", type(error).__name__)
 
-                        from ai_agent.services.whale_capabilities import get_interrupt_store, interrupt_scope_key
-
+                    if cache_saved:
                         int_payload = build_persisted_interrupt_session_content(
                             hitl_interrupt_record,
                             session_code=session_code,
                         )
                         int_payload["property"]["turn_id"] = str(getattr(history, "turn_id", "") or "")
-                        resp = history.api.create_chat_session_content(
-                            json=int_payload,
-                            headers={"X-BKAIDEV-USER": history.username},
-                        )
-                        if isinstance(resp, dict) and isinstance(resp.get("data"), dict) and resp["data"].get("id"):
-                            hitl_interrupt_record.content_id = resp["data"]["id"]
-                        eff_int_key = captured_interrupt_key or interrupt_scope_key(
-                            username=history.username,
-                            session_code=session_code,
-                        )
-                        get_interrupt_store().save(eff_int_key, hitl_interrupt_record)
-                    except Exception as error:
-                        logger.warning("AG-UI interrupt record persistence warning: %s", type(error).__name__)
+                        write_status, persisted_id = history.write_interrupt_record(int_payload)
+                        if write_status == "persisted":
+                            hitl_interrupt_record.content_id = persisted_id
+                            try:
+                                store.save(eff_int_key, hitl_interrupt_record)
+                                interrupt_persisted = True
+                            except Exception as error:
+                                if hitl_interrupt_record.kind == "user_question":
+                                    # Session row is durably persisted and recoverable from history.
+                                    interrupt_persisted = True
+                                    logger.warning(
+                                        "AG-UI interrupt content_id cache refresh warning: %s",
+                                        type(error).__name__,
+                                    )
+                                else:
+                                    interrupted = True
+                                    history.failed = True
+                                    logger.error(
+                                        "AG-UI approval interrupt cache refresh failed, error_type=%s",
+                                        type(error).__name__,
+                                    )
+                        else:
+                            interrupted = True
+                            try:
+                                delete_interrupt_record(store, eff_int_key, hitl_interrupt_record.interrupt_id)
+                            except Exception as cleanup_error:
+                                logger.warning(
+                                    "AG-UI unconfirmed interrupt cache rollback warning: %s",
+                                    type(cleanup_error).__name__,
+                                )
                 if (
                     not interrupted
                     and not history.failed
@@ -773,7 +808,21 @@ def _events(
                         "value": {"threadId": session_code, "messageId": message_id, "questions": questions},
                     }
                 )
+        if getattr(history, "resumed_interrupt_id", "") and getattr(history, "resumed_interrupt_scope_key", ""):
+            try:
+                from ai_agent.services.whale_capabilities import complete_monitor_interrupt_continuation
+
+                complete_monitor_interrupt_continuation(
+                    history.resumed_interrupt_scope_key,
+                    history.resumed_interrupt_id,
+                    run_id=run.run_id,
+                )
+            except Exception as error:
+                logger.warning("AG-UI resumed continuation completion mark warning: %s", type(error).__name__)
         if hitl_interrupt_record is not None:
+            if not interrupt_persisted:
+                yield encode_event(error_event)
+                return
             from hermes_core.whale import build_agui_interrupt_events
 
             for int_ev in build_agui_interrupt_events(
@@ -821,6 +870,17 @@ def stream_events(
         try:
             chunks.close()
         finally:
+            if getattr(history, "resumed_interrupt_id", "") and getattr(history, "resumed_interrupt_scope_key", ""):
+                try:
+                    from ai_agent.services.whale_capabilities import rollback_monitor_interrupt_continuation
+
+                    rollback_monitor_interrupt_continuation(
+                        history.resumed_interrupt_scope_key,
+                        history.resumed_interrupt_id,
+                        run_id=run.run_id,
+                    )
+                except Exception:
+                    pass
             run.close()
 
     return iterate_in_context(

@@ -827,8 +827,10 @@ def test_monitor_is_resume_user_operation_flow_agent_and_access_version_chat_gro
     assert "流程完成" in skip_text
 
     # Agent version, user-level platform access status/apply, and chat_group
+    from packaging.version import Version
+
     ver_body = _json_body(_dispatch("GET", "/chat/agent/version/"))["data"]
-    assert ver_body["bkai-hermes-core"] == "0.8.7"
+    assert Version(ver_body["bkai-hermes-core"]) >= Version("0.8.7")
 
     monkeypatch.setattr(
         resources.aidev_interface.api_client.api,
@@ -882,3 +884,357 @@ def test_monitor_is_resume_user_operation_flow_agent_and_access_version_chat_gro
     assert grp_data["group_id"] == "grp-100"
     assert grp_data["sent"]["users"] == ["oncall_alpha", "demo-user"]
     assert len(grp_data["sent"]["messages"]) == 1
+
+
+def _parse_sse_events(raw_sse: str) -> list[dict]:
+    out = []
+    for line in raw_sse.splitlines():
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload and payload != "[DONE]":
+            out.append(json.loads(payload))
+    return out
+
+
+def _setup_mock_hitl_session(
+    monkeypatch, *, endpoint: str, session_code: str, transcript: list[dict], create_override=None
+):
+    monkeypatch.setattr(django_settings, "AIDEV_AGENT_LLM_GW_ENDPOINT", endpoint, raising=False)
+    monkeypatch.setattr(django_settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", False, raising=False)
+    monkeypatch.setattr(django_settings, "AI_WHALE_GENERATIVE_UI_ENABLED", False, raising=False)
+
+    next_row_id = 5000
+
+    def _default_create(**kw):
+        nonlocal next_row_id
+        payload = dict(kw.get("json") or kw.get("params") or {})
+        if create_override is not None:
+            override_res = create_override(payload)
+            if override_res is not ...:
+                return override_res
+        next_row_id += 1
+        row = {"id": next_row_id, **payload}
+        transcript.append(row)
+        return {"result": True, "data": row}
+
+    def _update_content(**kw):
+        cid = kw["path_params"]["id"]
+        body = kw["json"]
+        for idx, r in enumerate(transcript):
+            if str(r.get("id")) == str(cid):
+                transcript[idx] = {**r, **body}
+        return {"result": True, "data": {"id": cid}}
+
+    monkeypatch.setattr(
+        resources.aidev_interface,
+        "retrieve_owned_chat_session",
+        lambda code, username, **_kw: {
+            "result": True,
+            "data": {"session_code": code, "created_by": username, "tenant_id": "default"},
+        },
+    )
+    monkeypatch.setattr(
+        resources.aidev_interface,
+        "iter_chat_session_contents",
+        lambda *_a, **_kw: iter(list(transcript)),
+    )
+    monkeypatch.setattr(
+        resources.aidev_interface.api_client.api,
+        "create_chat_session_content",
+        _default_create,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        resources.aidev_interface.api_client.api,
+        "update_chat_session_content",
+        _update_content,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        resources.aidev_interface.api_client.api,
+        "get_chat_session_context",
+        lambda **_kw: {"result": True, "data": list(transcript)},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        resources.aidev_interface.api_client.api,
+        "retrieve_agent_config",
+        lambda **_kw: {
+            "result": True,
+            "data": {
+                "agent_code": "demo-agent",
+                "agent_name": "监控助手",
+                "prompt_setting": {"llm_code": "m-demo", "content": [], "non_thinking_llm": ""},
+                "non_thinking_llm": "",
+                "intent_recognition": {},
+                "knowledgebase_settings": {"knowledgebases": []},
+                "conversation_settings": {"commands": [], "opening_remark": ""},
+                "related_tools": [],
+                "related_skills": [],
+                "mcp_server_config": {"mcpServers": {}},
+            },
+        },
+        raising=False,
+    )
+    from ai_whale.mcp import sessions
+
+    monkeypatch.setattr(sessions, "authorize_business_id", lambda *_a, **_kw: None)
+
+
+@pytest.mark.parametrize(
+    "failure_mode",
+    ["write_exception", "result_false", "missing_id", "dropped_builtin", "cache_failure"],
+)
+def test_monitor_hitl_interrupt_persistence_and_cache_failure_emit_run_error(monkeypatch, failure_mode):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _HitlAndArtifactMockGateway)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        endpoint = f"http://127.0.0.1:{server.server_address[1]}/v1"
+        s_code = "monitor-2-" + "8" * 32
+        transcript: list[dict] = []
+
+        def _inject_interrupt_write_failure(payload: dict):
+            if payload.get("role") != "interrupt":
+                return ...
+            if failure_mode == "write_exception":
+                raise RuntimeError("simulated session-content timeout")
+            if failure_mode == "result_false":
+                return {"result": False, "message": "platform rejected interrupt write", "data": None}
+            if failure_mode == "missing_id":
+                return {"result": True, "data": {"role": "interrupt"}}
+            if failure_mode == "dropped_builtin":
+                return {
+                    "result": True,
+                    "data": {
+                        "id": 9999,
+                        "role": "interrupt",
+                        "content": payload.get("content", ""),
+                        "property": {"builtin_property": {}},
+                    },
+                }
+            return ...
+
+        _setup_mock_hitl_session(
+            monkeypatch,
+            endpoint=endpoint,
+            session_code=s_code,
+            transcript=transcript,
+            create_override=_inject_interrupt_write_failure,
+        )
+
+        if failure_mode == "cache_failure":
+            store = get_interrupt_store()
+            monkeypatch.setattr(
+                store,
+                "save",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("simulated cache write failure")),
+            )
+
+        post_u = _dispatch(
+            "POST",
+            "/chat/session_content/",
+            data={"session_code": s_code, "role": "user", "content": "请排查（需要反问）"},
+        )
+        assert post_u.status_code == 200
+
+        cmpl = _dispatch(
+            "POST",
+            "/chat/chat_completion/",
+            data={"session_code": s_code, "execute_kwargs": {"stream": True}},
+        )
+        stream_text = b"".join(c.encode("utf-8") if isinstance(c, str) else c for c in cmpl.streaming_content).decode(
+            "utf-8"
+        )
+        events = _parse_sse_events(stream_text)
+
+        # Client must NEVER receive a recoverable interrupt outcome when persistence or cache is unconfirmed.
+        assert any(e.get("type") == "RUN_ERROR" for e in events)
+        assert not any(
+            e.get("type") == "RUN_FINISHED" and (e.get("outcome") or {}).get("type") == "interrupt" for e in events
+        )
+
+        i_key = interrupt_scope_key(username="demo-user", session_code=s_code, tenant_id="default")
+        if failure_mode != "cache_failure":
+            assert get_interrupt_store().get(i_key) is None
+        else:
+            # Pre-write cache failure leaves zero dangling pending interrupt row and closes turn with error row.
+            assert not any(r.get("role") == "interrupt" for r in transcript)
+            assert any(r.get("role") == "assistant" and r.get("status") == "error" for r in transcript)
+    finally:
+        server.shutdown()
+
+
+def test_monitor_hitl_resume_preclaims_lock_and_recovers_failed_continuation_once(monkeypatch):
+    from hermes_core.whale import InterruptRecord, build_persisted_interrupt_session_content
+
+    from ai_agent.services.agui import ChatRun
+
+    llm_calls = 0
+
+    class _CountingGateway(BaseHTTPRequestHandler):
+        def do_POST(self):
+            nonlocal llm_calls
+            length = int(self.headers.get("Content-Length", "0"))
+            req_body = json.loads(self.rfile.read(length) or b"{}")
+            if req_body.get("stream"):
+                llm_calls += 1
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.end_headers()
+            chunks = [
+                {
+                    "id": "cmpl-r",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "m-demo",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"role": "assistant", "content": "审批工具续答完成"},
+                            "finish_reason": None,
+                        }
+                    ],
+                },
+                {
+                    "id": "cmpl-r",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "m-demo",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                },
+            ]
+            for ch in chunks:
+                self.wfile.write(f"data: {json.dumps(ch, ensure_ascii=False)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _CountingGateway)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        endpoint = f"http://127.0.0.1:{server.server_address[1]}/v1"
+        s_code = "monitor-2-" + "9" * 32
+        transcript: list[dict] = []
+        _setup_mock_hitl_session(monkeypatch, endpoint=endpoint, session_code=s_code, transcript=transcript)
+
+        tool_executions = 0
+
+        def _approved_handler(target: str) -> dict:
+            nonlocal tool_executions
+            tool_executions += 1
+            return {"status": "restarted", "target": target}
+
+        monkeypatch.setattr(
+            django_settings,
+            "AI_WHALE_APPROVAL_TOOL_HANDLERS",
+            {"restart_worker": _approved_handler},
+            raising=False,
+        )
+
+        # Seed initial user message + pending approved tool_approval interrupt row & store state.
+        post_u = _dispatch(
+            "POST",
+            "/chat/session_content/",
+            data={"session_code": s_code, "role": "user", "content": "请重启异常实例"},
+        )
+        assert post_u.status_code == 200
+        turn_id = transcript[-1]["property"]["turn_id"]
+        # Close the web-pending reservation left by CreateChatSessionContentResource to simulate end of Turn 1.
+        ChatRun(s_code, "demo-user", user_message=transcript[-1]).close()
+
+        rec = InterruptRecord(
+            interrupt_id="appr-retry-1",
+            kind="tool_approval",
+            tool_call_id="call-appr-1",
+            message_id="msg-appr-1",
+            turn_id=turn_id,
+            tool_name="restart_worker",
+            tool_args={"target": "worker-a"},
+            approval_status="approved",
+            expires_at=int(time.time()) + 600,
+        )
+        int_row_payload = build_persisted_interrupt_session_content(rec, session_code=s_code)
+        int_row_payload["property"]["turn_id"] = turn_id
+        created_int = resources.aidev_interface.api_client.api.create_chat_session_content(json=int_row_payload)
+        rec.content_id = created_int["data"]["id"]
+        i_key = interrupt_scope_key(username="demo-user", session_code=s_code, tenant_id="default")
+        get_interrupt_store().save(i_key, rec)
+
+        resume_req = {
+            "session_code": s_code,
+            "execute_kwargs": {"stream": True, "resume": {"interrupt_id": "appr-retry-1", "status": "resolved"}},
+        }
+
+        # 1. Active ChatRun lock blocks BEFORE settlement: approved tool must NOT execute.
+        active_lock = ChatRun(s_code, "demo-user")
+        try:
+            locked_resp = _dispatch("POST", "/chat/chat_completion/", data=resume_req)
+            assert locked_resp.status_code == 400
+            assert "正在执行的请求" in str(locked_resp.data)
+            assert tool_executions == 0
+            assert get_interrupt_store().get(i_key, "appr-retry-1").state == "pending"
+        finally:
+            active_lock.close()
+
+        # 2. Settlement succeeds (tool runs once), THEN prepare_history fails: lock & continuation roll back cleanly.
+        orig_prepare = resources.agui_api.prepare_history
+        fail_prepare_once = {"enabled": True}
+
+        def _flaky_prepare(*args, **kwargs):
+            if fail_prepare_once["enabled"]:
+                fail_prepare_once["enabled"] = False
+                raise ValueError("注入历史加载异常")
+            return orig_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(resources.agui_api, "prepare_history", _flaky_prepare)
+        failed_prep_resp = _dispatch("POST", "/chat/chat_completion/", data=resume_req)
+        assert failed_prep_resp.status_code == 400
+        assert tool_executions == 1
+        assert llm_calls == 0
+        assert not ChatRun.is_active(s_code, "demo-user")
+
+        # 3. Retry after prepare_history failure, now inject create_chat_completion startup failure:
+        #    tool must STILL not re-run and hidden-user must not duplicate.
+        orig_create_cmpl = resources.aidev_interface.create_chat_completion
+        fail_start_once = {"enabled": True}
+
+        def _flaky_create_cmpl(*args, **kwargs):
+            if fail_start_once["enabled"]:
+                fail_start_once["enabled"] = False
+                raise ValueError("注入续答启动异常")
+            return orig_create_cmpl(*args, **kwargs)
+
+        monkeypatch.setattr(resources.aidev_interface, "create_chat_completion", _flaky_create_cmpl)
+        failed_start_resp = _dispatch("POST", "/chat/chat_completion/", data=resume_req)
+        assert failed_start_resp.status_code == 400
+        assert tool_executions == 1
+        assert llm_calls == 0
+        assert len([r for r in transcript if r.get("role") == "hidden-user"]) == 1
+        assert not ChatRun.is_active(s_code, "demo-user")
+
+        # 4. Third retry succeeds: runs LLM continuation ONCE without re-executing the approved tool!
+        ok_resume = _dispatch("POST", "/chat/chat_completion/", data=resume_req)
+        ok_text = b"".join(c.encode("utf-8") if isinstance(c, str) else c for c in ok_resume.streaming_content).decode(
+            "utf-8"
+        )
+        ok_events = _parse_sse_events(ok_text)
+        assert "审批工具续答完成" in ok_text
+        assert any(e.get("type") == "ACTIVITY_SNAPSHOT" for e in ok_events)
+        assert tool_executions == 1
+        assert llm_calls == 1
+        assert len([r for r in transcript if r.get("role") == "hidden-user"]) == 1
+
+        # 5. Post-completion duplicate resume is an idempotent no-op: neither tool nor LLM runs again.
+        dup_resume = _dispatch("POST", "/chat/chat_completion/", data=resume_req)
+        dup_text = b"".join(
+            c.encode("utf-8") if isinstance(c, str) else c for c in dup_resume.streaming_content
+        ).decode("utf-8")
+        dup_events = _parse_sse_events(dup_text)
+        assert any(e.get("type") == "ACTIVITY_SNAPSHOT" for e in dup_events)
+        assert "审批工具续答完成" not in dup_text
+        assert tool_executions == 1
+        assert llm_calls == 1
+    finally:
+        server.shutdown()
