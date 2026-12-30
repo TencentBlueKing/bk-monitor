@@ -12,6 +12,7 @@ from apps.api import BkDataAccessApi, TransferApi
 from apps.exceptions import ApiResultError
 from apps.feature_toggle.handlers.toggle import FeatureToggleObject, Toggle
 from apps.log_databus.constants import ETLProcessorChoices
+from apps.log_databus.exceptions import CollectorBkDataNameDuplicateException
 from apps.log_databus.handlers.collector.host import HostCollectorHandler
 from apps.log_databus.handlers.collector_plugin.bkbase import BKBaseCollectorPluginHandler
 from apps.log_databus.models import CollectorConfig, CollectorPlugin
@@ -202,7 +203,9 @@ class TestHostCollectorPluginInstanceDataId(TestCase):
             patch("apps.log_databus.handlers.collector.host.get_request_username", return_value="test_operator")
         )
         self.enterContext(patch("apps.log_databus.handlers.collector.host.user_operation_record.delay"))
-        self.enterContext(patch("apps.log_databus.handlers.collector.host.async_create_bkdata_data_id.delay"))
+        self.async_create = self.enterContext(
+            patch("apps.log_databus.handlers.collector.host.async_create_bkdata_data_id.delay")
+        )
         self.enterContext(patch.object(HostCollectorHandler, "_cat_illegal_ips"))
         self.enterContext(patch.object(HostCollectorHandler, "get_data_link_id", return_value=0))
         self.enterContext(patch.object(HostCollectorHandler, "_authorization_collector"))
@@ -210,11 +213,10 @@ class TestHostCollectorPluginInstanceDataId(TestCase):
         self.enterContext(patch.object(HostCollectorHandler, "_update_or_create_subscription"))
         self.enterContext(patch.object(HostCollectorHandler, "diff_target_nodes", return_value={}))
         self.enterContext(patch.object(CollectorConfig, "create_index_set"))
-        self.get_toggle = self.enterContext(
+        v4_toggle = Toggle(name="log_v4_data_link", status="debug", biz_id_white_list=[1])
+        self.enterContext(
             patch.object(
-                FeatureToggleObject,
-                "toggle",
-                return_value=Toggle(name="log_v4_data_link", status="debug", biz_id_white_list=[1, -1]),
+                FeatureToggleObject, "toggle", side_effect=lambda name: v4_toggle if name == v4_toggle.name else None
             )
         )
         self.instance_params = {
@@ -252,9 +254,10 @@ class TestHostCollectorPluginInstanceDataId(TestCase):
         self.deploy_put.assert_not_called()
 
     def test_create_non_v4_host_instance_keeps_v3_deploy_plan(self):
-        self.create_host_instance(bk_biz_id=1, bkdata_biz_id=2)
+        self.create_host_instance(bk_biz_id=1, bkdata_biz_id=2, platform_username="test_platform")
 
         self.assertNotIn("created_from", self.create_data_id.call_args.args[0])
+        self.assertEqual(self.deploy_post.call_args.args[0]["operator"], "test_platform")
         self.assertEqual(self.deploy_post.call_args.args[0]["access_raw_data"]["preassigned_data_id"], 2001)
         self.deploy_put.assert_not_called()
 
@@ -265,12 +268,36 @@ class TestHostCollectorPluginInstanceDataId(TestCase):
         self.create_data_id.reset_mock()
         self.modify_data_id.reset_mock()
 
-        HostCollectorHandler(config.pk).update_or_create(dict(self.instance_params, description="更新描述"))
+        params = dict(self.instance_params, description="更新描述")
+        for key in ("bkdata_biz_id", "etl_processor", "is_allow_alone_data_id"):
+            params.pop(key)
+        HostCollectorHandler(config.pk).update_or_create(params)
 
         self.assertEqual(self.modify_data_id.call_args.args[0]["data_id"], 2001)
         self.create_data_id.assert_not_called()
         self.deploy_post.assert_not_called()
         self.deploy_put.assert_not_called()
+        self.async_create.assert_not_called()
+
+    def test_v4_rename_checks_stored_data_business_before_modifying_metadata(self):
+        config = self.create_host_instance()
+        params = dict(self.instance_params, collector_config_name_en="another_log")
+        params.pop("bkdata_biz_id")
+        occupied_name = HostCollectorHandler.build_bk_data_name(config.get_bk_biz_id(), "another_log")
+
+        def lookup(query):
+            if query["data_name"] == occupied_name:
+                return {"bk_data_id": 2002}
+            raise ApiResultError
+
+        self.get_data_id.side_effect = lookup
+        for method in ("update_or_create", "only_create_or_update_model"):
+            with self.subTest(method=method):
+                with self.assertRaises(CollectorBkDataNameDuplicateException):
+                    getattr(HostCollectorHandler(config.pk), method)(params)
+                self.modify_data_id.assert_not_called()
+                config.refresh_from_db()
+                self.assertEqual(config.bk_data_id, 2001)
 
     def test_update_non_v4_host_instance_keeps_v3_deploy_plan_put(self):
         config = self.create_host_instance(bk_biz_id=1, bkdata_biz_id=2)
@@ -286,9 +313,8 @@ class TestHostCollectorPluginInstanceDataId(TestCase):
         self.deploy_post.assert_not_called()
 
     def test_only_create_or_update_model_and_fast_update_honor_v4_toggle(self):
-        only_params = dict(
-            self.instance_params, collector_config_name="仅模型采集", collector_config_name_en="host_only_model"
-        )
+        plugin = CollectorPlugin.objects.create(bk_biz_id=1, etl_processor="bkbase", is_allow_alone_data_id=True)
+        only_params = dict(self.instance_params, bk_biz_id=1, bkdata_biz_id=None, collector_plugin_id=plugin.pk)
         result = HostCollectorHandler().only_create_or_update_model(only_params)
         config = CollectorConfig.objects.get(pk=result["collector_config_id"])
         self.assertEqual(config.bk_data_id, 2001)
@@ -299,13 +325,36 @@ class TestHostCollectorPluginInstanceDataId(TestCase):
         self.get_data_id.side_effect = None
         self.get_data_id.return_value = {"bk_data_id": 2001}
         self.modify_data_id.reset_mock()
-        HostCollectorHandler(config.pk).fast_update(
-            {
-                "description": "fast_update描述",
-                "update_clean_config": False,
-                "is_allow_alone_data_id": True,
-            }
-        )
+        HostCollectorHandler(config.pk).fast_update({"description": "更新描述", "update_clean_config": False})
         self.assertEqual(self.modify_data_id.call_args.args[0]["data_id"], 2001)
         self.deploy_post.assert_not_called()
         self.deploy_put.assert_not_called()
+        self.async_create.assert_not_called()
+
+    def test_fast_update_keeps_existing_path_for_shared_plugin_data_id(self):
+        plugin = CollectorPlugin.objects.create(
+            bk_biz_id=1, etl_processor="bkbase", is_allow_alone_data_id=False, bk_data_id=2001
+        )
+        config = self.create_host_instance(
+            bk_biz_id=1,
+            bkdata_biz_id=None,
+            collector_plugin_id=plugin.pk,
+            is_allow_alone_data_id=False,
+            bk_data_id=2001,
+        )
+        self.create_data_id.assert_not_called()
+        self.deploy_put.assert_not_called()
+        self.async_create.assert_not_called()
+
+        HostCollectorHandler(config.pk).fast_update({"description": "更新描述", "update_clean_config": False})
+
+        self.deploy_put.assert_called_once()
+        self.assertEqual(self.deploy_put.call_args.args[0]["raw_data_id"], plugin.bk_data_id)
+        self.async_create.assert_called_once_with(config.pk)
+
+    def test_transfer_keeps_async_registration(self):
+        config = self.create_host_instance(etl_processor=ETLProcessorChoices.TRANSFER.value)
+
+        self.deploy_post.assert_not_called()
+        self.deploy_put.assert_not_called()
+        self.async_create.assert_called_once_with(config.pk)
