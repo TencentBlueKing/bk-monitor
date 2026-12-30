@@ -20,6 +20,7 @@ from constants.apm import LLMProduct
 from . import adapt_spans, adapter_agentlens, adapter_bkaidev, adapter_galileo, adapter_langfuse
 from .fields import operation_alias_query, resolve_product, resolve_query_field
 from ..constants import SpanType
+from ..query import LLMQuery
 
 if TYPE_CHECKING:
     from apm_web.strategy.dispatch.entity import EntitySet
@@ -49,6 +50,11 @@ _TOOL_FIELDS = (
     "gen_ai.tool.call.result",
 )
 _SESSION_ID = "attributes.gen_ai.conversation.id"
+# 部分索引没有根标记的映射，只能用它过滤，不能用它排序。
+LANGFUSE_TYPE = resolve_query_field(LLMProduct.LANGFUSE.value, "attributes.gen_ai.operation.name")
+LANGFUSE_ROOT_FILTER = Q(**{"attributes.langfuse.internal.is_app_root": "true"}) & operation_alias_query(
+    LLMProduct.LANGFUSE.value, ["invoke_agent", "invoke_workflow"]
+)
 PREVIEW_ORDER = ("start_time asc", "end_time desc", "span_id asc")
 
 _PRODUCT_FIELDS = {
@@ -108,6 +114,19 @@ def preview_filter(products: Collection[str], *, model: bool = False) -> Q:
             condition |= Q(**{"attributes.traceloop.span.kind": ["agent", "workflow"]})
             condition |= Q(**{"attributes.chain.type": ["workflow"]}) | Q(span_name="chain.workflow")
     return condition
+
+
+def missing_langfuse_roots(records: list[Span], previews: list[Span]) -> list[str]:
+    """跨服务时，会话 ID 所在的 Span 和选中的 Agent 都可能是 Langfuse 的调用。"""
+    langfuse_ids = {
+        row["trace_id"] for row in records if row.get("trace_id") and LLMQuery.get_field_value(row, LANGFUSE_TYPE)
+    }
+    return [
+        row["trace_id"]
+        for row in previews
+        if (row["trace_id"] in langfuse_ids or row["attributes"].get("langfuse.observation.type"))
+        and not adapter_langfuse.is_app_root(row["attributes"])
+    ]
 
 
 def adapt_messages(raw: list[Span], entity_set: EntitySet) -> list[Span]:
