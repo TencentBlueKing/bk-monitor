@@ -30,6 +30,7 @@ DEFAULT_AIDEV = cast(
 )
 INPUT = "gen_ai.input.messages"
 OUTPUT = "gen_ai.output.messages"
+DEFINITIONS = "gen_ai.tool.definitions"
 CALL = {"type": "tool_call", "id": "shared", "name": "lookup", "arguments": {"n": 1}}
 
 
@@ -151,6 +152,30 @@ def test_process_omits_blank_or_non_text_tool_description(description):
     execution["attributes"]["gen_ai.tool.description"] = description
     data = build_process([span("root", "invoke_agent"), model("m", "root"), execution], DEFAULT)
     assert "description" not in data["messages"][0]["tool_calls"][0]["function"]
+
+
+def test_process_uses_only_the_calling_models_tool_definitions():
+    first = model("first", "root", {**CALL, "id": "one"})
+    first["attributes"][DEFINITIONS] = [{"name": "lookup", "description": "第一轮定义"}]
+    second = model("second", "root")
+    second["attributes"][DEFINITIONS] = json.dumps(
+        [
+            {"name": "other", "description": "其他工具"},
+            {"type": "function", "function": {"name": "lookup", "description": "第二轮定义"}},
+        ]
+    )
+    one, two = tool("one", "root"), tool("two", "root")
+    one["attributes"].update({"gen_ai.tool.call.id": "one", "gen_ai.tool.description": "工具自身描述"})
+    two["attributes"]["gen_ai.tool.description"] = " "
+    rows = [span("root", "invoke_agent"), first, one, second, two]
+    messages = build_process(rows, DEFAULT)["messages"]
+    assert [m["tool_calls"][0]["function"]["description"] for m in messages if "tool_calls" in m] == [
+        "工具自身描述",
+        "第二轮定义",
+    ]
+
+    second["attributes"][DEFINITIONS] = [{"name": "other", "description": "其他工具"}]
+    assert "description" not in build_process(rows, DEFAULT)["messages"][2]["tool_calls"][0]["function"]
 
 
 def test_aidev_legacy_agent_uses_the_model_output():
@@ -309,6 +334,7 @@ def test_session_fetches_only_one_agent_per_turn_and_checks_session(query):
     options = query.query_trace_preview.call_args.kwargs
     assert "attributes.gen_ai.tool.call.result" not in options["fields"]
     assert "attributes.gen_ai.tool.description" not in options["fields"]
+    assert "attributes.gen_ai.tool.definitions" not in options["fields"]
     conditions = {c["key"]: c["value"] for c in q_to_conditions(options["extra_filter"])}
     assert conditions["attributes.gen_ai.operation.name"] == ["invoke_agent", "invoke_workflow"]
     assert conditions["attributes.traceloop.span.kind"] == ["agent", "workflow"]
@@ -329,13 +355,14 @@ def test_process_queries_once_and_fails_instead_of_returning_partial_trace(query
     assert {
         "status.message",
         "attributes.gen_ai.tool.description",
+        "attributes.gen_ai.tool.definitions",
         "attributes.gen_ai.tool.call.arguments",
         "attributes.gen_ai.tool.call.result",
     }.issubset(kwargs["fields"])
     assert not {
         "events",
         "attributes.gen_ai.input.messages",
-        "attributes.gen_ai.tool.definitions",
+        "attributes.gen_ai.system_instructions",
     }.intersection(kwargs["fields"])
     query.QUERY_MAX_LIMIT = 4
     with pytest.raises(serializers.ValidationError):
@@ -573,6 +600,8 @@ def _product_spans(product):
         }
         step["attributes"] = {
             "gen_ai.span.kind": "LLM",
+            "gen_ai.request.functions.0.name": "lookup",
+            "gen_ai.request.functions.0.description": "按编号查询记录",
             "gen_ai.completion.0.content": "step",
             "gen_ai.completion.0.tool_calls.0.id": "shared",
             "gen_ai.completion.0.tool_calls.0.function.name": "lookup",
@@ -591,7 +620,11 @@ def _product_spans(product):
             "agent.session.input": "q",
             "agent.session.output": "a",
         }
-        step["attributes"] = {"traceloop.span.kind": "llm", "traceloop.entity.output": [output]}
+        step["attributes"] = {
+            "traceloop.span.kind": "llm",
+            "traceloop.entity.output": [output],
+            "gen_ai.request.tools": [{"function": {"name": "lookup", "description": "按编号查询记录"}}],
+        }
         answer["attributes"] = {"traceloop.span.kind": "llm", "llm.output": "a"}
         execution["attributes"] = {"tool.name": "lookup", "tool.input": args, "tool.output": "ok"}
     elif product == "langfuse":
@@ -614,7 +647,10 @@ def _product_spans(product):
         root["attributes"]["gen_ai.session_id"] = "s"
         root["events"] = [event("invoke_agent_request", "q"), event("invoke_agent_response", "a")]
         step["attributes"].pop(OUTPUT)
-        step["events"] = [event("choice", output)]
+        step["events"] = [
+            event("choice", output),
+            event("tools", [{"name": "lookup", "description": "按编号查询记录"}]),
+        ]
         answer["attributes"].pop(OUTPUT)
         answer["events"] = [event("choice", "a")]
         execution["events"] = [event("tool_call_args", args), event("tool_response", "ok")]
@@ -628,17 +664,21 @@ def _product_spans(product):
         )
         execution["attributes"].update({"gen_ai.tool.call.arguments": args, "gen_ai.tool.call.result": "ok"})
     execution["attributes"]["gen_ai.tool.call.id"] = "shared"
-    execution["attributes"]["gen_ai.tool.description"] = "按编号查询记录"
+    if product in ("default", "langfuse"):
+        step["attributes"][DEFINITIONS] = [{"name": "lookup", "description": "按编号查询记录"}]
     answer.update(start_time=4000, end_time=5000)
     root.update(start_time=1, end_time=6000)
     return [root, step, execution, answer]
 
 
 @pytest.mark.parametrize("query", LLMProduct.values, indirect=True)
-def test_product_message_round_trip_after_query_projection(query, request):
+@pytest.mark.parametrize("tool_description", [None, "工具自身描述"])
+def test_product_message_round_trip_after_query_projection(query, request, tool_description):
     product = request.node.callspec.params["query"]
     rows = _product_spans(product)
-    root = rows[0]
+    root, _, execution, _ = rows
+    if tool_description:
+        execution["attributes"]["gen_ai.tool.description"] = tool_description
 
     def preview(ids, *, extra_filter, sort, fields):
         assert any(
@@ -688,7 +728,7 @@ def test_product_message_round_trip_after_query_projection(query, request):
     ]
     call, result = process["messages"][-2:]
     assert call["tool_calls"][0]["id"] == result["tool_call_id"]
-    assert call["tool_calls"][0]["function"]["description"] == "按编号查询记录"
+    assert call["tool_calls"][0]["function"]["description"] == (tool_description or "按编号查询记录")
     assert json.loads(call["tool_calls"][0]["function"]["arguments"]) == {"n": 1}
     assert result["content"] == "ok"
 

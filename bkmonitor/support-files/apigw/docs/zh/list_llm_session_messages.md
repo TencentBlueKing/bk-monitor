@@ -89,7 +89,7 @@ const toChatMessages = (messages: IMessageApi[]) => messages.map(transferMessage
 | type | string | 固定为 `function` |
 | function | object | 工具名称、描述、参数和类型 |
 | function.name | string | 工具名称 |
-| function.description | string | 可选。仅当工具 Span 的 `gen_ai.tool.description` 有非空文本时返回 |
+| function.description | string | 优先取工具 Span 的 `gen_ai.tool.description`。为空时，按工具名从发起本次调用的模型 Span 的 `gen_ai.tool.definitions` 中取描述。两处都没有时省略 |
 | function.arguments | string | 工具 Span 记录的参数。对象按 JSON 序列化，未上报时为空字符串 |
 | function.function_type | string | 可选。工具类型可取 `function`、`skill`、`mcp` 或 `subagent` |
 

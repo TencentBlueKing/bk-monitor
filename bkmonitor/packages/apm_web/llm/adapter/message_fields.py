@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 Span = dict[str, Any]
 
-# 保留普通 Span 的父链。过程查询不读取模型输入和工具定义。
+# 保留普通 Span 的父链。过程查询读取可用工具，不读取模型输入。
 _BASE_FIELDS = (
     "trace_id",
     "span_id",
@@ -43,6 +43,7 @@ _TOOL_FIELDS = (
     "gen_ai.tool.call.id",
     "gen_ai.tool.name",
     "gen_ai.tool.description",
+    "gen_ai.tool.definitions",
     "gen_ai.tool.type",
     "gen_ai.tool.call.arguments",
     "gen_ai.tool.call.result",
