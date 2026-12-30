@@ -358,6 +358,7 @@ class ClusteringRemark(SoftDeleteModel):
 
 
 class ClusteringConfig(SoftDeleteModel):
+    is_group = models.BooleanField(_("是否索引组"), default=False, db_index=True)
     group_fields = models.JSONField(_("分组字段"), default=list, null=True, blank=True)
     collector_config_id = models.IntegerField(_("采集项id"), null=True, blank=True)
     collector_config_name_en = models.CharField(_("采集项英文名"), max_length=255, null=True, blank=True)
@@ -508,6 +509,9 @@ class ClusteringConfig(SoftDeleteModel):
 
 
 class SignatureStrategySettings(SoftDeleteModel):
+    remark_id = models.IntegerField(_("备注ID"), default=0, db_index=True)
+    notice_group_id = models.IntegerField(_("通知组ID"), default=0)
+
     signature = models.CharField(_("数据指纹"), max_length=256, db_index=True, blank=True)
     index_set_id = models.IntegerField(_("索引集id"), db_index=True)
     strategy_id = models.IntegerField(_("监控策略id"), null=True, blank=True)
@@ -517,6 +521,11 @@ class SignatureStrategySettings(SoftDeleteModel):
     strategy_type = models.CharField(
         _("策略类型"), max_length=64, null=True, blank=True, default=StrategiesType.NORMAL_STRATEGY
     )
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["index_set_id", "strategy_type", "remark_id"], name="clustering_group_strategy")
+        ]
 
     @classmethod
     def get_monitor_config(cls, signature, index_set_id, pattern_level):

@@ -26,8 +26,10 @@ from rest_framework.response import Response
 
 from apps.generic import APIViewSet
 from apps.iam import ActionEnum, ResourceEnum
+from apps.log_clustering.exceptions import ClusteringGroupOperationNotSupportedException
 from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHandler
 from apps.log_clustering.handlers.placeholder_analysis import PlaceholderAnalysisHandler
+from apps.log_clustering.handlers.group_pattern import GroupPatternHandler
 from apps.log_clustering.handlers.pattern import PatternHandler
 from apps.log_clustering.handlers.quix.query import QuixPatternHandler, apply_query_scope, get_query_runtime
 from apps.log_clustering.models import ClusteringConfig
@@ -47,6 +49,22 @@ from apps.log_clustering.serializers import (
 )
 from apps.log_search.models import LogIndexSet
 from apps.utils.drf import detail_route
+
+
+def _is_group_index_set(index_set_id) -> bool:
+    return LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).exists()
+
+
+def _pattern_handler(index_set_id):
+    group = LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first()
+    if group:
+        return GroupPatternHandler(group, {})
+    return PatternHandler(index_set_id, {})
+
+
+def _reject_group_index_set(index_set_id) -> None:
+    if _is_group_index_set(index_set_id):
+        raise ClusteringGroupOperationNotSupportedException()
 
 
 class PatternViewSet(APIViewSet):
@@ -152,6 +170,10 @@ class PatternViewSet(APIViewSet):
             index_set_id = clustering_config.index_set_id
 
         query_data = self.params_valid(PatternSearchSerlaizer)
+        group = LogIndexSet.objects.filter(index_set_id=index_set_id, is_group=True).first()
+        if group:
+            apply_query_scope(group, query_data, request)
+            return Response(GroupPatternHandler(group, query_data).pattern_search())
         runtime = get_query_runtime(index_set_id)
         if runtime:
             apply_query_scope(LogIndexSet.objects.get(index_set_id=index_set_id), query_data, request)
@@ -236,6 +258,7 @@ class PatternViewSet(APIViewSet):
         }
         @apiError 非 Doris 或未配置 clustered_rt 时抛 PlaceholderAnalysisNotSupportedException；groups 非法或与 addition 冲突时为参数校验错误
         """
+        _reject_group_index_set(index_set_id)
         params = self.params_valid(PlaceholderDistributionSerializer)
         return Response(PlaceholderAnalysisHandler(index_set_id=index_set_id, params=params).get_distribution())
 
@@ -309,6 +332,7 @@ class PatternViewSet(APIViewSet):
         }
         @apiError 非 Doris 或未配置 clustered_rt 时抛 PlaceholderAnalysisNotSupportedException；groups 非法或与 addition 冲突时为参数校验错误
         """
+        _reject_group_index_set(index_set_id)
         params = self.params_valid(PlaceholderTrendSerializer)
         return Response(PlaceholderAnalysisHandler(index_set_id=index_set_id, params=params).get_trend())
 
@@ -394,6 +418,7 @@ class PatternViewSet(APIViewSet):
         }
         @apiError 非 Doris 或未配置 clustered_rt 时抛 PlaceholderAnalysisNotSupportedException；value 为空、groups 非法或与 addition 冲突时为参数校验错误
         """
+        _reject_group_index_set(index_set_id)
         params = self.params_valid(PlaceholderSamplesSerializer)
         return Response(PlaceholderAnalysisHandler(index_set_id=index_set_id, params=params).get_samples())
 
@@ -448,6 +473,7 @@ class PatternViewSet(APIViewSet):
         500,4,40.00%
         @apiError 非 Doris 或未配置 clustered_rt 时抛 PlaceholderAnalysisNotSupportedException；groups 非法或与 addition 冲突时为参数校验错误
         """
+        _reject_group_index_set(index_set_id)
         params = self.params_valid(PlaceholderExportSerializer)
         handler = PlaceholderAnalysisHandler(index_set_id=index_set_id, params=params)
         file_name = f"bklog_placeholder_{index_set_id}_{arrow.now().format('YYYYMMDD_HHmmss')}.csv"
@@ -510,7 +536,7 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(SetRemarkSerializer)
-        return Response(PatternHandler(index_set_id, {}).set_clustering_remark(params=params, method="create"))
+        return Response(_pattern_handler(index_set_id).set_clustering_remark(params=params, method="create"))
 
     @detail_route(methods=["PUT"], url_path="update_remark")
     def update_remark(self, request, index_set_id):
@@ -564,7 +590,7 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(UpdateRemarkSerializer)
-        return Response(PatternHandler(index_set_id, {}).set_clustering_remark(params=params, method="update"))
+        return Response(_pattern_handler(index_set_id).set_clustering_remark(params=params, method="update"))
 
     @detail_route(methods=["DELETE"], url_path="delete_remark")
     def delete_remark(self, request, index_set_id):
@@ -616,7 +642,7 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(DeleteRemarkSerializer)
-        return Response(PatternHandler(index_set_id, {}).set_clustering_remark(params=params, method="delete"))
+        return Response(_pattern_handler(index_set_id).set_clustering_remark(params=params, method="delete"))
 
     @detail_route(methods=["POST"], url_path="owner")
     def set_owner(self, request, index_set_id):
@@ -657,7 +683,7 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(SetOwnerSerializer)
-        return Response(PatternHandler(index_set_id, {}).set_clustering_owner(params=params))
+        return Response(_pattern_handler(index_set_id).set_clustering_owner(params=params))
 
     @detail_route(methods=["GET"], url_path="list_owners")
     def get_owners(self, request, index_set_id):
@@ -673,7 +699,7 @@ class PatternViewSet(APIViewSet):
             "message": ""
         }
         """
-        return Response(PatternHandler(index_set_id, {}).get_signature_owners())
+        return Response(_pattern_handler(index_set_id).get_signature_owners())
 
     @detail_route(methods=["POST"], url_path="group_fields")
     def update_group_fields(self, request, index_set_id):
@@ -695,7 +721,7 @@ class PatternViewSet(APIViewSet):
         }
         """
         params = self.params_valid(UpdateGroupFieldsSerializer)
-        return Response(PatternHandler(index_set_id, {}).update_group_fields(group_fields=params["group_fields"]))
+        return Response(_pattern_handler(index_set_id).update_group_fields(group_fields=params["group_fields"]))
 
     @detail_route(methods=["POST"], url_path="pattern_strategy")
     def pattern_strategy(self, request, index_set_id):

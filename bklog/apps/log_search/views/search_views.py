@@ -45,11 +45,12 @@ from apps.iam.handlers.drf import (
     PlatformAwareIndexSearchPermission,
     ViewBusinessPermission,
 )
+from apps.log_clustering.handlers.group import GROUP_QUERY_CONFIG, GroupClusteringContext
 from apps.log_clustering.handlers.quix.query import (
     apply_query_scope,
     get_query_runtime,
+    has_signature_filter,
     result_query,
-    signature_condition,
 )
 from apps.log_search.constants import (
     FEATURE_ASYNC_EXPORT_COMMON,
@@ -431,8 +432,13 @@ class SearchViewSet(APIViewSet):
         data = self.params_valid(SearchAttrSerializer)
         index_set = self.get_object()
         _apply_index_set_search_bk_biz_id(index_set, data, request)
-        signature_filter = any(signature_condition(item.get("field", "")) for item in data.get("addition", []))
-        if signature_filter or "__dist_05" in (data.get("keyword") or ""):
+        signature_filter = has_signature_filter(data.get("addition", []))
+        if signature_filter and index_set.is_group:
+            if GroupClusteringContext(index_set).runtimes:
+                apply_query_scope(index_set, data, request)
+                query_handler = result_query(index_set_id, GROUP_QUERY_CONFIG, data, allow_partial_results=True)
+                return Response(query_handler.search())
+        elif signature_filter or "__dist_05" in (data.get("keyword") or ""):
             runtime = get_query_runtime(index_set_id)
             if runtime and (signature_filter or runtime.is_bkdata):
                 apply_query_scope(index_set, data, request)
@@ -1186,7 +1192,17 @@ class SearchViewSet(APIViewSet):
         if scope == SearchScopeEnum.DEFAULT.value:
             fields, custom_config = apply_config_rules(index_set_obj, fields, user_config, custom_config)
             user_config = user_handler.apply_default_filters(user_config, custom_config, fields.get("fields") or [])
-        return Response({**fields, "user_custom_config": user_config, "custom_config": custom_config})
+        result = {**fields, "user_custom_config": user_config, "custom_config": custom_config}
+        if index_set_obj.is_group:
+            payload = GroupClusteringContext(index_set_obj).config_payload()
+            active = payload["access_finished"]
+            entry = {
+                "name": "clustering_config",
+                "is_active": active,
+                "extra": {**payload, "collector_config_id": None, "signature_switch": active, "clustering_field": None},
+            }
+            result["config"] = [c for c in fields.get("config", []) if c["name"] != "clustering_config"] + [entry]
+        return Response(result)
 
     @detail_route(methods=["GET"], url_path="bcs_web_console")
     def bcs_web_console(self, request, *args, **kwargs):

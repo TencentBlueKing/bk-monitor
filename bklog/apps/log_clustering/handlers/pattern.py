@@ -23,7 +23,6 @@ import copy
 from itertools import chain
 
 import arrow
-from django.conf import settings
 from django.db import transaction
 from django.db.transaction import atomic
 from django.utils.functional import cached_property
@@ -34,8 +33,6 @@ from apps.feature_toggle.handlers.toggle import FeatureToggleObject
 from apps.feature_toggle.plugins.constants import BKDATA_CLUSTERING_TOGGLE
 from apps.log_clustering.constants import (
     AGGS_FIELD_PREFIX,
-    DEFAULT_ACTION_NOTICE,
-    DEFAULT_ALERT_NOTICE,
     DEFAULT_LABEL,
     DOUBLE_PERCENTAGE,
     HOUR_MINUTES,
@@ -54,6 +51,8 @@ from apps.log_clustering.constants import (
     SIGNATURE_FIELD,
     StrategiesType,
 )
+from apps.log_clustering.exceptions import ClusteringOwnersNotExistException
+from apps.log_clustering.handlers import clustering_monitor
 from apps.log_clustering.models import (
     AiopsSignatureAndPattern,
     ClusteringConfig,
@@ -61,6 +60,7 @@ from apps.log_clustering.models import (
     LogClusteringOperation,
     SignatureStrategySettings,
 )
+from apps.log_clustering.utils.monitor import MonitorUtils
 from apps.log_clustering.utils.pattern import (
     is_remark_group_inherit_allowed,
     parse_pattern_placeholders,
@@ -86,14 +86,16 @@ NEW_CLASS_SIGNATURE_QUERY_MAX_WORKERS = 3
 
 
 class PatternHandler:
-    def __init__(self, index_set_id, query):
+    strict_query = False
+
+    def __init__(self, index_set_id, query, clustering_config=None):
         self._index_set_id = index_set_id
         self._pattern_level = query.get("pattern_level", PatternEnum.LEVEL_05.value)
         self._show_new_pattern = query.get("show_new_pattern", False)
         self._year_on_year_hour = query.get("year_on_year_hour", 0)
         self._group_by = query.get("group_by", [])
         self._include_origin_log = query.get("include_origin_log", False)
-        self._clustering_config = ClusteringConfig.get_by_index_set_id(index_set_id=index_set_id)
+        self._clustering_config = clustering_config or ClusteringConfig.get_by_index_set_id(index_set_id=index_set_id)
         self._query = query
 
         self._remark_config = query.get("remark_config", RemarkConfigEnum.ALL.value)
@@ -178,7 +180,9 @@ class PatternHandler:
             signature_origin_pattern = signature_map_origin_pattern.get(signature) or signature_pattern
             signature_origin_log = signature_map_origin_log.get(signature) or ""
             group_key = self._bucket_key(pattern)
-            year_on_year_compare = year_on_year_result.get(group_key, MIN_COUNT)
+            year_on_year_compare = (
+                year_on_year_result.get(group_key, MIN_COUNT) if year_on_year_result is not None else None
+            )
 
             group = self._group_values(pattern)
 
@@ -200,8 +204,7 @@ class PatternHandler:
             remark = content.remark_source["remark"] if content.remark_source else []
             owners = content.owner_source["owners"] if content.owner_source else []
             # 策略与告警组绑定在具体分组组合上，继承来的行不带出它们，否则会出现停不掉的假开关
-            strategy_id = content.exact["strategy_id"] if content.exact else 0
-            strategy_enabled = content.exact["strategy_enabled"] if content.exact else False
+            strategy_id, strategy_enabled = self._resolve_row_strategy(content.exact)
 
             result.append(
                 {
@@ -221,7 +224,9 @@ class PatternHandler:
                         new_class_visible_keys=new_class_visible_keys,
                     ),
                     "year_on_year_count": year_on_year_compare,
-                    "year_on_year_percentage": self._year_on_year_calculate_percentage(count, year_on_year_compare),
+                    "year_on_year_percentage": self._year_on_year_calculate_percentage(count, year_on_year_compare)
+                    if year_on_year_compare is not None
+                    else None,
                     "group": group,
                     "groups": group_dict,
                     "strategy_id": strategy_id,
@@ -232,6 +237,9 @@ class PatternHandler:
             result = map_if(result, if_func=lambda x: x["is_new_class"])
         result = self._get_remark_and_owner(result)
         return result
+
+    def _resolve_row_strategy(self, exact):
+        return (exact["strategy_id"], exact["strategy_enabled"]) if exact else (0, False)
 
     def _signature_patterns(self, signatures):
         # 同步的pattern保存信息
@@ -444,6 +452,8 @@ class PatternHandler:
         merged_year_on_year = {}
 
         for year_on_year_result in year_on_year_results:
+            if year_on_year_result is None:
+                return None
             for key, count in (year_on_year_result or {}).items():
                 merged_year_on_year[key] = merged_year_on_year.get(key, MIN_COUNT) + count
 
@@ -461,7 +471,13 @@ class PatternHandler:
         return self._run_multi_execute(multi_execute_func)
 
     def _run_multi_execute(self, multi_execute_func):
-        return multi_execute_func.run()
+        if not self.strict_query:
+            return multi_execute_func.run()
+        results = multi_execute_func.run(return_exception=True)
+        for result in results.values():
+            if isinstance(result, Exception):
+                raise result
+        return results
 
     def _get_pattern_aggs_result(self, index_set_id, query):
         pattern_aggs_field = self.pattern_aggs_field
@@ -469,7 +485,10 @@ class PatternHandler:
         query["agg_field"] = pattern_aggs_field
         return UnifyQueryPatternHandler(query).query_pattern()
 
-    def _get_year_on_year_aggs_result(self, query=None) -> dict:
+    def _get_comparison_buckets(self, query):
+        return self._get_pattern_aggs_result(self._index_set_id, query)
+
+    def _get_year_on_year_aggs_result(self, query=None) -> dict | None:
         if self._year_on_year_hour == MIN_COUNT:
             return {}
         if query:
@@ -482,7 +501,9 @@ class PatternHandler:
         new_query["start_time"] = start_time.strftime("%Y-%m-%d %H:%M:%S")
         new_query["end_time"] = end_time.strftime("%Y-%m-%d %H:%M:%S")
         new_query["time_range"] = "customized"
-        buckets = self._get_pattern_aggs_result(self._index_set_id, new_query)
+        buckets = self._get_comparison_buckets(new_query)
+        if buckets is None:
+            return None
         return {self._bucket_key(bucket): bucket["doc_count"] for bucket in buckets}
 
     @staticmethod
@@ -713,32 +734,16 @@ class PatternHandler:
                 remark_obj.owners = owners
                 remark_obj.save(update_fields=["owners", "updated_at", "updated_by"])
 
-        if not remark_obj.strategy_id or not remark_obj.strategy_enabled:
-            return model_to_dict(remark_obj)
-        # 更新告警组
-        if settings.USE_NEW_MONITOR_APIGATEWAY:
-            user_group = MonitorApi.search_user_groups(
-                {"bk_biz_ids": [self._clustering_config.bk_biz_id], "ids": [remark_obj.notice_group_id]}
-            )[0]
-            MonitorApi.save_notice_group(
-                params={
-                    "id": remark_obj.notice_group_id,
-                    "name": user_group["name"],
-                    "bk_biz_id": user_group["bk_biz_id"],
-                    "duty_arranges": [{"users": [{"type": "user", "id": name} for name in remark_obj.owners]}],
-                    "alert_notice": DEFAULT_ALERT_NOTICE,
-                    "action_notice": DEFAULT_ACTION_NOTICE,
-                }
+            bindings = SignatureStrategySettings.objects.filter(
+                strategy_type=StrategiesType.PATTERN_STRATEGY, remark_id=remark_obj.id, enabled=True
             )
-        else:
-            MonitorApi.save_notice_group(
-                params={
-                    "id": remark_obj.notice_group_id,
-                    "notice_receiver": [{"type": "user", "id": name} for name in remark_obj.owners],
-                    "bk_biz_id": self._clustering_config.bk_biz_id,
-                }
-            )
-
+            single_enabled = remark_obj.strategy_id and remark_obj.strategy_enabled
+            if not owners and (single_enabled or bindings.exists()):
+                raise ClusteringOwnersNotExistException()
+            for binding in bindings.filter(notice_group_id__gt=0):
+                MonitorUtils.sync_notice_owners(binding.notice_group_id, binding.bk_biz_id, owners)
+            if single_enabled:
+                MonitorUtils.sync_notice_owners(remark_obj.notice_group_id, self._clustering_config.bk_biz_id, owners)
         return model_to_dict(remark_obj)
 
     @atomic
@@ -749,9 +754,7 @@ class PatternHandler:
         self._clustering_config.group_fields = group_fields
         self._clustering_config.save(update_fields=["group_fields", "updated_by", "updated_at"])
         if self._clustering_config.new_cls_strategy_enable:
-            from apps.log_clustering.handlers.clustering_monitor import ClusteringMonitorHandler
-
-            monitor_handler = ClusteringMonitorHandler(self._clustering_config.index_set_id)
+            monitor_handler = clustering_monitor.ClusteringMonitorHandler(self._clustering_config.index_set_id)
             if not monitor_handler.is_legacy_new_class_strategy():
                 monitor_handler.resave_new_cls_clustering_strategy()
         return model_to_dict(self._clustering_config)

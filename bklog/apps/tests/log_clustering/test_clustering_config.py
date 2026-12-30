@@ -17,7 +17,7 @@ TEST_CLUSTERED_RT = "test_clustered_rt"
 
 
 class TestClusteringConfigHandler(SimpleTestCase):
-    @patch("apps.log_clustering.handlers.clustering_config.ClusteringConfig.objects.all")
+    @patch("apps.log_clustering.handlers.clustering_config.ClusteringConfig.objects.filter")
     def test_list_all_configs_includes_placeholder_analysis_supported(self, mock_all):
         mock_all.return_value = [
             ClusteringConfig(

@@ -333,11 +333,15 @@ def get_clustering_log(
     }
     # 拼接查询链接
     record["bklog_link"] = f"{settings.BKLOGSEARCH_HOST}#/retrieve/{index_set_id}?{urlencode(params)}"
+    is_group = f"LogClustering/Group/{index_set_id}" in (alert.strategy.get("labels") or [])
+    if is_group:
+        # 组内子集的聚类字段可能不同，普通 log 字段不能作为兜底样例。
+        record["log"] = ""
 
     if log_signature:
         try:
             pattern_params = {
-                "bizId": alert.event.bk_biz_id,
+                "bk_biz_id": alert.event.bk_biz_id,
                 "addition": [{"field": sensitivity, "operator": "=", "value": log_signature}, *dimension_addition],
                 "start_time": start_time_str,
                 "end_time": end_time_str,
@@ -353,6 +357,8 @@ def get_clustering_log(
                 pattern_params["group_by"] = group_by
                 record["group_by"] = group_by
 
+            if is_group:
+                pattern_params["include_origin_log"] = True
             patterns = api.log_search.search_pattern(pattern_params)
             matched_patterns = [pattern for pattern in patterns if _match_pattern_group(pattern, group_by, dimensions)]
             if not matched_patterns:
@@ -361,6 +367,8 @@ def get_clustering_log(
             record["pattern"] = log_pattern["pattern"]
             # 若维度值含 "|" 导致多条分组拼接结果碰撞，仅保留同签名模板，避免串写负责人和备注。
             if len(matched_patterns) == 1:
+                if is_group:
+                    record["log"] = log_pattern.get("origin_log") or ""
                 record["owners"] = ",".join(log_pattern["owners"])
                 if log_pattern["remark"]:
                     remark = log_pattern["remark"][-1]

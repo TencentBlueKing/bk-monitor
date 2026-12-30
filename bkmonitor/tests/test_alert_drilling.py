@@ -278,6 +278,28 @@ def test_get_clustering_log_uses_signature_dimension_without_pattern_level() -> 
     assert not {"signature", "__log_signature", "__log_cluster_publish_revision"} & record.keys()
 
 
+@pytest.mark.parametrize("sample", ["nested value", ""])
+def test_group_clustering_notification_uses_child_sample(sample):
+    alert = _clustering_alert(["signature"], [], {})
+    alert.event.bk_biz_id = -2
+    alert.strategy["labels"] = ["LogClustering/Count/1", "LogClustering/Group/1"]
+    patterns = [{"pattern": "p", "owners": [], "remark": [], "origin_log": sample}] if sample else []
+    with (
+        patch("bkmonitor.utils.event_related_info.load_data_source"),
+        patch("bkmonitor.utils.event_related_info.UnifyQuery") as uq,
+        patch("bkmonitor.utils.event_related_info.api", new=MagicMock()) as api,
+    ):
+        uq.return_value.query_log.return_value = ([{"log": "unrelated"}], 1)
+        api.log_search.search_pattern.return_value = patterns
+        content = get_clustering_log(alert, "1", 0, 60, {"signature": ["s"]}, ["signature"], {"signature": "s"})
+    params = api.log_search.search_pattern.call_args.args[0]
+    assert params["include_origin_log"] is True
+    assert params["bk_biz_id"] == -2
+    assert "bizId" not in params
+    assert "bizId=-2" in json.loads(content)["bklog_link"]
+    assert json.loads(content)["log"] == sample
+
+
 @pytest.mark.parametrize(
     ("dimension", "sample", "operator"),
     [
@@ -491,6 +513,7 @@ def test_clustering_fallback_keeps_matching_sample_and_restores_addition(mocker)
     assert search_pattern.call_args.args[0]["addition"] == expected_addition
 
 
+@pytest.mark.parametrize("is_group", [False, True])
 @pytest.mark.parametrize("reverse_order", [False, True])
 @pytest.mark.parametrize(
     ("group_by", "dimensions", "matching_group", "other_group"),
@@ -505,15 +528,29 @@ def test_clustering_fallback_keeps_matching_sample_and_restores_addition(mocker)
     ],
 )
 def test_clustering_search_pattern_matches_target_group_regardless_of_order(
-    reverse_order, group_by, dimensions, matching_group, other_group, mocker
+    is_group, reverse_order, group_by, dimensions, matching_group, other_group, mocker
 ) -> None:
     alert = _clustering_alert(group_by, [], dimensions)
+    if is_group:
+        alert.strategy["labels"] = ["LogClustering/Group/1"]
     log_data_source = MagicMock(time_field="dtEventTimeStamp")
     uq = MagicMock()
     uq.query_log.return_value = ([], 0)
     patterns = [
-        {"group": other_group, "pattern": "other pattern", "owners": ["other"], "remark": []},
-        {"group": matching_group, "pattern": "target pattern", "owners": ["target"], "remark": []},
+        {
+            "group": other_group,
+            "pattern": "other pattern",
+            "origin_log": "other log",
+            "owners": ["other"],
+            "remark": [],
+        },
+        {
+            "group": matching_group,
+            "pattern": "target pattern",
+            "origin_log": "target log",
+            "owners": ["target"],
+            "remark": [],
+        },
     ]
     if reverse_order:
         patterns.reverse()
@@ -533,6 +570,10 @@ def test_clustering_search_pattern_matches_target_group_regardless_of_order(
     record = json.loads(content)
     assert record["pattern"] == "target pattern"
     assert record["owners"] == "target"
+    if is_group:
+        assert record["log"] == "target log"
+    else:
+        assert "log" not in record
 
 
 def test_clustering_search_pattern_skips_unmatched_group_without_dropping_record(mocker) -> None:

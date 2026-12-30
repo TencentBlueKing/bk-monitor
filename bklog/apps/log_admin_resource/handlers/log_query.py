@@ -1417,7 +1417,7 @@ def _resolve_clustering_route(source):
     index_set = source["index_set"]
     direct_configs = list(
         ClusteringConfig.objects.filter(
-            Q(index_set_id=index_set.index_set_id) | Q(new_cls_index_set_id=index_set.index_set_id)
+            Q(index_set_id=index_set.index_set_id) | Q(new_cls_index_set_id=index_set.index_set_id), is_group=False
         )[:2]
     )
     route_reason = "direct_index_set"

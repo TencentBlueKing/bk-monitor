@@ -722,6 +722,15 @@ class TestSavePatternStrategyRemarkFallback(TestCase):
 
         self.assertEqual(result, {"strategy_id": None})
 
+    @patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi")
+    def test_disable_missing_strategy_keeps_notice_group(self, monitor):
+        monitor.search_alarm_strategy_v3.return_value = {"strategy_config_list": []}
+        remark = build_remark(CURRENT_GROUPS, strategy_id=7, strategy_enabled=True, notice_group_id=11)
+        self.handler.save_pattern_strategy("", self.params(strategy_enabled=False))
+        remark.refresh_from_db()
+        self.assertEqual((remark.strategy_id, remark.strategy_enabled, remark.notice_group_id), (0, False, 11))
+        monitor.save_alarm_strategy_v3.assert_not_called()
+
     def test_enable_without_any_remark_raises_owners_not_exist(self):
         with self.assertRaises(ClusteringOwnersNotExistException):
             self.handler.save_pattern_strategy("2_bklog.rt", self.params(strategy_enabled=True))
@@ -861,8 +870,13 @@ class TestConcurrentRemarkWrites(TransactionTestCase):
         parent = build_remark({}, owners=["a"], remark=[INHERITED_REMARK])
         params = {"signature": SIGNATURE, "groups": CURRENT_GROUPS, "origin_pattern": ""}
         monitor = build_monitor_handler()
-        with patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as api:
-            api.search_user_groups.return_value = [{"id": 1}]
+        with (
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorApi") as api,
+            patch("apps.log_clustering.handlers.clustering_monitor.LogIndexSet") as index_set,
+            patch("apps.log_clustering.handlers.clustering_monitor.MonitorUtils.save_notice_group") as create_group,
+        ):
+            index_set.objects.filter.return_value.first.return_value = monitor.index_set
+            create_group.return_value = {"id": 1}
             api.save_alarm_strategy_v3.return_value = {"id": 8}
             self.run_concurrently(
                 [
@@ -873,6 +887,8 @@ class TestConcurrentRemarkWrites(TransactionTestCase):
         exact = ClusteringRemark.objects.get(groups=CURRENT_GROUPS)
         self.assertTrue(exact.strategy_enabled)
         self.assertEqual(exact.strategy_id, 8)
+        create_group.assert_called_once()
+        self.assertEqual(exact.notice_group_id, 1)
         self.assertEqual([item["remark"] for item in exact.remark], [INHERITED_REMARK["remark"], "added"])
         parent.refresh_from_db()
         self.assertEqual(parent.remark, [INHERITED_REMARK])
