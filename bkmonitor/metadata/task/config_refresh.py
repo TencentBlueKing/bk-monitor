@@ -16,7 +16,8 @@ import traceback
 from confluent_kafka import TopicCollection
 from confluent_kafka.admin import AdminClient
 from django.conf import settings
-from django.db.models import F
+from django.db.models import F, Q
+from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from alarm_backends.core.lock.service_lock import share_lock
@@ -31,6 +32,7 @@ from metadata.models.constants import NEED_REFRESH_DATA_IDS, DataIdCreatedFromSy
 from metadata.task.tasks import (
     bulk_check_and_delete_ds_consul_config,
     clean_disable_es_storage,
+    execute_es_index_operation,
     manage_es_storage,
 )
 from metadata.tools.constants import TASK_FINISHED_FAILURE, TASK_FINISHED_SUCCESS, TASK_STARTED
@@ -329,6 +331,25 @@ def refresh_kafka_topic_info():
             kafka_topic_info.topic,
             kafka_topic_info.partition,
         )
+
+
+def refresh_es_index_operations():
+    """只派发已接管且有积压的目标集群。"""
+    op = models.ESIndexOperation
+    now = timezone.now()
+    pending = op.objects.filter(
+        Q(status=op.PENDING, scheduled_at__lte=now) | Q(status__in=[op.RUNNING, op.CONFIRMING], next_check_at__lte=now)
+    )
+    for cluster_id in pending.values_list("cluster_id", flat=True).distinct():
+        policy = models.ESIndexMaintenancePolicy.resolve(cluster_id)
+        if (not policy["enabled"] or policy["paused"]) and not pending.filter(
+            cluster_id=cluster_id, status__in=[op.RUNNING, op.CONFIRMING]
+        ).exists():
+            continue
+        try:
+            execute_es_index_operation.delay(cluster_id)
+        except Exception:
+            logger.exception("Failed to dispatch ES index operation for cluster %s", cluster_id)
 
 
 @share_lock(identify="metadata_refreshESStorage", ttl=7200)

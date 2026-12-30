@@ -328,6 +328,7 @@ LONG_TASK_CRONTAB = [
     # 自定义事件休眠检查，对长期没有数据的自定义事件进行休眠
     ("metadata.task.custom_report.check_custom_event_group_sleep", "0 4 * * *", "global"),
     # ES 周期性任务 从report_cron 队列迁回 LONG_TASK_CRONTAB (周期调整 10-> 15min)
+    ("metadata.task.config_refresh.refresh_es_index_operations", "* * * * *", "global"),
     ("metadata.task.config_refresh.refresh_es_storage", "*/15 * * * *", "global"),
     # BkBase RT 路由同步任务，6h一次
     ("metadata.task.bkbase.sync_bkbase_rt_meta_info_all", "0 */6 * * *", "global"),

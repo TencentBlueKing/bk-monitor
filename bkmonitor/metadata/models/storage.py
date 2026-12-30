@@ -67,6 +67,7 @@ from core.prometheus import metrics
 from metadata import config
 from metadata.models import constants
 from metadata.models.influxdb_cluster import InfluxDBTool
+from metadata.service import es_index_maintenance
 from metadata.utils import consul_tools, es_tools, go_time, influxdb_tools
 from metadata.utils.redis_tools import RedisTools
 
@@ -78,6 +79,7 @@ from .constants import (
     ESNamespacedClientType,
     EventGroupStatus,
 )
+from .es_index_operation import ESIndexMaintenancePolicy, ESIndexOperation
 from .es_snapshot import EsSnapshot, EsSnapshotIndice
 from .influxdb_cluster import (
     InfluxDBClusterInfo,
@@ -4030,35 +4032,38 @@ class ESStorage(models.Model, StorageResultTable):
                 return match.group("datetime")
         return ""
 
-    def _is_ahead_index_without_alias(self, index_name: str, alias_list: dict) -> bool:
+    def _is_ahead_index_without_alias(self, index_name: str, alias_list: dict, evaluation_time=None) -> bool:
         """最新索引的日期晚于当前时间时，按它的日期新建的索引在就绪之前没有别名，就绪后马上要写，不能当成过期索引处理"""
         index_datetime_str = self.index_re_v2.fullmatch(index_name)["datetime"]
-        return index_datetime_str > self.now.strftime(self.date_format) and not alias_list[index_name]["aliases"]
+        return (
+            index_datetime_str > (evaluation_time or self.now).strftime(self.date_format)
+            and not alias_list[index_name]["aliases"]
+        )
+
+    def _latest_index(self, aliases):
+        index_re = self.index_re_v2
+        matches = {name: match for name in aliases if (match := index_re.fullmatch(name))}
+        latest = max(matches, key=lambda name: (matches[name]["datetime"], int(matches[name]["index"])), default=None)
+        return latest, matches
 
     def get_rotation_state(self) -> tuple[bool, set[str]]:
         """轮转前只按别名筛选旧索引。是否为空留到实际清理前再判断。"""
         aliases = self.es_client.indices.get_alias(index=self.search_format_v2())
-        index_re = self.index_re_v2
-        matches = {name: match for name in aliases if (match := index_re.fullmatch(name))}
-        if len(matches) < 2:
-            return bool(matches), set()
-
-        # 最新索引可能还在等待绑定别名。本轮开始时仍有写别名的索引，下一轮再处理。
-        latest = max(matches, key=lambda name: (matches[name]["datetime"], int(matches[name]["index"])))
+        latest, matches = self._latest_index(aliases)
         read_alias_re = self.read_alias_re
         candidates = {
             name
             for name in matches
             if name != latest and all(read_alias_re.fullmatch(alias) for alias in aliases[name]["aliases"])
         }
-        return True, candidates
+        return latest is not None, candidates
 
-    def _get_empty_indices(self, candidates: list[str]) -> list[str]:
+    def _get_empty_indices(self, candidates: list[str], *, index=None) -> list[str]:
         """一次读取主分片统计。尚未 refresh 的写入可能在 docs.count 中不可见。"""
         if not candidates:
             return []
 
-        stats = self.es_client.indices.stats(index=self.search_format_v2(), metric="docs,indexing")
+        stats = self.es_client.indices.stats(index=index or self.search_format_v2(), metric="docs,indexing")
         shards = stats["_shards"]
         if shards["successful"] != shards["total"]:
             return []
@@ -4075,7 +4080,9 @@ class ESStorage(models.Model, StorageResultTable):
                 empty_indices.append(name)
         return empty_indices
 
-    def clean_index_v2(self, cleanup_candidates: set[str] | None = None):
+    def clean_index_v2(
+        self, cleanup_candidates: set[str] | None = None, *, mark_only=False, plan_ahead_days=0, protect_latest=False
+    ):
         """清理轮转前已换下的空索引、过期别名和过期索引。"""
         # 没有快照任务可以直接删除
         # 有快照任务需要判断是否可以删除
@@ -4113,6 +4120,8 @@ class ESStorage(models.Model, StorageResultTable):
 
         # 获取所有的写入别名
         alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
+        # 最新物理索引仍可清理已过期的别名。
+        latest = self._latest_index(alias_list)[0] if protect_latest else None
 
         # 获取当前日期的字符串
         now_datetime_str = self.now.strftime(self.date_format)
@@ -4127,19 +4136,25 @@ class ESStorage(models.Model, StorageResultTable):
 
         check_index_names = list(filter_result.keys())
         # 存在快照记录的索引
-        snapshot_index_records = list(
-            EsSnapshotIndice.objects.filter(
-                table_id=self.table_id, index_name__in=check_index_names, bk_tenant_id=self.bk_tenant_id
-            ).values_list("index_name", flat=True)
+        snapshot_index_records = (
+            []
+            if mark_only
+            else list(
+                EsSnapshotIndice.objects.filter(
+                    table_id=self.table_id, index_name__in=check_index_names, bk_tenant_id=self.bk_tenant_id
+                ).values_list("index_name", flat=True)
+            )
         )
 
-        # 复用清理时的别名，排除重新绑定的索引。将判空放在别名切换和快照处理之后。
+        # 切换别名及快照处理后重新判空。
+        empty_indices = []
         if cleanup_candidates:
             read_alias_re = self.read_alias_re
             candidates = [
                 name
                 for name in filter_result
                 if name in cleanup_candidates
+                and name != latest
                 and name not in long_term_storage_indices
                 and all(read_alias_re.fullmatch(alias) for alias in alias_list[name]["aliases"])
             ]
@@ -4152,11 +4167,20 @@ class ESStorage(models.Model, StorageResultTable):
             # 优先删除空索引，避免等待其他索引的过期清理。
             for name in empty_indices:
                 filter_result.pop(name)
+                if mark_only:
+                    continue
                 try:
                     self.es_client.indices.delete(index=name)
                     logger.info("clean_index_v2: deleted replaced empty index->[%s]", name)
                 except Exception:
                     logger.exception("clean_index_v2: failed to delete empty index->[%s]", name)
+
+        if mark_only:
+            eligible = {name: alias_list[name] for name in filter_result if name not in long_term_storage_indices}
+            es_index_maintenance.plan_cleanup(
+                self, eligible, plan_ahead_days, filter_result, empty_indices, latest=latest
+            )
+            return True
 
         for index_name, alias_info in filter_result.items():
             # 回溯的索引不经过正常删除的逻辑删除
@@ -4185,7 +4209,7 @@ class ESStorage(models.Model, StorageResultTable):
                 )
                 continue
 
-            if alias_info["not_expired_alias"]:
+            if alias_info["not_expired_alias"] or index_name == latest:
                 if alias_info["expired_alias"]:
                     # 如果存在已过期的别名，则将别名删除
                     logger.info(
@@ -4336,8 +4360,9 @@ class ESStorage(models.Model, StorageResultTable):
 
             # 跟踪是否集群中还存在该采集项相关的数据
             has_active_indices = False
-
-            # 遍历所有索引进行处理
+            pending = []
+            aliases_to_clean = []
+            mark_only = ESIndexMaintenancePolicy.resolve(cluster_id)["enabled"]
             for index_name, alias_info in filter_result.items():
                 # 跳过回溯索引
                 if index_name.startswith(self.restore_index_prefix):
@@ -4375,6 +4400,9 @@ class ESStorage(models.Model, StorageResultTable):
                 if alias_info["not_expired_alias"]:
                     has_active_indices = True
                     if alias_info["expired_alias"]:
+                        if mark_only:
+                            aliases_to_clean.append(index_name)
+                            continue
                         try:
                             es_client.indices.delete_alias(index=index_name, name=",".join(alias_info["expired_alias"]))
                             logger.info(
@@ -4404,6 +4432,9 @@ class ESStorage(models.Model, StorageResultTable):
                     index_name,
                     record.cluster_id,
                 )
+                if mark_only:
+                    pending.append(index_name)
+                    continue
                 # 如果索引没有未过期的别名，直接删除索引
                 try:
                     es_client.indices.delete(index=index_name)
@@ -4424,6 +4455,12 @@ class ESStorage(models.Model, StorageResultTable):
                     )
                     continue
 
+            if aliases_to_clean:
+                ESIndexOperation.mark(self, cluster_id, aliases_to_clean, "HISTORY_ALIAS")
+            if pending:
+                ESIndexOperation.mark(self, cluster_id, pending, "HISTORY")
+                # 入队不能代替删除，留待后续扫描确认历史集群已清空。
+                continue
             # 如果当前集群中没有任何属于该采集项的未过期索引，则更新 StorageClusterRecord 为 is_deleted=True
             if not has_active_indices:
                 logger.info(
@@ -4640,7 +4677,9 @@ class ESStorage(models.Model, StorageResultTable):
             result.extend(bucket["key"] for bucket in res["aggregations"]["field_values"]["buckets"])
         return result
 
-    def group_expired_alias(self, alias_list, expired_days, need_delay_delete_alias: bool | None = True):
+    def group_expired_alias(
+        self, alias_list, expired_days, need_delay_delete_alias: bool | None = True, *, evaluation_time=None
+    ):
         """
         将每个索引的别名进行分组，分为已过期和未过期
         :param alias_list: 别名列表，格式
@@ -4669,7 +4708,7 @@ class ESStorage(models.Model, StorageResultTable):
         logger.info("table_id->[%s] filtering expired alias before %s days.", self.table_id, expired_days)
 
         # 按照过期时间进行过期可能导致最早一天的数据查询缺失，让ES别名延迟1天过期，保证数据查询完整
-        expired_datetime_point = self.now - datetime.timedelta(days=expired_days)
+        expired_datetime_point = (evaluation_time or self.now) - datetime.timedelta(days=expired_days)
 
         filter_result = {}
 
@@ -4749,7 +4788,27 @@ class ESStorage(models.Model, StorageResultTable):
 
         return filter_result
 
-    def reallocate_index(self):
+    def _reallocation_candidates(self, alias_list, evaluation_time=None):
+        when = evaluation_time or self.now
+        filter_result = self.group_expired_alias(
+            alias_list, self.warm_phase_days, need_delay_delete_alias=False, evaluation_time=when
+        )
+
+        # 生成从当前日期到 warm_phase_days 天内的日期字符串列表
+        date_range = [
+            (when - datetime.timedelta(days=day)).strftime(self.date_format) for day in range(self.warm_phase_days)
+        ]
+
+        # 如果存在未过期的别名，那说明这个索引仍在被写入，不能把它切换到冷节点,新增double_check，若包含未过期的索引，不应降冷
+        return [
+            index_name
+            for index_name, alias in filter_result.items()
+            if not alias["not_expired_alias"]
+            and not any(date in index_name for date in date_range)
+            and not self._is_ahead_index_without_alias(index_name, alias_list, when)
+        ]
+
+    def reallocate_index(self, *, mark_only=False, plan_ahead_days=0, protect_latest=False):
         """
         重新分配索引所在的节点
         """
@@ -4764,22 +4823,14 @@ class ESStorage(models.Model, StorageResultTable):
 
         # 获取索引对应的别名
         alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
-
-        filter_result = self.group_expired_alias(alias_list, self.warm_phase_days, need_delay_delete_alias=False)
-
-        # 生成从当前日期到 warm_phase_days 天内的日期字符串列表
-        date_range = [
-            (self.now - datetime.timedelta(days=day)).strftime(self.date_format) for day in range(self.warm_phase_days)
-        ]
-
-        # 如果存在未过期的别名，那说明这个索引仍在被写入，不能把它切换到冷节点,新增double_check，若包含未过期的索引，不应降冷
-        reallocate_index_list = [
-            index_name
-            for index_name, alias in filter_result.items()
-            if not alias["not_expired_alias"]
-            and not any(date in index_name for date in date_range)
-            and not self._is_ahead_index_without_alias(index_name, alias_list)
-        ]
+        if protect_latest:
+            latest, _ = self._latest_index(alias_list)
+            alias_list.pop(latest, None)
+        if mark_only:
+            planned = es_index_maintenance.plan_reallocation(self, alias_list, plan_ahead_days)
+            reallocate_index_list = list(planned)
+        else:
+            reallocate_index_list = self._reallocation_candidates(alias_list)
 
         logger.info(
             "reallocate_index: table_id->[%s] reallocate_index_list->[%s],now try to reallocate.",
@@ -4819,6 +4870,10 @@ class ESStorage(models.Model, StorageResultTable):
             allocation_type,
             ilo.indices,
         )
+
+        if mark_only:
+            es_index_maintenance.mark_reallocation(self, ilo, planned)
+            return
 
         try:
             # 执行 allocation 动作

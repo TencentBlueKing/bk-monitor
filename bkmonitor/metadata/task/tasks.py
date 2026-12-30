@@ -28,7 +28,7 @@ from alarm_backends.core.cache.key import (
     SERVICE_LOCK_METADATA_CLEAN_DISABLE_ES_STORAGE,
     SERVICE_LOCK_METADATA_MANAGE_ES_STORAGE,
 )
-from alarm_backends.core.lock.service_lock import service_lock
+from alarm_backends.core.lock.service_lock import renewing_share_lock, service_lock
 from alarm_backends.service.scheduler.app import app
 from bkmonitor.utils.tenant import get_tenant_default_biz_id
 from constants.common import DEFAULT_TENANT_ID
@@ -54,6 +54,7 @@ from metadata.models.data_link.constants import (
     BKBASE_NAMESPACE_BK_MONITOR,
 )
 from metadata.models.data_link.data_link import DataLink
+from metadata.models.es_index_operation import ESIndexMaintenancePolicy, ESIndexOperation
 from metadata.models.space.constants import EtlConfigs, SpaceTypes
 from metadata.models.space.space import Space
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
@@ -61,6 +62,7 @@ from metadata.models.vm.record import AccessVMRecord
 from metadata.models.vm.utils import (
     create_bkbase_data_link,
 )
+from metadata.service import es_index_maintenance
 from metadata.tools.constants import TASK_FINISHED_SUCCESS, TASK_STARTED
 from metadata.utils import consul_tools
 
@@ -307,7 +309,110 @@ def update_time_series_metrics(time_series_metrics):
             )
 
 
-# todo: es 索引管理，迁移至BMW
+@app.task(ignore_result=True, queue="celery_long_task_cron", acks_late=False)
+def execute_es_index_operation(cluster_id: int):
+    """集群锁只负责领取。独立任务锁保护慢请求及中断恢复。"""
+    op = ESIndexOperation
+    if cluster_id in settings.ES_CLUSTER_BLACKLIST:
+        return
+    with renewing_share_lock(f"metadata_es_index_operation_{cluster_id}") as lease:
+        if lease is None:
+            return
+        policy = ESIndexMaintenancePolicy.resolve(cluster_id)
+        rows = op.objects.filter(cluster_id=cluster_id)
+        now = timezone.now()
+        # 优先处理已到期确认。暂停或窗口关闭后仍要回收在途名额。
+        task = (
+            rows.filter(status__in=[op.CONFIRMING, op.RUNNING], next_check_at__lte=now)
+            .order_by("next_check_at")
+            .first()
+        )
+        recovering = task is not None
+        if recovering:
+            rows.filter(pk=task.pk, status=task.status).update(next_check_at=now + timedelta(minutes=1))
+        elif policy["enabled"] and not policy["paused"]:
+            task = op.take_next(cluster_id, policy)
+        if task is None:
+            return
+
+    with renewing_share_lock(f"metadata_es_index_request_{task.pk}") as check:
+        if check is None:
+            return
+        task.refresh_from_db()
+        if task.status not in (op.RUNNING, op.CONFIRMING):
+            return
+        cfg = task.config(policy)
+        if recovering:
+            if task.submitted_at is None:
+                task.finish("Interrupted")
+            else:
+                _confirm_es_task(task, cfg, check)
+        else:
+            if policy["max_concurrency"] > 1:
+                execute_es_index_operation.apply_async(args=(cluster_id,), countdown=0)
+            _submit_es_task(task, cfg, check)
+
+    if task.status == op.CONFIRMING:
+        delay = max(1, int((task.next_check_at - timezone.now()).total_seconds() + 0.99))
+        if delay < 60:
+            execute_es_index_operation.apply_async(args=(cluster_id,), countdown=delay)
+    if (
+        policy["enabled"]
+        and not policy["paused"]
+        and rows.filter(status=op.PENDING, scheduled_at__lte=timezone.now()).exists()
+    ):
+        # 仍有可用并发或不同操作时立即尝试，秒级间隔另设唤醒。
+        execute_es_index_operation.apply_async(args=(cluster_id,), countdown=0)
+        delay = task.interval(cfg)
+        if 0 < delay < 60:
+            execute_es_index_operation.apply_async(args=(cluster_id,), countdown=delay)
+
+
+def _submit_es_task(task, cfg, check):
+    storage = models.ESStorage.objects.filter(bk_tenant_id=task.bk_tenant_id, table_id=task.table_id).first()
+    try:
+        acknowledged = storage and es_index_maintenance.execute_index_operation(storage, task, check, config=cfg)
+    except Exception as exc:
+        check()
+        logger.exception("ES index operation failed: task=%s", task.pk)
+        # 复判失败或 ES 明确拒绝时才重试。提交后连接中断时先确认，避免重复变更。
+        if not task.submitted_at or getattr(exc, "status_code", None) in (400, 401, 403, 409, 429):
+            task.finish(type(exc).__name__)
+            return
+        task.last_error = type(exc).__name__
+        acknowledged = None
+    check()
+    if not task.submitted_at:
+        task.finish(cancelled=True)
+    elif acknowledged is True and task.execution_policy == "interval":
+        task.finish()
+    else:
+        _confirm_es_task(task, cfg, check)
+
+
+def _confirm_es_task(task, cfg, check):
+    try:
+        done = es_index_maintenance.confirm_index_operation(task)
+    except Exception as exc:
+        done = False
+        task.last_error = type(exc).__name__
+        logger.exception("ES operation confirmation failed: task=%s", task.pk)
+    check()
+    if done:
+        task.finish()
+        return
+    now = timezone.now()
+    deadline = task.submitted_at + timedelta(seconds=cfg.get("confirm_timeout_seconds", 10800))
+    if now >= deadline:
+        logger.error("ES operation still unconfirmed: cluster=%s task=%s", task.cluster_id, task.pk)
+        task.finish("ConfirmationTimeout")
+        return
+    task.status = task.CONFIRMING
+    seconds = cfg.get("confirm_interval_seconds", 60 if task.warm else 10)
+    task.next_check_at = min(deadline, now + timedelta(seconds=max(1, seconds)))
+    task.save()
+
+
 @app.task(ignore_result=True, queue="celery_long_task_cron", acks_late=False)
 def manage_es_storage(storage_record_ids: list[int], cluster_id: int | None = None) -> None:
     """
@@ -449,7 +554,7 @@ def _clean_disable_es_storage(es_storage):
         task_name="_clean_disable_es_storage", status=TASK_STARTED, process_target=es_storage.table_id
     ).inc()
     try:
-        es_storage.clean_index_v2()
+        es_storage.clean_index_v2(mark_only=ESIndexMaintenancePolicy.resolve(es_storage.storage_cluster_id)["enabled"])
         logger.info("_clean_disable_es_storage: table_id->[%s], clean index success", es_storage.table_id)
     except Exception as e:  # pylint: disable=broad-except
         logger.error(
@@ -543,7 +648,9 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
-        es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates)
+        policy = ESIndexMaintenancePolicy.resolve(es_storage.storage_cluster_id)
+        scan_args = dict(mark_only=policy["enabled"], plan_ahead_days=policy["plan_ahead_days"], protect_latest=True)
+        es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates, **scan_args)
 
         # 清理历史ES集群中的过期Index
         logger.info("manage_es_storage:table_id->[%s] try to clean index in old es cluster", es_storage.table_id)
@@ -555,7 +662,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 重新分配索引数据
         logger.info("manage_es_storage:table_id->[%s] try to reallocate index", es_storage.table_id)
-        es_storage.reallocate_index()
+        es_storage.reallocate_index(**scan_args)
 
         logger.info(f"manage_es_storage:es_storage->[{es_storage.table_id}] cron task success")
     except RetryError as e:
