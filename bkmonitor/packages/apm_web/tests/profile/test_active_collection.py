@@ -23,9 +23,12 @@ from rest_framework.test import APIRequestFactory
 from apm.models import ProfileDataSource
 from apm_web.profile.active_collection.constants import META_CONFIG
 from apm_web.profile.active_collection.constants import (
+    COLLECTION_MIN_VERSIONS,
+    COLLECTION_TYPES_BY_METHOD,
     EXECUTION_DETAIL_HOST_COLUMNS,
     EXECUTION_LIST_TASK_COLUMNS,
     HOST_QUERY_COLUMNS,
+    PREVIEW_MIN_VERSION,
     PROCESS_PREVIEW_COLUMNS,
     PROCESS_PREVIEW_MAX_HOSTS,
     PROCESS_SELECTOR_MAX_HOST_PIDS,
@@ -203,6 +206,43 @@ IMMEDIATE_TASK_SUBMIT_REQUEST = {
 TWO_HOSTS_TARGET_CONFIG = {"node_type": "INSTANCE", "nodes": [{"bk_host_id": 456}, {"bk_host_id": 457}]}
 
 
+@pytest.fixture(autouse=True)
+def nodeman(mocker):
+    """节点管理的主机、部署策略与策略管控的主机，默认都为空即不需要升级；下发的插件版本为 3.0.0"""
+    mocker.patch(
+        "apm_web.profile.active_collection.handlers.settings",
+        SimpleNamespace(ENABLE_NODEMAN_V3=False, ACTIVE_PROFILING_PLUGIN_VERSION="3.0.0"),
+    )
+    mocker.patch.dict(COLLECTION_MIN_VERSIONS, {"perf": "2.10.0", "golang": "2.9.0"})
+    state = SimpleNamespace(versions={}, policies=[], policy_hosts={}, other_biz_hosts=set())
+
+    def search_hosts(bk_host_id, conditions, **__):
+        bk_host_ids = set(bk_host_id) & set(state.versions)
+        for condition in conditions:
+            if condition["key"] == "source_id":
+                bk_host_ids &= {host for policy_id in condition["value"] for host in state.policy_hosts[policy_id]}
+        return {
+            "list": [
+                {
+                    "bk_host_id": bk_host_id,
+                    "bk_biz_id": 3 if bk_host_id in state.other_biz_hosts else 2,
+                    "inner_ip": f"127.0.0.{bk_host_id - 455}",
+                    "inner_ipv6": "",
+                    "bk_cloud_id": 0,
+                    "plugin_status": [{"name": "bkmonitorbeat", "version": state.versions[bk_host_id]}],
+                }
+                for bk_host_id in sorted(bk_host_ids)
+            ]
+        }
+
+    state.search_hosts = mocker.patch("core.drf_resource.api.node_man.plugin_search").request.refresh
+    state.search_hosts.side_effect = search_hosts
+    state.search_policy = mocker.patch(
+        "core.drf_resource.api.node_man.search_deploy_policy", side_effect=lambda **__: {"list": state.policies}
+    )
+    return state
+
+
 def with_filters(**filters):
     return {**EVENT_LIST_REQUEST, "filters": {**EVENT_LIST_REQUEST["filters"], **filters}}
 
@@ -338,12 +378,13 @@ def test_preview_processes_returns_host_row_when_nothing_matched(fast_execute_sc
             1,
             {"error_type": "collect_failed", "err_msg": "list host processes: permission denied"},
         ),
-        # 旧版采集端只输出错误文本
+        # 旧版采集端只输出错误文本，其中没有预览命令的版本输出参数用法，换成版本提示
         (
-            "flag provided but not defined: -active-profile-match",
+            "flag provided but not defined: -active-profile-match\nUsage of ./bkmonitorbeat:\n  -c value",
             2,
-            {"error_type": "config_invalid", "err_msg": "flag provided but not defined: -active-profile-match"},
+            {"error_type": "config_invalid", "err_msg": f"采集器版本低于 {PREVIEW_MIN_VERSION}，暂时无法预览进程"},
         ),
+        ("invalid selector", 1, {"error_type": "config_invalid", "err_msg": "invalid selector"}),
         # 退出码为 0 是作业平台没有执行成功
         ("任务执行超时", 0, {"error_type": "dispatch_failed", "err_msg": "任务执行超时"}),
     ],
@@ -780,7 +821,7 @@ def test_result_query_rejects_non_object_body(data):
 
 @pytest.fixture
 def beat_plugin_status(mocker):
-    mocker.patch("apm_web.profile.active_collection.resources.PLUGIN_MIN_VERSION", {"bkmonitorbeat": "2.10.0"})
+    mocker.patch("apm_web.profile.active_collection.resources.PREVIEW_MIN_VERSION", "2.10.0")
     mock = mocker.patch("apm_web.profile.active_collection.resources.host_queries.beat_plugin_status")
     mock.return_value = [
         {
@@ -846,6 +887,211 @@ def test_check_plugin_version_skips_hosts_unknown_to_nodeman(beat_plugin_status)
     beat_plugin_status.return_value = []
 
     assert CheckPluginVersionResource().request(PLUGIN_VERSION_CHECK_REQUEST)["is_valid"] is True
+
+
+def test_every_collection_method_declares_min_version():
+    assert set(COLLECTION_MIN_VERSIONS) == set(COLLECTION_TYPES_BY_METHOD)
+
+
+def test_check_plugin_version_before_submit_uses_min_version_of_collection_method(nodeman):
+    nodeman.versions = {456: "2.9.5", 457: "2.10.0"}
+    nodeman.policies = [{"id": 7, "name": "beat-policy", "enable": True}]
+    nodeman.policy_hosts = {7: [456, 457]}
+
+    # 同一批主机满足 golang 的最低版本，但不满足 perf 的
+    golang = CheckPluginVersionResource().request({**PLUGIN_VERSION_CHECK_REQUEST, "collection_method": "golang"})
+    assert golang == {
+        "is_valid": True,
+        "plugin_version": {"bkmonitorbeat": "2.9.0"},
+        "invalid_host": {},
+        "manual_upgrade_hosts": [],
+    }
+
+    perf = CheckPluginVersionResource().request({**PLUGIN_VERSION_CHECK_REQUEST, "collection_method": "perf"})
+    assert perf == {
+        "is_valid": False,
+        "plugin_version": {"bkmonitorbeat": "2.10.0"},
+        "invalid_host": {"bkmonitorbeat": [("127.0.0.1", 0)]},
+        "manual_upgrade_hosts": [
+            {"bk_host_id": 456, "ip": "127.0.0.1", "bk_cloud_id": 0, "version": "2.9.5", "policy_name": "beat-policy"}
+        ],
+    }
+
+
+def test_check_plugin_version_before_submit_hides_hosts_to_be_upgraded_automatically(nodeman):
+    # 停用的策略不会管控主机，节点管理允许一次性升级
+    nodeman.versions = {456: "", 457: "2.9.9"}
+    nodeman.policies = [{"id": 7, "name": "disabled-policy", "enable": False}]
+    nodeman.policy_hosts = {7: [456, 457]}
+
+    result = CheckPluginVersionResource().request({**PLUGIN_VERSION_CHECK_REQUEST, "collection_method": "perf"})
+
+    assert (result["is_valid"], result["manual_upgrade_hosts"]) == (True, [])
+    assert nodeman.search_policy.call_args.kwargs["bk_biz_ids"] == [2]
+    assert nodeman.search_policy.call_args.kwargs["conditions"] == [{"key": "plugin_name", "value": "bkmonitorbeat"}]
+
+
+def mock_plan(mocker, **overrides):
+    """后台按 ID 返回的计划，默认启用中，目标主机为 456、457"""
+    plan = {
+        **TASK_SUBMIT_REQUEST,
+        "task_id": 1,
+        "task_status": "enabled",
+        "target_config": {"node_type": "INSTANCE", "nodes": [{"bk_host_id": 456}, {"bk_host_id": 457}]},
+        **overrides,
+    }
+    return mocker.patch(
+        "core.drf_resource.api.apm_api.list_active_profiling_tasks", return_value={"data": [plan], "total": 1}
+    )
+
+
+def submit_task(mocker, nodes=(456, 457), resource_cls=SubmitTaskResource, **overrides):
+    """提交或编辑采集，返回转发给后台的参数"""
+    api_name = "edit_active_profiling_task" if resource_cls is EditTaskResource else "submit_active_profiling_task"
+    backend_api = mocker.patch(f"core.drf_resource.api.apm_api.{api_name}")
+    target_config = {"node_type": "INSTANCE", "nodes": [{"bk_host_id": bk_host_id} for bk_host_id in nodes]}
+    try:
+        resource_cls().request({**TASK_SUBMIT_REQUEST, "target_config": target_config, **overrides})
+    except ValueError:
+        backend_api.assert_not_called()
+        raise
+    return backend_api.call_args.kwargs
+
+
+@pytest.mark.parametrize(("resource_cls", "overrides"), [(SubmitTaskResource, {}), (EditTaskResource, {"task_id": 1})])
+def test_submit_and_edit_pass_low_version_hosts_to_backend(mocker, nodeman, resource_cls, overrides):
+    nodeman.versions = {456: "2.9.9", 457: "2.10.0"}
+    mock_plan(mocker)
+
+    params = submit_task(mocker, resource_cls=resource_cls, **overrides)
+
+    assert params["upgrade_host_ids"] == [456]
+
+
+def test_edit_disabled_plan_neither_checks_nor_upgrades(mocker, nodeman):
+    # 停用中的计划不会采集：不升级，主机被策略管控时也能保存
+    nodeman.versions = {456: "2.9.9", 457: "2.9.9"}
+    nodeman.policies = [{"id": 7, "name": "beat-policy", "enable": True}]
+    nodeman.policy_hosts = {7: [456, 457]}
+    mock_plan(mocker, task_status="disabled")
+
+    assert "upgrade_host_ids" not in submit_task(mocker, resource_cls=EditTaskResource, task_id=1)
+    nodeman.search_hosts.assert_not_called()
+
+
+def test_enable_plan_checks_current_config_and_passes_low_version_hosts(mocker, nodeman):
+    # 两台都低于 perf 的最低版本，只有 456 低于 golang 的，按计划自己的采集方式校验
+    nodeman.versions = {456: "2.8.0", 457: "2.9.5"}
+    query_plan = mock_plan(mocker, task_status="disabled", collection_method="golang")
+    backend_api = mocker.patch("core.drf_resource.api.apm_api.switch_active_profiling_task")
+
+    SwitchTaskResource().request({"bk_biz_id": 2, "task_id": 1, "enabled": True})
+
+    assert query_plan.call_args.kwargs == {"bk_biz_id": 2, "task_id": 1, "page": 1, "page_size": 1}
+    assert backend_api.call_args.kwargs == {"bk_biz_id": 2, "task_id": 1, "enabled": True, "upgrade_host_ids": [456]}
+
+
+def test_enable_plan_rejects_hosts_controlled_by_deploy_policy(mocker, nodeman):
+    nodeman.versions = {456: "2.9.9"}
+    nodeman.policies = [{"id": 7, "name": "beat-policy", "enable": True}]
+    nodeman.policy_hosts = {7: [456]}
+    mock_plan(mocker, task_status="disabled")
+    backend_api = mocker.patch("core.drf_resource.api.apm_api.switch_active_profiling_task")
+
+    with pytest.raises(ValueError, match="由节点管理部署策略「beat-policy」管控"):
+        SwitchTaskResource().request({"bk_biz_id": 2, "task_id": 1, "enabled": True})
+
+    backend_api.assert_not_called()
+
+
+def test_disable_plan_never_checks_version(mocker, nodeman):
+    query_plan = mock_plan(mocker)
+    backend_api = mocker.patch("core.drf_resource.api.apm_api.switch_active_profiling_task")
+
+    SwitchTaskResource().request({"bk_biz_id": 2, "task_id": 1, "enabled": False})
+
+    query_plan.assert_not_called()
+    nodeman.search_hosts.assert_not_called()
+    assert backend_api.call_args.kwargs == {"bk_biz_id": 2, "task_id": 1, "enabled": False}
+
+
+def test_enable_ignores_other_plan_returned_by_old_backend(mocker, nodeman):
+    # 滚动升级时旧版本后台不识别 task_id，返回的是最近更新的计划，不能拿它的主机去升级
+    nodeman.versions = {456: "2.9.9"}
+    mock_plan(mocker, task_id=99)
+    backend_api = mocker.patch("core.drf_resource.api.apm_api.switch_active_profiling_task")
+
+    SwitchTaskResource().request({"bk_biz_id": 2, "task_id": 1, "enabled": True})
+
+    assert "upgrade_host_ids" not in backend_api.call_args.kwargs
+
+
+def test_submit_never_upgrades_hosts_of_other_biz(mocker, nodeman):
+    # 升级以管理员身份执行，其他业务的主机不能因为被填进目标主机就被升级
+    nodeman.versions = {456: "2.9.9", 457: "2.9.9"}
+    nodeman.other_biz_hosts = {457}
+
+    assert submit_task(mocker)["upgrade_host_ids"] == [456]
+
+
+def test_submit_omits_upgrade_hosts_when_all_versions_satisfied(mocker, nodeman):
+    # 达到最低版本但低于下发版本的主机不升级；节点管理查不到的主机（457）不参与校验
+    nodeman.versions = {456: "2.10.0"}
+
+    assert "upgrade_host_ids" not in submit_task(mocker)
+    nodeman.search_policy.assert_not_called()
+
+
+def test_submit_rejects_hosts_controlled_by_deploy_policy(mocker, nodeman):
+    nodeman.versions = {456: "2.9.9", 457: "2.9.8"}
+    nodeman.policies = [{"id": 7, "name": "beat-policy", "enable": True}]
+    nodeman.policy_hosts = {7: [456]}
+
+    with pytest.raises(ValueError) as error:
+        submit_task(mocker)
+
+    # 只列出要手动升级的主机，457 可以自动升级
+    assert str(error.value) == (
+        "以下主机的 bkmonitorbeat 低于该采集方式要求的版本 2.10.0，且无法自动升级，请手动升级后重试："
+        "127.0.0.1（当前版本 2.9.9，由节点管理部署策略「beat-policy」管控）"
+    )
+
+
+@pytest.mark.parametrize("plugin_version", ["latest", "2.9.9"])
+def test_submit_rejects_low_hosts_when_target_version_cannot_satisfy(mocker, nodeman, plugin_version):
+    mocker.patch(
+        "apm_web.profile.active_collection.handlers.settings",
+        SimpleNamespace(ENABLE_NODEMAN_V3=False, ACTIVE_PROFILING_PLUGIN_VERSION=plugin_version),
+    )
+    nodeman.versions = {456: "", 457: "2.10.0"}
+
+    with pytest.raises(ValueError, match="127.0.0.1（当前版本 未知）$"):
+        submit_task(mocker)
+
+
+def test_submit_treats_hosts_as_upgradable_when_policy_query_fails(mocker, nodeman):
+    # 节点管理会忽略被策略管控主机的升级，后台按升级结果给出原因
+    nodeman.versions = {456: "2.9.9"}
+    nodeman.search_policy.side_effect = RuntimeError("nodeman error")
+
+    assert submit_task(mocker)["upgrade_host_ids"] == [456]
+
+
+def test_submit_is_not_blocked_by_nodeman_failure(mocker, nodeman):
+    nodeman.search_hosts.side_effect = RuntimeError("nodeman error")
+
+    assert "upgrade_host_ids" not in submit_task(mocker)
+
+
+def test_submit_skips_version_check_when_nodeman_v3_enabled(mocker, nodeman):
+    mocker.patch(
+        "apm_web.profile.active_collection.handlers.settings",
+        SimpleNamespace(ENABLE_NODEMAN_V3=True, ACTIVE_PROFILING_PLUGIN_VERSION="3.0.0"),
+    )
+    nodeman.versions = {456: "2.9.9"}
+
+    assert "upgrade_host_ids" not in submit_task(mocker)
+    nodeman.search_hosts.assert_not_called()
 
 
 def test_check_plugin_version_failure_is_not_traced_as_request_error(mocker, beat_plugin_status):
@@ -1433,6 +1679,8 @@ def test_backend_queries_forward_query_source(mocker, resource_cls, api_name, re
     ],
 )
 def test_backend_operations_forward_request_and_return_nothing(mocker, resource_cls, api_name, request_data):
+    # 查不到计划时照常转发，由后台报计划不存在
+    mocker.patch("core.drf_resource.api.apm_api.list_active_profiling_tasks", return_value={"data": [], "total": 0})
     backend_api = mocker.patch(f"core.drf_resource.api.apm_api.{api_name}")
 
     assert resource_cls().request(request_data) is None

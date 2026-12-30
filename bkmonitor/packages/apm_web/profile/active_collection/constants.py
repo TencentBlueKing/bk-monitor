@@ -82,12 +82,20 @@ PROCESS_SELECTOR_SEPARATOR = ";"
 
 BKMONITORBEAT_RELATIVE_PATH = "plugins/bin/bkmonitorbeat"
 
-# 主动 Profiling 依赖的插件最低版本，低于该版本的主机可能下发失败或无数据上报
-# TODO: 最低版本尚未确定，先占位，确定后替换
-PLUGIN_MIN_VERSION = {"bkmonitorbeat": "3.73.4909"}
+# 进程预览与采集都由主机上的 bkmonitorbeat 执行，版本过低时预览报错、采集没有数据
+PLUGIN_NAME = "bkmonitorbeat"
+# 进程预览要求的最低版本，选择目标主机时按它校验
+PREVIEW_MIN_VERSION = "3.73.4937"
+# 各采集方式要求的最低版本，提交采集时按所选采集方式校验；新增采集方式时一并补充
+COLLECTION_MIN_VERSIONS = {
+    "perf": "3.73.4937",
+    "golang": "3.73.4937",
+}
 
 # 脚本体是常量，选择器经 base64 从脚本参数进 stdin，用户输入不落到 shell 可解释的位置
 PROCESS_MATCH_SCRIPT = 'echo "$1" | base64 -d | {beat_path} -active-profile-match\n'
+# 没有进程预览命令的旧版 bkmonitorbeat 只输出参数用法，以这一句开头
+PROCESS_MATCH_UNSUPPORTED_OUTPUT = "flag provided but not defined: -active-profile-match"
 
 # 失败原因的 error_type 大多由采集端上报，前端按类型给出展示文案；以下两类由 SaaS 归类：
 # 作业平台没有执行成功，以及旧版采集端只输出错误文本

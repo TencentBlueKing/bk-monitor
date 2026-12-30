@@ -794,6 +794,16 @@ def test_switch_and_delete_pass_through(web):
     assert web.calls["DeleteTaskResource"] == [{"bk_biz_id": 2, "task_id": 7}]
 
 
+def test_enable_plan_reports_hosts_that_need_manual_upgrade(web):
+    def reject(**_kwargs):
+        raise ValueError("以下主机的 bkmonitorbeat 低于该采集方式要求的版本")
+
+    web.returns["SwitchTaskResource"] = reject
+
+    with pytest.raises(ValidationError, match="低于该采集方式要求的版本"):
+        facade.SwitchActiveProfilingPlanResource().request(confirm=True, bk_biz_id=2, task_id=7, enabled=True)
+
+
 # -------------------- 工具目录、执行器与路由 -------------------- #
 
 

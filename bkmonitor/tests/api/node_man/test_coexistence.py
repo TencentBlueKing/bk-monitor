@@ -53,6 +53,46 @@ def test_v2_apis_keep_original_destination(multi_tenant, v2_url, enabled):
         assert v2.UploadResource().base_url == v2.UploadResource.base_url
 
 
+@pytest.mark.parametrize(
+    ("overrides", "expected_url", "expected_id"),
+    [
+        ({}, "https://gateway.example.com/api/c/compapi/v2/nodeman/api/job/details/", {"job_id": 1}),
+        (
+            {"ESB_DISABLED": True},
+            "https://gateway.example.com/api/bk-nodeman/prod/api/job/1/details/",
+            {"id": 1},
+        ),
+        (
+            {"ENABLE_MULTI_TENANT_MODE": True},
+            "https://gateway.example.com/api/bk-nodeman/prod/system/api/job/1/details/",
+            {"id": 1},
+        ),
+    ],
+)
+def test_v2_job_detail_request(overrides, expected_url, expected_id):
+    """ESB 没有带路径参数的任务详情接口，任务 ID 要放在请求体里"""
+    resource = v2.JobDetailResource()
+    response = mock.Mock()
+    response.json.return_value = {"code": 0, "result": True, "data": {"status": "SUCCESS", "list": []}}
+    settings = {
+        "ESB_DISABLED": False,
+        "ENABLE_MULTI_TENANT_MODE": False,
+        "BKNODEMAN_API_BASE_URL": "",
+        "BK_COMPONENT_API_URL": "https://gateway.example.com",
+        **overrides,
+    }
+    with (
+        override_settings(**settings),
+        mock.patch.object(v2, "get_backend_username", return_value="tenant-admin"),
+        mock.patch.object(resource.session, "request", return_value=response) as request,
+    ):
+        assert resource.request({"bk_tenant_id": "t", "id": 1, "pagesize": -1}) == {"status": "SUCCESS", "list": []}
+    sent = request.call_args.kwargs
+    assert sent["url"] == expected_url
+    assert {key: sent["json"][key] for key in ("id", "job_id") if key in sent["json"]} == expected_id
+    assert (sent["json"]["page"], sent["json"]["pagesize"]) == (1, -1)
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_capability_backend_selection(enabled):
     with override_settings(ENABLE_NODEMAN_V3=enabled):
