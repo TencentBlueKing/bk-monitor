@@ -223,8 +223,10 @@ def test_session_messages_negotiate_gzip(params, encoding, compressed):
     request = APIRequestFactory().post(
         "/apm/llm/list_session_messages/", {**REQUEST, **params}, format="json", **headers
     )
+    request.biz_id = REQUEST["bk_biz_id"]
     LLMViewSet.generate_endpoint()
     with (
+        patch("apm_web.decorators.UserVisitRecord.objects.create"),
         patch.object(LLMViewSet, "get_permissions", return_value=[]),
         patch.object(LLMViewSet, "renderer_classes", [MonitorJSONRenderer]),
         patch.object(ListSessionMessagesResource, "request", return_value=payload),

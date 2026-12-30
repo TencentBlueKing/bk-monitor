@@ -142,7 +142,7 @@ def test_failed_list_flows_requests_do_not_record_visits(valid):
     create.assert_not_called()
 
 
-@pytest.mark.parametrize("endpoint", ["list_traces", "calculate_by_range"])
+@pytest.mark.parametrize("endpoint", ["list_traces", "list_session_messages", "calculate_by_range"])
 def test_existing_visit_routes_keep_recording_without_a_response_condition(endpoint):
     LLMViewSet.generate_endpoint()
     route = next(route for route in LLMViewSet.resource_routes if route.endpoint == endpoint)
