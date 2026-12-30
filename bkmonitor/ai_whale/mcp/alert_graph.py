@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+from itertools import pairwise
 from typing import Any
 
 from django.conf import settings
@@ -38,6 +39,7 @@ _STATIC_THRESHOLD_METHODS = {
 }
 _MAX_SERIES = 5
 _MAX_POINTS_PER_SERIES = 120
+_MAX_CHART_POINTS = 10
 _MAX_GRAPH_WINDOW_SECONDS = 86400
 
 
@@ -99,6 +101,40 @@ def _downsample_points(points: list[list[Any]], limit: int = _MAX_POINTS_PER_SER
     return sampled[:limit], True
 
 
+def _chart_points(points: list[list[Any]]) -> list[dict[str, Any]]:
+    """Sample the full interior, before the legacy series is downsampled."""
+    last = len(points) - 1
+    if len(points) <= _MAX_CHART_POINTS:
+        indices = range(len(points))
+    else:
+        valid = [i for i, (_, value) in enumerate(points) if value is not None]
+        selected = {0, last, max(valid, key=lambda i: points[i][1]), min(valid, key=lambda i: points[i][1])}
+        # Consecutive nulls form one gap. Preserve the values on both sides.
+        gaps = 0
+        for left, right in pairwise(valid):
+            if right > left + 1:
+                selected.update((left, left + 1, right))
+                gaps += 1
+                if gaps == 2:
+                    break
+        remaining = [i for i in valid if i not in selected]
+        count = min(_MAX_CHART_POINTS - len(selected), len(remaining))
+        for i in range(1, count + 1):
+            selected.add(remaining[i * (len(remaining) + 1) // (count + 1) - 1])
+        indices = sorted(selected)
+
+    first_time = format_shanghai_iso(points[0][0])
+    last_time = format_shanghai_iso(points[-1][0])
+    cross_day = first_time and last_time and first_time[:10] != last_time[:10]
+    anchors = {}
+    for i in indices:
+        ts, value = points[i]
+        if instant := format_shanghai_iso(ts):
+            label = instant[5:16].replace("T", " ") if cross_day else instant[11:16]
+            anchors[instant] = {"time": instant, "label": label, "value": value}
+    return [anchors[key] for key in sorted(anchors)]
+
+
 def project_alert_graph_result(
     raw_graph: Any,
     *,
@@ -128,6 +164,7 @@ def project_alert_graph_result(
         valid_points: list[tuple[int, float]] = []
         normalized_points: list[list[Any]] = []
         missing_points = 0
+        first_valid = last_valid = 0
         for pair in datapoints:
             if not isinstance(pair, list | tuple) or len(pair) < 2:
                 continue
@@ -140,12 +177,17 @@ def project_alert_graph_result(
                 missing_points += 1
                 normalized_points.append([ts_int, None])
             else:
+                last_valid = len(normalized_points)
+                if not valid_points:
+                    first_valid = last_valid
                 valid_points.append((ts_int, val))
                 normalized_points.append([ts_int, val])
 
         if not valid_points:
             continue
 
+        interior = normalized_points[first_valid : last_valid + 1]
+        interior_missing = len(interior) - len(valid_points)
         peak_ts, peak_val = max(valid_points, key=lambda item: item[1])
         min_ts, min_val = min(valid_points, key=lambda item: item[1])
         latest_ts, latest_val = valid_points[-1]
@@ -184,6 +226,9 @@ def project_alert_graph_result(
                 "interval_seconds": interval_seconds,
                 "sample_count": len(valid_points),
                 "missing_points": missing_points,
+                "interior_missing_points": interior_missing,
+                "boundary_missing_points": missing_points - interior_missing,
+                "chart_points": _chart_points(interior),
                 "peak": peak_val,
                 "peak_time": format_shanghai_iso(peak_ts),
                 "min": min_val,
