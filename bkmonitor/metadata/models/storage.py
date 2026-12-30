@@ -4120,9 +4120,8 @@ class ESStorage(models.Model, StorageResultTable):
 
         # 获取所有的写入别名
         alias_list = self.es_client.indices.get_alias(index=self.search_format_v2())
-        if protect_latest:
-            latest, _ = self._latest_index(alias_list)
-            alias_list.pop(latest, None)
+        # 最新物理索引仍可清理已过期的别名。
+        latest = self._latest_index(alias_list)[0] if protect_latest else None
 
         # 获取当前日期的字符串
         now_datetime_str = self.now.strftime(self.date_format)
@@ -4155,6 +4154,7 @@ class ESStorage(models.Model, StorageResultTable):
                 name
                 for name in filter_result
                 if name in cleanup_candidates
+                and name != latest
                 and name not in long_term_storage_indices
                 and all(read_alias_re.fullmatch(alias) for alias in alias_list[name]["aliases"])
             ]
@@ -4177,7 +4177,9 @@ class ESStorage(models.Model, StorageResultTable):
 
         if mark_only:
             eligible = {name: alias_list[name] for name in filter_result if name not in long_term_storage_indices}
-            es_index_maintenance.plan_cleanup(self, eligible, plan_ahead_days, filter_result, empty_indices)
+            es_index_maintenance.plan_cleanup(
+                self, eligible, plan_ahead_days, filter_result, empty_indices, latest=latest
+            )
             return True
 
         for index_name, alias_info in filter_result.items():
@@ -4221,6 +4223,8 @@ class ESStorage(models.Model, StorageResultTable):
                         self.table_id,
                         alias_info["expired_alias"],
                     )
+                continue
+            if index_name == latest:
                 continue
             # 如果已经不存在未过期的别名，则将索引删除
             # 等待所有别名过期删除索引，防止删除别名快照时，丢失数据

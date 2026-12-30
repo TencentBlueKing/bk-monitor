@@ -73,7 +73,7 @@ def _plan_sizes(storage):
     }
 
 
-def plan_cleanup(storage, aliases, ahead_days, current_groups, empty_indices):
+def plan_cleanup(storage, aliases, ahead_days, current_groups, empty_indices, *, latest):
     sizes = None
     if empty_indices:
         sizes = _plan_sizes(storage)
@@ -93,7 +93,7 @@ def plan_cleanup(storage, aliases, ahead_days, current_groups, empty_indices):
             if group["not_expired_alias"]:
                 if group["expired_alias"]:
                     remove_aliases.append(name)
-            else:
+            elif name != latest:
                 if ahead_days and not subset[name]["aliases"]:
                     stamp = storage.index_re_v2.fullmatch(name)["datetime"]
                     if datetime_str_to_datetime(
