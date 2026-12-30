@@ -4209,7 +4209,7 @@ class ESStorage(models.Model, StorageResultTable):
                 )
                 continue
 
-            if alias_info["not_expired_alias"]:
+            if alias_info["not_expired_alias"] or index_name == latest:
                 if alias_info["expired_alias"]:
                     # 如果存在已过期的别名，则将别名删除
                     logger.info(
@@ -4223,8 +4223,6 @@ class ESStorage(models.Model, StorageResultTable):
                         self.table_id,
                         alias_info["expired_alias"],
                     )
-                continue
-            if index_name == latest:
                 continue
             # 如果已经不存在未过期的别名，则将索引删除
             # 等待所有别名过期删除索引，防止删除别名快照时，丢失数据

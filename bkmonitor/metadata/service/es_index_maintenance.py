@@ -90,10 +90,10 @@ def plan_cleanup(storage, aliases, ahead_days, current_groups, empty_indices, *,
             group = groups[name]
             if when.strftime(storage.date_format) in name or storage._is_ahead_index_without_alias(name, subset, when):
                 continue
-            if group["not_expired_alias"]:
+            if group["not_expired_alias"] or name == latest:
                 if group["expired_alias"]:
                     remove_aliases.append(name)
-            elif name != latest:
+            else:
                 if ahead_days and not subset[name]["aliases"]:
                     stamp = storage.index_re_v2.fullmatch(name)["datetime"]
                     if datetime_str_to_datetime(
@@ -233,8 +233,15 @@ def execute_index_operation(storage, task, check_lease, *, config=None):
             if storage.now.strftime(storage.date_format) in name:
                 return False
             group = storage.group_expired_alias(aliases, storage.retention).get(name)
-            if not group or not group["not_expired_alias"] or not group["expired_alias"]:
+            if not group or not group["expired_alias"]:
                 return False
+            if not group["not_expired_alias"]:
+                # 全部别名过期时，仅当前集群仍受保护的最新索引允许单独清理别名。
+                if task.reason != "ALIAS":
+                    return False
+                latest, _ = storage._latest_index(client.indices.get_alias(index=storage.search_format_v2()))
+                if name != latest:
+                    return False
             expired = group["expired_alias"]
             check_lease()
             return submit(client.indices.delete_alias, {"aliases": expired}, name=",".join(expired))

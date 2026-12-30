@@ -416,6 +416,26 @@ def test_alias_rechecks_names_and_leaves_index(storage, worker):
     assert Operation.objects.get().status == Operation.DONE
 
 
+@pytest.mark.parametrize("still_latest", [True, False])
+def test_all_aliases_expired_rechecks_latest(storage, worker, still_latest):
+    expired = "demo_table_20000101_read"
+    aliases = {FIRST: {"aliases": {expired: {}}}}
+    current = dict(aliases)
+    if not still_latest:
+        current[SECOND] = {"aliases": {}}
+    worker.indices.get_alias.side_effect = [aliases, current, {FIRST: {"aliases": {}}}]
+    worker.indices.delete_alias.return_value = {"acknowledged": True}
+    Operation.mark(storage, 1, [FIRST], "ALIAS")
+    execute_es_index_operation(1)
+    worker.indices.delete.assert_not_called()
+    if still_latest:
+        worker.indices.delete_alias.assert_called_once_with(index=FIRST, name=expired)
+        assert Operation.objects.get().status == Operation.DONE
+    else:
+        worker.indices.delete_alias.assert_not_called()
+        assert Operation.objects.get().status == Operation.CANCELLED
+
+
 def test_alias_never_promoted_to_delete(storage, worker):
     Operation.mark(storage, 1, [FIRST], "ALIAS")
     execute_es_index_operation(1)

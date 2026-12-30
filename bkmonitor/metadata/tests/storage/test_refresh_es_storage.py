@@ -1139,7 +1139,8 @@ def test_cleanup_and_warm_read_current_aliases(es_storage, rotation, mocker, mar
 
 @pytest.mark.django_db(databases="__all__")
 @pytest.mark.parametrize("mark_only", [False, True])
-def test_latest_index_keeps_data_but_cleans_expired_aliases(es_storage, rotation, mark_only):
+@pytest.mark.parametrize("all_expired", [False, True])
+def test_latest_index_keeps_data_but_cleans_expired_aliases(es_storage, rotation, mark_only, all_expired):
     from metadata.models import ESIndexOperation
 
     es_storage.storage_cluster_id = 1
@@ -1149,7 +1150,9 @@ def test_latest_index_keeps_data_but_cleans_expired_aliases(es_storage, rotation
     # 最后一个有效别名明天过期，提前计划也不能删除最新索引。
     keep = "2_bklog_test_rotation_20241008_read"
     rotation.docs = {latest: 0}
-    rotation.aliases = {expired: {latest}, keep: {latest}}
+    rotation.aliases = {expired: {latest}}
+    if not all_expired:
+        rotation.aliases[keep] = {latest}
     rotation.delete_alias = mock.Mock()
 
     es_storage.clean_index_v2({latest}, protect_latest=True, mark_only=mark_only, plan_ahead_days=1)
