@@ -14,9 +14,14 @@ from uuid import uuid4
 import fakeredis
 import pytest
 
+from metadata.management.commands.sync_cluster_config import refresh_bkbase_cluster_info
 from metadata.models import ClusterInfo
+from metadata.models.data_link.constants import DataLinkResourceStatus
+from metadata.models.data_link.data_link_configs import ClusterConfig
+from metadata.models.data_link.vm_query_cluster import VmQueryClusterConfig
 from metadata.task.bkbase import sync_all_bkbase_cluster_info
 from metadata.task.constants import BKBASE_V4_KIND_STORAGE_CONFIGS
+from metadata.task.tenant import _init_bkbase_cluster
 
 
 @pytest.mark.django_db(databases="__all__")
@@ -55,7 +60,8 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
         ],
     }
     mocker.patch(
-        "metadata.task.bkbase.api.bkdata.list_data_link", side_effect=lambda **kw: resources[kw["bk_tenant_id"]]
+        "metadata.task.bkbase.api.bkdata.list_data_link",
+        side_effect=lambda **kw: resources[kw["bk_tenant_id"]] if kw["kind"] == vm["kind"] else [],
     )
     client = fakeredis.FakeRedis()
     mocker.patch("metadata.models.storage.RedisTools", return_value=mocker.Mock(client=client))
@@ -134,3 +140,118 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
     assert "vm_query" not in storage("a")
     assert storage("a")["address"].startswith("http://write.invalid:")
     assert (storage("a")["username"], storage("a")["password"]) == write_auth
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_optional_coverage_by_tenant_and_host(mocker, settings):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    vm = next(config for config in BKBASE_V4_KIND_STORAGE_CONFIGS if config["cluster_type"] == ClusterInfo.TYPE_VM)
+    mocker.patch("metadata.task.bkbase.BKBASE_V4_KIND_STORAGE_CONFIGS", [vm])
+    mocker.patch("metadata.task.bkbase.api.bk_login.list_tenant", return_value=[{"id": "a"}, {"id": "b"}])
+    client = fakeredis.FakeRedis()
+    mocker.patch("metadata.models.storage.RedisTools", return_value=mocker.Mock(client=client))
+
+    def query(name, host, storages, tenant="a"):
+        return {
+            "metadata": {"name": name, "namespace": vm["namespace"], "tenant": tenant},
+            "spec": {"clusterDomain": host, "monitorStorageClusters": storages},
+        }
+
+    queries = [
+        query("first", "read.invalid", ["s1"]),
+        query("second", "read.invalid", ["s2", "s1"]),
+        query("common", "common.invalid", ["s3"]),
+        query("empty", "history.invalid", []),
+        query("other", "unused.invalid", ["s4"]),
+        query("foreign", "read.invalid", ["s5"], tenant="b"),
+    ]
+    spec = {
+        "insertHost": "write.invalid",
+        "insertPort": 8480,
+        "selectHost": "read.invalid",
+        "commonSelectHost": "common.invalid",
+        "historySelectHost": "history.invalid",
+        "selectPort": 8481,
+    }
+
+    def list_resources(bk_tenant_id, namespace, kind):
+        if kind == vm["kind"]:
+            return [{"metadata": {"name": "s1", "namespace": namespace}, "spec": spec}]
+        if bk_tenant_id == "b":
+            return [query("first", "read.invalid", ["s5"], tenant="b")]
+        if queries is None:
+            raise RuntimeError
+        return queries
+
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", side_effect=list_resources)
+
+    def refresh():
+        sync_all_bkbase_cluster_info.__wrapped__()
+        ClusterInfo.refresh_redis_storage_config()
+        configs = {
+            c.bk_tenant_id: json.loads(client.get(f"{ClusterInfo.REDIS_PREFIX_KEY}:{c.pk}"))["vm_query"]
+            for c in ClusterInfo.objects.filter(cluster_type=ClusterInfo.TYPE_VM, cluster_name="s1")
+        }
+        assert configs["b"]["coverage_by_host"] == {"read.invalid": ["s5"]}
+        return configs["a"]
+
+    initial = refresh()
+    assert initial.pop("coverage_by_host") == {"read.invalid": ["s1", "s2"], "common.invalid": ["s3"]}
+    mirror = VmQueryClusterConfig.objects.get(bk_tenant_id="a", name="first")
+    assert mirror.origin_config == queries[0]
+
+    save = VmQueryClusterConfig.objects.update_or_create
+
+    def fail_first_tenant(**kwargs):
+        if kwargs["bk_tenant_id"] == "a":
+            raise RuntimeError
+        return save(**kwargs)
+
+    failed = mocker.patch.object(VmQueryClusterConfig.objects, "update_or_create", side_effect=fail_first_tenant)
+    assert refresh() == initial
+    mocker.stop(failed)
+    assert refresh()["coverage_by_host"]["read.invalid"] == ["s1", "s2"]
+
+    queries = None
+    spec["selectPort"] = 8482
+    assert refresh() == {**initial, "select_port": 8482}
+    mirror.refresh_from_db()
+    assert mirror.monitor_storage_clusters == ["s1"]
+
+    queries = []
+    assert refresh() == {**initial, "select_port": 8482}
+    mirror.refresh_from_db()
+    assert mirror.status == DataLinkResourceStatus.TERMINATED.value
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("sync", [_init_bkbase_cluster, refresh_bkbase_cluster_info])
+def test_single_tenant_vm_coverage(mocker, settings, sync):
+    settings.ENABLE_MULTI_TENANT_MODE = False
+    vm = next(config for config in BKBASE_V4_KIND_STORAGE_CONFIGS if config["cluster_type"] == ClusterInfo.TYPE_VM)
+    mocker.patch(f"{sync.__module__}.BKBASE_V4_KIND_STORAGE_CONFIGS", [vm])
+
+    def list_resources(bk_tenant_id, namespace, kind):
+        if kind == "vmqueryclusters":
+            return [
+                {
+                    "metadata": {"name": "query", "namespace": namespace, "tenant": "default"},
+                    "spec": {"clusterDomain": "strategy.invalid", "monitorStorageClusters": ["s1"]},
+                }
+            ]
+        return [
+            {
+                "metadata": {"name": "s1", "namespace": namespace},
+                "spec": {
+                    "insertHost": "write.invalid",
+                    "insertPort": 8480,
+                    "strategySelectHost": "strategy.invalid",
+                    "selectPort": 8481,
+                },
+            }
+        ]
+
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", side_effect=list_resources)
+    sync(bk_tenant_id="a")
+    config = ClusterConfig.objects.get(bk_tenant_id="a", name="s1")
+    assert config.origin_config["vm_query"]["coverage_by_host"] == {"strategy.invalid": ["s1"]}

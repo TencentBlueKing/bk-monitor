@@ -20,7 +20,7 @@ from constants.common import DEFAULT_TENANT_ID
 from core.drf_resource import api
 from metadata import config, models
 from metadata.models.storage import ClusterInfo
-from metadata.task.bkbase import sync_bkbase_cluster_info
+from metadata.task.bkbase import sync_bkbase_cluster_info, sync_bkbase_vm_query_clusters
 from metadata.task.constants import BKBASE_V4_KIND_STORAGE_CONFIGS
 
 
@@ -214,6 +214,7 @@ def refresh_bkbase_cluster_info(bk_tenant_id: str):
     """
     同步bkbase集群信息
     """
+    coverage = sync_bkbase_vm_query_clusters(bk_tenant_id=bk_tenant_id)
     for storage_config in BKBASE_V4_KIND_STORAGE_CONFIGS:
         clusters: list[dict[str, Any]] = api.bkdata.list_data_link(
             bk_tenant_id=bk_tenant_id, namespace=storage_config["namespace"], kind=storage_config["kind"]
@@ -225,6 +226,7 @@ def refresh_bkbase_cluster_info(bk_tenant_id: str):
                 cluster_data=cluster,
                 field_mappings=storage_config["field_mappings"],
                 cluster_type=storage_config["cluster_type"],
+                coverage_by_host=coverage,
             )
 
     # 检查并设置vm默认集群
