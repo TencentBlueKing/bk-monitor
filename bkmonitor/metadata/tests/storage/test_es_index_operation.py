@@ -15,6 +15,7 @@ import pytest
 from django.utils import timezone
 
 from metadata.models import ESIndexOperation as Operation
+from metadata.models import ESIndexMaintenancePolicy as Policy
 from metadata.models import ESStorage, StorageClusterRecord
 from metadata.task.config_refresh import refresh_es_index_operations
 from metadata.task.tasks import execute_es_index_operation
@@ -30,40 +31,33 @@ def storage():
 def test_queue_precedence_and_tenant_scope(storage):
     Operation.mark(storage, 1, ["one", "two"], "WARM")
     Operation.mark(storage, 1, ["one"], "EXPIRED")
-    queued = Operation.objects.get(index_name="one")
+    queued = Operation.objects.get(index_name="one", operation=Operation.DELETE)
     Operation.mark(storage, 1, ["one"], "WARM")
     Operation.mark(storage, 1, ["one"], "EXPIRED")
     storage.bk_tenant_id = "other"
     Operation.mark(storage, 1, ["one"], "WARM")
-    assert Operation.objects.count() == 3
+    assert Operation.objects.filter(status=Operation.PENDING).count() == 3
     task = Operation.take_next(1, {})
     assert task.pk == queued.pk
     assert task.operation == Operation.DELETE
     assert task.marked_at == queued.marked_at
 
 
-def test_intervals_and_cooldown_restart(storage, mocker):
+def test_intervals_without_cross_operation_cooldown(storage, mocker):
     now = timezone.now()
     clock = mocker.patch("metadata.models.es_index_operation.timezone.now", return_value=now)
     Operation.mark(storage, 1, ["a", "b"], "EXPIRED")
     Operation.mark(storage, 1, ["c", "d"], "WARM")
     Operation.mark(storage, 2, ["e"], "HISTORY")
     first = Operation.take_next(1, {})
+    first.submitting()
     first.finish()
     assert Operation.take_next(2, {}).index_name == "e"
     clock.return_value = now + timedelta(seconds=59)
-    assert Operation.take_next(1, {}) is None
-    clock.return_value = now + timedelta(seconds=60)
-    Operation.take_next(1, {}).finish()
-    clock.return_value = now + timedelta(seconds=1859)
-    assert Operation.take_next(1, {}) is None
-    clock.return_value = now + timedelta(seconds=1860)
     cold = Operation.take_next(1, {})
     assert cold.operation == Operation.REALLOCATE
     cold.finish()
-    Operation.mark(storage, 1, [cold.index_name], "EXPIRED")
-    assert Operation.take_next(1, {}) is None
-    clock.return_value += timedelta(seconds=120)
+    clock.return_value = now + timedelta(seconds=60)
     assert Operation.take_next(1, {}).operation == Operation.DELETE
 
 
@@ -96,26 +90,25 @@ def test_rotation_preserves_pending_retries_and_reopens_failed(storage, mocker, 
     assert Operation.take_next(1, {}).pk == task.pk
 
 
-def test_interrupted_request_honors_cooldown(storage):
+def test_running_request_not_reclaimed_by_next_tick(storage):
     Operation.mark(storage, 1, ["a"], "EXPIRED")
     task = Operation.take_next(1, {})
     assert Operation.take_next(1, {}) is None
     task.refresh_from_db()
-    assert task.status == Operation.PENDING
-    assert task.last_delete_at is not None
+    assert task.status == Operation.RUNNING
 
 
 def test_dispatch_and_pause(storage, mocker, settings):
     dispatch = mocker.patch.object(execute_es_index_operation, "delay")
     mocker.patch("metadata.task.tasks.renewing_share_lock", side_effect=lambda *a: nullcontext(lambda: None))
     Operation.mark(storage, 1, ["one", "two"], "EXPIRED")
-    settings.ES_INDEX_MAINTENANCE_CONFIG = {}
     refresh_es_index_operations()
     dispatch.assert_not_called()
-    settings.ES_INDEX_MAINTENANCE_CONFIG = {"cluster_ids": [1], "overrides": {"1": {"paused": True}}}
+    policy = Policy.objects.create(cluster_id=1, enabled=True, paused=True)
     execute_es_index_operation(1)
     assert Operation.objects.filter(status=Operation.PENDING).count() == 2
-    settings.ES_INDEX_MAINTENANCE_CONFIG = {"cluster_ids": [1]}
+    policy.paused = False
+    policy.save()
     refresh_es_index_operations()
     dispatch.assert_called_once_with(1)
 
@@ -126,10 +119,13 @@ SECOND = "v2_demo_table_20000102_0"
 
 @pytest.fixture
 def worker(settings, mocker):
-    settings.ES_INDEX_MAINTENANCE_CONFIG = {"cluster_ids": [1]}
+    Policy.objects.create(cluster_id=1, enabled=True)
+    mocker.patch.object(execute_es_index_operation, "apply_async")
     mocker.patch("metadata.task.tasks.renewing_share_lock", side_effect=lambda *a: nullcontext(lambda: None))
     client = mocker.patch("metadata.models.storage.es_tools.get_client").return_value
     client.indices.get_alias.side_effect = lambda index: {index: {"aliases": {}}}
+    client.indices.delete.return_value = {"acknowledged": True}
+    client.indices.exists.return_value = False
     return client
 
 
@@ -140,7 +136,7 @@ def test_worker_targets_one_index(storage, worker, settings):
     worker.indices.delete.assert_called_once_with(index=FIRST)
     assert Operation.objects.get(index_name=FIRST).status == Operation.DONE
     assert Operation.objects.get(index_name=SECOND).status == Operation.PENDING
-    settings.ES_INDEX_MAINTENANCE_CONFIG["overrides"] = {"1": {"delete_interval_seconds": 0}}
+    Policy.objects.update(delete_config={"interval_seconds": 0})
     execute_es_index_operation(1)
     assert worker.indices.delete.call_count == 2
 
@@ -157,9 +153,22 @@ def test_worker_allocate_one(storage, worker, mocker):
     indices = mocker.patch("metadata.models.storage.IndexList")
     indices.return_value.indices = [FIRST]
     allocation = mocker.patch("metadata.models.storage.curator.Allocation")
+    worker.cluster.state.return_value = {
+        "routing_table": {"indices": {FIRST: {"shards": {"0": [{"state": "RELOCATING"}]}}}}
+    }
     execute_es_index_operation(1)
     indices.assert_called_once_with(worker, index_names=[FIRST])
-    allocation.return_value.do_action.assert_called_once_with()
+    worker.indices.put_settings.assert_called_once_with(
+        index=FIRST, body={"index.routing.allocation.require.tier": "cold"}
+    )
+    allocation.assert_not_called()
+    assert Operation.objects.get(index_name=FIRST).status == Operation.CONFIRMING
+    worker.cluster.state.return_value = {
+        "nodes": {"n": {"attributes": {"tier": "cold"}, "name": "test"}},
+        "routing_table": {"indices": {FIRST: {"shards": {"0": [{"state": "STARTED", "node": "n"}]}}}},
+    }
+    Operation.objects.filter(status=Operation.CONFIRMING).update(next_check_at=timezone.now())
+    execute_es_index_operation(1)
     assert Operation.objects.get(index_name=FIRST).status == Operation.DONE
 
 
@@ -175,16 +184,17 @@ def test_worker_no_lock_or_blacklisted(storage, worker, settings, mocker):
 
 
 def test_worker_timeout_then_missing_index(storage, worker, mocker):
-    from elasticsearch import NotFoundError
 
     clock = mocker.patch("metadata.models.es_index_operation.timezone.now", return_value=timezone.now())
     Operation.mark(storage, 1, [FIRST], "EXPIRED")
-    worker.indices.delete.side_effect = [TimeoutError(), NotFoundError(404, "missing", None)]
+    worker.indices.delete.side_effect = TimeoutError()
+    worker.indices.exists.side_effect = [True, False]
     execute_es_index_operation(1)
     assert Operation.objects.get().last_error == "TimeoutError"
     clock.return_value += timedelta(minutes=1)
     execute_es_index_operation(1)
-    assert Operation.objects.get().status == Operation.CANCELLED
+    assert Operation.objects.get().status == Operation.DONE
+    worker.indices.delete.assert_called_once()
 
 
 @pytest.mark.parametrize("raw", ["{", "null", "42", f'"{FIRST}"', f'{{"{FIRST}": true}}'])
@@ -300,8 +310,7 @@ def test_warm_scan_after_failed_delete(storage, still_expired):
         Operation.mark(storage, 1, [FIRST], "EXPIRED")
     Operation.mark(storage, 1, [FIRST], "WARM")
 
-    task = Operation.objects.get()
-    assert task.status == Operation.PENDING
+    task = Operation.objects.get(status=Operation.PENDING)
     assert task.attempts == 0
     assert task.operation == (Operation.DELETE if still_expired else Operation.REALLOCATE)
     assert task.reason == ("EXPIRED" if still_expired else "WARM")
@@ -323,3 +332,191 @@ def test_unaliased_index_protection_by_cluster(storage, worker, days, history):
     else:
         worker.indices.delete.assert_not_called()
         assert Operation.objects.get().status == Operation.CANCELLED
+
+
+def test_policy_inherits_defaults_and_explicit_zero(mocker):
+    from metadata.models import ClusterInfo
+
+    mocker.patch.object(
+        ClusterInfo.objects, "filter"
+    ).return_value.values_list.return_value.first.return_value = "owner"
+    assert not Policy.resolve(1)["enabled"]
+    Policy.objects.create(enabled=True, delete_config={"interval_seconds": 60, "max_concurrency": 2})
+    Policy.objects.create(bk_tenant_id="owner", paused=True, delete_config={"interval_seconds": 5})
+    Policy.objects.create(bk_tenant_id="owner", cluster_id=1, paused=False, delete_config={"interval_seconds": 0})
+    resolved = Policy.resolve(1)
+    assert resolved["enabled"] and not resolved["paused"]
+    assert resolved["delete_config"] == {"interval_seconds": 0, "max_concurrency": 2}
+    assert Policy.resolve(2)["paused"]
+
+
+def test_next_day_and_same_index_exclusion(storage):
+    tomorrow = timezone.now() + timedelta(days=1)
+    Operation.mark(storage, 1, [FIRST], "EXPIRED", scheduled_at=tomorrow)
+    Operation.mark(storage, 1, [FIRST], "ALIAS")
+    Operation.mark(storage, 1, [FIRST], "WARM")
+    assert Operation.objects.count() == 3
+    policy = {"execution_mode": "parallel", "max_concurrency": 2}
+    task = Operation.take_next(1, policy)
+    assert task.operation == Operation.DELETE_ALIAS
+    assert Operation.take_next(1, policy) is None
+    task.finish()
+    assert Operation.take_next(1, policy).warm
+
+
+def test_same_day_delete_preempts_queued_alias_and_warm(storage):
+    for reason in ("ALIAS", "WARM", "EXPIRED"):
+        Operation.mark(storage, 1, [FIRST], reason)
+    assert Operation.objects.filter(status=Operation.CANCELLED).count() == 2
+    assert Operation.take_next(1, {}).operation == Operation.DELETE
+
+
+def test_confirmation_occupies_slot_and_pause_allows_check(storage, worker):
+    Operation.mark(storage, 1, [FIRST, SECOND], "EXPIRED")
+    worker.indices.exists.side_effect = [True, False]
+    execute_es_index_operation(1)
+    task = Operation.objects.get(index_name=FIRST)
+    assert task.status == Operation.CONFIRMING
+    assert Operation.take_next(1, {"max_concurrency": 2}) is None
+    Policy.objects.update(paused=True)
+    Operation.objects.filter(pk=task.pk).update(next_check_at=timezone.now())
+    execute_es_index_operation(1)
+    task.refresh_from_db()
+    assert task.status == Operation.DONE
+    worker.indices.delete.assert_called_once_with(index=FIRST)
+
+
+@pytest.mark.parametrize("ack", [True, False])
+def test_interval_requires_acceptance(storage, worker, ack):
+    Policy.objects.update(delete_config={"execution_policy": "interval"})
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    worker.indices.delete.return_value = {"acknowledged": ack}
+    worker.indices.exists.return_value = True
+    execute_es_index_operation(1)
+    assert Operation.objects.get().status == (Operation.DONE if ack else Operation.CONFIRMING)
+    assert worker.indices.exists.call_count == int(not ack)
+
+
+def test_alias_rechecks_names_and_leaves_index(storage, worker):
+    storage.retention = 7
+    storage.save()
+    expired = "demo_table_20000101_read"
+    keep = f"demo_table_{storage.now:%Y%m%d}_read"
+    worker.indices.get_alias.side_effect = [
+        {FIRST: {"aliases": {expired: {}, keep: {}}}},
+        {FIRST: {"aliases": {keep: {}}}},
+    ]
+    worker.indices.delete_alias.return_value = {"acknowledged": True}
+    Operation.mark(storage, 1, [FIRST], "ALIAS")
+    execute_es_index_operation(1)
+    worker.indices.delete_alias.assert_called_once_with(index=FIRST, name=expired)
+    worker.indices.delete.assert_not_called()
+    assert Operation.objects.get().status == Operation.DONE
+
+
+def test_alias_never_promoted_to_delete(storage, worker):
+    Operation.mark(storage, 1, [FIRST], "ALIAS")
+    execute_es_index_operation(1)
+    worker.indices.delete_alias.assert_not_called()
+    worker.indices.delete.assert_not_called()
+    assert Operation.objects.get().status == Operation.CANCELLED
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+def test_parallel_limits(storage, parallel):
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    Operation.mark(storage, 1, [SECOND], "WARM")
+    policy = {"max_concurrency": 2, "execution_mode": "parallel" if parallel else "serial"}
+    assert not Operation.take_next(1, policy).warm
+    assert bool(Operation.take_next(1, policy)) == parallel
+    assert Operation.take_next(1, policy) is None
+
+
+def test_cross_midnight_window_and_pending_delete(storage, mocker):
+    local = timezone.localtime().replace(hour=1, minute=0)
+    mocker.patch("metadata.models.es_index_operation.timezone.now", return_value=local)
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    Operation.mark(storage, 1, [SECOND], "WARM")
+    assert Operation.take_next(
+        1,
+        {
+            "time_windows": [{"start": "00:00", "end": "01:00"}],
+            "warm_config": {"time_windows": [{"start": "23:00", "end": "02:00"}]},
+        },
+    ).warm
+
+
+def test_interrupted_after_submit_confirms_without_resubmission(storage, worker):
+    Operation.mark(storage, 1, [FIRST], "EXPIRED")
+    task = Operation.take_next(1, {})
+    task.submitting()
+    Operation.objects.update(next_check_at=timezone.now())
+    execute_es_index_operation(1)
+    worker.indices.delete.assert_not_called()
+    assert Operation.objects.get().status == Operation.DONE
+
+
+@pytest.mark.parametrize(("size", "delay"), [(None, 60), (0, 0), (1024**3, 0), (1024**3 + 1, 3), (20 * 1024**3, 60)])
+def test_size_intervals(size, delay):
+    task = Operation(operation=Operation.DELETE, index_size_bytes=size)
+    assert task.interval({"size_intervals": [{"max_gib": 10, "seconds": 3}, {"max_gib": 1, "seconds": 0}]}) == delay
+
+
+@pytest.mark.parametrize(
+    ("state", "tier", "expected"),
+    [("RELOCATING", "cold", False), ("STARTED", "hot", False), ("STARTED", "cold", True), ("UNASSIGNED", None, False)],
+)
+def test_confirm_all_copies_on_target(storage, worker, state, tier, expected):
+    task = Operation(
+        operation=Operation.REALLOCATE,
+        index_name=FIRST,
+        cluster_id=1,
+        target={"allocation_attr_name": "tier", "allocation_attr_value": "cold", "allocation_type": "include"},
+    )
+    worker.cluster.state.return_value = {
+        "nodes": {"a": {"attributes": {"tier": "cold"}, "name": "a"}, "b": {"attributes": {"tier": tier}, "name": "b"}},
+        "routing_table": {
+            "indices": {FIRST: {"shards": {"0": [{"state": "STARTED", "node": "a"}, {"state": state, "node": "b"}]}}}
+        },
+    }
+    assert storage.confirm_index_operation(task) is expected
+
+
+def test_seconds_followup_for_small_delete(storage, worker):
+    Policy.objects.update(delete_config={"size_intervals": [{"max_gib": 1, "seconds": 3}]})
+    Operation.mark(storage, 1, [FIRST, SECOND], "EXPIRED")
+    worker.indices.stats.return_value = {"indices": {FIRST: {"total": {"store": {"size_in_bytes": 15}}}}}
+    execute_es_index_operation(1)
+    execute_es_index_operation.apply_async.assert_any_call(args=(1,), countdown=3)
+    execute_es_index_operation(1)
+    worker.indices.delete.assert_called_once_with(index=FIRST)
+
+
+def test_pending_confirm_timeout_does_not_free_slot(storage, worker):
+    Policy.objects.update(delete_config={"confirm_timeout_seconds": 1})
+    Operation.mark(storage, 1, [FIRST, SECOND], "EXPIRED")
+    task = Operation.take_next(1, {})
+    task.submitting()
+    past = timezone.now() - timedelta(minutes=2)
+    Operation.objects.filter(pk=task.pk).update(next_check_at=past, submitted_at=past)
+    worker.indices.exists.return_value = True
+    execute_es_index_operation(1)
+    task.refresh_from_db()
+    assert task.status == Operation.CONFIRMING
+    assert task.last_error == "ConfirmationTimeout"
+    assert Operation.take_next(1, {}) is None
+    worker.indices.delete.assert_not_called()
+
+
+def test_summary_dedup_and_size_refresh(storage):
+    Operation.mark(storage, 1, [FIRST], "ALIAS")
+    Operation.mark(storage, 1, [FIRST, SECOND], "WARM")
+    stats = {"indices": {FIRST: {"total": {"store": {"size_in_bytes": 23}}}}}
+    Operation.mark(storage, 1, [FIRST], "WARM", index_stats=stats)
+    rows = list(Operation.plan_summary(1, timezone.localdate()))
+    alias, warm = rows
+    assert alias["size_bytes"] is None
+    assert warm["index_count"] == 2
+    assert warm["size_bytes"] == 23
+    assert warm["unknown_size"] == 1
+    assert warm["unknown_shards"] == 2

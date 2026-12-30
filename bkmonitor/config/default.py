@@ -2029,9 +2029,6 @@ SPECIAL_RT_ROUTE_ALIAS_RESULT_TABLE_LIST = []
 ENABLE_V2_ROTATION_ES_CLUSTER_IDS = []
 # ES索引轮转间隔等待数值
 ES_INDEX_ROTATION_SLEEP_INTERVAL_SECONDS = 3
-# 仅 cluster_ids 中的集群集中维护，overrides 按集群 ID 字符串覆盖 paused、
-# delete_interval_seconds、cooldown_seconds 和 reallocate_interval_seconds。
-ES_INDEX_MAINTENANCE_CONFIG = {}
 # ES索引轮转步长
 ES_INDEX_ROTATION_STEP = 50
 # ES采集项整体偏移量（小时）

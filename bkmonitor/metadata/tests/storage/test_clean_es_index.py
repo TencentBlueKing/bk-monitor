@@ -191,9 +191,29 @@ def test_clean_index_v2(mock_get_client, es_storage, create_or_delete_records, m
 def test_history_marks_only_selected_target(es_storage, create_or_delete_records, mock_es_clients, mocker):
     from metadata.models import ESIndexOperation
 
-    mocker.patch("metadata.utils.es_tools.get_client", side_effect=lambda cluster_id, **kwargs: mock_es_clients[cluster_id])
+    mocker.patch(
+        "metadata.utils.es_tools.get_client", side_effect=lambda cluster_id, **kwargs: mock_es_clients[cluster_id]
+    )
     es_storage.clean_history_es_index(mark_cluster_ids=[3])
     mock_es_clients[1].indices.delete.assert_called()
     mock_es_clients[3].indices.delete.assert_not_called()
     assert ESIndexOperation.objects.get().cluster_id == 3
     assert not StorageClusterRecord.objects.get(cluster_id=3).is_deleted
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_history_alias_cleanup_is_queued(es_storage, create_or_delete_records, mock_es_clients, mocker):
+    from metadata.models import ESIndexOperation, ESIndexMaintenancePolicy
+
+    ESIndexMaintenancePolicy.objects.create(cluster_id=1, enabled=True)
+    mocker.patch(
+        "metadata.utils.es_tools.get_client", side_effect=lambda cluster_id, **kwargs: mock_es_clients[cluster_id]
+    )
+    es_storage.clean_history_es_index()
+    mock_es_clients[1].indices.delete_alias.assert_not_called()
+    mock_es_clients[1].indices.delete.assert_not_called()
+    assert set(ESIndexOperation.objects.filter(cluster_id=1).values_list("reason", flat=True)) == {
+        "HISTORY",
+        "HISTORY_ALIAS",
+    }
+    assert not StorageClusterRecord.objects.get(cluster_id=1).is_deleted

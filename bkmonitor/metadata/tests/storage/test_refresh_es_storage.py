@@ -9,7 +9,7 @@ specific language governing permissions and limitations under the License.
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest import mock
 
 import elasticsearch5
@@ -886,10 +886,101 @@ def test_rotation_marks_replaced_empty_index(es_storage, rotation, settings):
     from metadata.models import ESIndexOperation
 
     es_storage.storage_cluster_id = 1
-    settings.ES_INDEX_MAINTENANCE_CONFIG = {"cluster_ids": [1]}
+    from metadata.models import ESIndexMaintenancePolicy
+
+    ESIndexMaintenancePolicy.objects.create(cluster_id=1, enabled=True)
     rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
     _manage_es_storage(es_storage)
     rotation.delete.assert_not_called()
     task = ESIndexOperation.objects.get()
     assert task.reason == "EMPTY"
     assert task.index_name == OLD_INDEX
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_gray_scan_reuses_rotation_aliases_and_stats(es_storage, rotation, mocker):
+    from metadata.models import ESIndexMaintenancePolicy, ESIndexOperation
+
+    es_storage.storage_cluster_id = 1
+    ESIndexMaintenancePolicy.objects.create(cluster_id=1, enabled=True)
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    del es_storage.current_index_info
+    mocker.stop(es_storage.reallocate_index)
+    es_storage.warm_phase_days = 7
+    es_storage.warm_phase_settings = {
+        "allocation_attr_name": "tier",
+        "allocation_attr_value": "cold",
+        "allocation_type": "include",
+    }
+    alias = mocker.spy(rotation, "get_alias")
+    _manage_es_storage(es_storage)
+    assert ESIndexOperation.objects.get().reason == "EMPTY"
+    assert sum(c.kwargs.get("index") == es_storage.search_format_v2() for c in alias.call_args_list) == 1
+    rotation.stats.assert_called_once_with(index=es_storage.search_format_v2())
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_reuse_partial_or_missing_stats(es_storage, rotation, partial):
+    stats = {"_shards": {"successful": 0 if partial else 1, "total": 1}, "indices": {}}
+    names = es_storage._get_empty_indices([OLD_INDEX], index_stats=stats)
+    assert names == ([] if partial else [OLD_INDEX])
+    assert rotation.stats.call_count == int(not partial)
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_plan_tomorrow_reuses_stats_without_es_mutation(es_storage, rotation):
+    from metadata.models import ESIndexOperation
+    from metadata.models.storage import ES_ALIAS_EXPIRED_DELAY_DAYS
+
+    es_storage.storage_cluster_id = 1
+    es_storage.retention = 2
+    stamp = (es_storage.now.replace(day=16) - timedelta(days=2 + ES_ALIAS_EXPIRED_DELAY_DAYS)).strftime("%Y%m%d")
+    name = f"v2_2_bklog_test_rotation_{stamp}_0"
+    aliases = {name: {"aliases": {f"2_bklog_test_rotation_{stamp}_read": {}}}}
+    stats = {"indices": {name: {"total": {"store": {"size_in_bytes": 123}}}}}
+    es_storage.clean_index_v2(mark_only=True, alias_list=aliases, index_stats=stats, plan_ahead_days=1)
+    task = ESIndexOperation.objects.get()
+    assert task.index_size_bytes == 123
+    assert task.reason == "EXPIRED"
+    assert ESIndexOperation.take_next(1, {}) is None
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_gray_alias_cleanup_is_only_marked(es_storage, rotation):
+    from metadata.models import ESIndexOperation
+
+    es_storage.storage_cluster_id = 1
+    es_storage.retention = 7
+    old = "v2_2_bklog_test_rotation_20240901_0"
+    aliases = {old: {"aliases": {READ_ALIAS: {}, "2_bklog_test_rotation_20240901_read": {}}}}
+    with mock.patch.object(rotation, "delete_alias", create=True) as remove:
+        es_storage.clean_index_v2(mark_only=True, alias_list=aliases)
+        remove.assert_not_called()
+    assert ESIndexOperation.objects.get().operation == ESIndexOperation.DELETE_ALIAS
+    rotation.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_plan_warm_tomorrow_does_not_submit(es_storage, rotation, mocker):
+    from metadata.models import ESIndexOperation
+
+    es_storage.storage_cluster_id = 1
+    mocker.stop(es_storage.reallocate_index)
+    es_storage.warm_phase_days = 1
+    es_storage.warm_phase_settings = {
+        "allocation_attr_name": "tier",
+        "allocation_attr_value": "cold",
+        "allocation_type": "include",
+    }
+    aliases = {OLD_INDEX: {"aliases": {READ_ALIAS: {}}}}
+    index_list = mocker.patch("metadata.models.storage.IndexList").return_value
+    index_list.indices = [OLD_INDEX]
+    index_list.index_info = {OLD_INDEX: {"number_of_shards": "2", "number_of_replicas": "1"}}
+    submit = mocker.patch("metadata.models.storage.curator.Allocation")
+    es_storage.reallocate_index(mark_only=True, alias_list=aliases, plan_ahead_days=1)
+    assert ESIndexOperation.objects.get().operation == ESIndexOperation.REALLOCATE
+    assert ESIndexOperation.objects.get().shard_count == 4
+    assert ESIndexOperation.take_next(1, {}) is None
+    submit.assert_not_called()

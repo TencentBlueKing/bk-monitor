@@ -16,7 +16,8 @@ import traceback
 from confluent_kafka import TopicCollection
 from confluent_kafka.admin import AdminClient
 from django.conf import settings
-from django.db.models import F
+from django.db.models import F, Q
+from django.utils import timezone
 from django.utils.translation import gettext as _
 
 from alarm_backends.core.lock.service_lock import share_lock
@@ -335,11 +336,16 @@ def refresh_kafka_topic_info():
 def refresh_es_index_operations():
     """只派发已接管且有积压的目标集群。"""
     op = models.ESIndexOperation
-    clusters = settings.ES_INDEX_MAINTENANCE_CONFIG.get("cluster_ids", [])
-    if not clusters:
-        return
-    pending = op.objects.filter(cluster_id__in=clusters, status__in=[op.PENDING, op.RUNNING])
+    now = timezone.now()
+    pending = op.objects.filter(
+        Q(status=op.PENDING, scheduled_at__lte=now) | Q(status__in=[op.RUNNING, op.CONFIRMING], next_check_at__lte=now)
+    )
     for cluster_id in pending.values_list("cluster_id", flat=True).distinct():
+        policy = models.ESIndexMaintenancePolicy.resolve(cluster_id)
+        if (not policy["enabled"] or policy["paused"]) and not pending.filter(
+            cluster_id=cluster_id, status__in=[op.RUNNING, op.CONFIRMING]
+        ).exists():
+            continue
         try:
             execute_es_index_operation.delay(cluster_id)
         except Exception:
