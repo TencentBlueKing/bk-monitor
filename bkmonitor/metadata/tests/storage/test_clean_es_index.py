@@ -185,3 +185,15 @@ def test_clean_index_v2(mock_get_client, es_storage, create_or_delete_records, m
     record4 = StorageClusterRecord.objects.get(cluster_id=4)
     assert record4.is_deleted is False
     assert [call.kwargs["cluster_id"] for call in mock_get_client.call_args_list] == [1, 2, 3]
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_history_marks_only_selected_target(es_storage, create_or_delete_records, mock_es_clients, mocker):
+    from metadata.models import ESIndexOperation
+
+    mocker.patch("metadata.utils.es_tools.get_client", side_effect=lambda cluster_id, **kwargs: mock_es_clients[cluster_id])
+    es_storage.clean_history_es_index(mark_cluster_ids=[3])
+    mock_es_clients[1].indices.delete.assert_called()
+    mock_es_clients[3].indices.delete.assert_not_called()
+    assert ESIndexOperation.objects.get().cluster_id == 3
+    assert not StorageClusterRecord.objects.get(cluster_id=3).is_deleted

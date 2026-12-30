@@ -860,3 +860,36 @@ def test_is_mapping_same_ignores_include_in_all_not_returned_by_es(mocker, datab
     mocker.patch.object(ESStorage, "index_body", new_callable=mock.PropertyMock, return_value=index_body)
 
     assert storage.is_mapping_same("index") is same
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_marking_keeps_deletion_priority(es_storage, rotation, mocker, unready_ahead_index):
+    from metadata.models import ESIndexOperation
+
+    es_storage.storage_cluster_id = 1
+    mocker.patch.object(ESStorage, "have_snapshot_conf", new_callable=mock.PropertyMock, return_value=False)
+    es_storage.clean_index_v2(mark_only=True)
+    rotation.delete.assert_not_called()
+    mocker.stop(es_storage.reallocate_index)
+    mocker.patch("metadata.models.storage.IndexList").return_value.indices = list(unready_ahead_index)
+    allocation = mocker.patch("metadata.models.storage.curator.Allocation")
+    es_storage.warm_phase_days = 1
+    es_storage.warm_phase_settings = dict.fromkeys(("allocation_attr_name", "allocation_attr_value", "allocation_type"))
+    es_storage.reallocate_index(mark_only=True)
+    allocation.assert_not_called()
+    deleted = ESIndexOperation.objects.filter(operation="DELETE").values_list("index_name", flat=True)
+    assert set(deleted) == unready_ahead_index
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_rotation_marks_replaced_empty_index(es_storage, rotation, settings):
+    from metadata.models import ESIndexOperation
+
+    es_storage.storage_cluster_id = 1
+    settings.ES_INDEX_MAINTENANCE_CONFIG = {"cluster_ids": [1]}
+    rotation.aliases[EXPECTED_CURRENT_ALIAS] = {LATEST_INDEX}
+    _manage_es_storage(es_storage)
+    rotation.delete.assert_not_called()
+    task = ESIndexOperation.objects.get()
+    assert task.reason == "EMPTY"
+    assert task.index_name == OLD_INDEX

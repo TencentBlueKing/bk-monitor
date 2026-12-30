@@ -78,6 +78,7 @@ from .constants import (
     ESNamespacedClientType,
     EventGroupStatus,
 )
+from .es_index_operation import ESIndexOperation
 from .es_snapshot import EsSnapshot, EsSnapshotIndice
 from .influxdb_cluster import (
     InfluxDBClusterInfo,
@@ -4075,7 +4076,7 @@ class ESStorage(models.Model, StorageResultTable):
                 empty_indices.append(name)
         return empty_indices
 
-    def clean_index_v2(self, cleanup_candidates: set[str] | None = None):
+    def clean_index_v2(self, cleanup_candidates: set[str] | None = None, *, mark_only=False):
         """清理轮转前已换下的空索引、过期别名和过期索引。"""
         # 没有快照任务可以直接删除
         # 有快照任务需要判断是否可以删除
@@ -4150,14 +4151,19 @@ class ESStorage(models.Model, StorageResultTable):
                 empty_indices = []
 
             # 优先删除空索引，避免等待其他索引的过期清理。
+            if mark_only:
+                ESIndexOperation.mark(self, self.storage_cluster_id, empty_indices, "EMPTY")
             for name in empty_indices:
                 filter_result.pop(name)
+                if mark_only:
+                    continue
                 try:
                     self.es_client.indices.delete(index=name)
                     logger.info("clean_index_v2: deleted replaced empty index->[%s]", name)
                 except Exception:
                     logger.exception("clean_index_v2: failed to delete empty index->[%s]", name)
 
+        pending = []
         for index_name, alias_info in filter_result.items():
             # 回溯的索引不经过正常删除的逻辑删除
             if index_name.startswith(self.restore_index_prefix):
@@ -4215,6 +4221,9 @@ class ESStorage(models.Model, StorageResultTable):
                     index_name,
                 )
                 continue
+            if mark_only:
+                pending.append(index_name)
+                continue
             try:
                 self.es_client.indices.delete(index=index_name)
                 logger.info("clean_index_v2:table_id->[%s] index->[%s] is deleted.", self.table_id, index_name)
@@ -4231,11 +4240,13 @@ class ESStorage(models.Model, StorageResultTable):
                 continue
             logger.warning("clean_index_v2: table_id->[%s] index->[%s] is deleted now.", self.table_id, index_name)
 
+        if pending:
+            ESIndexOperation.mark(self, self.storage_cluster_id, pending, "EXPIRED")
         logger.info("clean_index_v2: table_id->[%s] is process done.", self.table_id)
 
         return True
 
-    def clean_history_es_index(self):
+    def clean_history_es_index(self, *, mark_cluster_ids=()):
         """
         清理过期的写入别名及 index 的操作，支持对所有关联的集群进行清理。
         如果某个集群内不再存在该采集项的数据，则将对应的 StorageClusterRecord 中的 is_deleted 设置为 True。
@@ -4336,6 +4347,7 @@ class ESStorage(models.Model, StorageResultTable):
 
             # 跟踪是否集群中还存在该采集项相关的数据
             has_active_indices = False
+            pending = []
 
             # 遍历所有索引进行处理
             for index_name, alias_info in filter_result.items():
@@ -4404,6 +4416,9 @@ class ESStorage(models.Model, StorageResultTable):
                     index_name,
                     record.cluster_id,
                 )
+                if cluster_id in mark_cluster_ids:
+                    pending.append(index_name)
+                    continue
                 # 如果索引没有未过期的别名，直接删除索引
                 try:
                     es_client.indices.delete(index=index_name)
@@ -4424,6 +4439,10 @@ class ESStorage(models.Model, StorageResultTable):
                     )
                     continue
 
+            if pending:
+                ESIndexOperation.mark(self, cluster_id, pending, "HISTORY")
+                # 入队不能代替删除，留待后续扫描确认历史集群已清空。
+                continue
             # 如果当前集群中没有任何属于该采集项的未过期索引，则更新 StorageClusterRecord 为 is_deleted=True
             if not has_active_indices:
                 logger.info(
@@ -4749,7 +4768,42 @@ class ESStorage(models.Model, StorageResultTable):
 
         return filter_result
 
-    def reallocate_index(self):
+    def execute_index_operation(self, task, check_lease):
+        """队列只操作指定物理索引，不能重跑整表轮转。"""
+        name = task.index_name
+        client = es_tools.get_client(bk_tenant_id=self.bk_tenant_id, cluster_id=task.cluster_id)
+        if task.operation == ESIndexOperation.DELETE:
+            check_lease()
+            try:
+                client.indices.delete(index=name)
+            except (elasticsearch5.NotFoundError, elasticsearch.NotFoundError, elasticsearch6.NotFoundError):
+                # 上一次请求超时但 ES 已完成删除。
+                return False
+            return True
+
+        settings = self.warm_phase_settings
+        ilo = IndexList(client, index_names=[name])
+        ilo.filter_allocated(
+            key=settings["allocation_attr_name"],
+            value=settings["allocation_attr_value"],
+            allocation_type=settings["allocation_type"],
+        )
+        if not ilo.indices:
+            return False
+        check_lease()
+        self._allocate_indices(ilo)
+        return True
+
+    def _allocate_indices(self, ilo):
+        warm = self.warm_phase_settings
+        curator.Allocation(
+            ilo=ilo,
+            key=warm["allocation_attr_name"],
+            value=warm["allocation_attr_value"],
+            allocation_type=warm["allocation_type"],
+        ).do_action()
+
+    def reallocate_index(self, *, mark_only=False):
         """
         重新分配索引所在的节点
         """
@@ -4820,15 +4874,12 @@ class ESStorage(models.Model, StorageResultTable):
             ilo.indices,
         )
 
+        if mark_only:
+            ESIndexOperation.mark(self, self.storage_cluster_id, ilo.indices, "WARM")
+            return
+
         try:
-            # 执行 allocation 动作
-            allocation = curator.Allocation(
-                ilo=ilo,
-                key=allocation_attr_name,
-                value=allocation_attr_value,
-                allocation_type=allocation_type,
-            )
-            allocation.do_action()
+            self._allocate_indices(ilo)
         except curator.NoIndices:
             # 过滤后索引列表为空，则返回
             if not ilo.indices:

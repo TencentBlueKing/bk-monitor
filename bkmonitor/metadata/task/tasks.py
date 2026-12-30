@@ -28,7 +28,7 @@ from alarm_backends.core.cache.key import (
     SERVICE_LOCK_METADATA_CLEAN_DISABLE_ES_STORAGE,
     SERVICE_LOCK_METADATA_MANAGE_ES_STORAGE,
 )
-from alarm_backends.core.lock.service_lock import service_lock
+from alarm_backends.core.lock.service_lock import renewing_share_lock, service_lock
 from alarm_backends.service.scheduler.app import app
 from bkmonitor.utils.tenant import get_tenant_default_biz_id
 from constants.common import DEFAULT_TENANT_ID
@@ -54,6 +54,7 @@ from metadata.models.data_link.constants import (
     BKBASE_NAMESPACE_BK_MONITOR,
 )
 from metadata.models.data_link.data_link import DataLink
+from metadata.models.es_index_operation import maintenance_clusters
 from metadata.models.space.constants import EtlConfigs, SpaceTypes
 from metadata.models.space.space import Space
 from metadata.models.space.space_table_id_redis import SpaceTableIDRedis
@@ -307,6 +308,37 @@ def update_time_series_metrics(time_series_metrics):
             )
 
 
+@app.task(ignore_result=True, queue="celery_long_task_cron", acks_late=False)
+def execute_es_index_operation(cluster_id: int):
+    """目标集群每轮只处理一个物理索引，轮转锁不参与等待。"""
+    with renewing_share_lock(f"metadata_es_index_operation_{cluster_id}") as check_lease:
+        if (
+            check_lease is None
+            or cluster_id not in maintenance_clusters()
+            or cluster_id in settings.ES_CLUSTER_BLACKLIST
+        ):
+            return
+        policy = settings.ES_INDEX_MAINTENANCE_CONFIG.get("overrides", {}).get(str(cluster_id), {})
+        if policy.get("paused"):
+            return
+        task = models.ESIndexOperation.take_next(cluster_id, policy)
+        if task is None:
+            return
+
+        try:
+            storage = models.ESStorage.objects.filter(
+                bk_tenant_id=task.bk_tenant_id, table_id=task.table_id
+            ).first()
+            executed = storage and storage.execute_index_operation(task, check_lease)
+        except Exception as exc:
+            check_lease()
+            task.finish(type(exc).__name__)
+            logger.exception("ES index operation failed: cluster=%s task=%s status=%s", cluster_id, task.pk, task.status)
+        else:
+            check_lease()
+            task.finish(cancelled=not executed)
+
+
 # todo: es 索引管理，迁移至BMW
 @app.task(ignore_result=True, queue="celery_long_task_cron", acks_late=False)
 def manage_es_storage(storage_record_ids: list[int], cluster_id: int | None = None) -> None:
@@ -449,7 +481,7 @@ def _clean_disable_es_storage(es_storage):
         task_name="_clean_disable_es_storage", status=TASK_STARTED, process_target=es_storage.table_id
     ).inc()
     try:
-        es_storage.clean_index_v2()
+        es_storage.clean_index_v2(mark_only=es_storage.storage_cluster_id in maintenance_clusters())
         logger.info("_clean_disable_es_storage: table_id->[%s], clean index success", es_storage.table_id)
     except Exception as e:  # pylint: disable=broad-except
         logger.error(
@@ -504,7 +536,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
                 "manage_es_storage:table_id->[%s] does not use ES now, only clean historical ES indices",
                 es_storage.table_id,
             )
-            es_storage.clean_history_es_index()
+            es_storage.clean_history_es_index(mark_cluster_ids=maintenance_clusters())
             return
 
         # 先预创建各个时间段的index，
@@ -543,11 +575,13 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 清理过期的index
         logger.info("manage_es_storage:table_id->[%s] try to clean index", es_storage.table_id)
-        es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates)
+        mark_cluster_ids = maintenance_clusters()
+        mark_only = es_storage.storage_cluster_id in mark_cluster_ids
+        es_storage.clean_index_v2(cleanup_candidates=cleanup_candidates, mark_only=mark_only)
 
         # 清理历史ES集群中的过期Index
         logger.info("manage_es_storage:table_id->[%s] try to clean index in old es cluster", es_storage.table_id)
-        es_storage.clean_history_es_index()
+        es_storage.clean_history_es_index(mark_cluster_ids=mark_cluster_ids)
 
         # 清理过期快照
         logger.info("manage_es_storage:table_id->[%s] try to clean snapshot", es_storage.table_id)
@@ -555,7 +589,7 @@ def _manage_es_storage(es_storage: models.ESStorage):
 
         # 重新分配索引数据
         logger.info("manage_es_storage:table_id->[%s] try to reallocate index", es_storage.table_id)
-        es_storage.reallocate_index()
+        es_storage.reallocate_index(mark_only=mark_only)
 
         logger.info(f"manage_es_storage:es_storage->[{es_storage.table_id}] cron task success")
     except RetryError as e:

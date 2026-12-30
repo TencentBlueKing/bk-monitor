@@ -467,6 +467,7 @@ ADVANCED_OPTIONS = OrderedDict(
         ("OUTER_COLLOCTOR_HOST", slz.CharField(label="collector外网域名", default="")),
         ("ES_SERIAL_CLUSTER_LIST", slz.ListField(label="ES 串行集群列表", default=[])),
         ("ES_CLUSTER_BLACKLIST", slz.ListField(label="ES 黑名单集群列表", default=[])),
+        ("ES_INDEX_MAINTENANCE_CONFIG", slz.DictField(label="ES 索引集中维护配置", default={})),
         ("ENABLE_V2_ROTATION_ES_CLUSTER_IDS", slz.ListField(label="启用新版索引轮转的ES集群ID列表", default=[])),
         (
             "SYNC_BKBASE_META_BLACK_BIZ_ID_LIST",

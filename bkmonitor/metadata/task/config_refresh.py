@@ -31,6 +31,7 @@ from metadata.models.constants import NEED_REFRESH_DATA_IDS, DataIdCreatedFromSy
 from metadata.task.tasks import (
     bulk_check_and_delete_ds_consul_config,
     clean_disable_es_storage,
+    execute_es_index_operation,
     manage_es_storage,
 )
 from metadata.tools.constants import TASK_FINISHED_FAILURE, TASK_FINISHED_SUCCESS, TASK_STARTED
@@ -329,6 +330,20 @@ def refresh_kafka_topic_info():
             kafka_topic_info.topic,
             kafka_topic_info.partition,
         )
+
+
+def refresh_es_index_operations():
+    """只派发已接管且有积压的目标集群。"""
+    op = models.ESIndexOperation
+    clusters = settings.ES_INDEX_MAINTENANCE_CONFIG.get("cluster_ids", [])
+    if not clusters:
+        return
+    pending = op.objects.filter(cluster_id__in=clusters, status__in=[op.PENDING, op.RUNNING])
+    for cluster_id in pending.values_list("cluster_id", flat=True).distinct():
+        try:
+            execute_es_index_operation.delay(cluster_id)
+        except Exception:
+            logger.exception("Failed to dispatch ES index operation for cluster %s", cluster_id)
 
 
 @share_lock(identify="metadata_refreshESStorage", ttl=7200)

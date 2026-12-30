@@ -48,6 +48,7 @@ from .data_link import (  # noqa
     DorisStorageBindingConfig,
 )
 from .data_source import DataSource, DataSourceOption, DataSourceResultTable
+from .es_index_operation import ESIndexOperation
 from .es_snapshot import (
     EsSnapshot,
     EsSnapshotIndice,
@@ -130,6 +131,7 @@ __all__ = [
     "RedisStorage",
     "KafkaStorage",
     "StorageResultTable",
+    "ESIndexOperation",
     "ESStorage",
     "DorisStorage",
     "SurrealDBStorage",

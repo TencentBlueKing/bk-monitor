@@ -197,6 +197,6 @@ def test_manage_non_default_es_storage_only_cleans_history(mocker):
 
     _manage_es_storage(es_storage)
 
-    history_clean.assert_called_once_with()
+    history_clean.assert_called_once_with(mark_cluster_ids=[])
     for method_mock in forbidden_mocks:
         method_mock.assert_not_called()
