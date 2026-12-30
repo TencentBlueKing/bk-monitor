@@ -255,3 +255,69 @@ def test_single_tenant_vm_coverage(mocker, settings, sync):
     sync(bk_tenant_id="a")
     config = ClusterConfig.objects.get(bk_tenant_id="a", name="s1")
     assert config.origin_config["vm_query"]["coverage_by_host"] == {"strategy.invalid": ["s1"]}
+
+
+@pytest.mark.django_db(databases="__all__")
+@pytest.mark.parametrize("sync", [_init_bkbase_cluster, refresh_bkbase_cluster_info])
+@pytest.mark.parametrize("scenario", ["refresh", "empty_query", "failed_query", "empty_storage", "failed_storage"])
+def test_removed_vm_storage_coverage(mocker, settings, sync, scenario):
+    settings.ENABLE_MULTI_TENANT_MODE = True
+    vm = next(config for config in BKBASE_V4_KIND_STORAGE_CONFIGS if config["cluster_type"] == ClusterInfo.TYPE_VM)
+    mocker.patch(f"{sync.__module__}.BKBASE_V4_KIND_STORAGE_CONFIGS", [vm])
+    client = fakeredis.FakeRedis()
+    mocker.patch("metadata.models.storage.RedisTools", return_value=mocker.Mock(client=client))
+    spec = {
+        "insertHost": "write.invalid",
+        "insertPort": 8480,
+        "selectHost": "read.invalid",
+        "selectPort": 8481,
+        "user": uuid4().hex,
+        "password": uuid4().hex,
+    }
+    names = ["keep", "removed"]
+
+    def list_resources(bk_tenant_id, namespace, kind):
+        if kind == "vmqueryclusters":
+            if second and scenario == "failed_query":
+                raise RuntimeError
+            if second and scenario == "empty_query":
+                return []
+            return [
+                {
+                    "metadata": {"name": "query", "namespace": namespace, "tenant": bk_tenant_id},
+                    "spec": {"clusterDomain": "read.invalid", "monitorStorageClusters": names},
+                }
+            ]
+        if second and scenario == "failed_storage":
+            raise RuntimeError("storage unavailable")
+        return [{"metadata": {"name": name, "namespace": namespace}, "spec": spec} for name in names]
+
+    def publish():
+        ClusterInfo.refresh_redis_storage_config()
+        return {
+            (c.bk_tenant_id, c.cluster_name): json.loads(client.get(f"{ClusterInfo.REDIS_PREFIX_KEY}:{c.pk}"))
+            for c in ClusterInfo.objects.filter(cluster_type=ClusterInfo.TYPE_VM)
+        }
+
+    mocker.patch("metadata.task.bkbase.api.bkdata.list_data_link", side_effect=list_resources)
+    second = False
+    sync("a")
+    sync("b")
+    expected = publish()
+    for tenant in ("a", "b"):
+        for name in names:
+            assert expected[tenant, name]["vm_query"]["coverage_by_host"] == {"read.invalid": names}
+
+    second = True
+    names = [] if scenario == "empty_storage" else ["keep"]
+    if scenario == "failed_storage":
+        with pytest.raises(RuntimeError, match="storage unavailable"):
+            sync("a")
+    else:
+        sync("a")
+        del expected["a", "removed"]["vm_query"]["coverage_by_host"]
+        if scenario == "refresh":
+            expected["a", "keep"]["vm_query"]["coverage_by_host"] = {"read.invalid": names}
+        else:
+            del expected["a", "keep"]["vm_query"]["coverage_by_host"]
+    assert publish() == expected

@@ -8,7 +8,11 @@ from constants.common import DEFAULT_TENANT_ID
 from core.drf_resource import api
 from metadata.models import ClusterInfo
 from metadata.models.data_link.data_link_configs import ClusterConfig
-from metadata.task.bkbase import sync_bkbase_cluster_info, sync_bkbase_vm_query_clusters
+from metadata.task.bkbase import (
+    clear_removed_vm_storage_coverage,
+    sync_bkbase_cluster_info,
+    sync_bkbase_vm_query_clusters,
+)
 from metadata.task.constants import BKBASE_V4_KIND_STORAGE_CONFIGS
 from metadata.task.sync_space import sync_bkcc_space
 from metadata.task.tasks import (
@@ -145,6 +149,8 @@ def _init_bkbase_cluster(bk_tenant_id: str):
                     cluster_type=storage_config["cluster_type"],
                     coverage_by_host=coverage,
                 )
+        if storage_config["cluster_type"] == ClusterInfo.TYPE_VM and clusters is not None:
+            clear_removed_vm_storage_coverage(bk_tenant_id, storage_config["namespace"], clusters)
 
     # 检查并设置vm默认集群
     vm_clusters = ClusterInfo.objects.filter(bk_tenant_id=bk_tenant_id, cluster_type=ClusterInfo.TYPE_VM)

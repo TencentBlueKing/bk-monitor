@@ -305,6 +305,19 @@ def watch_bkbase_meta_redis(redis_conn, key_pattern, runtime_limit=86400):
     logger.info("watch_bkbase_meta_redis: Task completed after reaching runtime limit.")
 
 
+def clear_removed_vm_storage_coverage(bk_tenant_id: str, namespace: str, clusters: list[dict[str, Any]]):
+    """初始化和手动刷新保留旧直查入口，仅清除本轮列表之外的覆盖信息。"""
+    names = [cluster["metadata"]["name"] for cluster in clusters]
+    removed = ClusterConfig.objects.filter(
+        bk_tenant_id=bk_tenant_id, namespace=namespace, kind=DataLinkKind.VMSTORAGE.value
+    ).exclude(name__in=names)
+    for config in removed:
+        query = (config.origin_config or {}).get("vm_query")
+        if query and "coverage_by_host" in query:
+            del query["coverage_by_host"]
+            config.save(update_fields=["origin_config", "update_time"])
+
+
 def sync_bkbase_vm_query_clusters(
     bk_tenant_id: str, namespace: str = BKBASE_NAMESPACE_BK_MONITOR
 ) -> dict[str, list[str]]:
