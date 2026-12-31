@@ -1603,7 +1603,10 @@ def _pod_event_target(info: dict[str, Any]) -> dict[str, str] | None:
     }
     target = {"kind": "Pod"}
     for row in info.get("dimensions") or []:
-        if not isinstance(row, dict) or not (key := aliases.get(str(row.get("key")))):
+        if not isinstance(row, dict):
+            continue
+        raw_key = row.get("key")
+        if not isinstance(raw_key, str) or not (key := aliases.get(raw_key.removeprefix("tags."))):
             continue
         value = row.get("value")
         if not isinstance(value, str) or (key in target and target[key] != value):
@@ -1652,7 +1655,7 @@ def _fetch_pod_events(session, actor, bk_biz_id, target, start, end, deadline):
         status, catalog = read("list_events", {**source, "return_dimensions": False})
         if status != "ok":
             return {"status": status}
-        if catalog.get("host_truncation") or not isinstance(catalog.get("data"), list):
+        if not isinstance(catalog, dict) or catalog.get("host_truncation") or not isinstance(catalog.get("data"), list):
             return {"status": "unavailable"}
         # The event catalog identifies cluster-specific tables by the exact trailing cluster ID.
         tables = [
@@ -1684,11 +1687,14 @@ def _fetch_pod_events(session, actor, bk_biz_id, target, start, end, deadline):
 
 def _project_pod_events(response, status, target, start, end, tenant_id, bk_biz_id):
     """Recheck raw dimensions and timestamps before showing any event text."""
+    if not isinstance(response, dict):
+        return {"status": "unavailable"}
     data = response.get("data")
     if not isinstance(data, dict) or not isinstance(data.get("list"), list):
         return {"status": "unavailable"}
 
     items = []
+    raw_namespaces = []
     for row in data["list"][:3]:
         if not isinstance(row, dict):
             continue
@@ -1705,26 +1711,40 @@ def _project_pod_events(response, status, target, start, end, tenant_id, bk_biz_
         ):
             return {"status": "permission_denied"}
         ts = raw.get("time")
-        if type(ts) is not int or not start <= (ts / 1000 if ts > 10_000_000_000 else ts) <= end:
+        if type(ts) is not int or ts <= 0:
             continue
+        ts_sec = ts // 1000 if ts > 10_000_000_000 else ts
+        if not (start <= ts_sec <= end):
+            continue
+        raw_ns = raw.get("dimensions.namespace")
+        raw_namespaces.append(
+            raw_ns
+            if isinstance(raw_ns, str)
+            and len(raw_ns) <= 63
+            and re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", raw_ns)
+            else ""
+        )
         items.append(
             {
                 "time": format_shanghai_iso(ts),
                 "event_name": _sanitize_evidence_text(raw.get("event_name"), max_length=80),
                 "type": _sanitize_evidence_text(raw.get("dimensions.type"), max_length=24),
-                "namespace": _sanitize_evidence_text(raw.get("dimensions.namespace"), max_length=63),
+                "namespace": _sanitize_evidence_text(raw_ns, max_length=63),
                 "content": _sanitize_evidence_text(raw.get("event.content")),
             }
         )
     total = data.get("total")
-    if "namespace" not in target and len({item["namespace"] for item in items}) > 1:
-        return {"status": "insufficient_correlation"}
-    if (
-        response.get("host_truncation")
+    is_partial = (
+        bool(response.get("host_truncation"))
         or len(items) != len(data["list"])
         or type(total) is not int
         or total != len(items)
+    )
+    if "namespace" not in target and (
+        is_partial or any(not ns for ns in raw_namespaces) or len(set(raw_namespaces)) > 1
     ):
+        return {"status": "insufficient_correlation"}
+    if is_partial:
         status = "partial"
     elif not items and status == "ok":
         status = "empty"

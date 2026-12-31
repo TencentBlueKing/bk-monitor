@@ -633,12 +633,37 @@ def test_pod_events_reject_mismatched_detail(pod_evidence, field, value):
         {"bcs_cluster_id": "BCS-K8S-00000"},
         {"bcs_cluster_id": "BCS-K8S-00000", "pod": 'x" OR *'},
         {"bcs_cluster_id": "BCS-K8S-00000", "pod": "a", "pod_name": "b"},
+        {"tags.bcs_cluster_id": "BCS-K8S-00000", "pod": "a", "tags.pod": "b"},
+        {"tags.tags.bcs_cluster_id": "BCS-K8S-00000", "tags.pod": "synth-worker-pod-1"},
     ],
 )
 def test_pod_events_no_fanout_without_exact_target(pod_evidence, dimensions):
     pod_evidence.dimensions = dimensions
     assert pod_evidence.run()["k8s_events"] == {"status": "not_applicable"}
     assert not pod_evidence.checks and not pod_evidence.calls
+
+
+def test_pod_events_accept_tags_prefixed_alert_dimensions_and_subsecond_upper_bound(pod_evidence):
+    pod_evidence.dimensions = {
+        "tags.bcs_cluster_id": "BCS-K8S-00000",
+        "tags.pod": "synth-worker-pod-1",
+        "pod_name": "synth-worker-pod-1",
+        "tags.namespace": "test",
+    }
+    # Event at 1704124920500ms falls within the final second of latest_time=1704124920 (or 1704124920800ms).
+    pod_evidence.rows = [_pod_event(time=1704124920500)]
+    events = pod_evidence.run()["k8s_events"]
+    assert events["status"] == "ok" and len(events["items"]) == 1
+    assert set(pod_evidence.calls[-1][1]["query_string"].split(" AND ")) == {
+        'dimensions.kind:"Pod"',
+        'dimensions.name:"synth-worker-pod-1"',
+        'dimensions.bcs_cluster_id:"BCS-K8S-00000"',
+        'dimensions.namespace:"test"',
+    }
+    # Next whole second (end + 1) in milliseconds must still be rejected.
+    pod_evidence.rows = [_pod_event(time=1704124921000), _pod_event(time=1704124920999)]
+    bounded = pod_evidence.run()["k8s_events"]
+    assert bounded["status"] == "partial" and len(bounded["items"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -673,10 +698,35 @@ def test_pod_events_fail_closed_on_mismatched_row_scope(pod_evidence, scope):
     assert pod_evidence.run()["k8s_events"] == {"status": "permission_denied"}
 
 
-def test_pod_events_no_namespace_rejects_ambiguous_rows(pod_evidence):
+def test_pod_events_no_namespace_rejects_ambiguous_truncated_or_missing_namespace_rows(monkeypatch, pod_evidence):
     del pod_evidence.dimensions["namespace"]
+    # Unambiguous non-truncated rows sharing one valid namespace remain usable.
+    pod_evidence.rows = [_pod_event(), _pod_event(time=1704124805000)]
+    assert pod_evidence.run()["k8s_events"]["status"] == "ok"
+
+    # Cross-namespace rows in first 3 items must fail closed.
     pod_evidence.rows = [_pod_event(), _pod_event(**{"dimensions.namespace": "other"})]
     assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+
+    # Missing or blank namespace on any returned event cannot prove Pod uniqueness.
+    for bad_ns in ("", None, "Invalid_NS"):
+        pod_evidence.rows = [_pod_event(**{"dimensions.namespace": bad_ns})]
+        assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+
+    # Truncated result (total > 3) could hide another namespace in uninspected events.
+    pod_evidence.rows = [_pod_event(time=1704124800 + i) for i in range(4)]
+    assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+
+    # Non-dict catalog response degrades cleanly to unavailable without AttributeError.
+    from ai_whale.mcp import alert_evidence as ae
+
+    orig_invoke = ae._invoke_tool
+    monkeypatch.setattr(
+        ae,
+        "_invoke_tool",
+        lambda sess, payload: ("ok", None) if payload["tool_name"] == "list_events" else orig_invoke(sess, payload),
+    )
+    assert pod_evidence.run()["k8s_events"] == {"status": "unavailable"}
 
 
 def test_pod_events_empty_and_capped_results(pod_evidence):
