@@ -931,18 +931,13 @@ class ClusterInfo(models.Model):
 
     @classmethod
     def refresh_consul_storage_config(cls):
-        """发布与 Redis 相同的查询配置，在通知重载前清理已删除集群。"""
+        """仅刷新现有集群的查询配置，保留 Consul 中的历史集群键。"""
         consul = consul_tools.HashConsul()
         prefix = f"{cls.CONSUL_PREFIX_PATH}/"
         configs = cls._storage_configs()
         for cluster_id, value in configs.items():
             consul.put(key=f"{prefix}{cluster_id}", value=value)
 
-        _, keys = consul.list_keys(prefix)
-        expected = {f"{prefix}{cluster_id}" for cluster_id in configs}
-        for key in keys or []:
-            if key.removeprefix(prefix).isdigit() and key not in expected:
-                consul.delete(key)
         consul.put(key=cls.CONSUL_VERSION_PATH, value={"time": time.time()})
         logger.info("refreshed storage consul config: count=%s", len(configs))
 

@@ -26,13 +26,23 @@ from metadata.task.tenant import _init_bkbase_cluster
 
 @pytest.fixture
 def consul_storage(mocker):
-    prefix = f"{ClusterInfo.CONSUL_PREFIX_PATH}/"
-    values = {prefix + "999999999": {}, prefix + "other": {}}
+    values = {}
     consul = mocker.patch("metadata.models.storage.consul_tools.HashConsul").return_value
     consul.put.side_effect = lambda key, value: values.update({key: value})
-    consul.list_keys.side_effect = lambda key: (1, [k for k in values if k.startswith(key)])
-    consul.delete.side_effect = values.pop
-    return values
+    yield values
+    consul.list_keys.assert_not_called()
+    consul.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_consul_refresh_preserves_historical_storage(consul_storage):
+    key = f"{ClusterInfo.CONSUL_PREFIX_PATH}/999999999"
+    consul_storage[key] = {"address": "http://historical.invalid:8480"}
+
+    ClusterInfo.refresh_consul_storage_config()
+
+    assert consul_storage[key] == {"address": "http://historical.invalid:8480"}
+    assert ClusterInfo.CONSUL_VERSION_PATH in consul_storage
 
 
 @pytest.mark.django_db(databases="__all__")
@@ -96,8 +106,6 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update, consul_storage
         assert set(cluster.default_settings) == {"retention_time", "bk_biz_id"}
 
     refresh()
-    assert f"{ClusterInfo.CONSUL_PREFIX_PATH}/999999999" not in consul_storage
-    assert f"{ClusterInfo.CONSUL_PREFIX_PATH}/other" in consul_storage
     assert ClusterInfo.CONSUL_VERSION_PATH in consul_storage
     check_auth(original)
     first = storage("a")
