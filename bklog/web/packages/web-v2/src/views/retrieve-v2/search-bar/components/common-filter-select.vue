@@ -318,6 +318,7 @@
       font-size: 12px;
       color: #313238;
       text-overflow: ellipsis;
+      white-space: nowrap;
       border-top-left-radius: 3px;
       border-bottom-left-radius: 3px;
       border-left: 1px solid #dbdde1;
