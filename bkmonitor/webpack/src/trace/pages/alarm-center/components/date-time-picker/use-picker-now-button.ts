@@ -33,8 +33,8 @@ import { getTimezone } from '../../utils/time';
 const NOW_BUTTON_CLASS = 'issue-picker-now-btn';
 
 /** 将指定日期选择器时间面板的时/分/秒切换为当前时间 */
-export async function applyCurrentTimeToPicker(popperClass: string) {
-  const popper = document.querySelector(`.${popperClass}`);
+export async function applyCurrentTimeToPicker(popperOrClass: Element | string) {
+  const popper = typeof popperOrClass === 'string' ? document.querySelector(`.${popperOrClass}`) : popperOrClass;
   if (!popper) return;
   const now = dayjs().tz(getTimezone());
   const values = [now.format('HH'), now.format('mm'), now.format('ss')];
@@ -72,7 +72,10 @@ export function usePickerNowButton(popperClass: string) {
       button.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
-        void applyCurrentTimeToPicker(popperClass);
+        const popper = header.closest(`.${popperClass}`);
+        if (popper) {
+          void applyCurrentTimeToPicker(popper);
+        }
       });
       header.appendChild(button);
     });

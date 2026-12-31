@@ -72,12 +72,21 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   const resultShieldError = shallowRef<null | string>(null);
   /** 跟进提交失败状态（控制失败提示框与重试按钮） */
   const submitError = shallowRef(false);
-  /** 新建 Issue 幂等键（失败重试沿用，重置/成功后清空） */
+  /** 新建 Issue 幂等键（仅同一表单失败重试沿用，放弃或修改后重置） */
   let createRequestId = '';
+  /** 上一次新建提交的表单签名 */
+  let lastCreateRequestKey = '';
 
-  /** 关闭失败提示 */
+  /** 清空新建 Issue 幂等键 */
+  function resetCreateRequestId() {
+    createRequestId = '';
+    lastCreateRequestKey = '';
+  }
+
+  /** 关闭失败提示并重置本次幂等键 */
   function clearSubmitError() {
     submitError.value = false;
+    resetCreateRequestId();
   }
 
   /**
@@ -98,14 +107,17 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     submitError.value = true;
     const errorObj = toRecord(error);
     const data = toRecord(errorObj.data);
+    const nestedData = toRecord(data.data);
     const response = toRecord(errorObj.response);
     const responseData = toRecord(response.data);
-    const code = errorObj.code ?? data.code ?? responseData.code;
-    if (Number(code) === 3337109) {
+    const nestedResponseData = toRecord(responseData.data);
+    const code = pickNumericCode(errorObj.code, data.code, nestedData.code, responseData.code, nestedResponseData.code);
+    if (code === 3337109) {
       Message({ theme: 'error', message: t('该 Issue 已合并，请关联主 Issue') });
       return;
     }
-    const serverMessage = data.message ?? responseData.message ?? errorObj.message;
+    const serverMessage =
+      data.message ?? nestedData.message ?? responseData.message ?? nestedResponseData.message ?? errorObj.message;
     Message({
       theme: 'error',
       message:
@@ -113,12 +125,22 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     });
   }
 
-  /** 获取本次新建 Issue 的幂等键 */
-  function getCreateRequestId(): string {
-    if (!createRequestId) {
+  /** 获取本次新建 Issue 的幂等键（同一表单重试复用，内容变化则重新生成） */
+  function getCreateRequestId(retryKey: string): string {
+    if (!createRequestId || lastCreateRequestKey !== retryKey) {
       createRequestId = generateClientRequestId();
+      lastCreateRequestKey = retryKey;
     }
     return createRequestId;
+  }
+
+  /** 构造新建 Issue 表单签名，用于判断是否为同一次提交重试 */
+  function buildCreateRequestKey(data: CreateIssueFormData): string {
+    return JSON.stringify({
+      expected_resolve_time: data.expected_resolve_time,
+      remind_receivers: data.remind_receivers,
+      shield: data.shield,
+    });
   }
 
   /** 新建 Issue 失败提示 */
@@ -126,19 +148,24 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     submitError.value = true;
     const errorObj = toRecord(error);
     const data = toRecord(errorObj.data);
+    const nestedData = toRecord(data.data);
     const response = toRecord(errorObj.response);
     const responseData = toRecord(response.data);
-    const code = errorObj.code ?? data.code ?? responseData.code;
+    const nestedResponseData = toRecord(responseData.data);
+    const code = pickNumericCode(errorObj.code, data.code, nestedData.code, responseData.code, nestedResponseData.code);
     const status = errorObj.status ?? response.status;
-    if (Number(code) === 3327015 || Number(status) === 404) {
+    if (code === 3327015 || Number(status) === 404) {
       Message({ theme: 'error', message: t('无法定位该告警') });
       return;
     }
-    if (data.issue_id || responseData.issue_id) {
+    const issueId =
+      data.issue_id || nestedData.issue_id || responseData.issue_id || nestedResponseData.issue_id;
+    if (code === 3327016 || Boolean(issueId)) {
       Message({ theme: 'error', message: t('Issue 已创建但关联失败，请重试') });
       return;
     }
-    const serverMessage = data.message ?? responseData.message ?? errorObj.message;
+    const serverMessage =
+      data.message ?? nestedData.message ?? responseData.message ?? nestedResponseData.message ?? errorObj.message;
     Message({
       theme: 'error',
       message:
@@ -164,15 +191,20 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   }
 
   /** 从告警新建 Issue */
-  async function submitCreate(data: CreateIssueFormData, displayInfo?: CreateIssueDisplayInfo) {
+  async function submitCreate(
+    data: CreateIssueFormData,
+    displayInfo?: CreateIssueDisplayInfo,
+    requestKey?: string
+  ) {
     if (submitLoading.value) return;
     submitError.value = false;
     submitLoading.value = true;
     try {
+      const retryKey = requestKey || buildCreateRequestKey(data);
       const payload: CreateIssueRequest = {
         bk_biz_id: Number(props.bizId),
         alert_id: props.alertId,
-        client_request_id: getCreateRequestId(),
+        client_request_id: getCreateRequestId(retryKey),
         expected_resolve_time: data.expected_resolve_time,
         remind_receivers: data.remind_receivers.map(({ type, id }) => ({ type, id })),
         shield: data.shield,
@@ -276,7 +308,7 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     };
     resultShieldError.value = null;
     submitError.value = false;
-    createRequestId = '';
+    resetCreateRequestId();
   }
 
   /** 重置提交状态 */
@@ -313,4 +345,14 @@ function generateClientRequestId(): string {
     return window.crypto.randomUUID();
   }
   return `followup-${Date.now()}-${Math.random().toString(16).slice(2, 10)}${Math.random().toString(16).slice(2, 10)}`;
+}
+
+/** 从错误/响应层级中提取首个数值型业务码 */
+function pickNumericCode(...values: unknown[]): null | number {
+  for (const value of values) {
+    if (value === null || value === undefined || value === '') continue;
+    const code = Number(value);
+    if (Number.isFinite(code)) return code;
+  }
+  return null;
 }

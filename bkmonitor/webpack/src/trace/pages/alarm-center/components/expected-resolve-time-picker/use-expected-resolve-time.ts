@@ -174,11 +174,15 @@ export function useExpectedResolveTime(options: UseExpectedResolveTimeOptions = 
   /** 校验当前选择，并同步最新结果 */
   function validate(): boolean {
     if (isQuickMode(mode.value)) {
-      if (timestamp.value === null) {
-        syncTimestamp(true);
+      syncTimestamp(true);
+      if (timestamp.value === null || timestamp.value <= getNowUnix()) {
+        timestamp.value = null;
+        options.onChange?.(null);
+        errorMessage.value = t('预期解决时间需晚于当前时间');
+        return false;
       }
       clearError();
-      return timestamp.value !== null;
+      return true;
     }
 
     if (mode.value === 'nextDay') {

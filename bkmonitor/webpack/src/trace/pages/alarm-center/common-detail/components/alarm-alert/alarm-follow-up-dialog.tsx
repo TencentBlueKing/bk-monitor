@@ -129,9 +129,14 @@ export default defineComponent({
       return formRef?.getFormData?.() ?? null;
     }
 
+    /** 获取新建 Issue 表单语义标识 */
+    function getCreateRequestKey() {
+      return formRef?.getRequestKey?.() ?? '';
+    }
+
     /** 确认关联 / 新建 Issue */
     function handleConfirm() {
-      void flow.handleConfirm(validateCurrentSelection, getCreateFormData);
+      void flow.handleConfirm(validateCurrentSelection, getCreateFormData, getCreateRequestKey);
     }
 
     /** 弹窗外壳参数（标题、宽度、样式类） */

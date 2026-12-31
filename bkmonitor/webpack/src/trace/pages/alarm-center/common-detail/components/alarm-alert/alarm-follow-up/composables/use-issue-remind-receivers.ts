@@ -281,15 +281,6 @@ export function useIssueRemindReceivers(config: UseIssueRemindReceiversOptions) 
     debouncedLoadUsers.cancel();
   }
 
-  /** 切换下拉显隐 */
-  function toggleDropdown() {
-    if (open.value) {
-      closeDropdown();
-    } else {
-      openDropdown();
-    }
-  }
-
   /** 搜索输入 */
   function handleSearchChange(value: unknown) {
     keyword.value = value === null || value === undefined ? '' : String(value);

@@ -215,6 +215,22 @@ export default defineComponent({
       };
     }
 
+    /** 获取表单语义标识，用于失败重试幂等键（不包含快捷期限自动重算的时间） */
+    function getRequestKey(): string {
+      const shield = shieldState.value;
+      return JSON.stringify({
+        deadline: deadlineRef?.getRequestKey?.() ?? '',
+        remindReceivers: remindReceivers.value.map(item => ({ id: item.id, type: item.type })),
+        shield: {
+          description: shield.description,
+          dimensionKeys: shield.dimension_keys,
+          enabled: shield.enabled,
+          endTime: shield.end_time_manual ? shield.end_time : 'follow-expected',
+          endTimeManual: shield.end_time_manual,
+        },
+      });
+    }
+
     return {
       t,
       expectedResolveTime,
@@ -224,8 +240,9 @@ export default defineComponent({
       setRemindReceiversRef,
       setShieldRef,
       validate,
-      reset,
       getFormData,
+      getRequestKey,
+      reset,
     };
   },
   render() {

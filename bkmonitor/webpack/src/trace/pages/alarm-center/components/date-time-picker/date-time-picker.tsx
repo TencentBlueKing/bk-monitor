@@ -23,7 +23,7 @@
 * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 * IN THE SOFTWARE.
 */
-import { type PropType, defineComponent, shallowRef, watch } from 'vue';
+import { type PropType, defineComponent, getCurrentInstance, shallowRef, watch } from 'vue';
 
 import { DatePicker } from 'bkui-vue';
 
@@ -73,7 +73,10 @@ export default defineComponent({
     openChange: (open: boolean) => typeof open === 'boolean',
   },
   setup(props, { emit }) {
-    usePickerNowButton(PICKER_POPPER_CLASS);
+    const instanceUid = getCurrentInstance()?.uid ?? Math.random().toString(36).slice(2, 10);
+    const uniquePopperClass = `${PICKER_POPPER_CLASS}-${instanceUid}`;
+    const popperClass = `${PICKER_POPPER_CLASS} ${uniquePopperClass}`;
+    usePickerNowButton(uniquePopperClass);
     /** 日历草稿值（点击确定后才向外提交） */
     const draft = shallowRef(props.modelValue || '');
     /** 日期选择器实例 */
@@ -150,6 +153,7 @@ export default defineComponent({
 
     return {
       draft,
+      popperClass,
       setPickerRef,
       handleChange,
       handleConfirm,
@@ -167,7 +171,7 @@ export default defineComponent({
         behavior={this.behavior || undefined}
         clearable={false}
         disabledDate={this.handleDisabledDate}
-        extPopoverCls={PICKER_POPPER_CLASS}
+        extPopoverCls={this.popperClass}
         format='yyyy-MM-dd HH:mm'
         modelValue={this.draft}
         placeholder={this.placeholder}

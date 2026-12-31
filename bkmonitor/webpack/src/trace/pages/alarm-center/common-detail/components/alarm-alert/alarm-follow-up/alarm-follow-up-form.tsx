@@ -123,6 +123,11 @@ export default defineComponent({
       return createRef?.getFormData?.() ?? null;
     }
 
+    /** 获取新建 Issue 表单语义标识 */
+    function getRequestKey() {
+      return createRef?.getRequestKey?.() ?? '';
+    }
+
     /** 重置新建 Issue 表单 */
     function reset() {
       createRef?.reset?.();
@@ -160,6 +165,7 @@ export default defineComponent({
       setSelectRef,
       setCreateRef,
       getFormData,
+      getRequestKey,
       validate,
       reset,
       handleFormModeChange,

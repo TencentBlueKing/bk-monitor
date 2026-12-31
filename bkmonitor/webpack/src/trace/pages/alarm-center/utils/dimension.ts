@@ -27,7 +27,13 @@ import type { IDimension } from '../typings';
 
 /** 格式化维度展示文案 */
 export function formatDimension(item: IDimension): string {
-  const key = item.display_key || item.key || '';
-  const value = item.display_value || item.value || '';
+  const key = pickDimensionText(item.display_key, item.key);
+  const value = pickDimensionText(item.display_value, item.value);
   return `${key}（${value}）`;
+}
+
+/** 优先取值，仅在 null/undefined/空串时回退，保留 0/false */
+function pickDimensionText(primary: unknown, fallback: unknown): string {
+  const value = primary === null || primary === undefined || primary === '' ? fallback : primary;
+  return value === null || value === undefined ? '' : String(value);
 }

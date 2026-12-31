@@ -78,12 +78,12 @@ export function useDimensionTransfer(options: UseDimensionTransferOptions) {
   /** 按当前已选维度重新计算待选列表 */
   function rebuildPendingFields() {
     const selectedKeys = new Set(selectedFields.value.map(item => normalizeKey(item.key)));
-    pendingFields.value = (options.fields() || []).filter(item => !selectedKeys.has(normalizeKey(item.key)));
+    pendingFields.value = getUniqueFields(options.fields() || []).filter(item => !selectedKeys.has(normalizeKey(item.key)));
   }
 
   /** 按 props.fields + props.value 重建待选/已选列表 */
   function rebuildFromProps() {
-    const fields = options.fields() || [];
+    const fields = getUniqueFields(options.fields() || []);
     const selectedKeys = Array.isArray(options.value()) ? options.value() : [];
     const fieldMap = new Map<string, IDimension>();
     for (const item of fields) {
@@ -110,7 +110,7 @@ export function useDimensionTransfer(options: UseDimensionTransferOptions) {
 
   /** fields 更新时：保留槽位顺序，用最新 fields 刷新项并剔除不存在的 key */
   function refreshFromFields() {
-    const fields = options.fields() || [];
+    const fields = getUniqueFields(options.fields() || []);
     const fieldMap = new Map<string, IDimension>();
     for (const item of fields) {
       const key = normalizeKey(item.key);
@@ -156,15 +156,6 @@ export function useDimensionTransfer(options: UseDimensionTransferOptions) {
     () => {
       if (options.show()) {
         refreshFromFields();
-      }
-    }
-  );
-
-  watch(
-    () => options.value(),
-    () => {
-      if (options.show()) {
-        rebuildFromProps();
       }
     }
   );
@@ -215,19 +206,34 @@ export function useDimensionTransfer(options: UseDimensionTransferOptions) {
     rebuildPendingFields();
   }
 
-  /** 全部添加：所有待选项移入已选列表 */
+  /** 全部添加：保留当前已选顺序与占位，补齐其余待选项 */
   function handleAddAll() {
-    selectedSlots.value = (options.fields() || []).map(item => ({
-      key: normalizeKey(item.key),
-      item: cloneDimension(item),
-    }));
+    const fields = getUniqueFields(options.fields() || []);
+    const fieldMap = new Map(fields.map(item => [normalizeKey(item.key), item]));
+    const nextSlots: DimensionSlot[] = [];
+    const addedKeys = new Set<string>();
+    for (const slot of selectedSlots.value) {
+      const key = normalizeKey(slot.key);
+      if (!key || addedKeys.has(key)) continue;
+      const field = fieldMap.get(key);
+      if (!field) continue;
+      nextSlots.push({ key, item: cloneDimension(field) });
+      addedKeys.add(key);
+    }
+    for (const field of fields) {
+      const key = normalizeKey(field.key);
+      if (!key || addedKeys.has(key)) continue;
+      nextSlots.push({ key, item: cloneDimension(field) });
+      addedKeys.add(key);
+    }
+    selectedSlots.value = nextSlots;
     pendingFields.value = [];
   }
 
-  /** 全部移除：已选列表清空，所有维度回到待选列表 */
+  /** 全部移除：已选列表清空，去重后的全部维度回到待选列表 */
   function handleRemoveAll() {
     selectedSlots.value = [];
-    pendingFields.value = (options.fields() || []).map(cloneDimension);
+    pendingFields.value = getUniqueFields(options.fields() || []).map(cloneDimension);
   }
 
   return {
@@ -265,6 +271,17 @@ function filterDimensionFields(keyword: string, fields: IDimension[]): IDimensio
       normalizeKey(value).toLocaleLowerCase().includes(searchText)
     );
   });
+}
+
+/** 过滤空 key 并按首次出现顺序去重 */
+function getUniqueFields(fields: IDimension[]): IDimension[] {
+  const fieldMap = new Map<string, IDimension>();
+  for (const item of fields) {
+    const key = normalizeKey(item?.key);
+    if (!key || fieldMap.has(key)) continue;
+    fieldMap.set(key, item);
+  }
+  return Array.from(fieldMap.values());
 }
 
 /** 统一维度 key 字符串比较 */
