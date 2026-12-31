@@ -390,6 +390,9 @@ ES/Doris 仅实际下发字段发生变化时触发同步。只修改 `custom_op
 它不依赖 `ClusterInfo` 或 `ClusterConfig`，也不参与 DataLink 编排、下发和远端删除。
 `metadata.name` 与 `spec.clusterName` 分别保存在 `name` 和 `cluster_name`。
 
+定时集群同步、租户初始化和手动刷新复用 `sync_bkbase_vm_query_clusters`。按租户和命名空间在独立事务内更新，成功拉取后将已移除的资源标为 Terminated。读取、解析或写入失败时保留上次镜像，跳过本轮覆盖信息，继续同步其他集群。
+Admin 使用 `datalink.component_list` 和 `datalink.component_detail` 读取镜像，按需通过 `datalink.component_config` 读取实时配置。VM 原生查询仍按 VMStorage 选择端点。
+
 ---
 
 ## 10. 常见问题与排障
