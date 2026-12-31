@@ -508,8 +508,12 @@ def test_graph_chart_handles_empty_single_and_evenly_sampled_series():
 
 @pytest.fixture
 def pod_evidence(monkeypatch):
+    import re
     from ai_agent.services import observability_tools as obs
+    from kernel_api.resource.event import SearchEventLogResource
     from kernel_api.unified_mcp import permissions
+    from monitor_web.data_explorer.event.resources import EventLogsResource
+    from monitor_web.data_explorer.event.utils import get_qs_from_req_data
 
     case = SimpleNamespace(
         dimensions={"bcs_cluster_id": "BCS-K8S-00000", "pod": "synth-worker-pod-1", "namespace": "test"},
@@ -519,6 +523,7 @@ def pod_evidence(monkeypatch):
         calls=[],
         checks=[],
         denied=None,
+        enforce_storage_query=True,
     )
 
     def check(tool, request, biz, context, **kwargs):
@@ -533,7 +538,37 @@ def pod_evidence(monkeypatch):
         case.calls.append((tool, args))
         if tool == "list_events":
             return case.catalog
-        return {"list": case.rows, "total": len(case.rows)}
+        if not case.enforce_storage_query:
+            return {"list": case.rows, "total": len(case.rows)}
+        # Validate through real SearchEventLogResource + EventLogsResource + get_qs_from_req_data
+        # and apply ES DataSource._get_queryset's exact [start_time_ms, end_time_ms) & dimension filters.
+        validated = SearchEventLogResource().validate_request_data(args)
+        query_cfg = SearchEventLogResource._build_query_config(validated)
+        logs_req = EventLogsResource().validate_request_data(
+            {
+                "query_configs": [dict(query_cfg)],
+                **{k: validated[k] for k in ("start_time", "end_time", "bk_biz_id", "limit", "offset", "sort")},
+            }
+        )
+        qs = get_qs_from_req_data(logs_req)
+        assert qs.query.is_time_align is False
+        start_ms, end_ms = qs.query.start_time, qs.query.end_time
+        clauses = dict(re.findall(r'(dimensions\.[a-zA-Z0-9_]+):"([^"]*)"', query_cfg.get("query_string") or ""))
+        matched = []
+        for row in case.rows:
+            raw = row.get("origin_data") if isinstance(row, dict) else None
+            if not isinstance(raw, dict):
+                continue
+            ts = raw.get("time")
+            if type(ts) is not int or ts <= 0:
+                continue
+            ts_ms = ts if ts > 10_000_000_000 else ts * 1000
+            if not (start_ms <= ts_ms < end_ms):
+                continue
+            if any(raw.get(k) != v for k, v in clauses.items()):
+                continue
+            matched.append(row)
+        return {"list": matched[: logs_req["limit"]], "total": len(matched)}
 
     monkeypatch.setattr(permissions, "session_permission_state", check)
     monkeypatch.setattr(obs, "session_permission_state", check)
@@ -595,7 +630,7 @@ def test_pod_events_use_scoped_inline_protocol_and_redact(pod_evidence):
     assert case.calls[0][1]["return_dimensions"] is False
     args = case.calls[1][1]
     assert args["limit"] == 3 and args["table"] == "synth.events"
-    assert (args["start_time"], args["end_time"]) == ("1704124800", "1704124920")
+    assert (args["start_time"], args["end_time"]) == ("1704124800", "1704124921")
     assert set(args["query_string"].split(" AND ")) == {
         'dimensions.kind:"Pod"',
         'dimensions.name:"synth-worker-pod-1"',
@@ -650,20 +685,27 @@ def test_pod_events_accept_tags_prefixed_alert_dimensions_and_subsecond_upper_bo
         "pod_name": "synth-worker-pod-1",
         "tags.namespace": "test",
     }
-    # Event at 1704124920500ms falls within the final second of latest_time=1704124920 (or 1704124920800ms).
-    pod_evidence.rows = [_pod_event(time=1704124920500)]
+    # Events at +500ms and +999ms within latest_time=1704124920 MUST be fetched by [start_ms, (end+1)*1000),
+    # while (end+1)*1000 (1704124921000) and start*1000-1 (1704124799999) are excluded at storage query time
+    # without inflating total or degrading status to partial.
+    pod_evidence.rows = [
+        _pod_event(time=1704124799999),
+        _pod_event(time=1704124920500),
+        _pod_event(time=1704124920999),
+        _pod_event(time=1704124921000),
+    ]
     events = pod_evidence.run()["k8s_events"]
-    assert events["status"] == "ok" and len(events["items"]) == 1
+    assert events["status"] == "ok" and len(events["items"]) == 2
+    assert (pod_evidence.calls[-1][1]["start_time"], pod_evidence.calls[-1][1]["end_time"]) == (
+        "1704124800",
+        "1704124921",
+    )
     assert set(pod_evidence.calls[-1][1]["query_string"].split(" AND ")) == {
         'dimensions.kind:"Pod"',
         'dimensions.name:"synth-worker-pod-1"',
         'dimensions.bcs_cluster_id:"BCS-K8S-00000"',
         'dimensions.namespace:"test"',
     }
-    # Next whole second (end + 1) in milliseconds must still be rejected.
-    pod_evidence.rows = [_pod_event(time=1704124921000), _pod_event(time=1704124920999)]
-    bounded = pod_evidence.run()["k8s_events"]
-    assert bounded["status"] == "partial" and len(bounded["items"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -675,21 +717,36 @@ def test_pod_events_accept_tags_prefixed_alert_dimensions_and_subsecond_upper_bo
         {"dimensions.bcs_cluster_id": "BCS-K8S-00001"},
         {"time": 1704124799999},
         {"time": 1704124921},
+        {"time": 1704124921000},
     ],
 )
 def test_pod_events_recheck_target_and_bounds(pod_evidence, override):
+    # Bypass storage-layer filtering to test _project_pod_events defense-in-depth rechecks directly.
+    pod_evidence.enforce_storage_query = False
     pod_evidence.rows = [_pod_event(**override), _pod_event()]
     result = pod_evidence.run()["k8s_events"]
     assert result["status"] == "partial" and len(result["items"]) == 1
 
 
 def test_pod_events_skip_ambiguous_tables_and_invalid_window(pod_evidence):
+    # Exact 24h half-open millisecond window [start_sec*1000, (start_sec+86400)*1000) (end_sec - start_sec == 86399)
+    # fits within MCP 86400s limit and retains sub-second events in the 86399th second.
+    pod_evidence.info["latest_time"] = pod_evidence.info["begin_time"] + 86399
+    pod_evidence.rows = [_pod_event(time=(pod_evidence.info["begin_time"] + 86399) * 1000 + 999)]
+    max_valid = pod_evidence.run()["k8s_events"]
+    assert max_valid["status"] == "ok" and len(max_valid["items"]) == 1
+
+    # end_sec - start_sec >= 86400 requires >86400s inclusive span and must conservatively skip before list_events.
+    pod_evidence.calls.clear()
+    pod_evidence.info["latest_time"] = pod_evidence.info["begin_time"] + 86400
+    assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+    assert not pod_evidence.calls
+
+    # Ambiguous cluster event tables still conservatively skip after list_events.
+    pod_evidence.info["latest_time"] = pod_evidence.info["begin_time"] + 120
     pod_evidence.catalog.append({**pod_evidence.catalog[0], "id": "other.events"})
     assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
     assert [t for t, _ in pod_evidence.calls] == ["list_events"]
-    pod_evidence.info["latest_time"] += 86400
-    assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
-    assert len(pod_evidence.calls) == 1
 
 
 @pytest.mark.parametrize("scope", [{"dimensions.bk_biz_id": 3}, {"bk_tenant_id": "other"}])
@@ -704,8 +761,14 @@ def test_pod_events_no_namespace_rejects_ambiguous_truncated_or_missing_namespac
     pod_evidence.rows = [_pod_event(), _pod_event(time=1704124805000)]
     assert pod_evidence.run()["k8s_events"]["status"] == "ok"
 
-    # Cross-namespace rows in first 3 items must fail closed.
-    pod_evidence.rows = [_pod_event(), _pod_event(**{"dimensions.namespace": "other"})]
+    # Cross-namespace rows in first 3 items (including sub-second event in final second) must fail closed.
+    pod_evidence.rows = [_pod_event(), _pod_event(time=1704124920500, **{"dimensions.namespace": "other"})]
+    assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+
+    # Sub-second event in another namespace beyond limit=3 (4th item at end*1000+999) increases total to 4 and fails closed.
+    pod_evidence.rows = [_pod_event(time=1704124800000 + i * 1000) for i in range(3)] + [
+        _pod_event(time=1704124920999, **{"dimensions.namespace": "other"})
+    ]
     assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
 
     # Missing or blank namespace on any returned event cannot prove Pod uniqueness.
@@ -751,15 +814,16 @@ def test_pod_events_and_graph_handle_single_point_and_millisecond_timestamps(mon
     assert single_out["status"] == "ok" and len(single_out["items"]) == 1
     assert (pod_evidence.calls[-1][1]["start_time"], pod_evidence.calls[-1][1]["end_time"]) == (
         "1704124740",
-        "1704124859",
+        "1704124860",
     )
 
-    # 2. 13-digit millisecond timestamps normalize cleanly to seconds for both k8s_events and graph fallback window.
+    # 2. 13-digit millisecond timestamps normalize cleanly to seconds for both k8s_events and graph fallback window,
+    # while still fetching sub-second events in the final second (1704124920750ms).
     pod_evidence.calls.clear()
     pod_evidence.checks.clear()
-    pod_evidence.info["begin_time"] = 1704124800000
-    pod_evidence.info["latest_time"] = 1704124920000
-    pod_evidence.rows = [_pod_event(time=1704124860000)]
+    pod_evidence.info["begin_time"] = 1704124800250
+    pod_evidence.info["latest_time"] = 1704124920800
+    pod_evidence.rows = [_pod_event(time=1704124920750)]
     captured_graph: dict[str, int | None] = {}
 
     def fake_graph(**kwargs):
@@ -799,7 +863,7 @@ def test_pod_events_and_graph_handle_single_point_and_millisecond_timestamps(mon
     assert ms_res["k8s_events"]["status"] == "ok" and len(ms_res["k8s_events"]["items"]) == 1
     assert (pod_evidence.calls[-1][1]["start_time"], pod_evidence.calls[-1][1]["end_time"]) == (
         "1704124800",
-        "1704124920",
+        "1704124921",
     )
     assert captured_graph == {"start_time": 1704124800 - 1800, "end_time": 1704124920 + 600}
 

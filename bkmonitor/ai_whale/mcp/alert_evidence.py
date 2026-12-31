@@ -1628,16 +1628,29 @@ def _normalize_epoch_seconds(value: Any) -> int | None:
     return sec if 0 < sec <= 10_000_000_000 else None
 
 
+def _event_time_ms(value: Any) -> int | None:
+    """Normalize positive integer second or millisecond event timestamps to epoch milliseconds."""
+    if type(value) is not int or value <= 0:
+        return None
+    ms = value if value > 10_000_000_000 else value * 1000
+    return ms if 0 < ms <= 10_000_000_000_000 else None
+
+
 def _fetch_pod_events(session, actor, bk_biz_id, target, start, end, deadline):
     """Read one cluster's event table under the same user and deadline as the alert."""
     start_sec = _normalize_epoch_seconds(start)
     end_sec = _normalize_epoch_seconds(end)
-    if start_sec is None or end_sec is None or not (start_sec <= end_sec and end_sec - start_sec <= 86400):
+    if start_sec is None or end_sec is None or start_sec > end_sec:
         return {"status": "insufficient_correlation"}
     if start_sec == end_sec:
         query_start, query_end = max(1, start_sec - 60), end_sec + 59
     else:
         query_start, query_end = start_sec, end_sec
+    # Event storage queries [1000 * start_time, 1000 * end_time) with time_align=False;
+    # advance the exclusive integer-second upper bound by 1s so sub-second events in query_end are fetched and counted.
+    fetch_end = query_end + 1
+    if fetch_end - query_start > 86400:
+        return {"status": "insufficient_correlation"}
     source = {"data_source_label": "custom", "data_type_label": "event"}
 
     def read(tool, args, **kwargs):
@@ -1674,7 +1687,7 @@ def _fetch_pod_events(session, actor, bk_biz_id, target, start, end, deadline):
         status, response = read(
             "search_event_log",
             {**source, "table": tables[0], "query_string": query, "limit": 3},
-            time_range={"start": format_shanghai_iso(query_start), "end": format_shanghai_iso(query_end)},
+            time_range={"start": format_shanghai_iso(query_start), "end": format_shanghai_iso(fetch_end)},
         )
     except PermissionDenied:
         return {"status": "permission_denied"}
@@ -1682,11 +1695,13 @@ def _fetch_pod_events(session, actor, bk_biz_id, target, start, end, deadline):
         return {"status": "unavailable"}
     if response is None:
         return {"status": status}
-    return _project_pod_events(response, status, target, query_start, query_end, actor.tenant_id, bk_biz_id)
+    return _project_pod_events(
+        response, status, target, query_start * 1000, fetch_end * 1000, actor.tenant_id, bk_biz_id
+    )
 
 
-def _project_pod_events(response, status, target, start, end, tenant_id, bk_biz_id):
-    """Recheck raw dimensions and timestamps before showing any event text."""
+def _project_pod_events(response, status, target, start_ms, end_ms, tenant_id, bk_biz_id):
+    """Recheck raw dimensions and half-open millisecond bounds [start_ms, end_ms) before showing event text."""
     if not isinstance(response, dict):
         return {"status": "unavailable"}
     data = response.get("data")
@@ -1711,10 +1726,8 @@ def _project_pod_events(response, status, target, start, end, tenant_id, bk_biz_
         ):
             return {"status": "permission_denied"}
         ts = raw.get("time")
-        if type(ts) is not int or ts <= 0:
-            continue
-        ts_sec = ts // 1000 if ts > 10_000_000_000 else ts
-        if not (start <= ts_sec <= end):
+        ts_ms = _event_time_ms(ts)
+        if ts_ms is None or not (start_ms <= ts_ms < end_ms):
             continue
         raw_ns = raw.get("dimensions.namespace")
         raw_namespaces.append(
