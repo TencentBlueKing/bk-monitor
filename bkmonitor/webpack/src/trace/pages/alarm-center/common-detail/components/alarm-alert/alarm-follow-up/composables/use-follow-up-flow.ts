@@ -393,14 +393,15 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
   /** 确认关联 / 新建 Issue */
   async function handleConfirm(
     validateSelection: () => boolean,
-    getCreateFormData?: () => CreateIssueFormData | null
+    getCreateFormData?: () => CreateIssueFormData | null,
+    getCreateRequestKey?: () => string
   ) {
     if (submit.submitLoading.value || related.relatedLoading.value || !related.alertFound.value) return;
     if (followMode.value === 'create') {
       if (!validateSelection()) return;
       const formData = getCreateFormData?.();
       if (!formData) return;
-      await submit.submitCreate(formData, buildCreateDisplayInfo(formData));
+      await submit.submitCreate(formData, buildCreateDisplayInfo(formData), getCreateRequestKey?.() ?? '');
       return;
     }
     if (!selectedId.value) {

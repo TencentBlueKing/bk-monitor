@@ -40,6 +40,12 @@ import type {
   LinkAlertResponse,
 } from '../types';
 
+interface PendingCreateRetry {
+  data: CreateIssueFormData;
+  displayInfo?: CreateIssueDisplayInfo;
+  requestKey: string;
+}
+
 export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   const { t } = useI18n();
 
@@ -72,17 +78,39 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   const resultShieldError = shallowRef<null | string>(null);
   /** 跟进提交失败状态（控制失败提示框与重试按钮） */
   const submitError = shallowRef(false);
-  /** 新建 Issue 幂等键（创建会话内复用，创建成功或重置/放弃会话后清空） */
+  /** 失败后表单变更时的待确认重试 */
+  const pendingCreateRetry = shallowRef<null | PendingCreateRetry>(null);
+  /** 新建 Issue 幂等键（同一表单重试复用，创建成功或重置/放弃会话后清空） */
   let createRequestId = '';
+  /** 当前创建会话首次提交的表单语义标识 */
+  let lastCreateRequestKey = '';
+  /** 当前创建会话首次提交的展示快照 */
+  let lastSubmittedDisplayInfo: CreateIssueDisplayInfo | null = null;
+  /** 当前创建会话首次提交的提醒人展示名称映射，用于结果回显 */
+  let lastSubmittedReceiverNames = new Map<string, string>();
 
-  /** 清空新建 Issue 幂等键 */
+  /** 清空新建 Issue 幂等键及会话快照 */
   function resetCreateRequestId() {
     createRequestId = '';
+    lastCreateRequestKey = '';
+    lastSubmittedDisplayInfo = null;
+    lastSubmittedReceiverNames = new Map();
+    pendingCreateRetry.value = null;
   }
 
   /** 关闭失败提示（保留幂等键，等待重试或会话重置） */
   function clearSubmitError() {
     submitError.value = false;
+  }
+
+  /** 记录当前创建会话的首次提交展示快照 */
+  function rememberCreateSessionContext(data: CreateIssueFormData, displayInfo?: CreateIssueDisplayInfo) {
+    lastSubmittedDisplayInfo = displayInfo ?? null;
+    const nameMap = new Map<string, string>();
+    (data.remind_receivers || []).forEach(item => {
+      nameMap.set(`${item.type}:${String(item.id)}`, item.display_name || String(item.id));
+    });
+    lastSubmittedReceiverNames = nameMap;
   }
 
   /**
@@ -121,12 +149,21 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     });
   }
 
-  /** 获取创建会话内的幂等键；结果未知期间重试始终复用同一 ID */
+  /** 获取创建会话内的幂等键；结果未知期间原样重试复用同一 ID */
   function getCreateRequestId(): string {
     if (!createRequestId) {
       createRequestId = generateClientRequestId();
     }
     return createRequestId;
+  }
+
+  /** 构造新建 Issue 表单兜底标识（调用方未传语义 key 时使用） */
+  function buildCreateRequestKey(data: CreateIssueFormData): string {
+    return JSON.stringify({
+      expected_resolve_time: data.expected_resolve_time,
+      remind_receivers: data.remind_receivers,
+      shield: data.shield,
+    });
   }
 
   /** 新建 Issue 失败提示 */
@@ -176,16 +213,21 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     };
   }
 
-  /** 从告警新建 Issue */
-  async function submitCreate(data: CreateIssueFormData, displayInfo?: CreateIssueDisplayInfo) {
+  /** 执行新建 Issue 请求 */
+  async function executeCreateSubmit(data: CreateIssueFormData, displayInfo: CreateIssueDisplayInfo | undefined, requestKey: string) {
     if (submitLoading.value) return;
+    if (!createRequestId) {
+      createRequestId = generateClientRequestId();
+      lastCreateRequestKey = requestKey;
+      rememberCreateSessionContext(data, displayInfo);
+    }
     submitError.value = false;
     submitLoading.value = true;
     try {
       const payload: CreateIssueRequest = {
         bk_biz_id: Number(props.bizId),
         alert_id: props.alertId,
-        client_request_id: getCreateRequestId(),
+        client_request_id: createRequestId,
         expected_resolve_time: data.expected_resolve_time,
         remind_receivers: data.remind_receivers.map(({ type, id }) => ({ type, id })),
         shield: data.shield,
@@ -203,13 +245,15 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
       resultIssueName.value = issueName;
       resultIssueFallback.value = buildCreateIssueFallback(res, issueId, issueName);
       resultExpectedResolveTime.value = res.expected_resolve_time ?? data.expected_resolve_time;
-      const fallbackNames = Array.isArray(res.remind_receivers)
-        ? res.remind_receivers.map(item => String(item.id))
-        : data.remind_receivers.map(item => String(item.id));
-      resultRemindReceiverNames.value = displayInfo?.remind_receiver_names?.length
-        ? displayInfo.remind_receiver_names
+      const fallbackNames = lastSubmittedDisplayInfo?.remind_receiver_names?.length
+        ? lastSubmittedDisplayInfo.remind_receiver_names
+        : data.remind_receivers.map(item => item.display_name || String(item.id));
+      resultRemindReceiverNames.value = Array.isArray(res.remind_receivers)
+        ? res.remind_receivers.map(
+            item => lastSubmittedReceiverNames.get(`${item.type}:${String(item.id)}`) || String(item.id)
+          )
         : fallbackNames;
-      const displayShield = displayInfo?.shield || {
+      const displayShield = lastSubmittedDisplayInfo?.shield || {
         dimensions: '--',
         enabled: Boolean(data.shield?.enabled),
         end_time: '',
@@ -228,6 +272,34 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     } finally {
       submitLoading.value = false;
     }
+  }
+
+  /** 从告警新建 Issue */
+  async function submitCreate(
+    data: CreateIssueFormData,
+    displayInfo?: CreateIssueDisplayInfo,
+    requestKey = ''
+  ) {
+    if (submitLoading.value || pendingCreateRetry.value) return;
+    const currentRequestKey = requestKey || buildCreateRequestKey(data);
+    if (createRequestId && currentRequestKey !== lastCreateRequestKey) {
+      pendingCreateRetry.value = { data, displayInfo, requestKey: currentRequestKey };
+      return;
+    }
+    await executeCreateSubmit(data, displayInfo, currentRequestKey);
+  }
+
+  /** 确认表单已变更后开启新的创建会话并提交 */
+  async function confirmPendingCreateRetry() {
+    const pending = pendingCreateRetry.value;
+    if (!pending || submitLoading.value) return;
+    resetCreateRequestId();
+    await executeCreateSubmit(pending.data, pending.displayInfo, pending.requestKey);
+  }
+
+  /** 取消表单变更后的重试确认 */
+  function cancelPendingCreateRetry() {
+    pendingCreateRetry.value = null;
   }
 
   /** 提交关联已有 Issue */
@@ -311,9 +383,12 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     resultShieldDisplay,
     resultShieldError,
     submitError,
+    pendingCreateRetry,
     clearSubmitError,
     resetCreateRequestId,
     submitCreate,
+    confirmPendingCreateRetry,
+    cancelPendingCreateRetry,
     submitLink,
     hideResult,
     clearResultState,

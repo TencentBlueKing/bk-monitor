@@ -39,6 +39,7 @@ import './expected-resolve-time-picker.scss';
 
 /** 预期解决时间选择器校验/重置句柄 */
 export interface ExpectedResolveTimePickerHandle {
+  getRequestKey: () => string;
   reset: () => void;
   validate: () => boolean;
 }
@@ -95,6 +96,15 @@ export default defineComponent({
     /** 校验当前期限 */
     function validate() {
       return deadline.validate();
+    }
+
+    /** 获取期限选择的语义标识（不包含快捷期限自动重算的时间戳） */
+    function getRequestKey() {
+      return JSON.stringify({
+        mode: deadline.mode.value,
+        nextDayHour: deadline.mode.value === 'nextDay' ? deadline.nextDayHour.value : '',
+        customDateTime: deadline.mode.value === 'custom' ? deadline.customDateTime.value : '',
+      });
     }
 
     /** 读取次日小时原生输入值，避免数字输入框清空时被组件转成 0 */
@@ -160,6 +170,7 @@ export default defineComponent({
       ...deadline,
       customPickerMounted,
       validate,
+      getRequestKey,
       reset,
       setDatePickerRef,
       renderOption,

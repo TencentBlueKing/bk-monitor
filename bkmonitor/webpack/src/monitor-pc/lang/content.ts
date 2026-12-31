@@ -467,6 +467,10 @@ export default {
   '新Issue将关联当前告警，已有关系和配置保持不变':
     'The new Issue will be linked to the current alert. Existing relations and configurations remain unchanged.',
   继续新建: 'Continue Creating',
+  '继续提交新建 Issue？': 'Continue submitting the new Issue?',
+  '上次提交结果未知，修改表单后重新提交可能重复创建 Issue，是否继续？':
+    'The previous submission result is unknown. Resubmitting after changing the form may create a duplicate Issue. Continue?',
+  继续提交: 'Continue Submitting',
   '正在提交，请稍候': 'Submitting, please wait',
   '跟进处理失败，请重试': 'Follow-up failed. Please try again.',
   维度下钻分析: 'Dimension drill-down analysis',

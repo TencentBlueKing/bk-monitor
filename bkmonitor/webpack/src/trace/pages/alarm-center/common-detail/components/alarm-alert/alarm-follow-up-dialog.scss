@@ -641,6 +641,22 @@
   }
 }
 
+.alarm-follow-up-recreate-dialog {
+  .bk-dialog-content {
+    box-sizing: border-box;
+    padding: 26px 24px 24px;
+    margin: 0;
+    color: #63656e;
+  }
+
+  .alarm-follow-up-recreate-dialog__content {
+    font-size: 14px;
+    line-height: 22px;
+    color: #63656e;
+    overflow-wrap: anywhere;
+  }
+}
+
 .alarm-follow-up-error-alert {
   box-sizing: border-box;
   display: flex;

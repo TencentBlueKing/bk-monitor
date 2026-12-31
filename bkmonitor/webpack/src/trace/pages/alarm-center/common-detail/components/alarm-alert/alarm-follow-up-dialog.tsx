@@ -129,9 +129,34 @@ export default defineComponent({
       return formRef?.getFormData?.() ?? null;
     }
 
+    /** 获取新建 Issue 表单语义标识 */
+    function getCreateRequestKey() {
+      return formRef?.getRequestKey?.() ?? '';
+    }
+
     /** 确认关联 / 新建 Issue */
     function handleConfirm() {
-      void flow.handleConfirm(validateCurrentSelection, getCreateFormData);
+      void flow.handleConfirm(validateCurrentSelection, getCreateFormData, getCreateRequestKey);
+    }
+
+    /** 失败后表单变化时的新会话确认弹窗 */
+    const createRetryConfirmShow = computed(() => submit.pendingCreateRetry.value !== null);
+
+    /** 确认开启新创建会话并提交 */
+    function handleCreateRetryConfirm() {
+      void submit.confirmPendingCreateRetry();
+    }
+
+    /** 取消新创建会话提交 */
+    function handleCreateRetryCancel() {
+      submit.cancelPendingCreateRetry();
+    }
+
+    /** 新创建会话确认弹窗显隐变化 */
+    function handleCreateRetryConfirmShowChange(show: boolean) {
+      if (!show) {
+        submit.cancelPendingCreateRetry();
+      }
     }
 
     /** 弹窗外壳参数（标题、宽度、样式类） */
@@ -297,6 +322,10 @@ export default defineComponent({
       setFormRef,
       setSummaryRef,
       handleConfirm,
+      createRetryConfirmShow,
+      handleCreateRetryConfirm,
+      handleCreateRetryCancel,
+      handleCreateRetryConfirmShowChange,
       dialogMeta,
       footerConfig,
     };
@@ -538,23 +567,52 @@ export default defineComponent({
       );
     };
     return (
-      <Dialog
-        key='alarm-follow-up-dialog'
-        width={this.dialogMeta.width}
-        class={this.dialogMeta.className}
-        v-slots={{
-          default: () => {
-            const content = renderContent();
-            if (!showErrorAlert) return content;
-            return [content, renderErrorAlert()];
-          },
-          footer: renderFooter,
-        }}
-        header-position='left'
-        isShow={this.isShow}
-        title={this.dialogMeta.title}
-        onUpdate:isShow={this.handleMainShowChange}
-      />
+      <>
+        <Dialog
+          key='alarm-follow-up-dialog'
+          width={this.dialogMeta.width}
+          class={this.dialogMeta.className}
+          v-slots={{
+            default: () => {
+              const content = renderContent();
+              if (!showErrorAlert) return content;
+              return [content, renderErrorAlert()];
+            },
+            footer: renderFooter,
+          }}
+          header-position='left'
+          isShow={this.isShow}
+          title={this.dialogMeta.title}
+          onUpdate:isShow={this.handleMainShowChange}
+        />
+        <Dialog
+          key='alarm-follow-up-recreate-confirm-dialog'
+          width={480}
+          class='alarm-follow-up-dialog alarm-follow-up-recreate-dialog'
+          v-slots={{
+            default: () => (
+              <div class='alarm-follow-up-recreate-dialog__content'>
+                {this.t('上次提交结果未知，修改表单后重新提交可能重复创建 Issue，是否继续？')}
+              </div>
+            ),
+            footer: () => (
+              <div class='alarm-follow-up-dialog__footer'>
+                <Button
+                  theme='primary'
+                  onClick={this.handleCreateRetryConfirm}
+                >
+                  {this.t('继续提交')}
+                </Button>
+                <Button onClick={this.handleCreateRetryCancel}>{this.t('取消')}</Button>
+              </div>
+            ),
+          }}
+          header-position='left'
+          isShow={this.createRetryConfirmShow}
+          title={this.t('继续提交新建 Issue？')}
+          onUpdate:isShow={this.handleCreateRetryConfirmShowChange}
+        />
+      </>
     );
   },
 });

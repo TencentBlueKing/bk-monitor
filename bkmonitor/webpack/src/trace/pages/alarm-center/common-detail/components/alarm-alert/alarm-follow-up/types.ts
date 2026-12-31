@@ -176,6 +176,7 @@ export type FollowUpResultMode = 'create' | 'link';
 /** 表单/摘要组件校验句柄 */
 export interface FollowUpValidationHandle {
   getFormData?: () => CreateIssueFormData;
+  getRequestKey?: () => string;
   reset?: () => void;
   validate: () => boolean;
 }

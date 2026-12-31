@@ -215,6 +215,22 @@ export default defineComponent({
       };
     }
 
+    /** 获取表单语义标识，用于判断失败重试是否为同一表单配置 */
+    function getRequestKey(): string {
+      const shield = shieldState.value;
+      return JSON.stringify({
+        deadline: deadlineRef?.getRequestKey?.() ?? '',
+        remindReceivers: remindReceivers.value.map(item => ({ id: item.id, type: item.type })),
+        shield: {
+          description: shield.description,
+          dimensionKeys: shield.dimension_keys,
+          enabled: shield.enabled,
+          endTime: shield.end_time_manual ? shield.end_time : 'follow-expected',
+          endTimeManual: shield.end_time_manual,
+        },
+      });
+    }
+
     return {
       t,
       expectedResolveTime,
@@ -225,6 +241,7 @@ export default defineComponent({
       setShieldRef,
       validate,
       getFormData,
+      getRequestKey,
       reset,
     };
   },
