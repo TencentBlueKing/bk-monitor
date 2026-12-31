@@ -14,7 +14,7 @@ from django.conf import settings
 from django.core.cache import cache
 from rest_framework.exceptions import NotFound
 
-from ai_agent.services.agui import cache_mutex
+from ai_agent.services.agui import ChatRun, cache_mutex, set_chat_cache
 from ai_agent.services.agui_history import (
     EVIDENCE_SCOPES_KEY,
     history_list,
@@ -28,11 +28,20 @@ from ai_agent.services.generative_ui import (
 
 logger = logging.getLogger("ai_whale")
 
-WHALE_CAPABILITIES: tuple[str, ...] = ("session_fork", "session_steer")
+WHALE_CAPABILITIES: tuple[str, ...] = (
+    "session_fork",
+    "session_steer",
+    "session_attach",
+    "session_share",
+)
 
 _ATTACHMENT_STORE = None
 _STEER_MAILBOX = None
 _SESSION_PREF_STORE = None
+_SHARE_SNAPSHOT_STORE = None
+_INTERRUPT_STORE = None
+_STREAM_HUB = None
+_FLOW_BINDING_STORE = None
 
 
 def _current_request():
@@ -77,6 +86,7 @@ def get_attachment_store():
             setter=lambda key, value, ttl: cache.set(key, value, timeout=ttl),
             deleter=lambda key: cache.delete(key),
             prefix="ai_agent:whale:att",
+            mutex=cache_mutex,
         )
     return _ATTACHMENT_STORE
 
@@ -146,6 +156,173 @@ def session_pref_scope_key(*, username: str, session_code: str, tenant_id: str |
         session_code=session_code,
         prefix="ai_agent:whale:sess_pref",
     )
+
+
+def get_share_snapshot_store():
+    """Return a blind-indexed share snapshot store backed by Monitor's shared Django cache."""
+    global _SHARE_SNAPSHOT_STORE
+    if _SHARE_SNAPSHOT_STORE is None:
+        from hermes_core.whale import ShareSnapshotStore
+
+        _SHARE_SNAPSHOT_STORE = ShareSnapshotStore(
+            getter=lambda key: cache.get(key),
+            setter=lambda key, value, ttl: cache.set(key, value, timeout=ttl),
+            deleter=lambda key: cache.delete(key),
+            prefix="ai_agent:whale:share",
+            mutex=cache_mutex,
+        )
+    return _SHARE_SNAPSHOT_STORE
+
+
+def get_interrupt_store():
+    """Return a multi-pod atomic HITL interrupt store backed by Monitor's shared cache."""
+    global _INTERRUPT_STORE
+    if _INTERRUPT_STORE is None:
+        from hermes_core.whale import AtomicKeyValueSteerBackend, InterruptStateStore
+
+        _INTERRUPT_STORE = InterruptStateStore(
+            AtomicKeyValueSteerBackend(
+                getter=lambda key: cache.get(key),
+                setter=lambda key, value, ttl: set_chat_cache(key, value, ttl),
+                deleter=lambda key: cache.delete(key),
+                mutex=cache_mutex,
+            )
+        )
+    return _INTERRUPT_STORE
+
+
+def delete_interrupt_record(store, scope_key: str, interrupt_id: str) -> None:
+    """Remove an unconfirmed interrupt entry so unpersisted writes leave no phantom cache state."""
+
+    def _remove(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, None]:
+        if not isinstance(state, dict):
+            return state, None
+        records = dict(state.get("records") or {})
+        records.pop(interrupt_id, None)
+        continuations = dict(state.get("continuations") or {})
+        continuations.pop(interrupt_id, None)
+        if not records and not continuations:
+            return None, None
+        updated = dict(state)
+        updated["records"] = records
+        if continuations:
+            updated["continuations"] = continuations
+        else:
+            updated.pop("continuations", None)
+        if updated.get("latest_interrupt_id") == interrupt_id:
+            updated["latest_interrupt_id"] = next(reversed(records), "")
+        return updated, None
+
+    store.backend.mutate(scope_key, _remove, ttl_seconds=store.ttl_seconds)
+
+
+def interrupt_scope_key(*, username: str, session_code: str, tenant_id: str | None = None) -> str:
+    from hermes_core.whale import build_interrupt_scope_key
+
+    effective_tenant = current_request_tenant_id() if tenant_id is None else str(tenant_id or "")
+    return build_interrupt_scope_key(
+        tenant_id=effective_tenant,
+        username=username,
+        session_code=session_code,
+        prefix="ai_agent:whale:hitl",
+    )
+
+
+def get_stream_hub():
+    """Return a multi-pod background stream hub for ``stream_mode=attach``."""
+    global _STREAM_HUB
+    if _STREAM_HUB is None:
+        from hermes_core.whale import AtomicKeyValueStreamBackend, WhaleStreamHub
+
+        _STREAM_HUB = WhaleStreamHub(
+            AtomicKeyValueStreamBackend(
+                getter=lambda key: cache.get(key),
+                setter=lambda key, value, ttl: cache.set(key, value, timeout=ttl),
+                deleter=lambda key: cache.delete(key),
+                mutex=cache_mutex,
+            )
+        )
+    return _STREAM_HUB
+
+
+def stream_scope_key(*, username: str, session_code: str, tenant_id: str | None = None) -> str:
+    from hermes_core.whale import build_stream_scope_key
+
+    effective_tenant = current_request_tenant_id() if tenant_id is None else str(tenant_id or "")
+    return build_stream_scope_key(
+        tenant_id=effective_tenant,
+        username=username,
+        session_code=session_code,
+        prefix="ai_agent:whale:stream",
+    )
+
+
+def get_flow_binding_store():
+    """Return a multi-pod flow task ownership binding store."""
+    global _FLOW_BINDING_STORE
+    if _FLOW_BINDING_STORE is None:
+        from hermes_core.whale import FlowTaskBindingStore
+
+        _FLOW_BINDING_STORE = FlowTaskBindingStore(
+            getter=lambda key: cache.get(key),
+            setter=lambda key, value, ttl: cache.set(key, value, timeout=ttl),
+            deleter=lambda key: cache.delete(key),
+            prefix="ai_agent:whale:flow",
+            mutex=cache_mutex,
+        )
+    return _FLOW_BINDING_STORE
+
+
+def is_monitor_session_streaming(session_code: str, username: str, tenant_id: str | None = None) -> bool:
+    """Return True only when an active background stream producer is running for this session."""
+    if not session_code or not username:
+        return False
+    try:
+        return get_stream_hub().is_running(
+            stream_scope_key(username=username, session_code=session_code, tenant_id=tenant_id)
+        )
+    except Exception:
+        return False
+
+
+def cleanup_deleted_monitor_sessions(
+    session_codes: Sequence[str],
+    username: str,
+    *,
+    tenant_id: str | None = None,
+) -> None:
+    """Clean local preferences, attachments, interrupts, shares, flow bindings, and stream buffers after deletion."""
+    effective_tenant = current_request_tenant_id() if tenant_id is None else str(tenant_id or "")
+    for raw_code in session_codes:
+        code = str(raw_code or "").strip()
+        if not code:
+            continue
+        for cleanup_fn in (
+            lambda c=code: get_session_pref_store().delete(
+                session_pref_scope_key(username=username, session_code=c, tenant_id=effective_tenant)
+            ),
+            lambda c=code: get_attachment_store().clear_scope(
+                scope_key=attachment_scope_key(username=username, session_code=c, tenant_id=effective_tenant)
+            ),
+            lambda c=code: get_interrupt_store().clear_scope(
+                interrupt_scope_key(username=username, session_code=c, tenant_id=effective_tenant)
+            ),
+            lambda c=code: get_share_snapshot_store().revoke_session_shares(
+                tenant_id=effective_tenant,
+                session_code=c,
+            ),
+            lambda c=code: get_flow_binding_store().revoke_session_tasks(
+                tenant_id=effective_tenant,
+                session_code=c,
+            ),
+            lambda c=code: get_stream_hub().clear_scope(
+                stream_scope_key(username=username, session_code=c, tenant_id=effective_tenant)
+            ),
+        ):
+            try:
+                cleanup_fn()
+            except Exception as exc:
+                logger.warning("Monitor post-delete cleanup partial warning: %s", type(exc).__name__)
 
 
 def build_monitor_file_download_url(session_code: str, path: str, bk_biz_id=None) -> str:
@@ -831,3 +1008,760 @@ def prepare_monitor_doc_schema_runtime(
     if kb_tool is not None:
         combined_tools.append(kb_tool)
     return selection, combined_tools, guidance
+
+
+def batch_delete_monitor_sessions(
+    interface,
+    *,
+    session_codes: Any,
+    username: str,
+) -> int:
+    """Validate strict user ownership and active-run locks before deleting sessions in batch."""
+    from hermes_core.whale import batch_delete_chat_sessions
+
+    from ai_agent.services.agui import ChatRun
+
+    tenant_id = current_request_tenant_id()
+
+    def _authorize(code: str, actor: str) -> None:
+        interface.retrieve_owned_chat_session(code, username=actor)
+
+    def _is_active(code: str) -> bool:
+        return ChatRun.is_active(code, username) or is_monitor_session_streaming(code, username, tenant_id=tenant_id)
+
+    return batch_delete_chat_sessions(
+        interface.api_client,
+        session_codes=session_codes,
+        username=username,
+        tenant_id=tenant_id,
+        bk_ticket=current_request_ticket(),
+        authorize_session=_authorize,
+        is_session_active=_is_active,
+        on_deleted=lambda codes, actor: cleanup_deleted_monitor_sessions(codes, actor, tenant_id=tenant_id),
+    )
+
+
+def _resolve_monitor_share_page_base() -> str:
+    configured = str(
+        getattr(settings, "AI_WHALE_SHARE_PAGE_URL", "") or getattr(settings, "BK_MONITOR_HOST", "") or ""
+    ).strip()
+    if configured:
+        return configured if configured.endswith("/") else f"{configured}/"
+    req = _current_request()
+    if req is not None:
+        try:
+            site_url = str(getattr(settings, "SITE_URL", "/") or "/")
+            return req.build_absolute_uri(site_url)
+        except Exception:
+            pass
+    return "/"
+
+
+def build_monitor_shared_file_url(share_token: str, path: str) -> str:
+    return f"/ai_whale/chat/share/{share_token}/pv_files/content/?{urlencode({'path': path})}"
+
+
+def create_monitor_session_share(
+    interface,
+    *,
+    session_code: str,
+    content_ids: Any,
+    username: str,
+    expired_at: int | None = None,
+) -> dict[str, Any]:
+    """Create a user-scoped Monitor session share snapshot."""
+    from hermes_core.whale import create_session_share
+
+    tenant_id = current_request_tenant_id()
+    source_records: list[dict[str, Any]] = []
+
+    def _authorize_owner(code: str, norm_ids: list[int | str], actor: str) -> None:
+        nonlocal source_records
+        interface.retrieve_owned_chat_session(code, username=actor)
+        source_records = [
+            row for row in interface.iter_chat_session_contents(code, username=actor) if isinstance(row, dict)
+        ]
+        known = {str(r["id"]) for r in source_records if r.get("id") is not None}
+        if any(str(cid) not in known for cid in norm_ids):
+            raise NotFound("会话内容不存在或无权分享")
+
+    return create_session_share(
+        interface.api_client,
+        snapshot_store=get_share_snapshot_store(),
+        session_code=session_code,
+        content_ids=content_ids,
+        username=username,
+        tenant_id=tenant_id,
+        bk_ticket=current_request_ticket(),
+        expired_at=expired_at,
+        share_page_url=_resolve_monitor_share_page_base(),
+        attachment_store=get_attachment_store(),
+        owner_scope_key=attachment_scope_key(
+            username=username,
+            session_code=session_code,
+            tenant_id=tenant_id,
+        ),
+        source_contents=source_records,
+        authorize_owner=_authorize_owner,
+    )
+
+
+def _transform_monitor_shared_contents(
+    raw_contents: list[dict[str, Any]],
+    snapshot,
+    _viewer_username: str,
+) -> list[dict[str, Any]]:
+    """Hydrate owner-bound Generative UI cards for the shared snapshot in pure user mode."""
+    from ai_agent.services.generative_ui import (
+        append_fences_safely,
+        format_generative_ui_fence,
+        neutralize_generative_ui_fences,
+        strip_generative_ui_fences,
+    )
+
+    transformed: list[dict[str, Any]] = []
+
+    for row in raw_contents:
+        role = str(row.get("role") or "")
+        if role not in {"assistant", "ai"}:
+            transformed.append(row)
+            continue
+
+        raw_text = row.get("content")
+        safe_text = neutralize_generative_ui_fences(raw_text) if isinstance(raw_text, str) else raw_text
+        prop = row.get("property") if isinstance(row.get("property"), Mapping) else {}
+        extra = prop.get("extra") if isinstance(prop.get("extra"), Mapping) else {}
+        pubs = history_list(extra.get(GENERATIVE_UI_EXTRA_KEY)) if GENERATIVE_UI_EXTRA_KEY in extra else None
+
+        if not pubs:
+            transformed.append({**row, "content": safe_text})
+            continue
+
+        visible_fences: list[str] = []
+        for item in pubs:
+            pub_id = item.get("publication_id") if isinstance(item, Mapping) else item
+            if not isinstance(pub_id, str) or not pub_id:
+                continue
+            stored = GenerativeUIPublicationStore._load_record(pub_id)
+            if (
+                not isinstance(stored, dict)
+                or stored.get("status") != "bound"
+                or str(stored.get("session_code") or "") != snapshot.session_code
+                or str(stored.get("username") or "") != snapshot.owner_username
+                or (
+                    snapshot.owner_tenant_id
+                    and str(stored.get("tenant_id") or "")
+                    and str(stored.get("tenant_id") or "") != snapshot.owner_tenant_id
+                )
+            ):
+                continue
+            if not (isinstance(item, Mapping) and item.get("text_only")):
+                try:
+                    visible_fences.append(format_generative_ui_fence(stored["spec"]))
+                except Exception:
+                    pass
+
+        if visible_fences:
+            base = strip_generative_ui_fences(raw_text) if isinstance(raw_text, str) else ""
+            transformed.append({**row, "content": append_fences_safely(base, visible_fences)})
+        else:
+            transformed.append({**row, "content": safe_text})
+
+    return transformed
+
+
+def retrieve_monitor_shared_session(
+    interface,
+    *,
+    share_token: str,
+    viewer_username: str,
+) -> dict[str, Any]:
+    from hermes_core.whale import retrieve_shared_session
+
+    return retrieve_shared_session(
+        interface.api_client,
+        snapshot_store=get_share_snapshot_store(),
+        share_token=share_token,
+        viewer_username=viewer_username,
+        viewer_tenant_id=current_request_tenant_id(),
+        bk_ticket=current_request_ticket(),
+        authorize_and_transform_contents=_transform_monitor_shared_contents,
+        share_content_url_builder=lambda norm_path: build_monitor_shared_file_url(share_token, norm_path),
+    )
+
+
+def get_monitor_shared_attachment(*, share_token: str, path: str, viewer_username: str):
+    from hermes_core.whale import get_shared_attachment_content
+
+    return get_shared_attachment_content(
+        snapshot_store=get_share_snapshot_store(),
+        attachment_store=get_attachment_store(),
+        share_token=share_token,
+        path=path,
+        viewer_username=viewer_username,
+        viewer_tenant_id=current_request_tenant_id(),
+    )
+
+
+def resolve_monitor_shared_download(
+    *,
+    share_token: str,
+    path: str,
+    viewer_username: str,
+    expires_in: int = 600,
+) -> dict[str, Any]:
+    from hermes_core.whale import resolve_shared_attachment_download
+
+    return resolve_shared_attachment_download(
+        snapshot_store=get_share_snapshot_store(),
+        attachment_store=get_attachment_store(),
+        share_token=share_token,
+        path=path,
+        viewer_username=viewer_username,
+        viewer_tenant_id=current_request_tenant_id(),
+        download_url_builder=lambda ref: build_monitor_shared_file_url(share_token, ref.path),
+        expires_in=expires_in,
+    )
+
+
+def monitor_chat_group_config(username: str = "") -> dict[str, Any] | None:
+    enabled = bool(getattr(settings, "AI_WHALE_CHAT_GROUP_ENABLED", False))
+    raw_staff = getattr(settings, "AI_WHALE_CHAT_GROUP_STAFF", "") or ()
+    if isinstance(raw_staff, str):
+        staff = [part.strip() for part in raw_staff.split(",") if part.strip()]
+    elif isinstance(raw_staff, Sequence):
+        staff = [str(part or "").strip() for part in raw_staff if str(part or "").strip()]
+    else:
+        staff = []
+    if not enabled and not staff:
+        return None
+    return {
+        "enabled": enabled,
+        "staff": staff,
+        "username": str(username or "").strip(),
+    }
+
+
+def create_monitor_chat_group(
+    interface,
+    *,
+    username: str,
+    data: Mapping[str, Any],
+) -> dict[str, Any]:
+    from hermes_core.whale import create_agent_chat_group
+
+    enabled = bool(getattr(settings, "AI_WHALE_CHAT_GROUP_ENABLED", False))
+    staff = getattr(settings, "AI_WHALE_CHAT_GROUP_STAFF", "") or ()
+    session_code = str(data.get("session_code") or "").strip()
+    return create_agent_chat_group(
+        interface.api_client,
+        enabled=enabled,
+        staff=staff,
+        username=username,
+        session_code=session_code,
+        chat_group_name=str(data.get("chat_group_name") or ""),
+        chat_group_type=str(data.get("chat_group_type") or "qywx_chat_group"),
+        messages=data.get("messages"),
+        tenant_id=current_request_tenant_id(),
+        bk_ticket=current_request_ticket(),
+        authorize_session=lambda code, actor: interface.retrieve_owned_chat_session(code, username=actor),
+    )
+
+
+def get_monitor_agent_access_status(
+    interface,
+    *,
+    username: str,
+) -> dict[str, Any]:
+    from hermes_core.whale import get_agent_access_status
+
+    return get_agent_access_status(
+        interface.api_client,
+        username=username,
+        tenant_id=current_request_tenant_id(),
+        bk_ticket=current_request_ticket(),
+        platform_access_enabled=bool(getattr(settings, "AI_WHALE_PLATFORM_ACCESS_ENABLED", True)),
+        allow_missing_platform_route=True,
+    )
+
+
+def apply_monitor_agent_access(
+    interface,
+    *,
+    username: str,
+    reason: str = "",
+) -> dict[str, Any]:
+    from hermes_core.whale import apply_agent_access
+
+    return apply_agent_access(
+        interface.api_client,
+        username=username,
+        tenant_id=current_request_tenant_id(),
+        bk_ticket=current_request_ticket(),
+        reason=reason,
+        platform_access_enabled=bool(getattr(settings, "AI_WHALE_PLATFORM_ACCESS_ENABLED", True)),
+    )
+
+
+def get_monitor_agent_version() -> dict[str, str]:
+    from hermes_core.whale import get_agent_version_info
+
+    return get_agent_version_info(
+        host_version=str(getattr(settings, "VERSION", "") or ""),
+    )
+
+
+def _get_interrupt_continuation(store, scope_key: str, interrupt_id: str) -> dict[str, Any] | None:
+    def _read(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        if not isinstance(state, Mapping):
+            return state, None
+        continuations = state.get("continuations")
+        raw = continuations.get(interrupt_id) if isinstance(continuations, Mapping) else None
+        return state, (deepcopy(dict(raw)) if isinstance(raw, Mapping) else None)
+
+    return store.backend.mutate(scope_key, _read, ttl_seconds=store.ttl_seconds)
+
+
+def _save_interrupt_continuation(
+    store,
+    scope_key: str,
+    interrupt_id: str,
+    continuation: Mapping[str, Any],
+) -> dict[str, Any]:
+    snapshot = deepcopy(dict(continuation))
+
+    def _put(state: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]]:
+        current = dict(state or {})
+        continuations = dict(current.get("continuations") or {})
+        continuations[interrupt_id] = snapshot
+        current["continuations"] = continuations
+        return current, deepcopy(snapshot)
+
+    return store.backend.mutate(scope_key, _put, ttl_seconds=store.ttl_seconds)
+
+
+def _claim_interrupt_continuation_start(
+    store,
+    scope_key: str,
+    interrupt_id: str,
+    *,
+    session_code: str,
+    username: str,
+    run_id: str = "",
+) -> tuple[dict[str, Any], bool]:
+    """Transition ``settled -> starting`` or return ``(_, True)`` when continuation already started/completed."""
+    from hermes_core.whale import WhaleInterruptConflictError
+
+    active_owner = cache.get(ChatRun.session_key(session_code, username))
+    cleaned_run_id = str(run_id or "")
+
+    def _cas(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, tuple[dict[str, Any], bool]]:
+        current = dict(state or {})
+        continuations = dict(current.get("continuations") or {})
+        raw = continuations.get(interrupt_id)
+        if not isinstance(raw, Mapping):
+            return state, ({}, True)
+        cont = deepcopy(dict(raw))
+        phase = str(cont.get("phase") or "settled")
+        cont_run_id = str(cont.get("run_id") or "")
+        if phase in {"started", "completed"}:
+            if cont_run_id and active_owner == cont_run_id and cont_run_id != cleaned_run_id:
+                raise WhaleInterruptConflictError("当前中断续答正在执行中，请勿重复提交")
+            return state, (cont, True)
+        if phase == "starting" and cont_run_id and active_owner == cont_run_id and cont_run_id != cleaned_run_id:
+            raise WhaleInterruptConflictError("当前中断续答正在启动中，请勿重复提交")
+        cont["phase"] = "starting"
+        cont["run_id"] = cleaned_run_id
+        continuations[interrupt_id] = cont
+        current["continuations"] = continuations
+        return current, (deepcopy(cont), False)
+
+    return store.backend.mutate(scope_key, _cas, ttl_seconds=store.ttl_seconds)
+
+
+def confirm_monitor_interrupt_continuation_started(
+    scope_key: str,
+    interrupt_id: str,
+    *,
+    run_id: str = "",
+) -> None:
+    """Mark a settled interrupt's LLM continuation as launched so duplicate resumes become no-ops."""
+    store = get_interrupt_store()
+    cleaned_run_id = str(run_id or "")
+
+    def _confirm(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, None]:
+        if not isinstance(state, Mapping):
+            return state, None
+        continuations = dict(state.get("continuations") or {})
+        raw = continuations.get(interrupt_id)
+        if not isinstance(raw, Mapping):
+            return state, None
+        cont = dict(raw)
+        if cont.get("phase") != "completed":
+            cont["phase"] = "started"
+            if cleaned_run_id:
+                cont["run_id"] = cleaned_run_id
+        continuations[interrupt_id] = cont
+        return {**dict(state), "continuations": continuations}, None
+
+    store.backend.mutate(scope_key, _confirm, ttl_seconds=store.ttl_seconds)
+
+
+def complete_monitor_interrupt_continuation(
+    scope_key: str,
+    interrupt_id: str,
+    *,
+    run_id: str = "",
+) -> None:
+    """Mark a settled interrupt's LLM continuation as completed."""
+    store = get_interrupt_store()
+    cleaned_run_id = str(run_id or "")
+
+    def _complete(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, None]:
+        if not isinstance(state, Mapping):
+            return state, None
+        continuations = dict(state.get("continuations") or {})
+        raw = continuations.get(interrupt_id)
+        if not isinstance(raw, Mapping):
+            return state, None
+        cont = dict(raw)
+        cont["phase"] = "completed"
+        if cleaned_run_id:
+            cont["run_id"] = cleaned_run_id
+        continuations[interrupt_id] = cont
+        return {**dict(state), "continuations": continuations}, None
+
+    store.backend.mutate(scope_key, _complete, ttl_seconds=store.ttl_seconds)
+
+
+def rollback_monitor_interrupt_continuation(
+    scope_key: str,
+    interrupt_id: str,
+    *,
+    run_id: str = "",
+) -> None:
+    """Revert ``starting/started -> settled`` when continuation setup aborts before streaming begins."""
+    store = get_interrupt_store()
+    cleaned_run_id = str(run_id or "")
+
+    def _rollback(state: dict[str, Any] | None) -> tuple[dict[str, Any] | None, None]:
+        if not isinstance(state, Mapping):
+            return state, None
+        continuations = dict(state.get("continuations") or {})
+        raw = continuations.get(interrupt_id)
+        if not isinstance(raw, Mapping):
+            return state, None
+        cont = dict(raw)
+        cont_run_id = str(cont.get("run_id") or "")
+        if cont.get("phase") in {"starting", "started"} and (
+            not cleaned_run_id or not cont_run_id or cont_run_id == cleaned_run_id
+        ):
+            cont["phase"] = "settled"
+            cont["run_id"] = ""
+            continuations[interrupt_id] = cont
+            return {**dict(state), "continuations": continuations}, None
+        return state, None
+
+    store.backend.mutate(scope_key, _rollback, ttl_seconds=store.ttl_seconds)
+
+
+def settle_monitor_interrupt_resume(
+    interface,
+    *,
+    session_code: str,
+    username: str,
+    resume_data: Mapping[str, Any],
+    top_level_input: str = "",
+    persist_input: bool = True,
+    bk_biz_id=None,
+    preclaimed_run_id: str = "",
+    verified_records: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Settle a pending ``ask_user_question`` or ``tool_approval`` interrupt with two-phase continuation recovery."""
+    from uuid import uuid4
+
+    from hermes_core.whale import (
+        WhaleInterruptConflictError,
+        build_agui_interrupt_resumed_snapshot,
+        build_settled_interrupt_content_update,
+        resolve_user_question_resume,
+        verify_and_execute_approved_tool,
+    )
+
+    from ai_agent.services import agui_api
+
+    tenant_id = current_request_tenant_id()
+    if verified_records is None:
+        interface.retrieve_owned_chat_session(session_code, username=username, access_only=agui_api.enabled())
+        records = [
+            row
+            for row in interface.iter_chat_session_contents(session_code, username=username)
+            if isinstance(row, dict)
+        ]
+    else:
+        records = [dict(row) for row in verified_records if isinstance(row, Mapping)]
+
+    store = get_interrupt_store()
+    s_key = interrupt_scope_key(username=username, session_code=session_code, tenant_id=tenant_id)
+
+    req_int_id = str(
+        resume_data.get("interrupt_id") or resume_data.get("interruptId") or resume_data.get("id") or ""
+    ).strip()
+    stored_rec = store.get(s_key, interrupt_id=req_int_id or None)
+
+    def _latest_user_turn_id(fallback_turn_id: str = "") -> str:
+        return fallback_turn_id or next(
+            (
+                str((r.get("property") or {}).get("turn_id") or "")
+                for r in reversed(records)
+                if r.get("role") == "user" and (r.get("property") or {}).get("turn_id")
+            ),
+            uuid4().hex,
+        )
+
+    def _has_persisted_message_id(target_msg_id: str) -> bool:
+        if not target_msg_id:
+            return False
+        for row in reversed(records):
+            prop = row.get("property") if isinstance(row.get("property"), Mapping) else {}
+            b_prop = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), Mapping) else {}
+            if str(b_prop.get("message_id") or row.get("message_id") or "") == target_msg_id:
+                return True
+        return False
+
+    def _sync_settled_interrupt_history(rec, cont: dict[str, Any]) -> dict[str, Any]:
+        updated_cont = dict(cont)
+        if not updated_cont.get("interrupt_row_upgraded"):
+            target_row = None
+            for row in reversed(records):
+                if str(row.get("role") or "") != "interrupt":
+                    continue
+                b_prop = (row.get("property") or {}).get("builtin_property") or {}
+                if rec.content_id is not None and str(row.get("id") or "") == str(rec.content_id):
+                    target_row = row
+                    break
+                if str(b_prop.get("interrupt_id") or "") == rec.interrupt_id:
+                    target_row = row
+                    break
+            if target_row is not None and target_row.get("id") is not None:
+                if str(target_row.get("status") or "") != "complete":
+                    upd = build_settled_interrupt_content_update(
+                        target_row,
+                        record=rec,
+                        resolution=str(updated_cont.get("resolution") or rec.resolution or "resolved"),
+                    )
+                    responses = interface.update_verified_session_contents(
+                        session_code,
+                        [{"id": target_row["id"], **upd}],
+                        username=username,
+                        verified_records=records,
+                    )
+                    if (
+                        not isinstance(responses, list)
+                        or len(responses) != 1
+                        or not isinstance(responses[0], dict)
+                        or responses[0].get("result") is False
+                    ):
+                        raise RuntimeError("中断记录状态更新未确认")
+            updated_cont["interrupt_row_upgraded"] = True
+            updated_cont = _save_interrupt_continuation(store, s_key, rec.interrupt_id, updated_cont)
+
+        persist_kind = str(updated_cont.get("persist_message_kind") or "none")
+        target_msg_id = str(updated_cont.get("message_id") or "")
+        msg_text = str(updated_cont.get("message_text") or "")
+        if persist_kind in {"hidden_user", "top_level_user"} and not updated_cont.get("resume_message_persisted"):
+            if not _has_persisted_message_id(target_msg_id):
+                if persist_kind == "top_level_user":
+                    msg_params, _ = agui_api.manual_message(
+                        {
+                            "session_code": session_code,
+                            "role": "user",
+                            "content": msg_text,
+                            "status": "complete",
+                            "property": {
+                                "turn_id": str(updated_cont.get("turn_id") or uuid4().hex),
+                                "builtin_property": {"message_id": target_msg_id},
+                            },
+                        },
+                        session_code=session_code,
+                        username=username,
+                        bk_biz_id=bk_biz_id,
+                    )
+                else:
+                    msg_params = {
+                        "session_code": session_code,
+                        "role": "hidden-user",
+                        "status": "complete",
+                        "content": msg_text,
+                        "property": {
+                            "turn_id": str(updated_cont.get("turn_id") or _latest_user_turn_id(rec.turn_id)),
+                            "builtin_property": {"message_id": target_msg_id},
+                        },
+                    }
+                resp = interface.create_chat_session_content(params=msg_params, username=username)
+                resp_data = resp.get("data") if isinstance(resp, dict) else None
+                if (
+                    not isinstance(resp, dict)
+                    or resp.get("result") is False
+                    or not isinstance(resp_data, dict)
+                    or not resp_data.get("id")
+                ):
+                    raise RuntimeError("续答消息写入未确认")
+            updated_cont["resume_message_persisted"] = True
+            updated_cont = _save_interrupt_continuation(store, s_key, rec.interrupt_id, updated_cont)
+        return updated_cont
+
+    rec = None
+    cont: dict[str, Any] | None = None
+
+    if stored_rec is not None and stored_rec.state == "complete":
+        rec = stored_rec
+        cont = _get_interrupt_continuation(store, s_key, rec.interrupt_id)
+        if cont is None:
+            return {
+                "already_settled": True,
+                "interrupt_id": rec.interrupt_id,
+                "scope_key": s_key,
+                "opening_events": [build_agui_interrupt_resumed_snapshot(rec.message_id)],
+            }
+        active_owner = cache.get(ChatRun.session_key(session_code, username))
+        cont_run_id = str(cont.get("run_id") or "")
+        if cont.get("phase") in {"started", "completed"}:
+            if cont_run_id and active_owner == cont_run_id and cont_run_id != str(preclaimed_run_id or ""):
+                raise WhaleInterruptConflictError("当前中断续答正在执行中，请勿重复提交")
+            return {
+                "already_settled": True,
+                "interrupt_id": rec.interrupt_id,
+                "scope_key": s_key,
+                "opening_events": cont.get("opening_events") or [build_agui_interrupt_resumed_snapshot(rec.message_id)],
+            }
+        if (
+            cont.get("phase") == "starting"
+            and cont_run_id
+            and active_owner == cont_run_id
+            and cont_run_id != str(preclaimed_run_id or "")
+        ):
+            raise WhaleInterruptConflictError("当前中断续答正在启动中，请勿重复提交")
+
+    if cont is None:
+        if stored_rec is not None and stored_rec.kind == "tool_approval":
+            approval_tools: dict[str, Any] = getattr(settings, "AI_WHALE_APPROVAL_TOOL_HANDLERS", {}) or {}
+            outcome = verify_and_execute_approved_tool(
+                store,
+                scope_key=s_key,
+                interrupt_id=stored_rec.interrupt_id,
+                tool_registry=approval_tools,
+            )
+            rec = outcome.record
+            opening_snapshot = build_agui_interrupt_resumed_snapshot(rec.message_id)
+            if outcome.already_settled:
+                cont = _get_interrupt_continuation(store, s_key, rec.interrupt_id)
+                if cont is None or cont.get("phase") in {"started", "completed"}:
+                    return {
+                        "already_settled": True,
+                        "interrupt_id": rec.interrupt_id,
+                        "scope_key": s_key,
+                        "opening_events": [opening_snapshot],
+                    }
+            else:
+                turn_id = _latest_user_turn_id(rec.turn_id)
+                cont = _save_interrupt_continuation(
+                    store,
+                    s_key,
+                    rec.interrupt_id,
+                    {
+                        "phase": "settled",
+                        "run_id": "",
+                        "resolution": outcome.approval_status,
+                        "continuation_prompt": outcome.continuation_prompt,
+                        "opening_events": [opening_snapshot],
+                        "persist_message_kind": "hidden_user",
+                        "message_text": outcome.continuation_prompt,
+                        "turn_id": turn_id,
+                        "message_id": f"resume_{rec.interrupt_id}",
+                        "interrupt_row_upgraded": False,
+                        "resume_message_persisted": False,
+                    },
+                )
+        else:
+            decision = resolve_user_question_resume(
+                store,
+                scope_key=s_key,
+                resume_data=resume_data,
+                top_level_input=top_level_input,
+                session_contents=records,
+            )
+            rec = decision.record
+            opening_snapshot = build_agui_interrupt_resumed_snapshot(rec.message_id)
+            if decision.already_settled:
+                cont = _get_interrupt_continuation(store, s_key, rec.interrupt_id)
+                if cont is None or cont.get("phase") in {"started", "completed"}:
+                    return {
+                        "already_settled": True,
+                        "interrupt_id": rec.interrupt_id,
+                        "scope_key": s_key,
+                        "opening_events": [opening_snapshot],
+                    }
+            else:
+                if decision.use_top_level_input and top_level_input.strip() and persist_input:
+                    fresh_turn_id = uuid4().hex
+                    persist_kind = "top_level_user"
+                    msg_text = top_level_input.strip()
+                    msg_id = f"user_{fresh_turn_id}"
+                    turn_id = fresh_turn_id
+                    continuation_prompt = ""
+                elif decision.persist_hidden_user and decision.hidden_user_text:
+                    turn_id = _latest_user_turn_id(rec.turn_id)
+                    persist_kind = "hidden_user"
+                    msg_text = decision.hidden_user_text
+                    msg_id = f"resume_{rec.interrupt_id}"
+                    continuation_prompt = decision.hidden_user_text
+                else:
+                    turn_id = rec.turn_id
+                    persist_kind = "none"
+                    msg_text = ""
+                    msg_id = ""
+                    continuation_prompt = decision.hidden_user_text
+                cont = _save_interrupt_continuation(
+                    store,
+                    s_key,
+                    rec.interrupt_id,
+                    {
+                        "phase": "settled",
+                        "run_id": "",
+                        "resolution": decision.resolution,
+                        "continuation_prompt": continuation_prompt,
+                        "opening_events": [opening_snapshot],
+                        "persist_message_kind": persist_kind,
+                        "message_text": msg_text,
+                        "turn_id": turn_id,
+                        "message_id": msg_id,
+                        "interrupt_row_upgraded": False,
+                        "resume_message_persisted": False,
+                    },
+                )
+
+    cont = _sync_settled_interrupt_history(rec, cont)
+    claimed_cont, already_started = _claim_interrupt_continuation_start(
+        store,
+        s_key,
+        rec.interrupt_id,
+        session_code=session_code,
+        username=username,
+        run_id=preclaimed_run_id,
+    )
+    if already_started:
+        return {
+            "already_settled": True,
+            "interrupt_id": rec.interrupt_id,
+            "scope_key": s_key,
+            "opening_events": claimed_cont.get("opening_events")
+            or [build_agui_interrupt_resumed_snapshot(rec.message_id)],
+        }
+    return {
+        "already_settled": False,
+        "interrupt_id": rec.interrupt_id,
+        "scope_key": s_key,
+        "opening_events": claimed_cont.get("opening_events") or [],
+        "continuation_prompt": str(claimed_cont.get("continuation_prompt") or ""),
+    }

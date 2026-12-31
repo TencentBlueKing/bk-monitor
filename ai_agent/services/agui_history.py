@@ -34,7 +34,14 @@ _SCOPE_FIELDS = (
     "data_source_label",
     "data_type_label",
 )
-_DISCOVERY_TOOLS = {"lookup_tool", "lookup_tool_schema", "lookup_component"}
+_DISCOVERY_TOOLS = {
+    "lookup_tool",
+    "lookup_tool_schema",
+    "lookup_component",
+    "ask_user",
+    "save_session_artifact",
+    "aidev_knowledge_query",
+}
 _EXPLICIT_ALERT_ID_RE = re.compile(
     r"(?:告警\s*id\s*(?:为|[:：=])|alert_id\s*[:=：])\s*([0-9]{1,32})(?![0-9])",
     re.IGNORECASE,
@@ -317,6 +324,7 @@ class AguiSessionHistory:
         self.written = set()
         self.failed = False
         self.pending_publications: list[dict] = []
+        self.pending_artifacts: list[dict] = []
         self.last_assistant_message_id = ""
         self.followup_context = None
         self.has_input_context = False
@@ -341,6 +349,8 @@ class AguiSessionHistory:
         self.model_records = None
         self.alert_reader = None
         self.evidence_scopes = EvidenceScopes()
+        self.resumed_interrupt_id = ""
+        self.resumed_interrupt_scope_key = ""
 
     def set_agent_trace_id(self, trace_id):
         if valid_trace_id(trace_id):
@@ -349,7 +359,60 @@ class AguiSessionHistory:
     def set_publications(self, publications: list[dict]):
         self.pending_publications = list(publications or [])
 
-    def _write(self, role, content, message_id, *, status="complete", extra=None, **builtin):
+    def set_artifacts(self, artifacts: list[dict]):
+        self.pending_artifacts = list(artifacts or [])
+
+    def write_interrupt_record(self, payload: dict) -> tuple[str, int | str | None]:
+        """Persist a pending ``role='interrupt'`` row and distinguish confirmed, rejected, and unknown writes."""
+        if callable(self.write_guard) and not self.write_guard():
+            self.failed = True
+            logger.warning(
+                "AG-UI interrupt write blocked after losing run ownership: session_code=%s turn_id=%s",
+                self.session_code,
+                self.turn_id,
+            )
+            return "rejected", None
+        prop = payload.get("property") if isinstance(payload, dict) else None
+        builtin = prop.get("builtin_property") if isinstance(prop, dict) else None
+        if not isinstance(payload, dict) or payload.get("role") != "interrupt" or not isinstance(builtin, dict):
+            self.failed = True
+            logger.error("AG-UI interrupt payload invalid before write")
+            return "rejected", None
+        try:
+            response = self.api.create_chat_session_content(json=payload, headers={"X-BKAIDEV-USER": self.username})
+        except Exception as error:
+            self.failed = True
+            logger.error("AG-UI interrupt history write unconfirmed, error_type=%s", type(error).__name__)
+            return "unknown", None
+        if not isinstance(response, dict):
+            self.failed = True
+            logger.error("AG-UI interrupt history write returned non-dict response")
+            return "unknown", None
+        if response.get("result") is False:
+            self.failed = True
+            logger.error("AG-UI interrupt history write rejected by platform")
+            return "rejected", None
+        data = response.get("data")
+        if not isinstance(data, dict) or not data.get("id"):
+            self.failed = True
+            logger.error("AG-UI interrupt history write missing confirmed id")
+            return "unknown", None
+        stored = (data.get("property") or {}).get("builtin_property") or data
+        if any(not _value_matches_stored(value, stored.get(key)) for key, value in builtin.items()):
+            self.failed = True
+            logger.error("AG-UI interrupt protocol fields were not retained")
+            return "unknown", None
+        if "role" in data and str(data.get("role") or "") != "interrupt":
+            self.failed = True
+            logger.error("AG-UI interrupt role was not retained")
+            return "unknown", None
+        if "content" in data and not _value_matches_stored(payload.get("content"), data.get("content")):
+            self.failed = True
+            logger.error("AG-UI interrupt content was not retained")
+            return "unknown", None
+        return "persisted", data["id"]
+
+    def _write(self, role, content, message_id, *, status="complete", extra=None, artifacts=None, **builtin):
         if callable(self.write_guard) and not self.write_guard():
             self.failed = True
             logger.warning(
@@ -368,6 +431,8 @@ class AguiSessionHistory:
         }
         if extra:
             prop["extra"] = extra
+        if artifacts:
+            prop["artifacts"] = list(artifacts)
         payload = {
             "session_code": self.session_code,
             "role": role,
@@ -463,6 +528,10 @@ class AguiSessionHistory:
         if include_publications and self.pending_publications:
             extra[GENERATIVE_UI_EXTRA_KEY] = list(self.pending_publications)
             self.pending_publications = []
+        artifacts = None
+        if include_publications and self.pending_artifacts:
+            artifacts = list(self.pending_artifacts)
+            self.pending_artifacts = []
         if include_publications and self.agent_trace_id:
             extra[AGENT_TRACE_ID_KEY] = self.agent_trace_id
         if include_publications and self.manual_alert_task:
@@ -470,7 +539,7 @@ class AguiSessionHistory:
         if include_publications and self.alert_queries is not None:
             # 只保存推荐问题的种类。点击后必须重新鉴权和查询，不能复用上次权限。
             extra["alert_queries"] = self.alert_queries
-        if parts or extra:
+        if parts or extra or artifacts:
             text = "".join(parts)
             if include_publications:
                 self._final_metadata(extra, message_id, text)
@@ -480,7 +549,15 @@ class AguiSessionHistory:
                 self._attach_evidence_scopes(extra, message_id)
             elif self.failed:
                 extra[UNVERIFIED_EVIDENCE_KEY] = True
-            return self._write("assistant", text, message_id, status=status, extra=extra or None, tool_calls=[])
+            return self._write(
+                "assistant",
+                text,
+                message_id,
+                status=status,
+                extra=extra or None,
+                artifacts=artifacts,
+                tool_calls=[],
+            )
         return False
 
     def _finish_tool(self, call_id, result, *, status="complete", duration=0, result_ref=None):
@@ -489,6 +566,9 @@ class AguiSessionHistory:
             return
         if status == "error" and call["function"]["name"] == "execute_tool" and failed_without_evidence(result):
             extra = {NO_EVIDENCE_KEY: True}
+        elif call["function"]["name"] == "ask_user" and status == "complete":
+            snap = self.evidence_scopes.snapshot()
+            extra = {EVIDENCE_SCOPES_KEY: snap} if snap is not None else {UNVERIFIED_EVIDENCE_KEY: True}
         else:
             scope = _query_scope(call, result, self.evidence_store, result_ref) if status == "complete" else None
             self.evidence_scopes.record_tool(call, scope)
@@ -579,9 +659,15 @@ class AguiSessionHistory:
         flushed = self._flush_text(
             "error" if interrupted else "complete", include_publications=attach_metadata, final=True
         )
-        if attach_metadata and (self.pending_publications or self.agent_trace_id) and not flushed:
+        if (
+            attach_metadata
+            and (self.pending_publications or self.pending_artifacts or self.agent_trace_id)
+            and not flushed
+        ):
             pubs = list(self.pending_publications)
             self.pending_publications = []
+            arts = list(self.pending_artifacts)
+            self.pending_artifacts = []
             msg_id = publication_message_id or f"{self.turn_id}:assistant"
             extra = {}
             if pubs:
@@ -595,9 +681,11 @@ class AguiSessionHistory:
                 msg_id,
                 status="complete",
                 extra=extra,
+                artifacts=arts or None,
                 tool_calls=[],
             )
         elif interrupted or self.failed:
             self.pending_publications = []
+            self.pending_artifacts = []
         for call_id in list(self.tools):
             self._finish_tool(call_id, "工具执行结果未确认，请勿据此判断成功。", status="error")
