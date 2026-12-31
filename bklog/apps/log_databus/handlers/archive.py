@@ -19,6 +19,7 @@ We undertake not to change the open source license (MIT license) applicable to t
 the project delivered to anyone in the future.
 """
 
+from django.db.models import Q
 from django.db.transaction import atomic
 from django.forms import model_to_dict
 from django.utils import timezone
@@ -83,28 +84,50 @@ class ArchiveHandler:
     def _get_index_set_data_queryset(index_set_id):
         """获取索引集归档关联的结果表明细。
 
-        仅当索引集本身已软删除时回退读取历史明细，兼容已归档配置的删除与回溯；
-        活跃索引集继续使用默认 Manager 过滤软删记录，避免将历史已删结果表写入归档配置。
+        活跃索引集或索引集记录不存在时返回默认 Manager 活跃明细；
+        已软删索引集返回删除时仍有效的结果表明细：兼容修复前未级联软删的遗留活跃行
+        （限定 created_at 不晚于索引集删除时间），以及本次随索引集删除而批量软删且
+        deleted_at 与索引集一致的历史明细行；deleted_at 为空的异常记录退回活跃明细口径。
 
         :param index_set_id: 索引集 ID
         :return: LogIndexSetData 查询集（仅 type=result_table）
         """
-        index_set_deleted = LogIndexSet.origin_objects.filter(
-            index_set_id=int(index_set_id),
-            is_deleted=True,
-        ).exists()
-        manager = LogIndexSetData.origin_objects if index_set_deleted else LogIndexSetData.objects
-        return manager.filter(
+        index_set = (
+            LogIndexSet.origin_objects.filter(index_set_id=int(index_set_id))
+            .only("is_deleted", "deleted_at")
+            .first()
+        )
+        if not index_set:
+            return LogIndexSetData.objects.filter(
+                index_set_id=int(index_set_id),
+                type=IndexSetDataType.RESULT_TABLE.value,
+            )
+        queryset = LogIndexSetData.origin_objects.filter(
             index_set_id=int(index_set_id),
             type=IndexSetDataType.RESULT_TABLE.value,
         )
+        if not index_set.is_deleted:
+            return queryset.filter(is_deleted=False)
+        if not index_set.deleted_at:
+            return queryset.filter(is_deleted=False)
+        return queryset.filter(
+            Q(is_deleted=False, created_at__lte=index_set.deleted_at)
+            | Q(is_deleted=True, deleted_at=index_set.deleted_at)
+        )
+
+    @classmethod
+    def _get_index_set_table_ids(cls, index_set_id):
+        """按归档明细口径取索引集结果表 ID 并去重，保持首次出现顺序。"""
+        table_ids = cls._get_index_set_data_queryset(index_set_id).values_list("result_table_id", flat=True)
+        return list(dict.fromkeys(table_ids))
 
     @staticmethod
     def _get_index_set_data_objs(index_set_ids):
         """批量获取索引集归档关联的结果表明细。
 
-        固定 2 次查询：一次查询已软删索引集 ID，一次查询 origin_objects 明细；
-        活跃索引集在 Python 侧过滤掉软删明细，已软删索引集返回历史明细。
+        固定 2 次查询：一次查询已软删索引集的 deleted_at，一次查询 origin_objects 明细；
+        活跃索引集过滤软删明细，已软删且 deleted_at 有效的索引集仅保留删除时仍有效的成员，
+        并按 (index_set_id, result_table_id) 去重；deleted_at 为空的异常记录退回活跃明细口径。
 
         :param index_set_ids: 索引集 ID 列表
         :return: 满足归档明细口径的 LogIndexSetData 对象列表
@@ -112,17 +135,35 @@ class ArchiveHandler:
         index_set_ids = [int(item) for item in index_set_ids]
         if not index_set_ids:
             return []
-        deleted_index_set_ids = set(
-            LogIndexSet.origin_objects.filter(
+        deleted_index_sets = {
+            item["index_set_id"]: item["deleted_at"]
+            for item in LogIndexSet.origin_objects.filter(
                 index_set_id__in=index_set_ids,
                 is_deleted=True,
-            ).values_list("index_set_id", flat=True)
-        )
+            ).values("index_set_id", "deleted_at")
+        }
         rows = LogIndexSetData.origin_objects.filter(
             index_set_id__in=index_set_ids,
             type=IndexSetDataType.RESULT_TABLE.value,
         )
-        return [row for row in rows if not row.is_deleted or row.index_set_id in deleted_index_set_ids]
+        result = []
+        seen = set()
+        for row in rows:
+            if row.index_set_id in deleted_index_sets:
+                deleted_at = deleted_index_sets[row.index_set_id]
+                if row.is_deleted:
+                    if deleted_at is None or row.deleted_at != deleted_at:
+                        continue
+                elif deleted_at is not None and row.created_at > deleted_at:
+                    continue
+            elif row.is_deleted:
+                continue
+            key = (row.index_set_id, row.result_table_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(row)
+        return result
 
     @classmethod
     def list(cls, archives):
@@ -181,14 +222,12 @@ class ArchiveHandler:
         @return:
         """
         if self.archive.instance_type == ArchiveInstanceType.INDEX_SET.value:
-            table_ids = list(
-                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
-                    "result_table_id", flat=True
-                )
-            )
+            table_ids = self._get_index_set_table_ids(self.archive.instance_id)
         else:
             table_ids = [self.archive.table_id]
-        snapshot_info = TransferApi.list_result_table_snapshot_indices({"table_ids": table_ids})
+        snapshot_info = []
+        if table_ids:
+            snapshot_info = TransferApi.list_result_table_snapshot_indices({"table_ids": table_ids})
         archive = model_to_dict(self.archive)
         indices = []
         for snapshot in snapshot_info:
@@ -299,11 +338,7 @@ class ArchiveHandler:
         if self.archive.instance_type != ArchiveInstanceType.INDEX_SET.value:
             TransferApi.delete_result_table_snapshot({"table_id": self.archive.table_id})
         else:
-            table_ids = list(
-                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
-                    "result_table_id", flat=True
-                )
-            )
+            table_ids = self._get_index_set_table_ids(self.archive.instance_id)
             multi_execute_func = MultiExecuteFunc()
             for table_id in table_ids:
                 params = {"table_id": table_id}
@@ -476,11 +511,7 @@ class ArchiveHandler:
         index_set = self._create_index_set(index_set_name)
         result_errors = list()
         if self.archive.instance_type == ArchiveInstanceType.INDEX_SET.value:
-            table_ids = list(
-                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
-                    "result_table_id", flat=True
-                )
-            )
+            table_ids = self._get_index_set_table_ids(self.archive.instance_id)
             multi_execute_func = MultiExecuteFunc()
             for table_id in table_ids:
                 params = {
@@ -567,11 +598,9 @@ class ArchiveHandler:
     def _create_index_set(self, index_set_name):
         index_set_name = _("[回溯]") + index_set_name
         if self.archive.instance_type == ArchiveInstanceType.INDEX_SET.value:
-            table_ids = list(
-                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
-                    "result_table_id", flat=True
-                )
-            )
+            table_ids = self._get_index_set_table_ids(self.archive.instance_id)
+            if not table_ids:
+                raise ArchiveIndexSetInfoNotFound
             indexes = [
                 {
                     "bk_biz_id": self.archive.bk_biz_id,
@@ -749,13 +778,11 @@ class ArchiveHandler:
 
     def archive_state(self):
         if self.archive.instance_type == ArchiveInstanceType.INDEX_SET.value:
-            table_ids = list(
-                self._get_index_set_data_queryset(self.archive.instance_id).values_list(
-                    "result_table_id", flat=True
-                )
-            )
+            table_ids = self._get_index_set_table_ids(self.archive.instance_id)
         else:
             table_ids = [self.archive.table_id]
+        if not table_ids:
+            return []
         return TransferApi.get_result_table_snapshot_state({"table_ids": table_ids})
 
     @staticmethod

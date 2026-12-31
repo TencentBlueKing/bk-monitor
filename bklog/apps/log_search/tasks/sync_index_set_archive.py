@@ -24,18 +24,38 @@ from blueapps.core.celery.celery import app
 from apps.api import TransferApi
 from apps.log_databus.constants import ArchiveInstanceType
 from apps.log_databus.models import ArchiveConfig
-from apps.log_search.models import LogIndexSetData
+from apps.log_search.models import LogIndexSet, LogIndexSetData
 from apps.utils.log import logger
 from apps.utils.thread import MultiExecuteFunc
+
+
+def _is_index_set_deleted(index_set_id):
+    """判断索引集是否已软删或记录不存在。"""
+    index_set = (
+        LogIndexSet.origin_objects.filter(index_set_id=int(index_set_id))
+        .only("is_deleted")
+        .first()
+    )
+    return not index_set or index_set.is_deleted
 
 
 @app.task(ignore_result=True)
 def sync_index_set_archive(index_set_id: int = None):
     """
     更新索引集归档配置
+
+    仅对未软删且存在的索引集生效；索引集已软删或记录不存在时直接返回，
+    避免按整集软删明细清理仍在使用中的快照配置。
     """
     if not index_set_id:
         logger.info("[sync_index_set_archive] index_set_id is None ~~ Ahead Return")
+        return
+
+    if _is_index_set_deleted(index_set_id):
+        logger.info(
+            "[sync_index_set_archive] index_set_id->%s index_set deleted or not exists, skip archive sync",
+            index_set_id,
+        )
         return
 
     try:
@@ -49,7 +69,14 @@ def sync_index_set_archive(index_set_id: int = None):
     snapshot_days = archive_obj.snapshot_days
     target_snapshot_repository_name = archive_obj.target_snapshot_repository_name
 
-    index_set_data_objs = LogIndexSetData.origin_objects.filter(index_set_id=int(index_set_id))
+    index_set_data_objs = list(LogIndexSetData.origin_objects.filter(index_set_id=int(index_set_id)))
+
+    if _is_index_set_deleted(index_set_id):
+        logger.info(
+            "[sync_index_set_archive] index_set_id->%s index_set deleted during archive sync, skip archive sync",
+            index_set_id,
+        )
+        return
 
     if not index_set_data_objs:
         logger.info(f"[sync_index_set_archive] index_set_id->{index_set_id} index_set_data_objs is None ~ Ahead Return")
@@ -108,6 +135,12 @@ def sync_index_set_archive(index_set_id: int = None):
             )
 
     if multi_execute_func.task_list:
+        if _is_index_set_deleted(index_set_id):
+            logger.info(
+                "[sync_index_set_archive] index_set_id->%s index_set deleted before run, skip archive sync",
+                index_set_id,
+            )
+            return
         logger.info(f"[sync_index_set_archive] index_set_id->{index_set_id} update archive begin~~")
         multi_result = multi_execute_func.run()
         logger.info(f"[sync_index_set_archive] multi_result->{multi_result}")

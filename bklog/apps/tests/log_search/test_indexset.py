@@ -22,6 +22,7 @@ the project delivered to anyone in the future.
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import arrow
@@ -2319,7 +2320,15 @@ class TestSyncRouter(TestCase):
 
 
 class TestRouterStorageClusterFallback(TestCase):
-    """索引集路由同步在存储集群失效时的回退、跳过与保留路由行为。"""
+    """索引集路由同步在存储集群失效时的回退、跳过与保留路由，以及索引集删除的级联软删行为。"""
+
+    def setUp(self):
+        super().setUp()
+        group_sync_patcher = patch(
+            "apps.log_search.handlers.index_set.schedule_group_clustering_route_sync"
+        )
+        self.mock_group_sync = group_sync_patcher.start()
+        self.addCleanup(group_sync_patcher.stop)
 
     FALLBACK_CLUSTER_ID = 7101
     NORMAL_CLUSTER_ID = 7102
@@ -2438,6 +2447,7 @@ class TestRouterStorageClusterFallback(TestCase):
             LogIndexSetData.origin_objects.get(index_id=stale_data.index_id).storage_cluster_id,
             self.INVALID_CLUSTER_ID,
         )
+        self.mock_group_sync.assert_called_once_with([group.index_set_id])
 
     def test_sync_router_skips_invalid_child_table_and_syncs_other_children(self):
         """主子表集群均失效时记录 ERROR、跳过失效子表并同步其余有效成员。"""
@@ -2504,6 +2514,7 @@ class TestRouterStorageClusterFallback(TestCase):
                 )
             ],
         )
+        self.mock_group_sync.assert_called_once_with([group.index_set_id])
 
     def test_sync_router_keeps_existing_router_when_all_tables_skipped(self):
         """全部成员因集群失效被跳过时保留已有路由，只记录 ERROR，不触发空路由清理。"""
@@ -2548,6 +2559,7 @@ class TestRouterStorageClusterFallback(TestCase):
         )
         mock_bulk_router.assert_not_called()
         mock_clean_router.assert_not_called()
+        self.mock_group_sync.assert_called_once_with([group.index_set_id])
 
     def test_platform_router_sync_raises_when_all_clusters_invalid(self):
         """平台级索引集主子表集群均失效时保持严格失败语义。"""
@@ -2699,8 +2711,8 @@ class TestRouterStorageClusterFallback(TestCase):
         self.assertEqual(routes[0]["table_info"][0]["cluster_id"], self.FALLBACK_CLUSTER_ID)
         self.assertEqual(routes[0]["table_info"][0]["storage_type"], STORAGE_CLUSTER_TYPE)
 
-    def test_delete_index_set_soft_deletes_only_result_table_data_and_schedules_archive_sync(self):
-        """删除索引集时仅软删除 type=result_table 明细，并在提交后调度归档同步。"""
+    def test_delete_index_set_soft_deletes_only_result_table_data_and_skips_archive_sync(self):
+        """删除索引集时仅软删除 type=result_table 明细、共用 deleted_at，且不调度归档同步。"""
         index_set = self._create_index_set("delete_cascade", storage_cluster_id=self.NORMAL_CLUSTER_ID)
         result_table_data = self._create_index_set_data(index_set, "es_delete_rt", self.NORMAL_CLUSTER_ID)
         relation_data = self._create_index_set_data(
@@ -2728,15 +2740,16 @@ class TestRouterStorageClusterFallback(TestCase):
             LogIndexSet.origin_objects.filter(index_set_id=index_set.index_set_id, is_deleted=True).count(),
             1,
         )
+        deleted_index_set = LogIndexSet.origin_objects.get(index_set_id=index_set.index_set_id)
         deleted_row = LogIndexSetData.origin_objects.get(index_id=result_table_data.index_id)
         self.assertEqual(deleted_row.is_deleted, True)
-        self.assertIsNotNone(deleted_row.deleted_at)
+        self.assertEqual(deleted_row.deleted_at, deleted_index_set.deleted_at)
         self.assertEqual(
             LogIndexSetData.origin_objects.get(index_id=relation_data.index_id).is_deleted,
             False,
         )
         self.assertEqual(mock_clean_router.call_count, 4)
-        mock_archive_sync.assert_called_once_with(index_set.index_set_id)
+        mock_archive_sync.assert_not_called()
 
     def test_delete_index_set_rollback_keeps_data_and_skips_callbacks(self):
         """删除事务回滚时不残留软删，且不调度归档同步与路由清理。"""
@@ -2762,6 +2775,38 @@ class TestRouterStorageClusterFallback(TestCase):
         self.assertEqual(LogIndexSetData.origin_objects.get(index_id=data.index_id).is_deleted, False)
         self.assertEqual(LogIndexSet.origin_objects.get(index_set_id=index_set.index_set_id).is_deleted, False)
         mock_clean_router.assert_not_called()
+        mock_archive_sync.assert_not_called()
+
+    def test_bkdata_clean_delete_index_set_shares_deleted_at_and_skips_archive_sync(self):
+        """BKDataCleanUtils 删除索引集链路复用 BaseIndexSetHandler.delete，共用 deleted_at 且不调度归档同步。"""
+        from apps.log_databus.utils.bkdata_clean import BKDataCleanUtils
+
+        index_set = self._create_index_set(
+            "bkdata_delete_cascade",
+            scenario_id=Scenario.BKDATA,
+            storage_cluster_id=self.NORMAL_CLUSTER_ID,
+        )
+        data = self._create_index_set_data(
+            index_set,
+            "bkdata_delete_rt",
+            self.NORMAL_CLUSTER_ID,
+            scenario_id=Scenario.BKDATA,
+        )
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            patch("apps.log_search.handlers.index_set.sync_index_set_archive.delay") as mock_archive_sync,
+            patch("apps.decorators.user_operation_record.delay"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            BKDataCleanUtils.delete_index_set([SimpleNamespace(log_index_set_id=index_set.index_set_id)])
+        deleted_row = LogIndexSetData.origin_objects.get(index_id=data.index_id)
+        deleted_index_set = LogIndexSet.origin_objects.get(index_set_id=index_set.index_set_id)
+        self.assertEqual(deleted_row.is_deleted, True)
+        self.assertEqual(deleted_index_set.is_deleted, True)
+        self.assertEqual(deleted_row.deleted_at, deleted_index_set.deleted_at)
+        self.assertEqual(mock_clean_router.call_count, 4)
         mock_archive_sync.assert_not_called()
 
     def test_sync_router_keeps_non_storage_not_exist_error_on_original_path(self):

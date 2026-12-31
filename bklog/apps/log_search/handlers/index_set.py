@@ -2703,22 +2703,27 @@ class BaseIndexSetHandler:
         pass
 
     def delete(self):
-        """软删除索引集、自身结果表明细及存储集群切换记录，解除父组关联并在提交后调度归档同步。"""
+        """软删除索引集与其结果表明细、清理存储集群切换记录，并解除父组关联。"""
         # 包裹在事务内，保证独立调用 delete() 时父组路由重算回调也一定在子索引集删除提交之后触发
         with transaction.atomic():
             parent_index_set_ids = self.index_set_obj.get_parent_index_set_ids()
             if parent_index_set_ids:
                 IndexSetHandler(self.index_set_obj.index_set_id).remove_from_parent_index_sets(parent_index_set_ids)
 
-            # 仅软删除索引集自身的结果表明细，避免遗留活跃记录；type=index_set 关系记录不在此处理
+            self.index_set_obj.delete()
+            deleted_at = self.index_set_obj.deleted_at
+
+            # 仅软删除索引集自身的结果表明细；与索引集共用 deleted_at 标识本次级联删除批次，
+            # 供归档按“删除前仍有效的结果表集合”取数。
             LogIndexSetData.objects.filter(
                 index_set_id=self.index_set_obj.index_set_id,
                 type=IndexSetDataType.RESULT_TABLE.value,
-            ).delete()
-            self.index_set_obj.delete()
+            ).update(
+                is_deleted=True,
+                deleted_by=get_request_username(),
+                deleted_at=deleted_at,
+            )
             StorageClusterRecord.objects.filter(index_set_id=self.index_set_obj.index_set_id).delete()
-            # 事务提交后触发归档同步，软删的结果表明细进入 deleted_table_ids 清理快照配置
-            self._schedule_index_sync(sync_index_set_archive, self.index_set_obj.index_set_id)
 
     @classmethod
     def schedule_sync_router_by_ids(cls, index_set_ids: list[int]) -> None:
