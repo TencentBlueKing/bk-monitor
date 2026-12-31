@@ -135,7 +135,7 @@
   // import { getTextPxWidth, TABLE_FOUNT_FAMILY } from '@/common/util';
   import { copyMessage, getRowFieldValue } from '@/common/util';
   import JsonFormatter from '@/global/json-formatter.vue';
-  import { getFieldNameByField } from '@/hooks/use-field-name';
+  import { getFieldLabel } from '@/common/field-display';
   import tableRowDeepViewMixin from '@/mixins/table-row-deep-view-mixin';
   import { retrieveRowCacheService } from '@/storage';
   import _escape from 'lodash/escape';
@@ -1064,7 +1064,7 @@
         return this.fieldItemMapByName[fieldName];
       },
       getFieldName(field) {
-        return getFieldNameByField(field, this.$store);
+        return this.showFieldAlias ? getFieldLabel(field) : field.field_name;
       },
       /** 展开面板字段 KEY 同样应用页面高亮 */
       getHighlightedFieldNameHtml(field) {

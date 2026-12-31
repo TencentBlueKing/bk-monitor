@@ -16039,22 +16039,12 @@
     },
     {
       "from": "features/retrieval/workbench/components/result-cell-element/expand-view.vue",
-      "to": "shared/composables/use-field-name.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workbench/components/result-cell-element/expand-view.vue",
       "to": "shared/composables/use-table-row-deep-view.ts",
       "kind": "module"
     },
     {
       "from": "features/retrieval/workbench/components/result-cell-element/expand-view.vue",
       "to": "platform/persistence/index.ts",
-      "kind": "module"
-    },
-    {
-      "from": "features/retrieval/workbench/components/result-cell-element/expand-view.vue",
-      "to": "app/state/store.type.ts",
       "kind": "module"
     },
     {
@@ -17354,7 +17344,7 @@
     },
     {
       "from": "features/retrieval/workbench/result-comp/kv-list.vue",
-      "to": "shared/composables/use-field-name.ts",
+      "to": "shared/lib/field-display.ts",
       "kind": "module"
     },
     {
