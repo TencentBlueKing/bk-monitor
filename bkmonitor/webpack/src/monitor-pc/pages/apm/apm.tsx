@@ -28,6 +28,8 @@ import { Component as tsc } from 'vue-tsx-support';
 
 import { activated, deactivated, loadApp } from '@blueking/bk-weweb';
 import EventDetailSlider from 'fta-solutions/pages/event/event-detail/event-detail-slider';
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 
 import introduce from '../../common/introduce';
 import { getAiWhaleHandle } from '../../components/ai-whale/ai-whale-bridge';
@@ -51,7 +53,7 @@ export default class ApmPage extends tsc<object> {
     bizId: +window.bk_biz_id,
   };
   get apmHost() {
-    return process.env.NODE_ENV === 'development' ? `http://${process.env.devHost}:7003` : location.origin;
+    return getAppOrigin('apm');
   }
   get apmUrl() {
     return process.env.NODE_ENV === 'development'
@@ -75,9 +77,16 @@ export default class ApmPage extends tsc<object> {
       location.href = `${location.origin}${location.pathname}?bizId=${this.$store.getters.bizId}#/`;
     }
   }
-  async mounted() {
+  mounted() {
     if (this.showGuidePage) return;
+    return this.loadApm();
+  }
+  async loadApm() {
     this.loading = true;
+    if (process.env.NODE_ENV === 'development' && !(await waitForDevApp(this, 'apm', this.appkey))) {
+      this.loading = false;
+      return;
+    }
     await loadApp({
       url: this.apmUrl,
       id: this.appkey,
@@ -127,6 +136,8 @@ export default class ApmPage extends tsc<object> {
   }
   async activated() {
     if (this.showGuidePage || this.loading) return;
+    // 新增应用页使用 keep-alive，回到该页时 APM 服务可能已经换了端口。
+    if (process.env.NODE_ENV === 'development') return this.loadApm();
     activated(this.appkey, this.$refs.apmPageWrap as HTMLElement);
   }
   deactivated() {

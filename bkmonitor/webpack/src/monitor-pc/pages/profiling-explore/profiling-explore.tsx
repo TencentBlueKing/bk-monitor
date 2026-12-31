@@ -27,7 +27,9 @@ import { Component, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { loadApp, mount, unmount } from '@blueking/bk-weweb';
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
 
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 import { getAiWhaleHandle } from '@/components/ai-whale/ai-whale-bridge';
 import aiWhaleStore from '@/store/modules/ai-whale';
 
@@ -44,7 +46,7 @@ export default class ProfilingExplore extends tsc<object> {
   disposed = false;
 
   get host() {
-    return process.env.NODE_ENV === 'development' ? `http://${process.env.devHost}:7002` : location.origin;
+    return getAppOrigin('trace');
   }
 
   get url() {
@@ -80,6 +82,7 @@ export default class ProfilingExplore extends tsc<object> {
   }
 
   async mounted() {
+    if (process.env.NODE_ENV === 'development' && !(await waitForDevApp(this, 'trace', appId))) return;
     try {
       await loadApp({
         url: this.url,

@@ -30,7 +30,10 @@ import { Component as tsc } from 'vue-tsx-support';
 import { activated, deactivated, loadApp } from '@blueking/bk-weweb';
 import { getShareParams } from 'monitor-api/modules/share';
 import { ALARM_CENTER_DETAIL_ROUTE_NAME, getAlarmCenterDetailUrl } from 'monitor-common/utils/alarm-center-router';
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
 import { isBkHostId } from 'monitor-common/utils/host-monitor-url';
+
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 
 import './share.scss';
 
@@ -69,27 +72,37 @@ export default class SharePage extends tsc<object> {
     }
     this.emptyMessage = '';
     let url = '';
+    const isApm = /^apm_/.test(String(data.query?.sceneId));
+    const isTrace = /^\/trace/.test(data.path);
+    let weWebData = data.weWebData;
+    // 只读分享可能保存了创建链接时的端口，不能用该地址加载其他工作区的应用。
+    if (process.env.NODE_ENV === 'development' && !has_permission && data.name !== 'event-center' && (isApm || isTrace)) {
+      const app = isApm ? 'apm' : 'trace';
+      this.loading = false;
+      if (!(await waitForDevApp(this, app, `__${this.token}__`))) return;
+      weWebData = { ...weWebData, host: getAppOrigin(app) };
+    }
     // 事件中心：分享类型沿用旧名 event-center，新版告警中心承接跳转
     if (data.name === 'event-center') {
       const bizId =
         data?.bizId || (data.query?.bizIds?.[0] > 0 ? data.query?.bizIds?.[0] : undefined) || this.$store.getters.bizId;
       url = getAlarmCenterDetailUrl(data.eventId, undefined, bizId);
-    } else if (/^apm_/.test(String(data.query?.sceneId))) {
+    } else if (isApm) {
       // apm 处理
       const route = this.$router.resolve({
         name: data.path,
         params: data.params,
         query: data.query,
       });
-      const host = has_permission ? location.origin + location.pathname : data.weWebData.host;
+      const host = has_permission ? location.origin + location.pathname : weWebData.host;
       const path = !has_permission && process.env.NODE_ENV === 'production' ? `${location.pathname}apm/` : '';
       url = `${host}${path}?bizId=${this.$store.getters.bizId}#${data?.path || '/'}?${route.href.replace(
         /^#\/([^?]*)\?/g,
         ''
       )}`;
-    } else if (/^\/trace/.test(data.path)) {
+    } else if (isTrace) {
       // trace 处理
-      const host = has_permission ? location.origin + location.pathname : data.weWebData.host;
+      const host = has_permission ? location.origin + location.pathname : weWebData.host;
       const path = !has_permission && process.env.NODE_ENV === 'production' ? `${location.pathname}trace/` : '';
       if (data.name === 'host') {
         const { id, ...params } = data.params || {};
@@ -150,9 +163,7 @@ export default class SharePage extends tsc<object> {
       setShadowDom: true,
       keepAlive: false,
       data: {
-        // host: `http://${process.env.devHost}:7004`,
-        // parentRoute: '/fta/',
-        ...(data.weWebData || {}),
+        ...(weWebData || {}),
         token: this.token,
         readonly: true,
         navList: data.navList,

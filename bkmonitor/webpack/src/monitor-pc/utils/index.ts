@@ -25,6 +25,7 @@
  */
 import dayjs from 'dayjs';
 import { docCookies, LANGUAGE_COOKIE_KEY } from 'monitor-common/utils';
+import { getDevAppPath } from 'monitor-common/utils/app-origin';
 
 import type { IOption } from '../pages/monitor-k8s/typings';
 import type { IMetricDetail } from '../pages/strategy-config/strategy-config-set-new/typings';
@@ -112,9 +113,9 @@ export const downFile = (url: string, name = ''): void => {
 export const ftaUrl = (hash: string): string => {
   let url = '';
   const isDev = process.env.NODE_ENV === 'development';
-  const { hostname, protocol, search } = location;
+  const { origin, search } = location;
   if (isDev) {
-    url = `${protocol}//${hostname}:7004/${search}${hash}`;
+    url = `${origin}${getDevAppPath('fta')}${search}${hash}`;
   } else {
     const host = `${window.bk_paas_host}${window.site_url}fta/?bizId=${window.bk_biz_id}`;
     url = `${host}${hash}`;

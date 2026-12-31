@@ -56,6 +56,14 @@ try {
   const result = await build({
     configFile: resolve(configArg),
     mode,
+    // 开发时与 Webpack 的 sass-loader 保持一致，生产构建继续提示待迁移的 Sass 语法。
+    ...(mode === 'development' && {
+      css: {
+        preprocessorOptions: {
+          scss: { silenceDeprecations: ['legacy-js-api', 'global-builtin', 'import'] },
+        },
+      },
+    }),
     ...(watch ? { build: { watch: {}, emptyOutDir: false } } : {}),
   });
   if (watch && result && typeof result.close === 'function') {

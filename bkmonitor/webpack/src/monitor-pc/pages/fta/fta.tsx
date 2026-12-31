@@ -27,6 +27,8 @@ import { Component, Prop } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import '@blueking/bk-weweb';
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 
 import './fta.scss';
 
@@ -34,10 +36,11 @@ Component.registerHooks(['beforeRouteLeave']);
 
 @Component
 export default class FTA extends tsc<object> {
+  appReady = process.env.NODE_ENV !== 'development';
   @Prop() a: number;
   loading = true;
   get ftaHost() {
-    return process.env.NODE_ENV === 'development' ? `http://${process.env.devHost}:7004` : location.origin;
+    return getAppOrigin('fta');
   }
   get ftaUrl() {
     // return `${this.ftaHost}/fta/`;
@@ -54,7 +57,9 @@ export default class FTA extends tsc<object> {
   beforeRouteLeave(_to,_fromm, next) {
     next();
   }
-  mounted() {
+  async mounted() {
+    if (process.env.NODE_ENV === 'development' && !(await waitForDevApp(this, 'fta', 'fta'))) return;
+    this.appReady = true;
     setTimeout(() => {
       window.requestIdleCallback(() => (this.loading = false));
     });
@@ -63,14 +68,16 @@ export default class FTA extends tsc<object> {
     return (
       <div
         class='fta-wrap'
-        v-monitor-loading={{ isLoading: this.loading }}
+        v-monitor-loading={{ isLoading: this.appReady && this.loading }}
       >
-        <bk-weweb
-          id='fta'
-          class='fta-wrap-iframe'
-          data={this.ftaData}
-          url={this.ftaUrl}
-        />
+        {this.appReady && (
+          <bk-weweb
+            id='fta'
+            class='fta-wrap-iframe'
+            data={this.ftaData}
+            url={this.ftaUrl}
+          />
+        )}
       </div>
     );
   }

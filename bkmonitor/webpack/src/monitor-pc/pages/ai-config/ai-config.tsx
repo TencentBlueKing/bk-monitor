@@ -27,6 +27,8 @@ import { Component, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { loadApp, mount, unmount } from '@blueking/bk-weweb';
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 
 import type { Vue3WewebData } from '@/types/weweb/weweb';
 
@@ -43,7 +45,7 @@ export default class AiConfig extends tsc<object> {
 
   unmountCallback: () => void;
   get aiConfigHost() {
-    return process.env.NODE_ENV === 'development' ? `http://${process.env.devHost}:7002` : location.origin;
+    return getAppOrigin('trace');
   }
   get aiConfigUrl() {
     return process.env.NODE_ENV === 'development'
@@ -72,6 +74,7 @@ export default class AiConfig extends tsc<object> {
     }
   }
   async mounted() {
+    if (process.env.NODE_ENV === 'development' && !(await waitForDevApp(this, 'trace', wewebId))) return;
     await loadApp({
       url: this.aiConfigUrl,
       id: wewebId,
