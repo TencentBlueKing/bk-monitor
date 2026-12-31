@@ -337,6 +337,30 @@ def test_sync_without_status_skips_related_log_lookup(
         ([{"key": "apply_module", "value": ["metric"]}], {"orders", "metrics", "logs", "stale", "http:manual"}),
         (
             [{"key": "have_data", "value": ["false"]}, {"key": "apply_module", "value": ["log"]}],
+            {"stale", "http:manual"},
+        ),
+        (
+            [{"key": "language", "value": ["python"]}, {"key": "apply_module", "value": ["metric"]}],
+            {"orders", "metrics", "logs", "stale"},
+        ),
+        (
+            [
+                {"key": "language", "value": ["python"]},
+                {"key": "apply_module", "value": ["metric"]},
+                {"key": "have_data", "value": ["false"]},
+            ],
+            {"stale"},
+        ),
+        (
+            [{"key": "language", "value": ["python"]}, {"key": "apply_module", "value": ["profiling"]}],
+            set(),
+        ),
+        (
+            [{"key": "language", "value": ["python", "其他语言"]}, {"key": "have_data", "value": ["false"]}],
+            {"stale", "http:manual"},
+        ),
+        (
+            [{"key": "language", "value": ["python"]}, {"key": "language", "value": ["其他语言"]}],
             {"orders", "metrics", "logs", "stale", "http:manual"},
         ),
     ],
