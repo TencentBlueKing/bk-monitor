@@ -58,11 +58,38 @@ def test_legacy_stream_omits_private_history_reference(executor):
         arguments={"tool_name": "search_logs"},
         result={"data": "x" * 18000, "result_ref": "ev-1"},
     )
+    ws_call = SimpleNamespace(
+        id="ws-call",
+        name="find_analysis_evidence",
+        arguments={"alert_id": "42"},
+        result=json.dumps(
+            {
+                "status": "ok",
+                "subject": {"type": "alert", "alert_id": "42"},
+                "records": [
+                    {
+                        "workspace_id": "11111111-2222-5333-8444-555555555555",
+                        "record_id": "aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee",
+                        "record_version": 1,
+                        "summary": "私密摘要",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+    )
     agent = Mock()
-    agent.stream.return_value = iter([event("tool_end", tool_call=call), event("done", result=None)])
+    agent.stream.return_value = iter(
+        [
+            event("tool_end", tool_call=call),
+            event("tool_end", tool_call=ws_call),
+            event("done", result=None),
+        ]
+    )
     output = "".join(executor._stream(agent, None, [], "question"))
     assert "execute_tool" in output and "已截断" in output
     assert "_result_ref" not in output and "ev-1" not in output
+    assert "_workspace_receipt" not in output and "私密摘要" not in output
 
 
 @pytest.mark.parametrize(

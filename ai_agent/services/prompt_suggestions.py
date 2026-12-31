@@ -110,17 +110,39 @@ def _call_model(interface, agent_code, exchange, request_id):
 
 
 def _suggestion_context(interface, session_code, username, bk_biz_id):
+    from ai_agent.services.agui_api import denied_agui_turn_buckets
     from ai_agent.services.alert_recommendations import alert_input
     from ai_agent.services.direct_diagnosis import diagnosis_arguments, report_options
+
+    all_rows = [
+        row for row in interface.iter_chat_session_contents(session_code, username=username) if isinstance(row, dict)
+    ]
+    session_meta = None
+    if bk_biz_id is None and callable(getattr(interface, "retrieve_owned_chat_session", None)):
+        try:
+            cand = interface.retrieve_owned_chat_session(session_code, username=username, access_only=True)
+            if isinstance(cand, dict):
+                session_meta = cand
+        except Exception:
+            session_meta = None
+    buckets, denied_buckets = denied_agui_turn_buckets(
+        all_rows,
+        session_code=session_code,
+        username=username,
+        bk_biz_id=bk_biz_id,
+        session=session_meta,
+    )
 
     # 只保留最后一轮对话。工具调用次数不应缩短对已问问题的记忆。
     records = deque(maxlen=32)
     diagnosis_calls = set()
     recent_questions = deque(maxlen=32)
-    for row in interface.iter_chat_session_contents(session_code, username=username):
+    for row, bucket in zip(all_rows, buckets):
         if row.get("role") == "user":
             records.clear()
             diagnosis_calls.clear()
+        elif bucket in denied_buckets:
+            continue
         elif row.get("role") == "tool":
             if diagnosis_calls and (call_id := no_card_call_id(row)):
                 diagnosis_calls.discard(call_id)

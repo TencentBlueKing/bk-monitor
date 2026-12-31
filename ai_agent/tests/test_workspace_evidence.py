@@ -1,0 +1,610 @@
+"""Unit tests for BKFARA Workspace read-only integration in Monitor XiaoJing slow-path."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from django.conf import settings as django_settings
+from requests.exceptions import HTTPError
+
+from ai_agent.services import observability_tools as obs
+from ai_agent.services import tool_presentation, workspace_evidence as ws
+from ai_agent.services.generative_ui import TurnPublicationCollector
+from api.bk_incident import user_auth
+from kernel_api.unified_mcp import permissions, registry
+
+SYNTHETIC_WS_ID = "11111111-2222-5333-8444-555555555555"
+SYNTHETIC_REC_ID = "aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee"
+SYNTHETIC_ALERT_ID = "170000000000000123"
+
+
+def _browser_request(username: str = "synthetic_user", tenant_id: str = "system", ticket: str = "test-login-cred"):
+    user = SimpleNamespace(username=username, tenant_id=tenant_id, is_authenticated=True)
+    return SimpleNamespace(
+        user=user,
+        COOKIES={"bk_ticket": ticket} if ticket else {},
+        GET={},
+        is_rio=lambda: False,
+        is_wechat=lambda: False,
+    )
+
+
+def _http_error(status_code: int, payload: dict | str):
+    response = Mock()
+    response.status_code = status_code
+    if isinstance(payload, dict):
+        response.text = json.dumps(payload)
+        response.json.return_value = payload
+    else:
+        response.text = payload
+        response.json.side_effect = ValueError("not json")
+    http_err = HTTPError(f"HTTP {status_code}", response=response)
+    wrapper = RuntimeError("upstream api error")
+    wrapper.__cause__ = http_err
+    return wrapper
+
+
+def test_extract_gateway_user_auth_strips_app_and_unverified_username(monkeypatch):
+    monkeypatch.setattr(
+        user_auth,
+        "_resolve_login_ticket",
+        lambda _req: {
+            "bk_ticket": "test-login-cred",
+            "bk_username": "spoofed_user",
+            "bk_app_secret": "should-not-pass",
+        },
+    )
+    req = _browser_request()
+    assert user_auth.extract_gateway_user_auth(req) == {"bk_ticket": "test-login-cred"}
+
+    # Fallback to bkoauth access_token when login ticket helper yields empty
+    monkeypatch.setattr(user_auth, "_resolve_login_ticket", lambda _req: {})
+    monkeypatch.setattr(user_auth, "_resolve_oauth_access_token", lambda _req: "test-oauth-cred")
+    assert user_auth.extract_gateway_user_auth(req) == {"access_token": "test-oauth-cred"}
+
+    # MCP / external requests without browser cookies yield empty dict (no bk_username fallback)
+    mcp_req = SimpleNamespace(user=SimpleNamespace(username="mcp_user", is_authenticated=True))
+    assert user_auth.extract_gateway_user_auth(mcp_req) == {}
+
+
+def test_workspace_tools_not_mounted_without_gateway_user_auth_or_on_negative_space_or_false_string_switch(monkeypatch):
+    monkeypatch.setattr(user_auth, "_resolve_login_ticket", lambda _r: {"bk_ticket": "test-login-cred"})
+    browser_ctx = obs.capture_user_context(request=_browser_request())
+    assert browser_ctx is not None
+    assert browser_ctx.gateway_user_auth == {"bk_ticket": "test-login-cred"}
+
+    mcp_ctx = obs.capture_user_context(
+        request=SimpleNamespace(user=SimpleNamespace(username="mcp_u", tenant_id="system", is_authenticated=True))
+    )
+    assert mcp_ctx is not None
+    assert mcp_ctx.gateway_user_auth is None
+
+    assert ws.build_workspace_evidence_tools(bk_biz_id=2, captured_user=mcp_ctx) == []
+    assert ws.build_workspace_evidence_tools(bk_biz_id=-5, captured_user=browser_ctx) == []
+
+    for falsy in ("false", "FALSE", "0", "off", "disabled", False, 0):
+        monkeypatch.setattr(django_settings, "AI_WHALE_WORKSPACE_EVIDENCE_ENABLED", falsy, raising=False)
+        assert ws.workspace_evidence_available(browser_ctx, 2) is False
+        assert ws.build_workspace_evidence_tools(bk_biz_id=2, captured_user=browser_ctx) == []
+
+    monkeypatch.setattr(django_settings, "AI_WHALE_WORKSPACE_EVIDENCE_ENABLED", "true", raising=False)
+    assert ws.workspace_evidence_available(browser_ctx, 2) is True
+
+    monkeypatch.setattr(django_settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", "false", raising=False)
+    assert ws.workspace_evidence_available(browser_ctx, 2) is True
+    monkeypatch.setattr(django_settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", "true", raising=False)
+    assert ws.workspace_evidence_available(browser_ctx, 2) is False
+
+
+def test_workspace_evidence_module_imports_without_requests_or_jsonschema(monkeypatch):
+    """Simulate minimal agui-contract CI environment where requests and jsonschema are absent."""
+    monkeypatch.setitem(sys.modules, "requests", None)
+    monkeypatch.setitem(sys.modules, "requests.exceptions", None)
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    reloaded = importlib.reload(ws)
+    out, is_err = tool_presentation.format_public_tool_result(
+        "find_analysis_evidence",
+        {
+            "status": "ok",
+            "subject": {"type": "alert", "alert_id": "42"},
+            "records": [
+                {
+                    "workspace_id": SYNTHETIC_WS_ID,
+                    "record_id": SYNTHETIC_REC_ID,
+                    "record_version": 1,
+                    "summary": "敏感摘要",
+                }
+            ],
+        },
+    )
+    assert is_err is False
+    assert "敏感摘要" not in out
+    assert reloaded.WORKSPACE_EVIDENCE_TOOL_NAMES == frozenset({"find_analysis_evidence", "read_analysis_evidence"})
+
+
+def test_fast_path_and_ready_report_never_query_workspace_while_slow_path_missing_task_prefetches(monkeypatch):
+    monkeypatch.setattr(django_settings, "AI_WHALE_GENERATIVE_UI_REQUIRE_DB_PERSISTENCE", False, raising=False)
+    user_ctx = obs.CapturedUserContext(
+        user=SimpleNamespace(username="synthetic_user", tenant_id="system", is_authenticated=True),
+        username="synthetic_user",
+        tenant_id="system",
+        gateway_user_auth={"bk_ticket": "test-login-cred"},
+    )
+    monkeypatch.setattr(obs, "capture_user_context", lambda **_kw: user_ctx)
+    monkeypatch.setattr(registry, "get_tool_registry", lambda: {"get_alert_info": SimpleNamespace(iam_action="read")})
+    monkeypatch.setattr(
+        permissions,
+        "session_permission_state",
+        lambda *_a, **_kw: {"authorized": True, "state": "granted", "authorization_source": "native"},
+    )
+    prefetch_calls = []
+
+    def fake_find_call(ctx, *, biz_id, alert_id="", incident_id="", before=None, timeout_sec=None):
+        prefetch_calls.append((ctx.username, biz_id, alert_id))
+        return {
+            "records": [
+                {
+                    "workspace_id": SYNTHETIC_WS_ID,
+                    "record_id": SYNTHETIC_REC_ID,
+                    "record_version": 1,
+                    "kind": "finding",
+                    "summary": "疑似整批发布?workspace_version_id=99",
+                    "publication": "final",
+                    "reference_only": True,
+                    "links_complete": False,
+                    "links": [
+                        {
+                            "rel": "supported_by",
+                            "ref": {
+                                "workspace_id": SYNTHETIC_WS_ID,
+                                "record_id": SYNTHETIC_REC_ID,
+                                "record_version": 1,
+                            },
+                        }
+                    ],
+                }
+            ],
+            "next_before": None,
+        }
+
+    monkeypatch.setattr(ws, "_call_find_resource", fake_find_call)
+
+    # 1) Fast path (for_model=False) with analysis_task_missing -> MUST NOT call Workspace
+    monkeypatch.setattr(
+        tool_presentation,
+        "load_and_project_alert_diagnosis",
+        lambda **_kw: {"status": "analysis_task_missing", "hint": "尚无独立任务"},
+    )
+    collector = TurnPublicationCollector(session_code="s1", username="synthetic_user", bk_biz_id=2, tenant_id="system")
+    fast_tools = tool_presentation.build_generative_ui_tools(collector, for_model=False)
+    fast_diag = next(t for t in fast_tools if t.name == "publish_alert_diagnosis")
+
+    fast_out = json.loads(asyncio.run(fast_diag.handler(alert_id="42")))
+    assert fast_out["error"] == "analysis_task_missing"
+    assert "workspace_evidence" not in fast_out
+    assert prefetch_calls == []
+
+    # 2) Slow path (for_model=True) when precomputed report IS ready -> MUST NOT call Workspace
+    from ai_agent.services.alert_diagnosis_cards import project_alert_analysis_result
+
+    ready_projection = project_alert_analysis_result(
+        {
+            "status": "succeeded",
+            "analysis": {"alert_summary": {"alert_cause_reason": "下游超时"}, "handling_suggestions": "检查连接池"},
+        },
+        components=["report"],
+        alert_id="42",
+    )
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", lambda **_kw: ready_projection)
+    slow_tools = tool_presentation.build_generative_ui_tools(collector, for_model=True)
+    slow_diag = next(t for t in slow_tools if t.name == "publish_alert_diagnosis")
+    ready_out = json.loads(asyncio.run(slow_diag.handler(alert_id="42")))
+    assert ready_out["status"] == "staged"
+    assert prefetch_calls == []
+
+    # 3) Slow path (for_model=True) when analysis_task_missing -> pre-checks Workspace & marks clue_only
+    monkeypatch.setattr(
+        tool_presentation,
+        "load_and_project_alert_diagnosis",
+        lambda **_kw: {"status": "analysis_task_missing", "hint": "尚无独立任务"},
+    )
+    missing_out = json.loads(asyncio.run(slow_diag.handler(alert_id="42")))
+    assert prefetch_calls == [("synthetic_user", 2, "42")]
+    assert missing_out["workspace_checked"] is True
+    rec = missing_out["workspace_evidence"]["records"][0]
+    assert rec["summary"] == "疑似整批发布"
+    assert rec["clue_only"] is True
+    assert "不得当成当前告警已确认的根因" in rec["usage_constraint"]
+
+    # 4) Persisted session result strips summary text, keeping only RecordRef triples
+    persisted_str, is_err = tool_presentation.format_public_tool_result("publish_alert_diagnosis", missing_out)
+    assert is_err is True
+    persisted = json.loads(persisted_str)
+    assert "疑似整批发布" not in persisted_str
+    assert persisted["workspace_evidence"]["record_count"] == 1
+    assert persisted["workspace_evidence"]["refs"][0]["record_id"] == SYNTHETIC_REC_ID
+
+
+def test_find_and_read_tools_enforce_monitor_iam_revocation_and_storage_stripping(monkeypatch):
+    user_ctx = obs.CapturedUserContext(
+        user=SimpleNamespace(username="synthetic_user", tenant_id="system", is_authenticated=True),
+        username="synthetic_user",
+        tenant_id="system",
+        gateway_user_auth={"bk_ticket": "test-login-cred"},
+    )
+    monkeypatch.setattr(ws, "_authorize_subject_in_monitor", lambda *_a, **_kw: None)
+
+    # Target pinning rejects mismatched alert_id during alert follow-up
+    mismatch = ws.execute_find_analysis_evidence(user_ctx, 2, alert_id="99", pinned_alert_id="42")
+    assert mismatch["isError"] is True
+    assert mismatch["error"] == "alert_target_mismatch"
+
+    # Backend 404 on find_analysis_evidence -> status='empty' (ordinary alert not in BKFARA event table)
+    monkeypatch.setattr(
+        ws,
+        "_call_find_resource",
+        Mock(side_effect=_http_error(404, {"result": False, "code": "not_found", "message": "Not found."})),
+    )
+    empty_res = ws.execute_find_analysis_evidence(user_ctx, 2, alert_id="42")
+    assert empty_res["status"] == "empty"
+    assert empty_res["records"] == []
+
+    # Backend 404 on read_analysis_evidence -> revocation error 'evidence_not_found_or_revoked'
+    monkeypatch.setattr(
+        ws,
+        "_call_read_resource",
+        Mock(side_effect=_http_error(404, {"result": False, "code": "not_found", "message": "Not found."})),
+    )
+    revoked_res = ws.execute_read_analysis_evidence(
+        user_ctx,
+        2,
+        workspace_id=SYNTHETIC_WS_ID,
+        record_id=SYNTHETIC_REC_ID,
+        record_version=1,
+        alert_id="42",
+    )
+    assert revoked_res["isError"] is True
+    assert revoked_res["error"] == "evidence_not_found_or_revoked"
+
+    # Gateway route-level 404 (HTML / API_NOT_FOUND) -> 'workspace_unavailable' (not mistaken for revocation)
+    monkeypatch.setattr(
+        ws,
+        "_call_read_resource",
+        Mock(side_effect=_http_error(404, "404 page not found")),
+    )
+    gw_unavail = ws.execute_read_analysis_evidence(
+        user_ctx,
+        2,
+        workspace_id=SYNTHETIC_WS_ID,
+        record_id=SYNTHETIC_REC_ID,
+        record_version=1,
+        alert_id="42",
+    )
+    assert gw_unavail["error"] == "workspace_unavailable"
+
+    # Valid read_analysis_evidence -> Turn model sees summary, persisted session result strips summary
+    monkeypatch.setattr(
+        ws,
+        "_call_read_resource",
+        Mock(
+            return_value={
+                "workspace_id": SYNTHETIC_WS_ID,
+                "record_id": SYNTHETIC_REC_ID,
+                "record_version": 1,
+                "kind": "evidence",
+                "schema_ref": "alert.impact/v1",
+                "summary": "结账超时计数样本",
+                "publication": "final",
+                "reference_only": False,
+                "links_complete": True,
+                "links": [],
+                "source": {"type": "alert_archive", "task_id": "2", "alert_ids": ["42"]},
+            }
+        ),
+    )
+    ok_read = ws.execute_read_analysis_evidence(
+        user_ctx,
+        2,
+        workspace_id=SYNTHETIC_WS_ID,
+        record_id=SYNTHETIC_REC_ID,
+        record_version=1,
+        pinned_alert_id="42",
+    )
+    assert ok_read["status"] == "ok"
+    assert ok_read["record"]["summary"] == "结账超时计数样本"
+    assert ok_read["record"]["clue_only"] is False
+
+    stored_json, stored_err = tool_presentation.format_public_tool_result("read_analysis_evidence", ok_read)
+    assert stored_err is False
+    assert "结账超时计数样本" not in stored_json
+    assert json.loads(stored_json)["ref"]["record_version"] == 1
+
+
+def test_mounted_workspace_hermes_tools_execute_handlers_and_handle_timeout_and_iam(monkeypatch):
+    from ai_agent.services import hermes_executor
+
+    class _FakeHermesTool:
+        def __init__(self, *, name, description, parameters, handler):
+            self.name = name
+            self.description = description
+            self.parameters = parameters
+            self.handler = handler
+
+    monkeypatch.setitem(sys.modules, "hermes_core", SimpleNamespace(HermesTool=_FakeHermesTool))
+    user_ctx = obs.CapturedUserContext(
+        user=SimpleNamespace(username="synthetic_user", tenant_id="system", is_authenticated=True),
+        username="synthetic_user",
+        tenant_id="system",
+        gateway_user_auth={"bk_ticket": "test-login-cred"},
+    )
+    monkeypatch.setattr(
+        registry, "get_tool_registry", lambda: {"get_alert_info": SimpleNamespace(iam_action="using_alarm_mcp")}
+    )
+    allowed = {"flag": False}
+
+    def fake_perm(*_a, **_kw):
+        if allowed["flag"]:
+            return {"authorized": True, "state": "granted", "authorization_source": "native"}
+        return {
+            "authorized": False,
+            "state": "missing",
+            "action_id": "view_event_v2",
+            "apply_url": "https://iam.example.test/apply",
+        }
+
+    monkeypatch.setattr(permissions, "session_permission_state", fake_perm)
+    find_mock = Mock(
+        return_value={
+            "records": [
+                {
+                    "workspace_id": SYNTHETIC_WS_ID,
+                    "record_id": SYNTHETIC_REC_ID,
+                    "record_version": 2,
+                    "kind": "finding",
+                    "summary": "上游网关连接池饱和",
+                    "publication": "final",
+                    "reference_only": False,
+                    "links_complete": True,
+                }
+            ],
+            "next_before": None,
+        }
+    )
+    read_mock = Mock(
+        return_value={
+            "workspace_id": SYNTHETIC_WS_ID,
+            "record_id": SYNTHETIC_REC_ID,
+            "record_version": 2,
+            "kind": "evidence",
+            "summary": "连接池活跃度 100%",
+            "publication": "final",
+            "reference_only": False,
+            "links_complete": True,
+        }
+    )
+    monkeypatch.setattr(ws, "_call_find_resource", find_mock)
+    monkeypatch.setattr(ws, "_call_read_resource", read_mock)
+
+    mounted = {
+        t.name: t
+        for t in ws.build_workspace_evidence_tools(
+            bk_biz_id=2,
+            captured_user=user_ctx,
+            followup_context={"dynamic_alert": True, "alert_id": "42"},
+        )
+    }
+    assert set(mounted) == {"find_analysis_evidence", "read_analysis_evidence"}
+
+    # 1) IAM denied via mounted HermesTool.handler -> does not hit upstream
+    denied = json.loads(mounted["find_analysis_evidence"].handler(alert_id="42"))
+    assert denied["isError"] is True
+    assert denied["error"] == "permission_denied"
+    assert denied["apply_url"] == "https://iam.example.test/apply"
+    find_mock.assert_not_called()
+
+    # 2) IAM granted -> actual mounted handlers invoke run_sync_with_timeout(fn, timeout=...) & unpack tuple
+    allowed["flag"] = True
+    find_out = json.loads(mounted["find_analysis_evidence"].handler())
+    assert find_out["status"] == "ok"
+    assert find_out["subject"] == {"type": "alert", "alert_id": "42"}
+    assert find_out["records"][0]["summary"] == "上游网关连接池饱和"
+
+    read_out = json.loads(
+        mounted["read_analysis_evidence"].handler(
+            workspace_id=SYNTHETIC_WS_ID,
+            record_id=SYNTHETIC_REC_ID,
+            record_version=2,
+        )
+    )
+    assert read_out["status"] == "ok"
+    assert read_out["record"]["summary"] == "连接池活跃度 100%"
+
+    # 3) Timeout unpack branch returns structured timeout error
+    monkeypatch.setattr(hermes_executor, "run_sync_with_timeout", lambda _fn, *, timeout: (True, None))
+    timeout_out = json.loads(mounted["find_analysis_evidence"].handler(alert_id="42"))
+    assert timeout_out["isError"] is True
+    assert timeout_out["error"] == "timeout"
+
+    prompt_with_ws = tool_presentation.build_runtime_system_prompt(
+        bk_biz_id=2,
+        mounted_tool_names=["execute_tool", "find_analysis_evidence", "read_analysis_evidence"],
+        include_generative_ui=False,
+    )
+    assert "find_analysis_evidence" in prompt_with_ws
+    assert "clue_only=true" in prompt_with_ws
+
+    prompt_without_ws = tool_presentation.build_runtime_system_prompt(
+        bk_biz_id=2,
+        mounted_tool_names=["execute_tool"],
+        include_generative_ui=False,
+    )
+    assert "find_analysis_evidence" not in prompt_without_ws
+
+
+def test_create_chat_completion_mounts_workspace_tools_only_on_agui_stream(monkeypatch):
+    from aidev_agent.services.agent import AgentInstanceFactory
+
+    from ai_agent.core.custom_config_manager import CustomConfigManager
+    from ai_agent.services import generative_ui, hermes_executor, whale_capabilities
+
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(generative_ui, "generative_ui_enabled", lambda: False)
+    monkeypatch.setattr(CustomConfigManager, "for_request", classmethod(lambda cls, **_kw: object))
+    monkeypatch.setattr(
+        whale_capabilities,
+        "get_session_pref_store",
+        lambda: SimpleNamespace(overlay_session=lambda *_a, **_kw: {}),
+    )
+    monkeypatch.setattr(whale_capabilities, "session_pref_scope_key", lambda **_kw: "pref-key")
+    monkeypatch.setattr(
+        whale_capabilities,
+        "prepare_monitor_doc_schema_runtime",
+        lambda _iface, *, host_tools, pinned_tool_names, **_kw: (None, list(host_tools), ""),
+    )
+    monkeypatch.setattr(whale_capabilities, "current_request_tenant_id", lambda: "system")
+    monkeypatch.setattr(whale_capabilities, "interrupt_scope_key", lambda **_kw: "int-key")
+    monkeypatch.setattr(whale_capabilities, "stream_scope_key", lambda **_kw: "stream-key")
+    monkeypatch.setattr(
+        whale_capabilities,
+        "get_stream_hub",
+        lambda: SimpleNamespace(start_producer=lambda _key, fn: fn(None)),
+    )
+    monkeypatch.setattr(django_settings, "AI_WHALE_ARTIFACTS_ENABLED", False, raising=False)
+    monkeypatch.setattr(django_settings, "AI_WHALE_ASK_USER_ENABLED", False, raising=False)
+    monkeypatch.setattr(django_settings, "AI_WHALE_STREAM_ATTACH_ENABLED", False, raising=False)
+
+    class _FakeFactory:
+        def __init__(self, **_kw):
+            pass
+
+        def _build_from_session(self):
+            return {"agent_code": "agent", "session_context_data": [], "switch_agent": False}
+
+        def handle_agent_switch(self, *_a, **_kw):
+            return None
+
+    monkeypatch.setattr(AgentInstanceFactory, "__init__", _FakeFactory.__init__)
+    monkeypatch.setattr(AgentInstanceFactory, "_build_from_session", _FakeFactory._build_from_session)
+    monkeypatch.setattr(AgentInstanceFactory, "handle_agent_switch", _FakeFactory.handle_agent_switch)
+    monkeypatch.setattr(obs, "build_inline_observability_tools", lambda **_kw: [])
+
+    ws_mount_calls = []
+
+    def _fake_build_ws(**kwargs):
+        ws_mount_calls.append(kwargs)
+        return [
+            SimpleNamespace(name="find_analysis_evidence"),
+            SimpleNamespace(name="read_analysis_evidence"),
+        ]
+
+    monkeypatch.setattr(ws, "build_workspace_evidence_tools", _fake_build_ws)
+
+    captured_extra_tools: list[list[str]] = []
+
+    class _FakeExecutor:
+        def __init__(self, _iface, _code, agent_code, _user, _ctx, _cfg, *_a, extra_tools=(), **_kw):
+            self.agent_code = agent_code
+            self.steer_scope_key = None
+            self.steer_run_id = None
+            self.on_error = None
+            self.agui_history = None
+            captured_extra_tools.append([t.name for t in extra_tools])
+
+        def execute_invoke(self):
+            return {"ok": True}
+
+        def execute_stream(self):
+            return iter(())
+
+    monkeypatch.setattr(hermes_executor, "HermesChatExecutor", _FakeExecutor)
+
+    iface = SimpleNamespace(
+        api_client=SimpleNamespace(),
+        metrics_reporter=None,
+        retrieve_owned_chat_session=lambda *_a, **_kw: {"data": {"is_temporary": False}},
+    )
+
+    def _make_hist(*, trace_drilldown=False):
+        return SimpleNamespace(
+            session_code="s1",
+            username="alice",
+            is_temporary=False,
+            session_data={},
+            model_records=[],
+            evidence_store=None,
+            followup_context=None,
+            trace_drilldown=trace_drilldown,
+            trace_drilldown_context=None,
+            user_input="排查线索",
+            turn_id="t1",
+            alert_reader=None,
+            tools={},
+            failed=False,
+            finish=lambda **_kw: None,
+            record=lambda *_a, **_kw: None,
+        )
+
+    # 1) Legacy SSE (agui_history=None, stream=True) -> MUST NOT mount Workspace tools
+    hermes_executor.create_chat_completion(
+        iface,
+        session_code="s1",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=None,
+        bk_biz_id=2,
+    )
+    assert ws_mount_calls == []
+    assert captured_extra_tools[-1] == []
+
+    # 2) Non-streaming invoke (agui_history!=None, stream=False) -> MUST NOT mount Workspace tools
+    hermes_executor.create_chat_completion(
+        iface,
+        session_code="s1",
+        execute_kwargs={"stream": False},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=_make_hist(),
+        bk_biz_id=2,
+    )
+    assert ws_mount_calls == []
+    assert captured_extra_tools[-1] == []
+
+    # 3) AG-UI streaming + trace_drilldown=True -> MUST NOT mount Workspace tools
+    hermes_executor.create_chat_completion(
+        iface,
+        session_code="s1",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=_make_hist(trace_drilldown=True),
+        bk_biz_id=2,
+    )
+    assert ws_mount_calls == []
+    assert captured_extra_tools[-1] == []
+
+    # 4) AG-UI streaming + normal slow-path turn -> mounts Workspace tools
+    hermes_executor.create_chat_completion(
+        iface,
+        session_code="s1",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=_make_hist(trace_drilldown=False),
+        bk_biz_id=2,
+    )
+    assert len(ws_mount_calls) == 1
+    assert captured_extra_tools[-1] == ["find_analysis_evidence", "read_analysis_evidence"]

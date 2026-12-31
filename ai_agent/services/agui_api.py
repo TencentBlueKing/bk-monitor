@@ -3,6 +3,7 @@
 from collections import deque
 from copy import deepcopy
 import hashlib
+import json
 import logging
 import time
 
@@ -137,6 +138,101 @@ def _classify_frontend_records(records, *, session_code=None, username=None):
             if role in {"assistant", "ai"} and record.get("id") is not None:
                 unsealed_followups.append(record)
     return buckets, protected, unsealed_followups
+
+
+def has_workspace_evidence_markers(records) -> bool:
+    """Detect whether a transcript slice carries Workspace evidence scopes, calls, or truncated diagnosis receipts."""
+    diag_call_ids: set[str] = set()
+    seen_diag_results: set[str] = set()
+    for row in records or ():
+        if not isinstance(row, dict):
+            continue
+        prop = row.get("property") if isinstance(row.get("property"), dict) else {}
+        extra = prop.get("extra") if isinstance(prop.get("extra"), dict) else {}
+        scopes = history_list(extra.get(EVIDENCE_SCOPES_KEY)) if EVIDENCE_SCOPES_KEY in extra else None
+        if isinstance(scopes, list) and any(
+            isinstance(s, dict) and s.get("tool_name") in {"find_analysis_evidence", "read_analysis_evidence"}
+            for s in scopes
+        ):
+            return True
+        builtin = prop.get("builtin_property") if isinstance(prop.get("builtin_property"), dict) else {}
+        for calls in (row.get("tool_calls"), builtin.get("tool_calls")):
+            parsed_calls = history_list(calls) if calls is not None else None
+            if not isinstance(parsed_calls, list):
+                continue
+            for c in parsed_calls:
+                if not isinstance(c, dict) or not isinstance(c.get("function"), dict):
+                    continue
+                fn_name = c["function"].get("name")
+                if fn_name in {"find_analysis_evidence", "read_analysis_evidence"}:
+                    return True
+                if fn_name == "publish_alert_diagnosis" and isinstance(c.get("id"), str) and c["id"]:
+                    diag_call_ids.add(c["id"])
+        if row.get("role") == "tool":
+            raw_content = row.get("content")
+            if isinstance(raw_content, str):
+                if (
+                    "workspace_evidence" in raw_content
+                    or "truncated_refs" in raw_content
+                    or "[结果过长，已截断]" in raw_content
+                ):
+                    return True
+                if raw_content.lstrip().startswith("{"):
+                    try:
+                        parsed_tool = json.loads(raw_content)
+                    except (TypeError, ValueError):
+                        return True
+                    if not isinstance(parsed_tool, dict):
+                        return True
+            elif isinstance(raw_content, dict) and (
+                "workspace_evidence" in raw_content or "truncated_refs" in raw_content
+            ):
+                return True
+            tc_id = builtin.get("tool_call_id") or row.get("tool_call_id")
+            if isinstance(tc_id, str) and tc_id:
+                seen_diag_results.add(tc_id)
+    return bool(diag_call_ids - seen_diag_results)
+
+
+def denied_agui_turn_buckets(
+    records: list[dict],
+    *,
+    session_code: str | None,
+    username: str | None,
+    bk_biz_id=None,
+    session: dict | None = None,
+    require_full_agui: bool = False,
+) -> tuple[list[str], set[str]]:
+    """Return (per_record_buckets, denied_buckets) reusing AG-UI per-turn evidence re-authorization."""
+    if not isinstance(records, list):
+        return [], set()
+    has_ws = has_workspace_evidence_markers(records)
+    if not has_ws:
+        if not enabled():
+            return [""] * len(records), set()
+        if not require_full_agui:
+            try:
+                from ai_agent.services.observability_tools import capture_user_context
+
+                captured = capture_user_context()
+            except Exception:
+                captured = None
+            if getattr(captured, "user", None) is None and "ai_whale.mcp.sessions" not in __import__("sys").modules:
+                return [""] * len(records), set()
+            if getattr(captured, "user", None) is None:
+                sess_mod = __import__("sys").modules.get("ai_whale.mcp.sessions")
+                if getattr(sess_mod, "__file__", None):
+                    return [""] * len(records), set()
+    buckets, protected, _ = _classify_frontend_records(records, session_code=session_code, username=username)
+    if not protected:
+        return buckets, set()
+    try:
+        from ai_whale.mcp.sessions import authorized_web_turns
+
+        authorized = authorized_web_turns(session_code, username, bk_biz_id, session, records, protected)
+    except Exception:
+        authorized = set()
+    return buckets, (protected - set(authorized))
 
 
 def seal_unattested_followups(interface, session_code, username, records, *, strict=False, verified_records=False):

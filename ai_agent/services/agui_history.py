@@ -164,6 +164,21 @@ class EvidenceScopes:
     def add_query(self, name, args):
         if EvidenceScopes._skip_scope_tool(name):
             return
+        if name in {"find_analysis_evidence", "read_analysis_evidence"}:
+            ws_fields = (
+                "bk_biz_id",
+                "alert_id",
+                "incident_id",
+                "workspace_id",
+                "record_id",
+                "record_version",
+                "verify_workspace_ref",
+                "no_workspace_data",
+            )
+            self.add({"tool_name": name, "tool_args": {k: args[k] for k in ws_fields if k in args}})
+            if "alert_id" in args:
+                self.add_alert(args["alert_id"])
+            return
         if name == "lookup_metadata":
             self.add({"tool_name": "list_bcs_clusters", "tool_args": {k: args[k] for k in ("bk_biz_id",) if k in args}})
             return
@@ -248,6 +263,156 @@ def _query_scope(call, result, store, result_ref=None):
         if len(apps) == 1 and all(isinstance(app, str) and app for app in apps):
             context["app_name"] = apps.pop()
     return {"tool_name": entry["tool_name"], "tool_args": {**context, "bk_biz_id": entry["bk_biz_id"]}}
+
+
+def _record_workspace_tool_scopes(evidence_scopes: EvidenceScopes, call: dict, result) -> bool:
+    """Record subject & exact RecordRef scopes for explicit Workspace tools and slow-path diagnosis prefetch."""
+    fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+    name = fn.get("name")
+    if name not in {"find_analysis_evidence", "read_analysis_evidence", "publish_alert_diagnosis"}:
+        return False
+    try:
+        call_args = json.loads(fn.get("arguments") or "{}")
+    except (TypeError, ValueError):
+        call_args = None
+    if not isinstance(call_args, dict):
+        evidence_scopes._unverified.add(None)
+        return True
+    parsed = result
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except (TypeError, ValueError):
+            parsed = None
+
+    if name == "publish_alert_diagnosis":
+        if not isinstance(parsed, dict):
+            evidence_scopes._unverified.add(None)
+            return True
+        if "workspace_evidence" not in parsed:
+            return False
+        ws_ev = parsed.get("workspace_evidence")
+        if not isinstance(ws_ev, dict) or ws_ev.get("truncated_refs") is True:
+            evidence_scopes._unverified.add(None)
+            return True
+        refs = ws_ev.get("refs") or []
+        rec_count = ws_ev.get("record_count", len(refs) if isinstance(refs, list) else -1)
+        if not isinstance(refs, list) or rec_count != len(refs):
+            evidence_scopes._unverified.add(None)
+            return True
+        if not refs:
+            return False
+        subj = ws_ev.get("subject") if isinstance(ws_ev.get("subject"), dict) else {}
+        subj_alert = str(subj.get("alert_id") or call_args.get("alert_id") or "").strip()
+        if not subj_alert:
+            evidence_scopes._unverified.add(None)
+            return True
+        evidence_scopes.add_alert(subj_alert)
+        for ref in refs:
+            if not (
+                isinstance(ref, dict)
+                and isinstance(ref.get("workspace_id"), str)
+                and isinstance(ref.get("record_id"), str)
+                and type(ref.get("record_version")) is int
+            ):
+                evidence_scopes._unverified.add(None)
+                return True
+            evidence_scopes.add_query(
+                "read_analysis_evidence",
+                {
+                    "alert_id": subj_alert,
+                    "workspace_id": ref["workspace_id"],
+                    "record_id": ref["record_id"],
+                    "record_version": ref["record_version"],
+                    "verify_workspace_ref": True,
+                },
+            )
+        return True
+
+    if not isinstance(parsed, dict) or parsed.get("truncated_refs") is True:
+        evidence_scopes._unverified.add(None)
+        return True
+    subj = parsed.get("subject") if isinstance(parsed.get("subject"), dict) else {}
+    arg_alert = (
+        str(call_args["alert_id"]).strip()
+        if isinstance(call_args.get("alert_id"), str | int) and not isinstance(call_args.get("alert_id"), bool)
+        else ""
+    )
+    arg_incident = (
+        str(call_args["incident_id"]).strip()
+        if isinstance(call_args.get("incident_id"), str | int) and not isinstance(call_args.get("incident_id"), bool)
+        else ""
+    )
+    subj_alert = str(subj.get("alert_id") or arg_alert or "").strip()
+    subj_incident = str(subj.get("incident_id") or arg_incident or "").strip()
+    if (arg_alert and subj.get("alert_id") and arg_alert != str(subj.get("alert_id")).strip()) or (
+        arg_incident and subj.get("incident_id") and arg_incident != str(subj.get("incident_id")).strip()
+    ):
+        evidence_scopes._unverified.add(None)
+        return True
+
+    if parsed.get("isError") is True and "refs" not in parsed and "ref" not in parsed:
+        err_args: dict = {"no_workspace_data": True}
+        if subj_alert and not subj_incident:
+            err_args["alert_id"] = subj_alert
+        elif subj_incident and not subj_alert:
+            err_args["incident_id"] = subj_incident
+        evidence_scopes.add_query(name, err_args)
+        return True
+
+    if bool(subj_alert) == bool(subj_incident):
+        evidence_scopes._unverified.add(None)
+        return True
+    subj_kwargs = {"alert_id": subj_alert} if subj_alert else {"incident_id": subj_incident}
+    evidence_scopes.add_query("find_analysis_evidence", subj_kwargs)
+
+    if name == "find_analysis_evidence":
+        refs = parsed.get("refs") or []
+        rec_count = parsed.get("record_count", 0)
+        if not isinstance(refs, list) or rec_count != len(refs):
+            evidence_scopes._unverified.add(None)
+            return True
+        for ref in refs:
+            if not (
+                isinstance(ref, dict)
+                and isinstance(ref.get("workspace_id"), str)
+                and isinstance(ref.get("record_id"), str)
+                and type(ref.get("record_version")) is int
+            ):
+                evidence_scopes._unverified.add(None)
+                return True
+            evidence_scopes.add_query(
+                "read_analysis_evidence",
+                {
+                    **subj_kwargs,
+                    "workspace_id": ref["workspace_id"],
+                    "record_id": ref["record_id"],
+                    "record_version": ref["record_version"],
+                    "verify_workspace_ref": True,
+                },
+            )
+        return True
+
+    ref = parsed.get("ref")
+    if not (
+        isinstance(ref, dict)
+        and isinstance(ref.get("workspace_id"), str)
+        and isinstance(ref.get("record_id"), str)
+        and type(ref.get("record_version")) is int
+    ):
+        evidence_scopes._unverified.add(None)
+        return True
+    evidence_scopes.add_query(
+        "read_analysis_evidence",
+        {
+            **subj_kwargs,
+            "workspace_id": ref["workspace_id"],
+            "record_id": ref["record_id"],
+            "record_version": ref["record_version"],
+            "verify_workspace_ref": True,
+        },
+    )
+    return True
 
 
 def history_list(value) -> list | None:
@@ -560,15 +725,18 @@ class AguiSessionHistory:
             )
         return False
 
-    def _finish_tool(self, call_id, result, *, status="complete", duration=0, result_ref=None):
+    def _finish_tool(self, call_id, result, *, status="complete", duration=0, result_ref=None, workspace_receipt=None):
         call = self.tools.pop(call_id, None)
         if call is None:
             return
+        ws_source = workspace_receipt if workspace_receipt is not None else result
         if status == "error" and call["function"]["name"] == "execute_tool" and failed_without_evidence(result):
             extra = {NO_EVIDENCE_KEY: True}
         elif call["function"]["name"] == "ask_user" and status == "complete":
             snap = self.evidence_scopes.snapshot()
             extra = {EVIDENCE_SCOPES_KEY: snap} if snap is not None else {UNVERIFIED_EVIDENCE_KEY: True}
+        elif _record_workspace_tool_scopes(self.evidence_scopes, call, ws_source):
+            extra = None
         else:
             scope = _query_scope(call, result, self.evidence_store, result_ref) if status == "complete" else None
             self.evidence_scopes.record_tool(call, scope)
@@ -645,6 +813,7 @@ class AguiSessionHistory:
                 status="error" if event.get("isError") else "complete",
                 duration=event.get("duration", 0),
                 result_ref=event.get("_result_ref"),
+                workspace_receipt=event.get("_workspace_receipt"),
             )
         elif kind == "RUN_ERROR":
             self.finish(interrupted=True)

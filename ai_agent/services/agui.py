@@ -133,17 +133,46 @@ def public_tool_call(call, phase):
     raw_name = str(getattr(call, "name", "") or "")
     arguments = format_public_tool_arguments(raw_name, getattr(call, "arguments", None))
     receipt = getattr(call, "result", None)
-    if raw_name == "execute_tool" and phase == "end" and isinstance(receipt, str):
+    parsed_receipt = receipt
+    if (
+        phase == "end"
+        and isinstance(receipt, str)
+        and (
+            raw_name in {"execute_tool", "find_analysis_evidence", "read_analysis_evidence", "publish_alert_diagnosis"}
+        )
+    ):
         try:
-            receipt = json.loads(receipt)
+            parsed_receipt = json.loads(receipt)
         except ValueError:
-            pass
-    # Retain the handle before the public result is clipped. Only the turn-local
-    # evidence store can turn it into a resource scope.
-    ref = receipt.get("result_ref") if raw_name == "execute_tool" and isinstance(receipt, dict) else None
+            parsed_receipt = receipt
+    if raw_name == "execute_tool" and phase == "end":
+        receipt = parsed_receipt
+    # Retain handles and Workspace RecordRef triples before the public result is clipped.
+    ref = parsed_receipt.get("result_ref") if raw_name == "execute_tool" and isinstance(parsed_receipt, dict) else None
+    ws_receipt = None
+    if phase == "end":
+        from ai_agent.services.workspace_evidence import (
+            WORKSPACE_EVIDENCE_TOOL_NAMES,
+            strip_workspace_summaries_for_storage,
+        )
+
+        if raw_name in WORKSPACE_EVIDENCE_TOOL_NAMES and isinstance(parsed_receipt, dict):
+            ws_receipt = strip_workspace_summaries_for_storage(parsed_receipt)
+        elif (
+            raw_name == "publish_alert_diagnosis"
+            and isinstance(parsed_receipt, dict)
+            and "workspace_evidence" in parsed_receipt
+        ):
+            raw_ws = parsed_receipt.get("workspace_evidence")
+            ws_receipt = {
+                "workspace_evidence": strip_workspace_summaries_for_storage(raw_ws)
+                if isinstance(raw_ws, dict)
+                else {"status": "invalid", "truncated_refs": True}
+            }
     content, is_error = format_public_tool_result(raw_name, receipt)
     return {
         **({"_result_ref": ref} if phase == "end" and isinstance(ref, str) and not is_error else {}),
+        **({"_workspace_receipt": ws_receipt} if phase == "end" and ws_receipt is not None else {}),
         "id": call.id,
         "name": raw_name,
         "display_name": tool_display_name(raw_name, getattr(call, "arguments", None)),
@@ -424,11 +453,16 @@ def _events(
         "message": "本轮执行或会话保存未完成，请刷新历史确认后再试。",
     }
 
-    def emit(event, *, result_ref=None):
+    def emit(event, *, result_ref=None, workspace_receipt=None):
         if event["type"] == "TEXT_MESSAGE_START" and generative_ui_collector is not None:
             # 正文可能早于 done 中断，先登记待绑定卡片，只有完整结束才允许写入引用。
             history.set_publications([] if suppress_publications else generative_ui_collector.refs)
-        history.record({**event, "_result_ref": result_ref} if result_ref else event)
+        internal_event = dict(event)
+        if result_ref:
+            internal_event["_result_ref"] = result_ref
+        if workspace_receipt is not None:
+            internal_event["_workspace_receipt"] = workspace_receipt
+        history.record(internal_event)
         return encode_event(event)
 
     def checked_text(delta, *, final=False):
@@ -584,6 +618,7 @@ def _events(
                             "duration": call["duration"],
                         },
                         result_ref=call.get("_result_ref"),
+                        workspace_receipt=call.get("_workspace_receipt"),
                     )
                 continue
             if kind != "text" or not payload.get("content"):
