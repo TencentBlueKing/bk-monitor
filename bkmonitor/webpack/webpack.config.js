@@ -12,37 +12,25 @@ const { transformAppDir, transformDistDir } = require('./webpack/utils');
 const devProxyUrl = 'http://appdev.bktencent.com:9002';
 const devHost = 'appdev.bktencent.com';
 const devPort = 7001;
-let devConfig = {
-  port: devPort,
-  host: devHost,
-  devProxyUrl,
-  proxy: {},
-  logProxy: {},
-};
-if (fs.existsSync(path.resolve(__dirname, './local.settings.js'))) {
-  const localConfig = require('./local.settings');
-  devConfig = Object.assign({}, devConfig, localConfig);
-}
-
 /** 主应用 7001，子应用跨端口请求需要这些 CORS 头；尤其是 axios 注入的 traceparent */
-const DEV_CORS_HEADERS = {
-  'Access-Control-Allow-Origin': `http://${devConfig.host}:${devPort}`,
+const getDevCorsHeaders = (host, port) => ({
+  'Access-Control-Allow-Origin': `http://${host}:${port}`,
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, PATCH, OPTIONS',
   'Access-Control-Allow-Headers':
     'traceparent, x-csrftoken, cookie, x-requested-with, source-app, authorization, content-type, accept, accept-encoding, accept-language, cache-control, pragma, origin, referer, user-agent, dnt',
   'Access-Control-Allow-Credentials': true,
-};
+});
 
-const applyDevCorsHeaders = target => {
-  for (const [key, value] of Object.entries(DEV_CORS_HEADERS)) {
+const applyDevCorsHeaders = (target, headers) => {
+  for (const [key, value] of Object.entries(headers)) {
     target[key.toLowerCase()] = value;
   }
 };
 
 /** OPTIONS 预检不能转发给后端：后端 Allow-Headers 不含 traceparent，浏览器会直接拦请求 */
-const handleDevCorsPreflight = (req, res, next) => {
+const handleDevCorsPreflight = headers => (req, res, next) => {
   if (req.method === 'OPTIONS') {
-    for (const [key, value] of Object.entries(DEV_CORS_HEADERS)) {
+    for (const [key, value] of Object.entries(headers)) {
       res.setHeader(key, value);
     }
     res.statusCode = 204;
@@ -84,40 +72,10 @@ const DEV_APP_PORTS = {
   fta: 7004,
 };
 const localSettingsPath = path.resolve(__dirname, './local.settings.js');
-let proxyAuthCache = { mtimeMs: -1, headers: { Cookie: '', 'X-CSRFToken': '' } };
 
+// 会话和 CSRF Token 由浏览器提供，代理配置不能覆盖两者。
 const omitAuthHeaders = (headers = {}) =>
   Object.fromEntries(Object.entries(headers).filter(([key]) => !AUTH_HEADER_NAMES.has(key.toLowerCase())));
-
-/** Cookie/CSRF 按文件 mtime 重读，避免更新鉴权时 nodemon 重启抢端口 */
-const readProxyAuthHeaders = () => {
-  if (!fs.existsSync(localSettingsPath)) {
-    proxyAuthCache = { mtimeMs: -1, headers: { Cookie: '', 'X-CSRFToken': '' } };
-    return proxyAuthCache.headers;
-  }
-  const mtimeMs = fs.statSync(localSettingsPath).mtimeMs;
-  if (mtimeMs === proxyAuthCache.mtimeMs) return proxyAuthCache.headers;
-  try {
-    delete require.cache[require.resolve(localSettingsPath)];
-    const headers = require(localSettingsPath).proxy?.headers || {};
-    proxyAuthCache = {
-      mtimeMs,
-      headers: {
-        Cookie: headers.Cookie || headers.cookie || '',
-        'X-CSRFToken': headers['X-CSRFToken'] || headers['x-csrftoken'] || '',
-      },
-    };
-  } catch {
-    proxyAuthCache = { mtimeMs, headers: { Cookie: '', 'X-CSRFToken': '' } };
-  }
-  return proxyAuthCache.headers;
-};
-
-const applyProxyAuthHeaders = proxyReq => {
-  const authHeaders = readProxyAuthHeaders();
-  if (authHeaders.Cookie) proxyReq.setHeader('Cookie', authHeaders.Cookie);
-  if (authHeaders['X-CSRFToken']) proxyReq.setHeader('X-CSRFToken', authHeaders['X-CSRFToken']);
-};
 
 /** 重启时等旧进程释放首选端口，不往后换口（weweb 宿主写死了 7001/7002） */
 const waitForPreferredPort = (port, host, timeoutMs = 5000) =>
@@ -154,7 +112,6 @@ module.exports = async (baseConfig, { production, app }) => {
   await ensureApmVue3ForVue2(app, production);
   const distUrl = path.resolve(`./${transformDistDir(app)}/`);
   const config = baseConfig;
-  let activePort = devConfig.port;
 
   if (production) {
     // 多应用并行时限制每个进程池的大小，避免各应用都按整机核数创建 worker。
@@ -180,31 +137,30 @@ module.exports = async (baseConfig, { production, app }) => {
     setupTraceWorkerWebpack(config);
   }
   if (!production) {
+    const { resolveDevProxy } = require('./webpack/dev-proxy');
+    const local = fs.existsSync(localSettingsPath) ? require(localSettingsPath) : {};
+    const devConfig = { host: devHost, port: devPort, devProxyUrl, ...resolveDevProxy(local) };
+    const corsHeaders = getDevCorsHeaders(devConfig.host, devConfig.port);
     // 固定端口，被占用则短等，不换口
     const preferredPort = DEV_APP_PORTS[app] || devConfig.port;
-    activePort = await waitForPreferredPort(preferredPort, devConfig.host);
+    const activePort = await waitForPreferredPort(preferredPort, devConfig.host);
     config.devServer = {
       port: activePort,
       host: devConfig.host,
-      allowedHosts: 'all',
+      allowedHosts: [devConfig.host],
       server: 'http',
       proxy: ['proxy', 'logProxy', 'tenantProxy'] // 监控平台、日志平台、租户平台代理配置
         .map(key => {
           const proxyItem = devConfig[key];
           if (!proxyItem?.target) return undefined;
-          const prevOnProxyReq = proxyItem.onProxyReq;
           const prevOnProxyRes = proxyItem.onProxyRes;
           return {
             ...proxyItem,
             headers: omitAuthHeaders(proxyItem.headers),
             proxyTimeout: 5 * 60 * 1000,
             timeout: 5 * 60 * 1000,
-            onProxyReq: (proxyReq, req, res) => {
-              applyProxyAuthHeaders(proxyReq);
-              prevOnProxyReq?.(proxyReq, req, res);
-            },
             onProxyRes: (proxyRes, req, res) => {
-              applyDevCorsHeaders(proxyRes.headers);
+              applyDevCorsHeaders(proxyRes.headers, corsHeaders);
               prevOnProxyRes?.(proxyRes, req, res);
             },
           };
@@ -213,11 +169,11 @@ module.exports = async (baseConfig, { production, app }) => {
       client: {
         overlay: false,
       },
-      headers: DEV_CORS_HEADERS,
+      headers: corsHeaders,
       // 必须插在 http-proxy-middleware 之前，否则 OPTIONS 会被转发到测试环境
       setupMiddlewares: middlewares => {
         const proxyIndex = middlewares.findIndex(item => item.name === 'http-proxy-middleware');
-        const corsMiddleware = { name: 'dev-cors-preflight', middleware: handleDevCorsPreflight };
+        const corsMiddleware = { name: 'dev-cors-preflight', middleware: handleDevCorsPreflight(corsHeaders) };
         if (proxyIndex === -1) {
           middlewares.unshift(corsMiddleware);
         } else {

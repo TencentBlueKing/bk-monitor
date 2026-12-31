@@ -202,9 +202,27 @@ pnpm install
 
 ### 配置与启动
 
-启动前需要可访问的后端环境、对应权限、本地 host 与代理鉴权配置。使用 `bkmonitor-dev-server` 创建缺失的配置骨架、检查登录态并在必要时打开临时浏览器，由本人完成登录。已有团队配置按实际环境复用；配置读取与合并入口见 [webpack.config.js](./webpack.config.js)。
+在 `local.settings.js` 中指定可访问的监控环境即可，无需填写 Cookie 或 CSRF Token。已有代理配置时，`proxy.target` 优先于 `devProxyUrl`。
 
-`local.settings.js` 不提交到 Git，也不要把其中的 Cookie、Token 或完整文件发进 AI 对话。登录、账号权限及需要管理员权限的系统操作由本人参与完成。
+```js
+module.exports = { devProxyUrl: 'https://api.test.example.com/' };
+```
+
+未填 `host` 时，从代理主机名右侧最多取三段作为 Cookie 作用域，在前面加上 `appdev.` 作为本地域名。请确认该域名能解析到本机，例如通过 DNS 或 hosts 指向 `127.0.0.1`。显式指定的 `host` 会保留，作用域不匹配时启动日志会提示建议域名。
+
+| 代理主机名 | Cookie 作用域 | 默认本地域名 |
+| --- | --- | --- |
+| `example.com` | `example.com` | `appdev.example.com` |
+| `test.example.com` | `test.example.com` | `appdev.test.example.com` |
+| `api.test.example.com` | `test.example.com` | `appdev.test.example.com` |
+
+启动后用日常浏览器打开本地页面。接口返回 401 和 `login_url` 时，当前标签页会跳到登录站，登录成功后通过 `c_url` 回到原地址。再次打开页面时，浏览器会复用有效的登录态。
+
+登录站需要允许该回跳地址，登录 Cookie 的域名、路径和协议也要覆盖本地请求。若登录后仍反复跳转，请检查登录 Cookie 是否仅限登录站自身或要求 HTTPS。
+
+请使用启动日志里的开发域名和端口打开页面。监控开发代理仅对来自该地址的同源 `POST`、`PUT`、`PATCH`、`DELETE` 请求，将 `Origin` 改为代理目标的协议、主机和端口，不包含部署路径。后端仍会校验会话和 CSRF Token。修改代理配置后需重启开发服务。
+
+`local.settings.js` 不提交到 Git，不要把完整配置或凭据发进 AI 对话。登录、账号权限及需要管理员权限的系统操作由本人参与完成。
 
 配置完成后选择一个目标模块启动，例如：
 
@@ -213,7 +231,7 @@ pnpm pc:dev
 # Vue3 应用使用 pnpm trace:dev；其他入口见上方应用表。
 ```
 
-默认起始端口为 `7001`，实际可由本地配置覆盖，并自动寻找至 `8888` 范围内的可用端口，**以本次启动日志为准**。涉及微前端时，还要确认宿主请求的子应用地址与实际服务匹配；只看到端口监听或独立页面可打开，不代表嵌入链路已验证。
+主应用默认端口为 `7001`，Trace、APM、FTA 分别使用 `7002`、`7003`、`7004`。端口占用时会短暂等待释放，不自动更换端口。涉及微前端时，还要确认宿主请求的子应用地址与实际服务匹配。
 
 ### 常用构建命令
 
