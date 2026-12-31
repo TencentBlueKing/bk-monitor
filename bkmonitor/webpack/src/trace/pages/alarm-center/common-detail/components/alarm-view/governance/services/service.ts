@@ -26,13 +26,13 @@
 import { getAssignConditionKeys } from 'monitor-api/modules/assign';
 import { retrieveAssignGroup, retrieveAssignRule } from 'monitor-api/modules/model';
 
-import { type Comparison, compareRule } from './snapshot';
+import { type Comparison, compareRule } from '../utils/snapshot';
 import { isDetailForbidden } from '@/pages/alarm-center/services/detail-error';
 import { governanceReference, validRule } from '@/pages/alarm-governance/services/reference';
 import { readGroup, readRule } from '@/pages/alarm-governance/transform';
 import { canEdit } from '@/pages/alarm-governance/utils/rules';
 
-import type { RuleRow } from './model';
+import type { RuleRow } from '../utils/model';
 import type {
   Access,
   AssignConditionKey,
@@ -44,7 +44,7 @@ import type {
 
 export type CurrentRule =
   | { comparison: Comparison; editable: boolean; group: RuleGroup; rule: Rule; state: 'ready' }
-  | { state: 'deleted' | 'forbidden' | 'loading' | 'unavailable' };
+  | { state: 'forbidden' | 'loading' | 'not-found' | 'unavailable' };
 
 /** 每次打开告警使用独立的请求作用域，不复用其他业务或配置编辑器的可变目录。 */
 export function createDetailService(bizId: number, signal: AbortSignal) {
@@ -102,9 +102,10 @@ export function createDetailService(bizId: number, signal: AbortSignal) {
         };
       } catch (error) {
         if (isDetailForbidden(error)) return { state: 'forbidden' };
-        // 404 可能表示业务归属不匹配，只有明确的 Gone 才能断言已删除。
-        const gone = typeof error === 'object' && error && 'status' in error && error.status === 410;
-        return { state: gone ? 'deleted' : 'unavailable' };
+        // 404 可能表示规则已删除或业务归属不匹配，不能断言已删除；404/410 同参数重复请求结果不变，不再提供重试。
+        const status = typeof error === 'object' && error && 'status' in error ? error.status : undefined;
+        if (status === 404 || status === 410) return { state: 'not-found' };
+        return { state: 'unavailable' };
       }
     },
   };

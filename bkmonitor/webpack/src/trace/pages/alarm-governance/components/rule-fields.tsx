@@ -113,38 +113,33 @@ export const NoiseFields = defineComponent({
     const { t } = useI18n();
     /**
      * 增删降噪方向
-     * @description 不允许清空到零个方向，否则忽略本次操作
+     * @description 允许清空到零个方向，此时展示红色错误提示，保存时由校验拦截
      * @param {NoiseScope} scope - 待切换的降噪方向
      * @param {boolean} active - 是否勾选该方向：true 添加，false 移除
      */
     function setScopes(scope: NoiseScope, active: boolean) {
       const { noise } = props.rule;
       const scopes = active ? [...noise.scopes, scope] : noise.scopes.filter(key => key !== scope);
-      if (!scopes.length) return;
       emit('change', { ...props.rule, noise: { ...noise, scopes } });
     }
     return { t, setScopes };
   },
   render() {
     const { rule, t } = this;
-    /** 仅剩一个降噪方向时记录该方向，用于禁用对应复选框防止取消 */
-    const retained = rule.noise.scopes.length === 1 ? rule.noise.scopes[0] : undefined;
     return (
       <div class='ag-noise'>
         <ValidationField
           class='ag-validation-inset'
-          message={this.errors.scopes}
+          message={this.errors.scopes || (rule.noise.scopes.length ? undefined : t('请至少选择一个降噪方向'))}
         >
           <div class='ag-scopes'>
             <Checkbox
-              disabled={retained === 'dispatch'}
               modelValue={rule.noise.scopes.includes('dispatch')}
               onChange={v => this.setScopes('dispatch', v)}
             >
               {t('不执行告警分派')}
             </Checkbox>
             <Checkbox
-              disabled={retained === 'ai'}
               modelValue={rule.noise.scopes.includes('ai')}
               onChange={v => this.setScopes('ai', v)}
             >
@@ -152,7 +147,6 @@ export const NoiseFields = defineComponent({
             </Checkbox>
           </div>
         </ValidationField>
-        {retained && <span class='ag-noise-scope-hint'>{t('请至少选择一个降噪方向')}</span>}
         <label>{t('降噪备注')}</label>
         <ValidationField message={this.errors.remark}>
           <Input
@@ -217,7 +211,9 @@ export default defineComponent({
      * @param {boolean} [required] - 是否标记为必填
      * @returns {VNode} 标签节点
      */
-    const label = (text: string, required = false) => <label class={{ 'ag-field-required-label': required }}>{t(text)}</label>;
+    const label = (text: string, required = false) => (
+      <label class={{ 'ag-field-required-label': required }}>{t(text)}</label>
+    );
     /**
      * 渲染多选下拉框
      * @description 候选项不完整时补回规则已有标识，避免编辑其他字段时误清空；无告警组查看权限时禁用
@@ -462,7 +458,9 @@ export default defineComponent({
                 <ValidationField
                   class='ag-validation-inset'
                   message={
-                    rule.ai ? errors.modes : errors.modes || errors.analysis || errors.alertChatIds || errors.incidentChatIds
+                    rule.ai
+                      ? errors.modes
+                      : errors.modes || errors.analysis || errors.alertChatIds || errors.incidentChatIds
                   }
                 >
                   <Checkbox
@@ -484,7 +482,9 @@ export default defineComponent({
                       aria-hidden='true'
                     />
                     <span class='ag-ai-tip-text'>
-                      {t('可前往 BKFARA 配置业务智能体、Skills、知识库和源码库。未配置业务智能体时，使用通用智能体分析。')}
+                      {t(
+                        '可前往 BKFARA 配置业务智能体、Skills、知识库和源码库。未配置业务智能体时，使用通用智能体分析。'
+                      )}
                     </span>
                     {store.source?.resourceUrl ? (
                       <a

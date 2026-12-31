@@ -34,13 +34,16 @@ const root = path.join(trace, 'pages/alarm-center/common-detail/components/alarm
 test('告警详情和配置摘要各自加载组件私有样式，单独复用时不依赖外层页面', () => {
   const summary = path.join(trace, 'pages/alarm-governance/components');
   // 只约束确有私有样式的视图。状态转发组件和纯逻辑文件无需创建空样式。
+  const components = path.join(root, 'components');
   const owners = [
     [root, 'governance', '.adg-panel'],
-    [root, 'governance-card', '.adg-header', '.adg-popover-content'],
-    [root, 'action-result', '.adg-notice'],
-    [root, 'group-link', '.adg-group-name'],
-    [root, 'conditions', '.adg-conditions'],
-    [root, 'rule-history', '.adg-history'],
+    [path.join(components, 'governance-card'), 'governance-card', '.adg-header', '.adg-popover-content'],
+    [path.join(components, 'action-result'), 'action-result', '.adg-notice'],
+    [path.join(components, 'group-link'), 'group-link', '.adg-group-name'],
+    [path.join(components, 'governance-skeleton'), 'governance-skeleton', '.adg-skeleton'],
+    [path.join(components, 'conditions'), 'conditions', '.adg-conditions'],
+    [path.join(components, 'rule-diff'), 'rule-diff', '.adg-diff'],
+    [path.join(components, 'rule-mode-config'), 'rule-mode-config', '.adg-mode-config'],
     [summary, 'action-summary', '.ag-mode'],
     [summary, 'summary-fields', '.ag-summary-line'],
   ];
@@ -64,6 +67,7 @@ function loader(mocks = {}) {
       assert.ok(fs.existsSync(path.resolve(from, name)), 'Missing asset ' + name);
       return { default: name };
     }
+    if (name === 'bkui-vue/lib/shared') return { bkZIndexManager: { getModalNextIndex: () => 2001 } };
     if (name === 'lodash') return require(name);
     if (name === 'vue') return vue;
     if (!name.startsWith('.') && !name.startsWith('@/')) throw new Error('Unexpected dependency ' + name);
@@ -88,8 +92,9 @@ function loader(mocks = {}) {
 }
 
 const load = loader();
-const { buildGovernance } = load('./model');
-const { readSnapshot, compareRule } = load('./snapshot');
+const { buildGovernance } = load('./utils/model');
+const { readSnapshot, compareRule, diffRule } = load('./utils/snapshot');
+const { readRule } = load('@/pages/alarm-governance/transform');
 
 const condition = { field: 'tags.team', method: 'eq', condition: '', value: ['orders'] };
 const ai = { alert_chat_ids: ['chat-a', 'chat-shared'], incident_chat_ids: ['chat-i'] };
@@ -280,7 +285,7 @@ test('按现归属查组，同组请求合并，管理权限和组权限同时�
       return { id, bk_biz_id: 2, name: 'moved', priority: 100, edit_allowed: true, dispatch_config_version: 2 };
     },
   };
-  const { createDetailService } = loader(serviceModules(api))('./service');
+  const { createDetailService } = loader(serviceModules(api))('./services/service');
   const service = createDetailService(2, new AbortController().signal);
   assert.equal((await service.current(row, { view: false })).state, 'forbidden');
   assert.deepEqual(calls, []);
@@ -295,17 +300,59 @@ test('按现归属查组，同组请求合并，管理权限和组权限同时�
   assert.equal(two.editable, false);
 });
 
-test('403、明确删除、404 和错误归属分别处理，不把找不到当成删除', async () => {
+test('403、404/410 规则不存在与其他读取失败分别处理', async () => {
   let status;
   const api = { retrieveAssignRule: async id => {
     if (status) throw { status };
     return snapshot(id, 8, [notice], { bk_biz_id: 3 });
   } };
-  const service = loader(serviceModules(api))('./service').createDetailService(2, new AbortController().signal);
-  for (const [code, state] of [[403, 'forbidden'], [410, 'deleted'], [404, 'unavailable'], [0, 'unavailable']]) {
+  const service = loader(serviceModules(api))('./services/service').createDetailService(2, new AbortController().signal);
+  for (const [code, state] of [[403, 'forbidden'], [410, 'not-found'], [404, 'not-found'], [0, 'unavailable']]) {
     status = code;
     assert.equal((await service.current(row, granted)).state, state);
   }
+});
+
+test('404 展示规则不存在或已删除且不再提供重试，其他读取失败保留重试', async () => {
+  const local = id => require(require.resolve(id, { paths: [trace] }));
+  const t = (key, values = {}) => key.replace(/\{(\w+)\}/g, (_, k) => values[k] ?? '');
+  const data = detail({
+    matched_rules: [hit(11, 7, 100, ['notice']), hit(12, 7, 100, ['notice'])],
+    rule_snaps: { 11: snapshot(11, 7, [notice]), 12: snapshot(12, 7, [notice]) },
+  });
+  const model = buildGovernance(data);
+  const card = model.cards.find(item => item.mode === 'dispatch');
+  const load = loader({
+    '../../hooks/use-governance': {
+      useDetailGovernance: () => ({
+        model,
+        bizId: { value: 2 },
+        current: new Map([[11, { state: 'not-found' }], [12, { state: 'unavailable' }]]),
+        access: { view: true },
+        names: { teams: new Map(), processes: new Map(), fields: new Map() },
+        compare: () => undefined,
+      }),
+    },
+    'vue-i18n': { useI18n: () => ({ t }) },
+    window: { i18n: { t } },
+    'bkui-vue': { Button: 'button', Loading: 'span' },
+    'vue-tippy': { Tippy: { inheritAttrs: false, render() { return [this.$slots.default?.(), this.$slots.content?.()]; } } },
+    '@vueuse/core': local('@vueuse/core'),
+    dayjs: { default: local('dayjs') },
+  });
+  const { renderToString } = local('vue/server-renderer');
+  const html = await renderToString(vue.createSSRApp(load('./components/governance-card/governance-card').default, { card, timezone: 'Asia/Shanghai' }));
+  const rows = html.split('<div class="adg-rule"').slice(1);
+  const row11 = rows.find(item => item.includes('规则 #11'));
+  const row12 = rows.find(item => item.includes('规则 #12'));
+  assert.ok(row11 && row12);
+  assert.ok(row11.includes('当前规则不存在或已删除'));
+  assert.ok(row11.includes('adg-diff-invalid'));
+  assert.ok(row11.includes('icon-mind-fill adg-diff-alert-icon'));
+  assert.ok(!row11.includes('重试'));
+  assert.ok(row12.includes('当前配置不可用'));
+  assert.ok(!row12.includes('adg-diff-invalid'));
+  assert.ok(row12.includes('重试'));
 });
 
 test('切换业务后丢弃旧告警的请求，分享和无查看权不请求现配置，权限不影响历史', async () => {
@@ -325,15 +372,15 @@ test('切换业务后丢弃旧告警的请求，分享和无查看权不请求�
   const shared = scope.run(() => useGovernance(props, key => key, true));
   await flush();
   assert.equal(shared.access.value, undefined);
-  assert.equal(calls, 0);
-  const pending = controller.compare(row);
-  await controller.compare(row);
+  assert.equal(calls, 1);
+  assert.equal(controller.current.get(11).state, 'loading');
+  assert.equal(await controller.compare(row), undefined);
   assert.equal(calls, 1);
   permissions.view = false;
   props.detail = { ...a, bk_biz_id: 3 };
   await flush();
   resolveRule(row.snapshot);
-  assert.equal(await pending, undefined);
+  await flush();
   assert.equal(controller.current.size, 0);
   assert.equal(controller.access.value.view, false);
   assert.equal(controller.model.value.cards[0].groups[0].rows[0].rule.id, 11);
@@ -524,10 +571,308 @@ test('缺少命中行仍可展示最终属性，不根据旧 AI 标记单独造�
   assert.equal(legacy.visibleCards.length, 0);
 });
 
+test('规则差异按字段返回匹配时与当前值，并标记变更项', () => {
+  const group = { id: 7, name: 'group 7 current', priority: 120 };
+  const match = hit(11, 7, 100, ['notice'], { group_name: 'group 7 original' });
+  const before = snapshot(11, 7, [
+    {
+      action_type: 'notice',
+      is_enabled: true,
+      upgrade_config: { is_enabled: true, upgrade_interval: 10, user_groups: [10] },
+    },
+    { action_type: 'itsm', is_enabled: true, action_id: 42 },
+  ], {
+    user_groups: [10, 11],
+    alert_severity: 1,
+    additional_tags: [{ key: 'area', value: 'orders' }],
+    conditions: [condition],
+  });
+  const after = snapshot(11, 7, [
+    {
+      action_type: 'notice',
+      is_enabled: true,
+      upgrade_config: { is_enabled: true, upgrade_interval: 10, user_groups: [10] },
+    },
+    { action_type: 'itsm', is_enabled: true, action_id: 43 },
+  ], {
+    user_groups: [10],
+    alert_severity: 1,
+    additional_tags: [{ key: 'area', value: 'orders' }],
+    conditions: [condition],
+  });
+  const diff = diffRule(before, readRule(after), match, group);
+  assert.equal(diff.groupName.changed, true);
+  assert.equal(diff.groupName.before, 'group 7 original');
+  assert.equal(diff.groupName.after, 'group 7 current');
+  assert.equal(diff.priority.changed, true);
+  assert.equal(diff.priority.before, 100);
+  assert.equal(diff.priority.after, 120);
+  assert.equal(diff.enabled.changed, false);
+  assert.equal(diff.conditions.changed, false);
+  assert.equal(diff.modes.changed, false);
+  assert.deepEqual(diff.modes.before, ['dispatch']);
+  assert.equal(diff.dispatch.teams.changed, true);
+  assert.deepEqual(diff.dispatch.teams.before, [10, 11]);
+  assert.deepEqual(diff.dispatch.teams.after, [10]);
+  assert.equal(diff.dispatch.process.changed, true);
+  assert.equal(diff.dispatch.process.before.id, 42);
+  assert.equal(diff.dispatch.process.after.id, 43);
+  assert.equal(diff.dispatch.tags.changed, false);
+  assert.equal(diff.dispatch.upgrade.changed, false);
+  assert.equal(diff.dispatch.severity.changed, false);
+});
+
+test('规则差异与配置比较保持动态分组展开、通知角色和旧标噪快照可比性一致', () => {
+  const group = { id: 7, name: 'group 7', priority: 100 };
+  const match = hit(11, 7, 100, ['notice'], { group_name: 'group 7' });
+  const main = snapshot(11, 7, [notice], { user_groups: [10], user_type: 'main' });
+  const follower = snapshot(11, 7, [notice], { user_groups: [10], user_type: 'follower' });
+  assert.equal(compareRule(main, follower, match, group), 'changed');
+  const roleDiff = diffRule(main, readRule(follower), match, group);
+  assert.equal(roleDiff.dispatch.userType.changed, true);
+  assert.equal(roleDiff.dispatch.userType.before, 'main');
+  assert.equal(roleDiff.dispatch.userType.after, 'follower');
+  assert.equal(roleDiff.dispatch.teams.changed, false);
+
+  const before = snapshot(11, 7, [notice], { user_groups: [10], conditions: [condition] });
+  const after = snapshot(11, 7, [notice], {
+    user_groups: [11],
+    conditions: [condition, { field: 'dynamic_group', method: 'eq', condition: '', value: ['orders'] }],
+  });
+  assert.equal(compareRule(before, after, match, group), 'changed');
+  const groupDiff = diffRule(before, readRule(after), match, group);
+  assert.equal(groupDiff.conditions.changed, false);
+  assert.equal(groupDiff.dispatch.teams.changed, true);
+  const configured = snapshot(11, 7, [notice], {
+    user_groups: [10],
+    conditions: [condition],
+    configured_conditions: [condition],
+  });
+  const configuredAfter = snapshot(11, 7, [notice], {
+    user_groups: [10],
+    conditions: [condition, { field: 'dynamic_group', method: 'eq', condition: '', value: ['orders'] }],
+  });
+  assert.equal(diffRule(configured, readRule(configuredAfter), match, group).conditions.changed, true);
+
+  const noiseGroup = { id: 7, name: 'group 7', priority: 120 };
+  const noiseMatch = hit(11, 7, 100, ['noise'], { group_name: 'group 7' });
+  const oldNoise = snapshot(11, 7, [{ action_type: 'noise', remark: 'old remark' }]);
+  const newNoise = snapshot(11, 7, [], {
+    dispatch_config: { noise: true, noise_scopes: ['dispatch'], noise_remark: 'new remark' },
+  });
+  assert.equal(compareRule(oldNoise, newNoise, noiseMatch, noiseGroup), 'changed');
+  const noiseDiff = diffRule(oldNoise, readRule(newNoise), noiseMatch, noiseGroup);
+  assert.equal(noiseDiff.priority.changed, true);
+  assert.equal(noiseDiff.noise.scopes.changed, false);
+  assert.equal(noiseDiff.noise.remark.changed, false);
+});
+
+test('规则差异覆盖启停状态、AI 通知群与降噪配置', () => {
+  const group = { id: 7, name: 'group 7', priority: 100 };
+  const match = hit(11, 7, 100, ['ai_analysis']);
+  const beforeAI = snapshot(11, 7, [
+    { action_type: 'ai_analysis', alert_chat_ids: ['chat-a'], incident_chat_ids: ['chat-b'] },
+  ], { is_enabled: true });
+  const afterAI = snapshot(11, 7, [], {
+    is_enabled: false,
+    dispatch_config: {
+      ai_analysis: { alert_chat_ids: ['chat-a', 'chat-c'], incident_chat_ids: ['chat-b'] },
+      noise: false,
+    },
+  });
+  const aiDiff = diffRule(beforeAI, readRule(afterAI), match, group);
+  assert.equal(aiDiff.enabled.changed, true);
+  assert.equal(aiDiff.enabled.before, true);
+  assert.equal(aiDiff.enabled.after, false);
+  assert.equal(aiDiff.ai.active, true);
+  assert.equal(aiDiff.ai.alertChatIds.changed, true);
+  assert.deepEqual(aiDiff.ai.alertChatIds.before, ['chat-a']);
+  assert.deepEqual(aiDiff.ai.alertChatIds.after, ['chat-a', 'chat-c']);
+  assert.equal(aiDiff.ai.incidentChatIds.changed, false);
+
+  const beforeNoise = snapshot(11, 7, [
+    { action_type: 'noise', noise_scopes: ['dispatch'], remark: 'old note' },
+  ]);
+  const afterNoise = snapshot(11, 7, [], {
+    dispatch_config: { noise: true, noise_scopes: ['dispatch', 'ai'], noise_remark: 'old note' },
+  });
+  const noiseDiff = diffRule(beforeNoise, readRule(afterNoise), hit(11, 7, 100, ['noise']), group);
+  assert.equal(noiseDiff.noise.active, true);
+  assert.equal(noiseDiff.noise.scopes.changed, true);
+  assert.deepEqual(noiseDiff.noise.scopes.before, ['dispatch']);
+  assert.deepEqual(noiseDiff.noise.scopes.after, ['dispatch', 'ai']);
+  assert.equal(noiseDiff.noise.remark.changed, false);
+});
+
+test('卡片右列标题为匹配规则快照，不再展示旧的对比当前配置入口', async () => {
+  const render = viewModules();
+  const html = await render(detail({
+    matched_rules: [hit(11, 7, 100, ['notice'])],
+    rule_snaps: { 11: snapshot(11, 7, [notice]) },
+  }));
+  assert.match(html, /匹配规则快照/);
+  assert.doesNotMatch(html, /对比当前配置|收起配置|当时规则组/);
+});
+
+function diffModules() {
+  const local = id => require(require.resolve(id, { paths: [trace] }));
+  const dayjs = local('dayjs');
+  dayjs.extend(local('dayjs/plugin/utc'));
+  dayjs.extend(local('dayjs/plugin/timezone'));
+  const t = (key, values = {}) => key.replace(/\{(\w+)\}/g, (_, k) => values[k] ?? '');
+  const Dialog = vue.defineComponent({
+    inheritAttrs: false,
+    props: { isShow: Boolean, title: String },
+    setup(props, { slots }) {
+      return () => vue.h('div', { class: 'mock-dialog' }, [
+        vue.h('h3', props.title),
+        slots.default?.(),
+        slots.footer?.(),
+      ]);
+    },
+  });
+  const load = loader({
+    '../../hooks/use-governance': {
+      useDetailGovernance: () => ({
+        names: {
+          teams: new Map([[10, '采集负责人'], [11, '安全运营组']]),
+          processes: new Map([[42, '数据库异常跟进流程']]),
+          fields: new Map([['tags.team', '监控对象']]),
+        },
+      }),
+    },
+    'vue-i18n': { useI18n: () => ({ t }) },
+    window: { i18n: { t } },
+    dayjs: { default: dayjs },
+    '@vueuse/core': local('@vueuse/core'),
+    'bkui-vue': { Button: 'button', Dialog },
+  });
+  const { renderToString } = local('vue/server-renderer');
+  return async props => {
+    const app = vue.createSSRApp(load('./components/rule-diff/rule-diff').default, props);
+    return renderToString(app);
+  };
+}
+
+test('差异弹窗按三列表格展示字段、配置与变更高亮', async () => {
+  const group = { id: 7, name: 'group 7', priority: 120 };
+  const match = hit(11, 7, 100, ['notice']);
+  const before = snapshot(11, 7, [
+    {
+      action_type: 'notice',
+      is_enabled: true,
+      upgrade_config: { is_enabled: true, upgrade_interval: 10, user_groups: [10] },
+    },
+    { action_type: 'itsm', is_enabled: true, action_id: 42 },
+  ], { user_groups: [10, 11], alert_severity: 1, conditions: [condition] });
+  const after = snapshot(11, 7, [
+    {
+      action_type: 'notice',
+      is_enabled: true,
+      upgrade_config: { is_enabled: true, upgrade_interval: 10, user_groups: [10] },
+    },
+    { action_type: 'itsm', is_enabled: true, action_id: 42 },
+  ], { user_groups: [10], alert_severity: 1, conditions: [condition] });
+  const html = await diffModules()({
+    row: { hit: match, snapshot: before },
+    rule: readRule(after),
+    group,
+    mode: 'dispatch',
+  });
+  for (const value of ['查看差异', '字段', '匹配时配置', '当前配置', '规则组名称', '规则组优先级', '规则启停状态',
+    '匹配条件', '处理方式', '处理配置', '告警组', '流程套餐', '追加标签', '通知升级', '等级调整', '关闭',
+    '100', '120', '采集负责人', '安全运营组', '数据库异常跟进流程', '致命']) {
+    assert.ok(html.includes(value), value);
+  }
+  assert.ok(!html.includes('告警组角色'));
+  assert.match(html, /adg-diff-field-name is-changed[^>]*>规则组优先级/);
+  assert.match(html, /adg-diff-field-name is-changed[^>]*>告警组/);
+  assert.doesNotMatch(html, /adg-diff-field-name is-changed[^>]*>流程套餐/);
+});
+
+test('差异弹窗在告警组角色变化时高亮角色行并移除弱提示', async () => {
+  const group = { id: 7, name: 'group 7', priority: 100 };
+  const match = hit(11, 7, 100, ['notice'], { group_name: 'group 7' });
+  const before = snapshot(11, 7, [notice], { user_groups: [10], user_type: 'main' });
+  const after = snapshot(11, 7, [notice], { user_groups: [10], user_type: 'follower' });
+  const html = await diffModules()({
+    row: { hit: match, snapshot: before },
+    rule: readRule(after),
+    group,
+    mode: 'dispatch',
+  });
+  for (const value of ['告警组角色', '负责人告警组', '关注组', '告警组', '采集负责人']) {
+    assert.ok(html.includes(value), value);
+  }
+  assert.match(html, /adg-diff-field-name is-changed[^>]*>告警组角色/);
+  assert.ok(!html.includes('当前处理方式配置未变更，规则其他配置有变化'));
+});
+
+test('差异弹窗按入口处理方式过滤配置行，当前处理方式无变化时展示弱提示', async () => {
+  const group = { id: 7, name: 'group 7', priority: 100 };
+  const match = hit(11, 7, 100, ['notice', 'ai_analysis']);
+  const ai = { alert_chat_ids: ['chat-a'], incident_chat_ids: ['chat-i'] };
+  const noticeAction = {
+    action_type: 'notice',
+    is_enabled: true,
+    upgrade_config: { is_enabled: true, upgrade_interval: 10, user_groups: [10] },
+  };
+  const itsmAction = { action_type: 'itsm', is_enabled: true, action_id: 42 };
+  const before = snapshot(11, 7, [
+    { action_type: 'ai_analysis', ...ai },
+    noticeAction,
+    itsmAction,
+  ], { user_groups: [10, 11], alert_severity: 1, conditions: [condition] });
+  const after = snapshot(11, 7, [noticeAction, itsmAction], {
+    user_groups: [10],
+    alert_severity: 1,
+    conditions: [condition],
+    dispatch_config: { ai_analysis: ai, noise: false },
+  });
+  const render = diffModules();
+  const rule = readRule(after);
+  const dispatchHtml = await render({ row: { hit: match, snapshot: before }, rule, group, mode: 'dispatch' });
+  assert.match(dispatchHtml, /adg-diff-field-name is-changed[^>]*>告警组/);
+  assert.ok(dispatchHtml.includes('告警分派'));
+  assert.ok(!dispatchHtml.includes('AI 分析'));
+  assert.ok(!dispatchHtml.includes('告警分析通知给'));
+
+  const aiHtml = await render({ row: { hit: match, snapshot: before }, rule, group, mode: 'ai' });
+  assert.ok(aiHtml.includes('告警分析通知给'));
+  assert.ok(aiHtml.includes('故障分析通知给'));
+  assert.ok(aiHtml.includes('AI 分析'));
+  assert.ok(!aiHtml.includes('告警组'));
+  assert.ok(!aiHtml.includes('流程套餐'));
+  assert.ok(!aiHtml.includes('追加标签'));
+  assert.ok(!aiHtml.includes('通知升级'));
+  assert.ok(!aiHtml.includes('等级调整'));
+  assert.ok(aiHtml.includes('当前处理方式配置未变更，规则其他配置有变化'));
+  assert.doesNotMatch(aiHtml, /is-changed/);
+
+  const noiseBefore = snapshot(11, 7, [
+    { action_type: 'noise', noise_scopes: ['dispatch'], remark: 'old note' },
+  ]);
+  const noiseAfter = snapshot(11, 7, [], {
+    dispatch_config: { noise: true, noise_scopes: ['dispatch', 'ai'], noise_remark: 'old note' },
+  });
+  const noiseHtml = await render({
+    row: { hit: hit(11, 7, 100, ['noise']), snapshot: noiseBefore },
+    rule: readRule(noiseAfter),
+    group,
+    mode: 'noise',
+  });
+  assert.ok(noiseHtml.includes('降噪范围'));
+  assert.ok(noiseHtml.includes('备注'));
+  assert.ok(noiseHtml.includes('标记为噪声'));
+  assert.ok(!noiseHtml.includes('告警组'));
+  assert.ok(!noiseHtml.includes('告警分析通知给'));
+  assert.match(noiseHtml, /adg-diff-field-name is-changed[^>]*>降噪范围/);
+});
+
 test('governanceUrl 按独立入口与微前端宿主生成列表页和编辑页地址', () => {
   const prevLocation = globalThis.location;
   try {
-    const { governanceUrl } = loader({ dayjs: { default: () => ({}) } })('./presentation');
+    const { governanceUrl } = loader({ dayjs: { default: () => ({}) } })('./utils/presentation');
     globalThis.location = { origin: 'http://127.0.0.1:7002', pathname: '/', hash: '#/alarm-center' };
     assert.equal(governanceUrl(11), 'http://127.0.0.1:7002/?bizId=11#/alarm-governance');
     assert.equal(governanceUrl(11, '?groupId=497'), 'http://127.0.0.1:7002/?bizId=11#/alarm-governance?groupId=497');
@@ -540,4 +885,137 @@ test('governanceUrl 按独立入口与微前端宿主生成列表页和编辑页
     if (prevLocation === undefined) delete globalThis.location;
     else globalThis.location = prevLocation;
   }
+});
+
+function configModules(access = { view: true }) {
+  const local = id => require(require.resolve(id, { paths: [trace] }));
+  const dayjs = local('dayjs');
+  dayjs.extend(local('dayjs/plugin/utc'));
+  dayjs.extend(local('dayjs/plugin/timezone'));
+  const t = (key, values = {}) => key.replace(/\{(\w+)\}/g, (_, k) => values[k] ?? '');
+  const names = {
+    teams: new Map([[10, '采集负责人']]),
+    processes: new Map([[42, '数据库异常跟进流程']]),
+    fields: new Map(),
+  };
+  const load = loader({
+    '../../hooks/use-governance': { useDetailGovernance: () => ({ access, names }) },
+    'vue-i18n': { useI18n: () => ({ t }) },
+    window: { i18n: { t } },
+    dayjs: { default: dayjs },
+    '@vueuse/core': local('@vueuse/core'),
+    'bkui-vue': { Button: 'button' },
+  });
+  const { renderToString } = local('vue/server-renderer');
+  return {
+    load,
+    t,
+    render: (name, props) => {
+      const app = vue.createSSRApp(load(name).default, props);
+      // 悬浮内容写入 data-tip，便于断言提示文案。
+      app.directive('tippy', { getSSRProps: ({ value }) => ({ 'data-tip': value.content }) });
+      return renderToString(app);
+    },
+  };
+}
+
+const firstRow = (info, mode) => {
+  const model = buildGovernance({ extra_info: { matched_rule_info: { history_complete: true, ...info } } });
+  return model.cards.find(card => card.mode === mode).groups[0].rows[0];
+};
+
+test('配置项生效情况只在有明确证据时置灰，属性缺少裁决时标为未知', () => {
+  const { load, t } = configModules();
+  const { fieldState } = load('./utils/presentation');
+  const row = {
+    attributes: true,
+    hit: { attributes_selected: false },
+    reasons: [{ action: 'itsm', reason: 'noise_won' }, { action: 'dispatch', reason: 'custom reason' }],
+  };
+  assert.deepEqual(fieldState(row, 'itsm', t), { kind: 'muted', message: '更高优先级的噪声已拦截该方向' });
+  assert.deepEqual(fieldState(row, 'dispatch', t), { kind: 'muted', message: 'custom reason' });
+  assert.equal(fieldState(row, 'notice', t), undefined);
+  assert.deepEqual(fieldState(row, 'attributes', t), { kind: 'muted', message: '未入选' });
+  assert.equal(fieldState({ ...row, hit: { attributes_selected: true } }, 'attributes', t), undefined);
+  assert.deepEqual(fieldState({ ...row, hit: {} }, 'attributes', t), { kind: 'unknown' });
+  assert.equal(fieldState({ ...row, attributes: false }, 'attributes', t), undefined);
+});
+
+test('规则展开区只展示当前处理方式的配置，未生效项置灰并标注原因', async () => {
+  const { render } = configModules();
+  const info = {
+    matched_rules: [
+      hit(11, 7, 100, ['notice', 'ai_analysis'], {
+        attributes_selected: false,
+        suppressed_actions: { itsm: 'noise_won' },
+      }),
+    ],
+    rule_snaps: {
+      11: snapshot(11, 7, [
+        { action_type: 'notice', is_enabled: true },
+        { action_type: 'itsm', is_enabled: true, action_id: 42 },
+        { action_type: 'ai_analysis', ...ai },
+      ], { user_groups: [10], alert_severity: 1, additional_tags: [{ key: 'area', value: 'demo' }] }),
+    },
+    dispatch_result: { ai_analysis: ai, noise: false, noise_scopes: [] },
+  };
+  const dispatch = await render('./components/rule-mode-config/rule-mode-config', { row: firstRow(info, 'dispatch'), mode: 'dispatch' });
+  for (const value of ['负责人告警组', '采集负责人', '流程套餐', '数据库异常跟进流程', '追加标签', 'area:demo', '致命']) {
+    assert.ok(dispatch.includes(value), value);
+  }
+  assert.ok(!dispatch.includes('chat-a'));
+  // 流程套餐被压制、级别和标签未入选，通知组正常展示。
+  assert.equal(dispatch.match(/adg-field-state muted/g).length, 2);
+  // 原因只放在悬浮提示中，正文不再直接展示。
+  assert.match(dispatch, /data-tip="未生效 · 更高优先级的噪声已拦截该方向"/);
+  assert.match(dispatch, /data-tip="未生效 · 未入选"/);
+  assert.doesNotMatch(dispatch.replace(/data-tip="[^"]*"/g, ''), /未生效/);
+
+  const aiHtml = await render('./components/rule-mode-config/rule-mode-config', { row: firstRow(info, 'ai'), mode: 'ai' });
+  assert.ok(aiHtml.includes('chat-a') && aiHtml.includes('chat-i'));
+  assert.ok(!aiHtml.includes('采集负责人') && !aiHtml.includes('流程套餐') && !aiHtml.includes('致命'));
+  assert.ok(!aiHtml.includes('adg-field-state'));
+});
+
+test('属性是否入选缺少裁决时标为未知而不置灰，缺少快照时提示配置不可用', async () => {
+  const { render } = configModules();
+  const info = {
+    matched_rules: [hit(11, 7, 100, ['notice'])],
+    rule_snaps: { 11: snapshot(11, 7, [notice], { user_groups: [10], alert_severity: 2 }) },
+  };
+  const html = await render('./components/rule-mode-config/rule-mode-config', { row: firstRow(info, 'dispatch'), mode: 'dispatch' });
+  assert.match(html, /adg-field-state unknown/);
+  assert.match(html, /data-tip="是否入选未知"/);
+  assert.doesNotMatch(html, /adg-field-state muted/);
+
+  const missing = await render('./components/rule-mode-config/rule-mode-config', { row: { ...firstRow(info, 'dispatch'), rule: undefined }, mode: 'dispatch' });
+  assert.ok(missing.includes('当时配置不可用'));
+});
+
+test('组名点击统一跳转治理页，无查看权限或组 ID 无效时降级为纯文本', async () => {
+  const group = { id: 7, name: 'group 7', priority: 100, state: 'active', rows: [{}, {}] };
+  const withView = await configModules({ view: true }).render('./components/group-link/group-link', { group });
+  // 多规则组同样可跳转，且名称与打开图标共用一个可点击的父节点。
+  assert.match(withView, /<span class="adg-group-link" title="跳转至告警治理查看"><span class="adg-group-name">group 7<\/span><img class="adg-open"/);
+  assert.doesNotMatch(withView, /aria-expanded|<button/);
+  for (const access of [{ view: false }, null]) {
+    const html = await configModules(access).render('./components/group-link/group-link', { group });
+    assert.match(html, /<span class="adg-group-name">group 7<\/span>/);
+    assert.doesNotMatch(html, /adg-open|<button/);
+  }
+  const invalid = await configModules({ view: true }).render('./components/group-link/group-link', { group: { ...group, id: 0 } });
+  assert.doesNotMatch(invalid, /adg-open|<button/);
+});
+
+test('单条命中规则与多条命中使用同一规则行样式，配置默认收起', async () => {
+  const render = viewModules();
+  const html = await render(detail({
+    matched_rules: [hit(11, 7, 100, ['notice'])],
+    rule_snaps: { 11: snapshot(11, 7, [notice]) },
+  }));
+  assert.match(html, /adg-rule-head/);
+  assert.match(html.replace(/<[^>]+>/g, ''), /group 7 · 规则 #11/);
+  assert.match(html, /aria-expanded="false"/);
+  assert.match(html, /tags\.team/);
+  assert.doesNotMatch(html, /adg-mode-config/);
 });

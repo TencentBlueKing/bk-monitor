@@ -613,7 +613,8 @@ export default {
   前往: 'Go to',
   /** 告警详情的「AI 诊断」入口 */
   'AI 诊断': 'AI Diagnosis',
-  '在恢复检测周期内无数据上报，告警已失效': 'No data reported during the recovery detection period. The alert has expired.',
+  '在恢复检测周期内无数据上报，告警已失效':
+    'No data reported during the recovery detection period. The alert has expired.',
   异常程度: 'Anomaly score',
   'Trace ID': 'Trace ID',
   'Pattern:': 'Pattern:',
@@ -623,6 +624,7 @@ export default {
   卡片详情暂不可用: 'Card details are currently unavailable.',
   卡片链接无效: 'Invalid card link.',
   告警维度分析: 'Alert dimension analysis',
+  节点过滤: 'Node filter',
   'Trace 链路分析': 'Trace analysis',
   '事件分组 {0}': 'Event group {0}',
   '事件 {0}': 'Event {0}',

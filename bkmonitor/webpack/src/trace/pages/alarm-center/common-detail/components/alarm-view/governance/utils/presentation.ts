@@ -26,7 +26,7 @@
 import dayjs from 'dayjs';
 
 import type { Effect, RuleGroupResult, RuleRow } from './model';
-import type { ActionType, Translate } from '@/pages/alarm-governance/typings';
+import type { ActionType, NoiseScope, Translate } from '@/pages/alarm-governance/typings';
 
 export const actionLabels: Record<ActionType, string> = {
   notice: '告警通知',
@@ -63,10 +63,32 @@ export function matchTime(seconds: number | undefined, timezone: string) {
   return date.isValid() ? date.tz(timezone).format('YYYY-MM-DD HH:mm:ss [UTC]Z') : '';
 }
 
+const reasonMessage = (reason: string, t: Translate) =>
+  Object.hasOwn(reasonKeys, reason) ? t(reasonKeys[reason]) : reason;
+
+/** 展开区配置项对应的判定来源：动作类型、降噪方向，或分派的级别和标签属性。 */
+export type FieldKey = 'attributes' | ActionType | NoiseScope;
+
+export type FieldState = { kind: 'muted'; message: string } | { kind: 'unknown' };
+
+/**
+ * 判断某个配置项在本次匹配中的生效情况
+ * @description 只有命中记录明确给出未生效证据才置灰；缺少证据时仅属性项标记为未知，其余按正常展示。
+ */
+export function fieldState(row: RuleRow, key: FieldKey, t: Translate): FieldState | undefined {
+  if (key === 'attributes') {
+    if (!row.attributes) return;
+    const selected = row.hit.attributes_selected;
+    if (selected == null) return { kind: 'unknown' };
+    return selected ? undefined : { kind: 'muted', message: t('未入选') };
+  }
+  const found = row.reasons.find(item => item.action === key);
+  return found ? { kind: 'muted', message: reasonMessage(found.reason, t) } : undefined;
+}
+
 export function ruleReasons(row: RuleRow, t: Translate) {
   return row.reasons.map(({ action, reason }) => {
     const name = action === 'ai' ? 'AI 分析' : action === 'dispatch' ? '告警分派' : actionLabels[action];
-    const message = Object.hasOwn(reasonKeys, reason) ? t(reasonKeys[reason]) : reason;
-    return { name: t(name), message };
+    return { name: t(name), message: reasonMessage(reason, t) };
   });
 }

@@ -27,18 +27,18 @@ import { type PropType, defineComponent } from 'vue';
 
 import { useI18n } from 'vue-i18n';
 
-import { useDetailGovernance } from './hooks/use-governance';
+import { useDetailGovernance } from '../../hooks/use-governance';
 import KvTag from '@/components/retrieval-filter/kv-tag';
 import { conditionTag } from '@/pages/alarm-governance/utils/condition-tag';
 
 import type { Rule } from '@/pages/alarm-governance/typings';
 
 import './conditions.scss';
-import './shared.scss';
+import '../../styles/shared.scss';
 
 export default defineComponent({
   name: 'GovernanceConditions',
-  props: { rule: Object as PropType<Rule> },
+  props: { rule: Object as PropType<Pick<Rule, 'conditions'>> },
   setup() {
     const { t } = useI18n();
     const { names } = useDetailGovernance();

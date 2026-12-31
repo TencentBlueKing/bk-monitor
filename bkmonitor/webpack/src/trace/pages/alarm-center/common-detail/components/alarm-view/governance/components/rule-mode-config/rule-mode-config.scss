@@ -1,0 +1,42 @@
+.adg-mode-config {
+  padding: 6px 12px;
+  margin-top: 8px;
+  line-height: 22px;
+  border-left: 2px solid #dde3f0;
+
+  .adg-field-state {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    align-self: flex-start;
+    max-width: 100%;
+
+    .adg-field-body {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    &.muted .adg-field-body {
+      opacity: 0.45;
+    }
+  }
+
+  .adg-field-state,
+  .ag-summary-value.is-muted {
+    cursor: help;
+  }
+
+  .adg-field-state.unknown {
+    border-bottom: 1px dashed #c4c6cc;
+  }
+
+  .ag-summary-value.is-muted {
+    opacity: 0.45;
+  }
+
+  .adg-field-state:focus-visible {
+    outline: 2px solid #3974ff;
+    outline-offset: 2px;
+  }
+}

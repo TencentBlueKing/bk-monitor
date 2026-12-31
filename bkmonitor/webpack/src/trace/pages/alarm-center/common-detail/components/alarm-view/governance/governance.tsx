@@ -28,18 +28,18 @@ import { type PropType, defineComponent, provide } from 'vue';
 import { Button } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
-import { analysisLabels, NotificationResult } from './action-result';
-import GovernanceCard from './governance-card';
+import { analysisLabels, NotificationResult } from './components/action-result/action-result';
+import GovernanceCard from './components/governance-card/governance-card';
+import RuleConfiguration from './components/rule-configuration/rule-configuration';
 import { governanceKey, useGovernance } from './hooks/use-governance';
-import { matchTime } from './presentation';
-import { RuleConfiguration } from './rule-history';
+import { matchTime } from './utils/presentation';
 import { useAlarmCenterStore } from '@/store/modules/alarm-center';
 
 import type { AlarmDetail } from '@/pages/alarm-center/typings/detail';
 import type { EvaluationStatus } from '@/pages/alarm-center/typings/governance';
 
 import './governance.scss';
-import './shared.scss';
+import './styles/shared.scss';
 
 const statusLabels: Record<EvaluationStatus, string> = {
   matched: '已命中',

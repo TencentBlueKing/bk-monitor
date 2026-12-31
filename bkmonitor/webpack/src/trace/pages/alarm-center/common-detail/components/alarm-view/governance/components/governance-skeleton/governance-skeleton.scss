@@ -1,0 +1,127 @@
+@use 'monitor-static/styles/skeleton-theme' as skeleton;
+
+.adg-skeleton {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+
+  .adg-skeleton-block {
+    display: inline-block;
+    flex-shrink: 0;
+    max-width: 100%;
+    border-radius: 3px;
+
+    @include skeleton.surface;
+  }
+
+  .adg-skeleton-panel {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+    padding: 16px;
+    margin-top: 12px;
+    background: #fff;
+    border: 1px solid #e6ebf5;
+    border-radius: 6px;
+    box-shadow: 0 1px 2px #1919290a;
+
+    .adg-skeleton-title {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 20px;
+
+      .adg-skeleton-title-main {
+        display: flex;
+        flex: 0 1 auto;
+        gap: 6px;
+        align-items: center;
+        min-width: 0;
+
+        .adg-skeleton-dot {
+          display: inline-flex;
+          flex: none;
+
+          > .adg-skeleton-block {
+            border-radius: 50%;
+          }
+        }
+      }
+    }
+
+    .adg-skeleton-card {
+      overflow: hidden;
+      border: 1px solid #dde3f0;
+      border-radius: 4px;
+
+      .adg-skeleton-card-head {
+        box-sizing: border-box;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 12px;
+        align-items: center;
+        min-height: 38px;
+        padding: 8px;
+        background: #f2f6fc;
+
+        .adg-skeleton-card-main {
+          display: flex;
+          flex: 0 1 51.3%;
+          gap: 6px;
+          align-items: center;
+          min-width: min(100%, 240px);
+
+          > .adg-skeleton-block:first-child {
+            border-radius: 4px;
+          }
+        }
+      }
+
+      .adg-skeleton-card-body {
+        display: flex;
+        flex-wrap: wrap;
+        min-width: 0;
+        padding: 12px 0;
+
+        .adg-skeleton-col {
+          box-sizing: border-box;
+          flex: 1 1 280px;
+          min-width: 0;
+          min-height: 110px;
+          padding: 8px 24px;
+
+          &.is-summary {
+            flex-basis: 303px;
+            padding-left: 46px;
+            border-right: 1px solid #e6ebf5;
+          }
+
+          .adg-skeleton-lines {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-top: 12px;
+
+            > div {
+              display: flex;
+              flex-wrap: wrap;
+              gap: 4px 8px;
+              align-items: center;
+              min-width: 0;
+            }
+
+            > .is-tags {
+              gap: 8px;
+
+              > .adg-skeleton-block {
+                border-radius: 4px;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

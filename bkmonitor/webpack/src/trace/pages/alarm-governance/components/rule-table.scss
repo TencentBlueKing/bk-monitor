@@ -124,10 +124,10 @@
     white-space: nowrap;
 
     .bk-button {
-      height: 20px;
-      min-height: 20px;
+      height: 16px;
+      min-height: 16px;
       font-size: 12px;
-      line-height: 20px;
+      line-height: 16px;
     }
   }
 
@@ -244,8 +244,8 @@
 
         &:disabled {
           color: #c1cde5;
-          cursor: not-allowed;
           pointer-events: none;
+          cursor: not-allowed;
         }
 
         i {
