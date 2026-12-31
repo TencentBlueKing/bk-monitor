@@ -197,16 +197,8 @@ def _bind_workspace_turn_tools(
 ) -> tuple[list[tuple[str, dict[str, Any] | None]], bool]:
     """Bind persisted Workspace receipts (explicit find/read and slow-path diagnosis prefetch) into turn_tools."""
     has_ws_call = any(name in {"find_analysis_evidence", "read_analysis_evidence"} for name, _ in turn_tools)
-    has_diag_ws = False
-    for cid in call_order:
-        name, _ = _tool_for_access(calls_by_id[cid])
-        if name == "publish_alert_diagnosis" and cid in tool_results:
-            raw_content = tool_results[cid].get("content")
-            if isinstance(raw_content, str) and "workspace_evidence" in raw_content:
-                has_diag_ws = True
-            elif isinstance(raw_content, dict) and "workspace_evidence" in raw_content:
-                has_diag_ws = True
-    if not has_ws_call and not has_diag_ws:
+    has_diag_call = any(_tool_for_access(calls_by_id[cid])[0] == "publish_alert_diagnosis" for cid in call_order)
+    if not has_ws_call and not has_diag_call:
         return turn_tools, True
 
     non_ws_tools = [
@@ -220,10 +212,8 @@ def _bind_workspace_turn_tools(
         if call_args is None:
             return turn_tools, False
         result_row = tool_results.get(cid)
-        if result_row is None and name in {"find_analysis_evidence", "read_analysis_evidence"}:
-            return turn_tools, False
         if result_row is None:
-            continue
+            return turn_tools, False
         parsed = result_row.get("content")
         if isinstance(parsed, str):
             try:
@@ -232,10 +222,12 @@ def _bind_workspace_turn_tools(
                 parsed = None
 
         if name == "publish_alert_diagnosis":
-            if not isinstance(parsed, dict) or "workspace_evidence" not in parsed:
+            if not isinstance(parsed, dict):
+                return turn_tools, False
+            if "workspace_evidence" not in parsed:
                 continue
             ws_ev = parsed.get("workspace_evidence")
-            if not isinstance(ws_ev, dict):
+            if not isinstance(ws_ev, dict) or ws_ev.get("truncated_refs") is True:
                 return turn_tools, False
             refs = ws_ev.get("refs") or []
             rec_count = ws_ev.get("record_count", len(refs) if isinstance(refs, list) else -1)
@@ -269,7 +261,7 @@ def _bind_workspace_turn_tools(
                 )
             continue
 
-        if not isinstance(parsed, dict):
+        if not isinstance(parsed, dict) or parsed.get("truncated_refs") is True:
             return turn_tools, False
         subj = parsed.get("subject") if isinstance(parsed.get("subject"), dict) else {}
         arg_alert = (

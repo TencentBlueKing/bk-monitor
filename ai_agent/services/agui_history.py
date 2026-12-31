@@ -286,10 +286,13 @@ def _record_workspace_tool_scopes(evidence_scopes: EvidenceScopes, call: dict, r
             parsed = None
 
     if name == "publish_alert_diagnosis":
-        if not isinstance(parsed, dict) or "workspace_evidence" not in parsed:
+        if not isinstance(parsed, dict):
+            evidence_scopes._unverified.add(None)
+            return True
+        if "workspace_evidence" not in parsed:
             return False
         ws_ev = parsed.get("workspace_evidence")
-        if not isinstance(ws_ev, dict):
+        if not isinstance(ws_ev, dict) or ws_ev.get("truncated_refs") is True:
             evidence_scopes._unverified.add(None)
             return True
         refs = ws_ev.get("refs") or []
@@ -326,7 +329,7 @@ def _record_workspace_tool_scopes(evidence_scopes: EvidenceScopes, call: dict, r
             )
         return True
 
-    if not isinstance(parsed, dict):
+    if not isinstance(parsed, dict) or parsed.get("truncated_refs") is True:
         evidence_scopes._unverified.add(None)
         return True
     subj = parsed.get("subject") if isinstance(parsed.get("subject"), dict) else {}
@@ -722,16 +725,17 @@ class AguiSessionHistory:
             )
         return False
 
-    def _finish_tool(self, call_id, result, *, status="complete", duration=0, result_ref=None):
+    def _finish_tool(self, call_id, result, *, status="complete", duration=0, result_ref=None, workspace_receipt=None):
         call = self.tools.pop(call_id, None)
         if call is None:
             return
+        ws_source = workspace_receipt if workspace_receipt is not None else result
         if status == "error" and call["function"]["name"] == "execute_tool" and failed_without_evidence(result):
             extra = {NO_EVIDENCE_KEY: True}
         elif call["function"]["name"] == "ask_user" and status == "complete":
             snap = self.evidence_scopes.snapshot()
             extra = {EVIDENCE_SCOPES_KEY: snap} if snap is not None else {UNVERIFIED_EVIDENCE_KEY: True}
-        elif _record_workspace_tool_scopes(self.evidence_scopes, call, result):
+        elif _record_workspace_tool_scopes(self.evidence_scopes, call, ws_source):
             extra = None
         else:
             scope = _query_scope(call, result, self.evidence_store, result_ref) if status == "complete" else None
@@ -809,6 +813,7 @@ class AguiSessionHistory:
                 status="error" if event.get("isError") else "complete",
                 duration=event.get("duration", 0),
                 result_ref=event.get("_result_ref"),
+                workspace_receipt=event.get("_workspace_receipt"),
             )
         elif kind == "RUN_ERROR":
             self.finish(interrupted=True)

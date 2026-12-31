@@ -417,7 +417,7 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
                 if doc_tenant and str(doc_tenant) != actor.tenant_id:
                     return False, "", ""
                 if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not doc_tenant:
-                    return False
+                    return False, "", ""
                 ev = getattr(docs[0], "event", None)
                 if parse_strict_biz_id(getattr(ev, "bk_biz_id", None)) != bk_biz_id:
                     return False, "", ""

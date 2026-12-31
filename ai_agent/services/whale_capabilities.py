@@ -1077,13 +1077,43 @@ def create_monitor_session_share(
 
     def _authorize_owner(code: str, norm_ids: list[int | str], actor: str) -> None:
         nonlocal source_records
-        interface.retrieve_owned_chat_session(code, username=actor)
+        from hermes_core.whale import WhaleSharePermissionError
+
+        from ai_agent.services.agui_api import denied_agui_turn_buckets, has_workspace_evidence_markers
+
+        session_resp = interface.retrieve_owned_chat_session(code, username=actor)
         source_records = [
             row for row in interface.iter_chat_session_contents(code, username=actor) if isinstance(row, dict)
         ]
-        known = {str(r["id"]) for r in source_records if r.get("id") is not None}
-        if any(str(cid) not in known for cid in norm_ids):
+        by_id = {str(r["id"]): idx for idx, r in enumerate(source_records) if r.get("id") is not None}
+        if any(str(cid) not in by_id for cid in norm_ids):
             raise NotFound("会话内容不存在或无权分享")
+
+        req = _current_request()
+        biz_id = getattr(req, "biz_id", None) if req is not None else None
+        if biz_id is None and isinstance(session_resp, dict):
+            biz_id = (session_resp.get("data") or {}).get("bk_biz_id")
+        buckets, denied_buckets = denied_agui_turn_buckets(
+            source_records,
+            session_code=code,
+            username=actor,
+            bk_biz_id=biz_id,
+            session=session_resp if isinstance(session_resp, dict) else None,
+            require_full_agui=True,
+        )
+        if denied_buckets:
+            bucket_rows: dict[str, list[dict[str, Any]]] = {}
+            for row, b_id in zip(source_records, buckets):
+                if b_id:
+                    bucket_rows.setdefault(b_id, []).append(row)
+            for cid in norm_ids:
+                idx = by_id[str(cid)]
+                row = source_records[idx]
+                b_id = buckets[idx]
+                if b_id in denied_buckets and (
+                    row.get("role") != "user" or has_workspace_evidence_markers(bucket_rows.get(b_id, ()))
+                ):
+                    raise WhaleSharePermissionError("所选会话内容包含已撤回或无权访问的证据，无法创建分享")
 
     return create_session_share(
         interface.api_client,

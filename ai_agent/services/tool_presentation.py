@@ -678,13 +678,53 @@ def format_public_tool_result(tool_name: str, result) -> tuple[str, bool]:
     )
 
     if tool_name in WORKSPACE_EVIDENCE_TOOL_NAMES and isinstance(parsed, dict):
-        return json.dumps(strip_workspace_summaries_for_storage(parsed), ensure_ascii=False), is_error
+        stripped = strip_workspace_summaries_for_storage(parsed)
+        encoded = json.dumps(stripped, ensure_ascii=False)
+        if len(encoded) > TOOL_RESULT_DISPLAY_LIMIT:
+            encoded = json.dumps(
+                {"isError": is_error, "status": "truncated", "truncated_refs": True}, ensure_ascii=False
+            )
+        return encoded, is_error
 
-    if isinstance(parsed, dict) and isinstance(parsed.get("workspace_evidence"), dict):
-        parsed = {
-            **parsed,
-            "workspace_evidence": strip_workspace_summaries_for_storage(parsed["workspace_evidence"]),
-        }
+    if isinstance(parsed, dict) and "workspace_evidence" in parsed:
+        raw_ws = parsed.get("workspace_evidence")
+        ws_compact = (
+            strip_workspace_summaries_for_storage(raw_ws)
+            if isinstance(raw_ws, dict)
+            else {"status": "invalid", "truncated_refs": True}
+        )
+        safe_candidate = sanitize_value({**parsed, "workspace_evidence": ws_compact})
+        encoded = (
+            safe_candidate
+            if isinstance(safe_candidate, str)
+            else json.dumps(safe_candidate, ensure_ascii=False, default=str)
+        )
+        if len(encoded) > TOOL_RESULT_DISPLAY_LIMIT and isinstance(safe_candidate, dict):
+            trimmed = dict(safe_candidate)
+            for text_key in ("hint", "message", "note"):
+                if isinstance(trimmed.get(text_key), str) and len(trimmed[text_key]) > 512:
+                    trimmed[text_key] = trimmed[text_key][:512] + "…[已截断]"
+            encoded = json.dumps(trimmed, ensure_ascii=False, default=str)
+            if len(encoded) > TOOL_RESULT_DISPLAY_LIMIT:
+                compact_envelope = {
+                    k: trimmed[k]
+                    for k in ("isError", "error", "status", "alert_id", "workspace_checked")
+                    if k in trimmed
+                }
+                compact_envelope["truncated_display"] = True
+                compact_envelope["workspace_evidence"] = ws_compact
+                encoded = json.dumps(compact_envelope, ensure_ascii=False, default=str)
+            if len(encoded) > TOOL_RESULT_DISPLAY_LIMIT:
+                encoded = json.dumps(
+                    {
+                        "isError": is_error,
+                        "error": str(trimmed.get("error") or "truncated")[:128],
+                        "workspace_checked": True,
+                        "workspace_evidence": {"status": "truncated", "truncated_refs": True},
+                    },
+                    ensure_ascii=False,
+                )
+        return encoded, is_error
 
     safe_result = sanitize_value(parsed)
     content = safe_result if isinstance(safe_result, str) else json.dumps(safe_result, ensure_ascii=False, default=str)
