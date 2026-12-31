@@ -510,10 +510,10 @@ def test_graph_chart_handles_empty_single_and_evenly_sampled_series():
 def pod_evidence(monkeypatch):
     import re
     from ai_agent.services import observability_tools as obs
+    from bkmonitor.data_source.unify_query import query as uq_mod
     from kernel_api.resource.event import SearchEventLogResource
     from kernel_api.unified_mcp import permissions
-    from monitor_web.data_explorer.event.resources import EventLogsResource
-    from monitor_web.data_explorer.event.utils import get_qs_from_req_data
+    from packages.monitor_web.data_explorer.event.core.processors.context import BcsClusterContext
 
     case = SimpleNamespace(
         dimensions={"bcs_cluster_id": "BCS-K8S-00000", "pod": "synth-worker-pod-1", "namespace": "test"},
@@ -521,6 +521,7 @@ def pod_evidence(monkeypatch):
         catalog=[{"name": "Events (BCS-K8S-00000)", "id": "synth.events", "is_platform": False}],
         rows=[],
         calls=[],
+        uq_calls=[],
         checks=[],
         denied=None,
         enforce_storage_query=True,
@@ -534,26 +535,14 @@ def pod_evidence(monkeypatch):
             "matched_action_id": "explore_metric_v2",
         }
 
-    def dispatch(tool, args):
-        case.calls.append((tool, args))
-        if tool == "list_events":
-            return case.catalog
-        if not case.enforce_storage_query:
-            return {"list": case.rows, "total": len(case.rows)}
-        # Validate through real SearchEventLogResource + EventLogsResource + get_qs_from_req_data
-        # and apply ES DataSource._get_queryset's exact [start_time_ms, end_time_ms) & dimension filters.
-        validated = SearchEventLogResource().validate_request_data(args)
-        query_cfg = SearchEventLogResource._build_query_config(validated)
-        logs_req = EventLogsResource().validate_request_data(
-            {
-                "query_configs": [dict(query_cfg)],
-                **{k: validated[k] for k in ("start_time", "end_time", "bk_biz_id", "limit", "offset", "sort")},
-            }
-        )
-        qs = get_qs_from_req_data(logs_req)
-        assert qs.query.is_time_align is False
-        start_ms, end_ms = qs.query.start_time, qs.query.end_time
-        clauses = dict(re.findall(r'(dimensions\.[a-zA-Z0-9_]+):"([^"]*)"', query_cfg.get("query_string") or ""))
+    def _match_uq_es_rows(params: dict):
+        # Mirror UnifyQuery Go FormatFactory.RangeQuery (inclusive Gte/Lte: start_ms <= ts_ms <= end_ms)
+        # combined with FormatFactory.ParserQueryString Lucene predicates (`dimensions.<k>:"<v>"` and `time:<N`).
+        start_ms = int(params["start_time"]) * 1000
+        end_ms = int(params["end_time"]) * 1000
+        qs_text = params["query_list"][0].get("query_string") or ""
+        dim_clauses = dict(re.findall(r'(dimensions\.[a-zA-Z0-9_]+):"([^"]*)"', qs_text))
+        lt_bounds = [int(v) for v in re.findall(r"(?<![a-zA-Z0-9_.])time:\s*<(\d+)", qs_text)]
         matched = []
         for row in case.rows:
             raw = row.get("origin_data") if isinstance(row, dict) else None
@@ -563,12 +552,59 @@ def pod_evidence(monkeypatch):
             if type(ts) is not int or ts <= 0:
                 continue
             ts_ms = ts if ts > 10_000_000_000 else ts * 1000
-            if not (start_ms <= ts_ms < end_ms):
+            if not (start_ms <= ts_ms <= end_ms):
                 continue
-            if any(raw.get(k) != v for k, v in clauses.items()):
+            if any(not (ts_ms < bound) for bound in lt_bounds):
                 continue
-            matched.append(row)
-        return {"list": matched[: logs_req["limit"]], "total": len(matched)}
+            if any(raw.get(k) != v for k, v in dim_clauses.items()):
+                continue
+            doc = dict(raw)
+            meta = row.get("_meta") if isinstance(row.get("_meta"), dict) else {}
+            if meta.get("__domain"):
+                doc.setdefault("dimensions.domain", meta["__domain"])
+            if meta.get("__source"):
+                doc.setdefault("dimensions.source", meta["__source"])
+            matched.append((ts_ms, doc))
+        matched.sort(key=lambda item: -item[0])
+        return [doc for _, doc in matched]
+
+    def fake_query_raw(**params):
+        case.uq_calls.append(("query_raw", params))
+        docs = _match_uq_es_rows(params)
+        limit = int(params.get("limit") or 1)
+        return {"list": docs[:limit]}
+
+    def fake_query_reference(**params):
+        case.uq_calls.append(("query_reference", params))
+        docs = _match_uq_es_rows(params)
+        return {
+            "series": [
+                {
+                    "name": "_result0",
+                    "columns": ["_time", "_value"],
+                    "types": ["time", "double"],
+                    "group_keys": [],
+                    "group_values": [],
+                    "values": [[int(params["start_time"]), len(docs)]],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(uq_mod, "bk_biz_id_to_space_uid", lambda biz_id: f"bkcc__{biz_id}")
+    monkeypatch.setattr(uq_mod, "bk_biz_id_to_bk_tenant_id", lambda _biz_id: "system")
+    monkeypatch.setattr(uq_mod.metrics, "report_all", lambda *a, **kw: None)
+    monkeypatch.setattr(uq_mod.api.unify_query, "query_raw", fake_query_raw)
+    monkeypatch.setattr(uq_mod.api.unify_query, "query_reference", fake_query_reference)
+    monkeypatch.setattr(BcsClusterContext, "fetch", lambda self, *a, **kw: {})
+
+    def dispatch(tool, args):
+        case.calls.append((tool, args))
+        if tool == "list_events":
+            return case.catalog
+        if not case.enforce_storage_query:
+            return {"list": case.rows, "total": len(case.rows)}
+        # Execute real SearchEventLogResource -> EventLogsResource + EventTotalResource -> UnifyQuery!
+        return SearchEventLogResource().request(**args)
 
     monkeypatch.setattr(permissions, "session_permission_state", check)
     monkeypatch.setattr(obs, "session_permission_state", check)
@@ -636,6 +672,7 @@ def test_pod_events_use_scoped_inline_protocol_and_redact(pod_evidence):
         'dimensions.name:"synth-worker-pod-1"',
         'dimensions.bcs_cluster_id:"BCS-K8S-00000"',
         'dimensions.namespace:"test"',
+        "time:<1704124921000",
     }
     assert [c[0] for c in case.checks] == ["list_events"] * 2 + ["search_event_log"] * 2
     for tool, user, tenant, biz, context in case.checks:
@@ -685,17 +722,19 @@ def test_pod_events_accept_tags_prefixed_alert_dimensions_and_subsecond_upper_bo
         "pod_name": "synth-worker-pod-1",
         "tags.namespace": "test",
     }
-    # Events at +500ms and +999ms within latest_time=1704124920 MUST be fetched by [start_ms, (end+1)*1000),
-    # while (end+1)*1000 (1704124921000) and start*1000-1 (1704124799999) are excluded at storage query time
-    # without inflating total or degrading status to partial.
+    # Under UnifyQuery's inclusive RangeQuery (start_ms <= ts_ms <= end_ms), an event at exact (end+1)*1000
+    # (1704124921000) would displace one of the 3 valid events in limit=3 and inflate total to 4 unless
+    # excluded in ES before limit/total by `time:<1704124921000`.
     pod_evidence.rows = [
         _pod_event(time=1704124799999),
+        _pod_event(time=1704124801000),
         _pod_event(time=1704124920500),
         _pod_event(time=1704124920999),
         _pod_event(time=1704124921000),
     ]
     events = pod_evidence.run()["k8s_events"]
-    assert events["status"] == "ok" and len(events["items"]) == 2
+    assert events["status"] == "ok" and len(events["items"]) == 3
+    assert [op for op, _ in pod_evidence.uq_calls] == ["query_raw", "query_reference"]
     assert (pod_evidence.calls[-1][1]["start_time"], pod_evidence.calls[-1][1]["end_time"]) == (
         "1704124800",
         "1704124921",
@@ -705,6 +744,7 @@ def test_pod_events_accept_tags_prefixed_alert_dimensions_and_subsecond_upper_bo
         'dimensions.name:"synth-worker-pod-1"',
         'dimensions.bcs_cluster_id:"BCS-K8S-00000"',
         'dimensions.namespace:"test"',
+        "time:<1704124921000",
     }
 
 
@@ -757,9 +797,15 @@ def test_pod_events_fail_closed_on_mismatched_row_scope(pod_evidence, scope):
 
 def test_pod_events_no_namespace_rejects_ambiguous_truncated_or_missing_namespace_rows(monkeypatch, pod_evidence):
     del pod_evidence.dimensions["namespace"]
-    # Unambiguous non-truncated rows sharing one valid namespace remain usable.
-    pod_evidence.rows = [_pod_event(), _pod_event(time=1704124805000)]
-    assert pod_evidence.run()["k8s_events"]["status"] == "ok"
+    # Unambiguous non-truncated rows sharing one valid namespace remain usable, even when another event exists
+    # at the exact exclusive upper bound (end+1)*1000 (excluded in ES before limit/total despite UQ Lte).
+    pod_evidence.rows = [
+        _pod_event(),
+        _pod_event(time=1704124805000),
+        _pod_event(time=1704124921000, **{"dimensions.namespace": "other"}),
+    ]
+    ok_no_ns = pod_evidence.run()["k8s_events"]
+    assert ok_no_ns["status"] == "ok" and len(ok_no_ns["items"]) == 2
 
     # Cross-namespace rows in first 3 items (including sub-second event in final second) must fail closed.
     pod_evidence.rows = [_pod_event(), _pod_event(time=1704124920500, **{"dimensions.namespace": "other"})]

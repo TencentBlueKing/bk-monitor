@@ -1683,7 +1683,10 @@ def _fetch_pod_events(session, actor, bk_biz_id, target, start, end, deadline):
         ]
         if len(tables) != 1:
             return {"status": "insufficient_correlation"}
-        query = " AND ".join(f'dimensions.{key}:"{value}"' for key, value in target.items())
+        start_ms, end_ms = query_start * 1000, fetch_end * 1000
+        # Non-* query_string routes through UnifyQuery raw ES search, whose RangeQuery defaults to Lte (<= end_ms).
+        # Include an explicit Lucene `time:<end_ms` clause so events at exact end_ms are excluded before limit=3 and total.
+        query = " AND ".join([*(f'dimensions.{key}:"{value}"' for key, value in target.items()), f"time:<{end_ms}"])
         status, response = read(
             "search_event_log",
             {**source, "table": tables[0], "query_string": query, "limit": 3},
@@ -1695,9 +1698,7 @@ def _fetch_pod_events(session, actor, bk_biz_id, target, start, end, deadline):
         return {"status": "unavailable"}
     if response is None:
         return {"status": status}
-    return _project_pod_events(
-        response, status, target, query_start * 1000, fetch_end * 1000, actor.tenant_id, bk_biz_id
-    )
+    return _project_pod_events(response, status, target, start_ms, end_ms, actor.tenant_id, bk_biz_id)
 
 
 def _project_pod_events(response, status, target, start_ms, end_ms, tenant_id, bk_biz_id):
