@@ -9,8 +9,10 @@ specific language governing permissions and limitations under the License.
 """
 
 import re
+import threading
+import time
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 try:
     import promql_parser
@@ -19,6 +21,9 @@ except ImportError:  # pragma: no cover - optional in slim local venv
 
 from api.unify_query.default import QueryDataByPromqlResource
 from bkmonitor.share.api_auth_resource import ApiAuthResource
+from django.test import override_settings
+from monitor_web.k8s.core import promql_query
+from monitor_web.k8s.core.filters import load_resource_filter
 from monitor_web.k8s.core.meta import (
     K8sClusterMeta,
     K8sContainerMeta,
@@ -34,6 +39,7 @@ from monitor_web.k8s.core.promql_query import (
     _normalize_timestamp_ms,
     format_unify_query_promql_series,
     get_k8s_short_window,
+    query_history_windows,
     query_k8s_promql_series,
 )
 from monitor_web.k8s.resources import K8sOverviewResource, ListK8SResources, ResourceTrendResource
@@ -1549,3 +1555,302 @@ class TestPromqlTemplatesSyntaxAndSemantics(TestCase):
                 self.assertIn("[1d:1m]", promql)
                 self.assertNotIn("[1d:1h]", promql)
                 self._assert_valid_promql_structure(promql)
+
+
+class TestChartNamespaceHistory(TestCase):
+    column = "nw_container_network_receive_bytes_total"
+    cpu_column = "container_cpu_usage_seconds_total"
+    end = END_TS // 60 * 60
+
+    def setUp(self):
+        self.meta = _make_meta(K8sNamespaceMeta)
+        self.uq = self.enterContext(patch("api.unify_query.default.QueryDataByPromqlResource.perform_request"))
+        self.uq.side_effect = self.query
+        self.data = [("a", 5, 60), ("a", 7, 3600)]
+        self.markers = None
+        self.probe_extra = {}
+        self.calls = []
+
+    def query(self, params):
+        self.calls.append(params)
+        start, end = int(params["start"]), int(params["end"])
+        if params["promql"].startswith("absent_over_time"):
+            if isinstance(self.probe_extra, Exception):
+                raise self.probe_extra
+            markers = self.markers if self.markers is not None else range(start, end + 1, ONE_DAY)
+            markers = [ts for ts in markers if start <= ts <= end]
+            series = [_raw_series({}, [[1, ts * 1000] for ts in markers])]
+            return {"series": series, "result_table_id": ["table"], "is_partial": False, **self.probe_extra}
+
+        self.assertEqual(params["step"], "60s")
+        self.assertNotIn("namespace!~", params["promql"])
+        return {
+            "result_table_id": ["table"],
+            "is_partial": False,
+            "series": [
+                _raw_series({"namespace": name}, [[value, (self.end - age) * 1000]])
+                for name, value, age in self.data
+                if start <= self.end - age <= end
+            ],
+        }
+
+    def minute_calls(self):
+        return [c for c in self.calls if not c["promql"].startswith("absent_over_time")]
+
+    def probe_calls(self):
+        return [c for c in self.calls if c["promql"].startswith("absent_over_time")]
+
+    def fetch(self, days=30, **kwargs):
+        self.calls.clear()
+        options = {
+            "page_size": 2,
+            "method": "sum",
+            "count_mode": "none",
+            "order_by": "-" + self.column,
+            "chart_scenario": "network",
+        }
+        values = self.meta.get_from_promql(self.end - days * ONE_DAY + 17, self.end + 17, **{**options, **kwargs})
+        return [v.namespace for v in values]
+
+    def test_all_empty_days_reduce_to_three_queries_and_match_serial_baseline(self):
+        with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+            baseline = self.fetch(days=30)
+            self.assertEqual(baseline, ["a"])
+            self.assertEqual(len(self.minute_calls()), 31)
+            self.assertEqual(len(self.probe_calls()), 0)
+
+        self.assertEqual(self.fetch(days=30), baseline)
+        self.assertEqual(len(self.minute_calls()), 2)
+        probes = self.probe_calls()
+        self.assertEqual(len(probes), 1)
+        self.assertEqual(int(probes[0]["end"]), int(self.minute_calls()[1]["start"]))
+        self.assertIn('namespace!~"^(a)$"', probes[0]["promql"])
+
+    def test_days_with_new_namespace_are_kept_and_results_match_baseline(self):
+        self.data.extend([("b", 100, 3 * ONE_DAY + 1200), ("c", 50, 5 * ONE_DAY + 1200)])
+        with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+            baseline = self.fetch(days=30)
+            minute_baseline = list(self.minute_calls())
+
+        remaining_days = minute_baseline[2:]
+        markers = []
+        for q in remaining_days:
+            qs, ts = int(q["start"]), int(q["end"]) + 60
+            has_new = any(name != "a" and qs - 180 <= self.end - age <= ts for name, _, age in self.data)
+            if not has_new:
+                markers.append(ts)
+        self.assertTrue(0 < len(markers) < len(remaining_days))
+        self.markers = markers
+
+        self.assertEqual(self.fetch(days=30), baseline)
+        self.assertIn("b", baseline)
+        self.assertEqual(len(self.minute_calls()), 2 + len(remaining_days) - len(markers))
+        self.assertEqual(len(self.probe_calls()), 1)
+
+    def test_performance_cpu_probe_uses_filter_and_network_uses_pod_filters(self):
+        self.meta.add_filter(load_resource_filter("container", "app-1"))
+        self.assertEqual(
+            self.fetch(order_by=f"-{self.cpu_column}", chart_scenario="performance"),
+            ["a"],
+        )
+        self.assertEqual(len(self.minute_calls()), 2)
+        probes = self.probe_calls()
+        self.assertEqual(len(probes), 1)
+        self.assertIn(f"absent_over_time({self.cpu_column}{{", probes[0]["promql"])
+        self.assertIn(self.meta.filter.filter_string(), probes[0]["promql"])
+        self.assertIn('container_name="app-1"', probes[0]["promql"])
+        for q in self.minute_calls():
+            self.assertIn('container_name="app-1"', q["promql"])
+
+        self.assertEqual(self.fetch(chart_scenario="network"), ["a"])
+        self.assertEqual(len(self.probe_calls()), 1)
+        self.assertNotIn("container_name=", self.probe_calls()[0]["promql"])
+
+    def test_unsupported_column_or_scenario_switch_does_not_probe(self):
+        self.assertEqual(
+            self.fetch(order_by=f"-{self.cpu_column}", chart_scenario="network"),
+            ["a"],
+        )
+        self.assertEqual(len(self.probe_calls()), 0)
+        self.assertEqual(
+            self.fetch(order_by=f"-{self.column}", chart_scenario="performance"),
+            ["a"],
+        )
+        self.assertEqual(len(self.probe_calls()), 0)
+        self.fetch(order_by="-nw_container_network_receive_errors_ratio", chart_scenario="network")
+        self.assertEqual(len(self.probe_calls()), 0)
+
+        for scenarios, scenario, column in (
+            (["network"], "performance", self.cpu_column),
+            ([], "network", self.column),
+        ):
+            with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=scenarios):
+                self.fetch(order_by=f"-{column}", chart_scenario=scenario)
+                self.assertEqual(len(self.probe_calls()), 0)
+                self.assertEqual(len(self.minute_calls()), 31)
+
+    def test_probe_failure_falls_back_to_all_minute_queries(self):
+        for extra in (RuntimeError("probe down"), {"is_partial": True}, {"result_table_id": ["other"]}):
+            with self.subTest(extra=extra):
+                self.probe_extra = extra
+                self.assertEqual(self.fetch(days=30), ["a"])
+                self.assertEqual(len(self.minute_calls()), 31)
+                self.assertEqual(len(self.probe_calls()), 1)
+                self.probe_extra = {}
+
+    def test_chart_scenario_none_keeps_has_more_only_probe(self):
+        self.fetch(count_mode="has_more", chart_scenario=None)
+        self.assertEqual(len(self.probe_calls()), 1)
+        self.assertEqual(len(self.minute_calls()), 2)
+        self.assertIn('namespace!~"^(a)$"', self.probe_calls()[0]["promql"])
+
+        self.fetch(days=3, count_mode="none", chart_scenario=None)
+        self.assertEqual(self.probe_calls(), [])
+
+    def test_workers_setting_controls_concurrent_delegation(self):
+        pool_spy = self.enterContext(patch("monitor_web.k8s.core.meta.query_history_windows", return_value=iter([])))
+        self.markers = []
+
+        with override_settings(K8S_NAMESPACE_HISTORY_WORKERS=3):
+            self.fetch(count_mode="has_more", chart_scenario=None)
+            pool_spy.assert_not_called()
+
+            self.fetch(days=30, chart_scenario="network")
+            pool_spy.assert_called_once()
+            args = pool_spy.call_args.args
+            self.assertEqual(args[0], BIZ_ID)
+            self.assertIn(self.column[3:], args[1])
+            self.assertEqual(len(args[2]), 29)
+            self.assertEqual(args[3], 3)
+            self.assertEqual(args[2][0][1] - args[2][0][0], ONE_DAY)
+
+            pool_spy.reset_mock()
+            self.calls.clear()
+            with override_settings(K8S_NAMESPACE_HISTORY_WORKERS=5):
+                self.fetch(days=30, chart_scenario="network")
+                pool_spy.assert_not_called()
+                self.assertEqual(len(self.minute_calls()), 31)
+
+
+class TestQueryHistoryWindows(TestCase):
+    def setUp(self):
+        self.query = self.enterContext(patch("monitor_web.k8s.core.promql_query.query_k8s_promql_series"))
+        self.windows = [(i, i + 10) for i in range(0, 60, 10)]
+
+    def assert_slot_free(self):
+        self.assertTrue(promql_query._history_pool_slot.acquire(blocking=False))
+        promql_query._history_pool_slot.release()
+
+    def test_concurrent_keeps_near_to_far_order_and_bounds_parallelism(self):
+        state = {"active": 0, "max_active": 0}
+        lock = threading.Lock()
+
+        def fake_query(**kwargs):
+            with lock:
+                state["active"] += 1
+                state["max_active"] = max(state["max_active"], state["active"])
+            time.sleep(0.08)
+            with lock:
+                state["active"] -= 1
+            return (kwargs["start_time"], kwargs["end_time"])
+
+        self.query.side_effect = fake_query
+        result = list(query_history_windows(BIZ_ID, "up", self.windows, 3))
+        self.assertEqual(result, self.windows)
+        self.assertTrue(2 <= state["max_active"] <= 3)
+        self.assert_slot_free()
+
+    def test_serial_when_workers_one_or_slot_busy(self):
+        pool_cls = self.enterContext(patch("monitor_web.k8s.core.promql_query.ThreadPoolExecutor"))
+        self.query.side_effect = lambda **kw: (kw["start_time"], kw["end_time"])
+
+        self.assertEqual(list(query_history_windows(BIZ_ID, "up", self.windows, 1)), self.windows)
+        pool_cls.assert_not_called()
+
+        self.assertTrue(promql_query._history_pool_slot.acquire(blocking=False))
+        try:
+            self.assertEqual(list(query_history_windows(BIZ_ID, "up", self.windows, 4)), self.windows)
+        finally:
+            promql_query._history_pool_slot.release()
+        pool_cls.assert_not_called()
+        self.assert_slot_free()
+
+    def test_empty_windows_and_zero_workers(self):
+        pool_cls = self.enterContext(patch("monitor_web.k8s.core.promql_query.ThreadPoolExecutor"))
+        self.query.side_effect = lambda **kw: (kw["start_time"], kw["end_time"])
+        self.assertEqual(list(query_history_windows(BIZ_ID, "up", [], 3)), [])
+        self.assertEqual(list(query_history_windows(BIZ_ID, "up", self.windows[:2], 0)), self.windows[:2])
+        pool_cls.assert_not_called()
+
+    def test_exception_and_early_close_release_slot(self):
+        self.query.side_effect = RuntimeError("query failed")
+        with self.assertRaisesRegex(RuntimeError, "query failed"):
+            list(query_history_windows(BIZ_ID, "up", self.windows, 3))
+        self.assert_slot_free()
+
+        self.query.side_effect = lambda **kw: (kw["start_time"], kw["end_time"])
+        gen = query_history_windows(BIZ_ID, "up", self.windows, 3)
+        self.assertEqual(next(gen), self.windows[0])
+        gen.close()
+        self.assert_slot_free()
+
+
+class TestListResourcesChartScenario(TestCase):
+    def setUp(self):
+        self.end = END_TS // 60 * 60
+        self.meta = _make_meta(K8sNamespaceMeta)
+        self.pod_meta = _make_meta(K8sPodMeta)
+        self.enterContext(
+            patch("monitor_web.k8s.resources.GetScenarioMetric.request", return_value={"unit": "core", "name": "CPU"})
+        )
+        drf_resource = self.enterContext(patch("monitor_web.k8s.resources.resource", new=MagicMock()))
+        drf_resource.k8s.get_scenario_metric.return_value = {"unit": "core", "name": "CPU"}
+        self.enterContext(patch.object(self.meta, "get_from_meta", return_value=[]))
+        self.enterContext(patch.object(self.pod_meta, "get_from_meta", return_value=[]))
+        self.promql = self.enterContext(patch.object(self.meta, "get_from_promql", return_value=[]))
+        self.pod_promql = self.enterContext(patch.object(self.pod_meta, "get_from_promql", return_value=[]))
+        self.enterContext(
+            patch(
+                "monitor_web.k8s.resources.load_resource_meta",
+                side_effect=lambda resource_type, *args: self.pod_meta if resource_type == "pod" else self.meta,
+            )
+        )
+        self.params = {
+            "bk_biz_id": BIZ_ID,
+            "bcs_cluster_id": CLUSTER_ID,
+            "resource_type": "namespace",
+            "with_history": True,
+            "start_time": self.end - 30 * ONE_DAY,
+            "end_time": self.end,
+            "method": "sum",
+            "column": "container_cpu_usage_seconds_total",
+            "filter_dict": {},
+            "scenario": "performance",
+            "query_string": "",
+            "page": 1,
+            "page_size": 10,
+            "order_by": "desc",
+            "count_mode": "none",
+            "page_type": "scrolling",
+        }
+
+    def test_chart_scenario_passed_only_for_namespace_first_screen(self):
+        cases = [
+            ({}, "performance"),
+            ({"scenario": "network", "column": "nw_container_network_receive_bytes_total"}, "network"),
+            ({"page": 2}, None),
+            ({"count_mode": "total"}, None),
+            ({"count_mode": "has_more"}, None),
+            ({"page_type": "traditional"}, None),
+            ({"method": "avg"}, None),
+            ({"scenario": "capacity"}, None),
+            ({"resource_type": "pod"}, None),
+        ]
+        for overrides, expected in cases:
+            with self.subTest(overrides=overrides):
+                self.promql.reset_mock()
+                self.pod_promql.reset_mock()
+                ListK8SResources().perform_request({**self.params, **overrides})
+                promql = self.pod_promql if overrides.get("resource_type") == "pod" else self.promql
+                promql.assert_called_once()
+                self.assertEqual(promql.call_args.kwargs["chart_scenario"], expected)

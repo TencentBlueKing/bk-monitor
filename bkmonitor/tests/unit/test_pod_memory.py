@@ -11,6 +11,7 @@ import re
 import unittest
 from collections import defaultdict
 from enum import Enum
+from threading import BoundedSemaphore
 from json.encoder import encode_basestring
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,6 +82,7 @@ def builders():
         "ApiAuthResource": object,
         "K8sOverviewResource": object,
         "defaultdict": defaultdict,
+        "BoundedSemaphore": BoundedSemaphore,
         "copy": copy,
         "Enum": Enum,
         "_lazy": lambda value: value,
