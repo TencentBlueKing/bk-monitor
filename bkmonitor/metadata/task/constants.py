@@ -35,6 +35,11 @@ BKBASE_V4_KIND_STORAGE_CONFIGS = [
         "field_mappings": {
             "domain_name": "insertHost",
             "port": "insertPort",
+            "select_host": "selectHost",
+            "common_select_host": "commonSelectHost",
+            "history_select_host": "historySelectHost",
+            "strategy_select_host": "strategySelectHost",
+            "select_port": "selectPort",
             "username": "user",
             "password": "password",
             "bk_biz_id": "bkBizId",

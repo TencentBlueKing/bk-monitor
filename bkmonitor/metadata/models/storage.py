@@ -988,6 +988,18 @@ class ClusterInfo(models.Model):
     def refresh_redis_storage_config(cls):
         """全量发布 UQ Storage 配置，清理已删除集群后通知重载。"""
         storage_by_id = {storage.cluster_id: storage for storage in cls.objects.all()}
+        vm_configs = {}
+        if any(storage.cluster_type == cls.TYPE_VM for storage in storage_by_id.values()):
+            from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_MONITOR, DataLinkKind
+            from metadata.models.data_link.data_link_configs import ClusterConfig
+
+            vm_configs = {
+                (config.bk_tenant_id, config.name): config.origin_config
+                for config in ClusterConfig.objects.filter(
+                    namespace=BKBASE_NAMESPACE_BK_MONITOR, kind=DataLinkKind.VMSTORAGE.value
+                )
+                if (config.origin_config or {}).get("vm_query")
+            }
         redis_client = RedisTools().client
         expected_keys = {f"{cls.REDIS_PREFIX_KEY}:{cluster_id}" for cluster_id in storage_by_id}
 
@@ -999,6 +1011,17 @@ class ClusterInfo(models.Model):
                 "password": storage.password,
                 "type": storage.cluster_type,
             }
+            if storage.cluster_type == cls.TYPE_VM:
+                config = vm_configs.get((storage.bk_tenant_id, storage.cluster_name))
+                if config:
+                    spec = config["spec"]
+                    value["username"] = spec.get("user") or ""
+                    value["password"] = spec.get("password") or ""
+                    value["vm_query"] = {
+                        **config["vm_query"],
+                        "bk_tenant_id": storage.bk_tenant_id,
+                        "storage_name": storage.cluster_name,
+                    }
             # SET 不设 TTL，同时清除旧 Key 可能存在的过期时间。
             redis_client.set(f"{cls.REDIS_PREFIX_KEY}:{cluster_id}", json.dumps(value))
 

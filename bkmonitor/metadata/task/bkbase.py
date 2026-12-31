@@ -42,6 +42,7 @@ from metadata.models.data_link.constants import (
     DataLinkResourceStatus,
 )
 from metadata.models.data_link.data_link_configs import COMPONENT_CLASS_MAP, ClusterConfig, ResultTableConfig
+from metadata.models.data_link.vm_query_cluster import VmQueryClusterConfig
 from metadata.models.space.constants import SpaceStatus, SpaceTypes
 from metadata.models.vm.utils import report_metadata_data_link_status_info
 from metadata.service.sync_metadata import sync_kafka_metadata, sync_vm_metadata
@@ -304,6 +305,77 @@ def watch_bkbase_meta_redis(redis_conn, key_pattern, runtime_limit=86400):
     logger.info("watch_bkbase_meta_redis: Task completed after reaching runtime limit.")
 
 
+def clear_removed_vm_storage_coverage(bk_tenant_id: str, namespace: str, clusters: list[dict[str, Any]]):
+    """初始化和手动刷新保留旧直查入口，仅清除本轮列表之外的覆盖信息。"""
+    names = [cluster["metadata"]["name"] for cluster in clusters]
+    removed = ClusterConfig.objects.filter(
+        bk_tenant_id=bk_tenant_id, namespace=namespace, kind=DataLinkKind.VMSTORAGE.value
+    ).exclude(name__in=names)
+    for config in removed:
+        query = (config.origin_config or {}).get("vm_query")
+        if query and "coverage_by_host" in query:
+            del query["coverage_by_host"]
+            config.save(update_fields=["origin_config", "update_time"])
+
+
+def sync_bkbase_vm_query_clusters(
+    bk_tenant_id: str, namespace: str = BKBASE_NAMESPACE_BK_MONITOR
+) -> dict[str, list[str]]:
+    """同步租户查询集群。仅返回本轮覆盖，失败时保留镜像但不发布历史诊断。"""
+    try:
+        resources = api.bkdata.list_data_link(
+            bk_tenant_id=bk_tenant_id,
+            namespace=namespace,
+            kind=DataLinkKind.get_choice_value(VmQueryClusterConfig.kind),
+        )
+        tenants = {bk_tenant_id} if settings.ENABLE_MULTI_TENANT_MODE else {bk_tenant_id, "default"}
+        coverage = defaultdict(set)
+        synced_at = timezone.now()
+        names = []
+        with transaction.atomic(using=metadata_config.DATABASE_CONNECTION_NAME):
+            for resource in resources:
+                metadata, spec = resource["metadata"], resource["spec"]
+                if metadata["namespace"] != namespace or metadata.get("tenant", bk_tenant_id) not in tenants:
+                    continue
+                domain = spec.get("clusterDomain") or ""
+                storages = spec.get("monitorStorageClusters") or []
+                # 沿用原同步对覆盖列表的解析，避免把字符串拆成单字符或发布非字符串成员。
+                if not isinstance(storages, list) or any(
+                    not isinstance(item, str) or not item.strip() for item in storages
+                ):
+                    raise ValueError("Invalid monitorStorageClusters")
+                status = (resource.get("status") or {}).get("phase", "")
+                VmQueryClusterConfig.objects.update_or_create(
+                    bk_tenant_id=bk_tenant_id,
+                    namespace=namespace,
+                    name=metadata["name"],
+                    defaults={
+                        "cluster_name": spec.get("clusterName", ""),
+                        "cluster_domain": domain,
+                        "num_replicas": spec.get("numReplicas", 0),
+                        "monitor_storage_clusters": storages,
+                        "k8s_cluster": spec.get("k8sCluster", ""),
+                        "k8s_namespace": spec.get("k8sNamespace", ""),
+                        "version": spec.get("version", ""),
+                        "status": status,
+                        "last_synced_at": synced_at,
+                        "origin_config": resource,
+                    },
+                )
+                names.append(metadata["name"])
+                if domain and storages and status != DataLinkResourceStatus.TERMINATED.value:
+                    coverage[domain].update(storages)
+            VmQueryClusterConfig.objects.filter(bk_tenant_id=bk_tenant_id, namespace=namespace).exclude(
+                name__in=names
+            ).update(
+                status=DataLinkResourceStatus.TERMINATED.value, last_synced_at=synced_at, last_modify_time=synced_at
+            )
+        return {domain: sorted(storages) for domain, storages in coverage.items()}
+    except Exception:
+        logger.warning("VmQueryCluster sync failed for tenant %s, omitting coverage", bk_tenant_id)
+        return {}
+
+
 @share_lock(ttl=3600, identify="metadata_sync_all_bkbase_cluster_info")
 def sync_all_bkbase_cluster_info():
     """同步 bkbase 集群信息 VM / ES /Doris ...
@@ -319,23 +391,37 @@ def sync_all_bkbase_cluster_info():
 
     # 遍历所有存储类型配置
     for tenant in api.bk_login.list_tenant():
+        coverage = sync_bkbase_vm_query_clusters(bk_tenant_id=tenant["id"])
         for storage_config in BKBASE_V4_KIND_STORAGE_CONFIGS:
             clusters = api.bkdata.list_data_link(
                 bk_tenant_id=tenant["id"], namespace=storage_config["namespace"], kind=storage_config["kind"]
             )
+            names = set()
             for cluster_data in clusters:
                 try:
+                    if storage_config["cluster_type"] == ClusterInfo.TYPE_VM:
+                        names.add(cluster_data["metadata"]["name"])
                     sync_bkbase_cluster_info(
                         bk_tenant_id=tenant["id"],
                         cluster_data=cluster_data,
                         field_mappings=storage_config["field_mappings"],
                         cluster_type=storage_config["cluster_type"],
                         update=settings.SYNC_BKBASE_CLUSTER_INFO_UPDATE,
+                        coverage_by_host=coverage,
                     )
                 except Exception as e:
                     logger.error(
                         f"sync_bkbase_cluster_info: failed to sync {storage_config['cluster_type']} cluster info, error->[{e}]"
                     )
+            if storage_config["cluster_type"] == ClusterInfo.TYPE_VM:
+                # 仅撤销已移除 VMStorage 的直查入口，保留集群及写入配置。
+                removed = ClusterConfig.objects.filter(
+                    bk_tenant_id=tenant["id"], namespace=storage_config["namespace"], kind=DataLinkKind.VMSTORAGE.value
+                ).exclude(name__in=names)
+                for config in removed:
+                    if (config.origin_config or {}).pop("vm_query", None) is not None:
+                        config.save(update_fields=["origin_config", "update_time"])
+
     cost_time = time.time() - start_time
     metrics.METADATA_CRON_TASK_STATUS_TOTAL.labels(
         task_name="sync_all_bkbase_cluster_info", status=TASK_FINISHED_SUCCESS, process_target=None
@@ -410,7 +496,12 @@ def _normalize_bkbase_doris_owner(cluster: models.ClusterInfo, bk_biz_id: Any) -
 
 
 def sync_bkbase_cluster_info(
-    bk_tenant_id: str, cluster_data: dict[str, Any], field_mappings: dict, cluster_type: str, update: bool = False
+    bk_tenant_id: str,
+    cluster_data: dict[str, Any],
+    field_mappings: dict,
+    cluster_type: str,
+    update: bool = False,
+    coverage_by_host: dict[str, list[str]] | None = None,
 ):
     """通用集群信息同步函数
 
@@ -420,6 +511,7 @@ def sync_bkbase_cluster_info(
         field_mappings: 字段映射
         cluster_type: 集群类型
         update: 是否更新集群信息
+        coverage_by_host: 当前租户各查询域名的可选诊断信息
     """
 
     cluster_spec = cluster_data.get("spec", {})
@@ -447,7 +539,24 @@ def sync_bkbase_cluster_info(
     # 同步ClusterConfig
     cluster_config_data = copy.deepcopy(cluster_data)
     cluster_config_data.pop("status", None)
-    ClusterConfig.objects.get_or_create(
+    # 将本轮直查入口和原始认证存入同一加密字段，旧的创建快照没有直查入口。
+    if cluster_type == ClusterInfo.TYPE_VM:
+        cluster_config_data.pop("vm_query", None)
+        select_port = cluster_spec.get(field_mappings["select_port"])
+        hosts = {
+            key: cluster_spec.get(field_mappings[key]) or ""
+            for key in ("select_host", "common_select_host", "history_select_host", "strategy_select_host")
+        }
+        if select_port and any(hosts.values()):
+            cluster_config_data["vm_query"] = {**hosts, "bk_biz_id": bk_biz_id, "select_port": int(select_port)}
+            if coverage_by_host:
+                coverage = {host: coverage_by_host[host] for host in hosts.values() if host in coverage_by_host}
+                if coverage:
+                    cluster_config_data["vm_query"]["coverage_by_host"] = coverage
+        sync_config = ClusterConfig.objects.update_or_create
+    else:
+        sync_config = ClusterConfig.objects.get_or_create
+    sync_config(
         bk_tenant_id=bk_tenant_id,
         namespace=namespace,
         name=cluster_name,
