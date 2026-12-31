@@ -28,6 +28,7 @@ import {
   defineComponent,
   nextTick,
   onBeforeUnmount,
+  onMounted,
   onUpdated,
   shallowRef,
   useTemplateRef,
@@ -48,6 +49,10 @@ const TAIL_RATIO = 1 / 3;
 const WIDTH_TOLERANCE = 0.5;
 /** canvas 粗测可能略小于真实布局宽度，DOM 精测回退次数上限 */
 const DOM_RETRY_LIMIT = 3;
+
+/** 开头 / 中间省略均由 JS 截断生成文本，div 之后即为已截断态 */
+const isJsTruncateMode = (mode: RumEllipsisModeType) =>
+  mode === RumEllipsisModeEnum.MIDDLE || mode === RumEllipsisModeEnum.START;
 
 /** 在 [0, max] 内二分出满足限制的最大长度，调用方需保证限制随长度单调（宽度随字符数递增） */
 const maxFittingLength = (max: number, fits: (length: number) => boolean) => {
@@ -207,7 +212,8 @@ const unobserveVisibility = (element: Element, callback: () => void) => {
 
 /**
  * 单元格文本省略展示，根节点就是文本容器，调用方的 class 与事件通过 attrs 透传。
- * end / start 只改 CSS，DOM 保留完整文本；middle 用二分截断生成 head...tail，并通过 data-full-text 把完整文本交给悬浮提示。
+ * end 只改 CSS，DOM 保留完整文本；middle / start 用二分截断分别生成 head...tail 与 ...tail，
+ * 并通过 data-full-text 把完整文本交给悬浮提示。开头省略不走 CSS rtl，避免混排文本下省略号与左边界间出现空白。
  * 根节点的 data-ellipsis-text 与 data-full-text 是省略状态的对外契约，dom-helper 据此判断是否已省略。
  */
 export default defineComponent({
@@ -227,31 +233,21 @@ export default defineComponent({
   },
   setup(props) {
     const rootRef = useTemplateRef<HTMLElement>('rootRef');
-    /** 中间省略时实际展示的文本，end / start 直接用完整文本 */
+    /** 中间 / 开头省略时实际展示的文本，end 直接用完整文本 */
     const displayText = shallowRef(props.text);
-    /** 是否被中间省略截断：截断后不再溢出，需要额外标记给悬浮提示 */
+    /** 是否被 JS 截断：截断后不再溢出，需要额外标记给悬浮提示 */
     const isTruncated = shallowRef(false);
     /** 观察的列单元格与上次宽度，宽度没变就不重算 */
     let observedElement: Element = null;
     let observedWidth = 0;
+    /** 根节点单独观察：外层容器宽度不变但被同级内容挤压时，靠根节点溢出触发重算 */
+    let observedRoot: Element = null;
 
     /**
-     * 渲染后校验真实溢出：flex 布局会随内容收缩，测量时算出的可用宽度可能偏大，
-     * 截断文本仍溢出就会再叠出 CSS 省略号，这里按实际宽度再截一次。
+     * 按真实可用宽度截断文本，开头省略保留尾部、中间省略保留头尾。
+     * 根元素宽度只有在完整文本状态下才等于布局给出的可用宽度，宽度为 0 时恢复完整文本。
      */
-    const verifyTruncation = (text: string, round: number) => {
-      if (round >= DOM_RETRY_LIMIT) return;
-      nextTick(() => {
-        const element = rootRef.value;
-        if (!element || props.mode !== RumEllipsisModeEnum.MIDDLE) return;
-        // scrollWidth 会向上取整，1px 内视为不溢出
-        if (element.scrollWidth - element.clientWidth <= 1.5) return;
-        truncateMiddle(element, text, element.clientWidth, round + 1);
-      });
-    };
-
-    /** 按真实可用宽度二分截断；根元素宽度只有在完整文本状态下才等于布局给出的可用宽度 */
-    const truncateMiddle = (element: HTMLElement, text: string, width: number, round = 0) => {
+    const truncateText = (element: HTMLElement, text: string, width: number, round = 0) => {
       if (!width) {
         displayText.value = text;
         isTruncated.value = false;
@@ -268,7 +264,27 @@ export default defineComponent({
       const chars = Array.from(text);
       const limit = Math.max(width - WIDTH_TOLERANCE, 0);
       const tailOf = (length: number) => (length > 0 ? chars.slice(-length).join('') : '');
-      // 尾段按可用宽度的占比切分：窄列里 1/3 字符的尾段可能吃满整行，把头部挤成 0 字符
+
+      if (props.mode === RumEllipsisModeEnum.START) {
+        // 开头省略：前缀固定为省略号，按可用宽度尽量多地保留尾部字符
+        const buildText = (tailLength: number) => `${ELLIPSIS_DOT}${tailOf(tailLength)}`;
+        let tailLength = maxFittingLength(
+          Math.max(chars.length - 1, 0),
+          length => measurer.byCanvas(buildText(length)) <= limit
+        );
+        // canvas 宽度与真实布局有偏差时，用共享节点精测并回退
+        let retry = 0;
+        while (tailLength > 0 && retry < DOM_RETRY_LIMIT && measurer.byDom(buildText(tailLength)) > limit) {
+          tailLength -= 1;
+          retry += 1;
+        }
+        displayText.value = buildText(tailLength);
+        isTruncated.value = true;
+        verifyTruncation(text, round);
+        return;
+      }
+
+      // 中间省略：尾段按可用宽度的占比切分，窄列里 1/3 字符的尾段可能吃满整行，把头部挤成 0 字符
       const tailWidthBudget = Math.max(limit - measurer.byCanvas(ELLIPSIS_DOT), 0) * TAIL_RATIO;
       let tailLength = maxFittingLength(
         Math.max(chars.length - 1, 0),
@@ -302,10 +318,25 @@ export default defineComponent({
       verifyTruncation(text, round);
     };
 
-    const updateMiddleText = () => {
+    /**
+     * 渲染后校验真实溢出：flex 布局会随内容收缩，测量时算出的可用宽度可能偏大，
+     * 截断文本仍溢出就会再叠出 CSS 省略号，这里按实际宽度再截一次。
+     */
+    const verifyTruncation = (text: string, round: number) => {
+      if (round >= DOM_RETRY_LIMIT) return;
+      nextTick(() => {
+        const element = rootRef.value;
+        if (!element || !isJsTruncateMode(props.mode)) return;
+        // scrollWidth 会向上取整，1px 内视为不溢出
+        if (element.scrollWidth - element.clientWidth <= 1.5) return;
+        truncateText(element, text, element.clientWidth, round + 1);
+      });
+    };
+
+    const updateText = () => {
       const element = rootRef.value;
       const text = props.text ?? '';
-      if (!element || props.mode !== RumEllipsisModeEnum.MIDDLE || !text) {
+      if (!element || !isJsTruncateMode(props.mode) || !text) {
         displayText.value = text;
         isTruncated.value = false;
         return;
@@ -315,13 +346,13 @@ export default defineComponent({
         displayText.value = text;
         nextTick(() => {
           const current = rootRef.value;
-          if (current && props.mode === RumEllipsisModeEnum.MIDDLE) {
-            truncateMiddle(current, props.text ?? '', current.clientWidth);
+          if (current && isJsTruncateMode(props.mode)) {
+            truncateText(current, props.text ?? '', current.clientWidth);
           }
         });
         return;
       }
-      truncateMiddle(element, text, element.clientWidth);
+      truncateText(element, text, element.clientWidth);
     };
 
     /** 不可见期间攒下的宽度变化，回到视口后补算一次 */
@@ -332,24 +363,39 @@ export default defineComponent({
      * 不在可视区时只更新宽度，测量等回到视口再补做。
      */
     const handleResize = (width: number) => {
-      if (props.mode !== RumEllipsisModeEnum.MIDDLE || Math.abs(width - observedWidth) < 1) return;
+      if (!isJsTruncateMode(props.mode) || Math.abs(width - observedWidth) < 1) return;
       observedWidth = width;
       if (isCellHidden(observedElement)) {
         pendingRecompute = true;
         return;
       }
-      updateMiddleText();
+      updateText();
     };
 
     /** 重新进入视口：只有屏幕外攒过宽度变化才补算，来回滚动不重复测量 */
     const handleVisible = () => {
       if (!pendingRecompute) return;
       pendingRecompute = false;
-      updateMiddleText();
+      updateText();
     };
 
-    /** 解绑当前单元格的观察器，重新绑定时也要清掉不可见期间攒下的状态 */
-    const unbindCell = () => {
+    /**
+     * 外层容器宽度不变、内部被同级内容挤压时（如 Trace / Session 入口异步出现），
+     * 根节点会收缩并溢出；只有检测到实际溢出才重算，截断后根节点随文本收缩不产生溢出，避免循环。
+     */
+    const handleRootResize = () => {
+      if (!isJsTruncateMode(props.mode)) return;
+      const element = rootRef.value;
+      if (!element || element.scrollWidth - element.clientWidth <= 1.5) return;
+      if (isCellHidden(observedElement)) {
+        pendingRecompute = true;
+        return;
+      }
+      updateText();
+    };
+
+    /** 解绑宽度来源容器，重新绑定时清掉不可见期间攒下的状态 */
+    const unbindContainer = () => {
       if (!observedElement) return;
       unobserveResize(observedElement, handleResize);
       unobserveVisibility(observedElement, handleVisible);
@@ -361,23 +407,57 @@ export default defineComponent({
       pendingRecompute = false;
     };
 
-    /** 只有中间省略需要观察宽度与可见性；观察单元格而不是根元素，根元素会随截断收缩导致循环 */
+    /** 解绑当前单元格的全部观察器 */
+    const unbindCell = () => {
+      if (observedRoot) {
+        unobserveResize(observedRoot, handleRootResize);
+        observedRoot = null;
+      }
+      unbindContainer();
+    };
+
+    /**
+     * 只有 JS 截断（中间 / 开头省略）需要观察宽度与可见性；观察单元格而不是根元素，根元素会随截断收缩导致循环。
+     * 非表格场景下父元素可能也是随内容收缩的包裹层，调用方可就近标记 data-ellipsis-container 指定宽度来源容器。
+     * 根节点另作溢出观察，覆盖外层宽度不变但被同级内容挤压的场景。
+     */
     const syncResizeObserver = () => {
       const element = rootRef.value;
-      if (props.mode !== RumEllipsisModeEnum.MIDDLE || !element) {
+      if (!isJsTruncateMode(props.mode) || !element) {
         unbindCell();
         return;
       }
-      const target = element.closest('td') ?? element.parentElement ?? element;
-      if (target === observedElement) return;
-      unbindCell();
-      observedElement = target;
-      observeResize(target, handleResize);
-      observeVisibility(target, handleVisible);
+      const target = element.closest('td, [data-ellipsis-container]') ?? element.parentElement ?? element;
+      if (target !== observedElement) {
+        unbindContainer();
+        observedElement = target;
+        observeResize(target, handleResize);
+        observeVisibility(target, handleVisible);
+      }
+      const rootTarget = target === element ? null : element;
+      if (rootTarget !== observedRoot) {
+        if (observedRoot) unobserveResize(observedRoot, handleRootResize);
+        observedRoot = rootTarget;
+        if (rootTarget) observeResize(rootTarget, handleRootResize);
+      }
+    };
+
+    /**
+     * JS 截断模式下 DOM 只保留截断后的文本，划选复制当前节点时以完整文本写回剪贴板。
+     */
+    const handleCopy = (event: ClipboardEvent) => {
+      if (!isJsTruncateMode(props.mode) || !isTruncated.value) return;
+      const element = rootRef.value;
+      const selection = window.getSelection();
+      if (!element || !selection || selection.isCollapsed) return;
+      const { anchorNode, focusNode } = selection;
+      if (!anchorNode || !focusNode || !element.contains(anchorNode) || !element.contains(focusNode)) return;
+      event.clipboardData?.setData('text/plain', props.text ?? '');
+      event.preventDefault();
     };
 
     const refresh = () => {
-      updateMiddleText();
+      updateText();
       syncResizeObserver();
     };
 
@@ -388,11 +468,16 @@ export default defineComponent({
       },
       { immediate: true }
     );
+    /** 视口内划选复制 JS 截断文本时，以完整文本写回剪贴板；挂在原生事件上避免与 JSX 事件类型冲突 */
+    onMounted(() => {
+      rootRef.value?.addEventListener('copy', handleCopy);
+    });
     /** 列宽拖拽可能重建单元格，组件复用时观察目标会失效，这里按需重新绑定 */
     onUpdated(() => {
       syncResizeObserver();
     });
     onBeforeUnmount(() => {
+      rootRef.value?.removeEventListener('copy', handleCopy);
       unbindCell();
     });
 
@@ -407,7 +492,7 @@ export default defineComponent({
         data-ellipsis-text={this.mode}
         data-full-text={this.isTruncated ? this.text : undefined}
       >
-        {this.mode === RumEllipsisModeEnum.MIDDLE ? this.displayText : <bdi dir='ltr'>{this.text}</bdi>}
+        {isJsTruncateMode(this.mode) ? this.displayText : <bdi dir='ltr'>{this.text}</bdi>}
       </span>
     );
   },

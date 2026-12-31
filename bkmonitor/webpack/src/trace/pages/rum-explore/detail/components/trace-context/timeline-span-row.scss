@@ -190,9 +190,47 @@
       overflow: hidden;
       text-overflow: ellipsis;
       font-family: 'PingFang SC', sans-serif;
+      font-size: 12px;
       font-weight: 500;
+      line-height: 20px;
       color: #232529;
       white-space: nowrap;
+
+      /* click 类型 Action：名称始终完整展示（如 click），不参与压缩，剩余宽度留给 <操作元素> */
+      &.is-fixed {
+        flex: 0 0 auto;
+        max-width: none;
+        overflow: visible;
+      }
+    }
+
+    /* click 类型 Action 的操作元素：< 与 > 常显不压缩，仅内容随省略方式省略 */
+    .row-title-target {
+      display: inline-flex;
+      flex: 0 1 auto;
+      align-items: center;
+      min-width: 0;
+      font-family: 'PingFang SC', sans-serif;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 20px;
+      color: #232529;
+      white-space: nowrap;
+
+      .target-bracket {
+        flex-shrink: 0;
+      }
+
+      .target-text {
+        display: inline-block;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-size: inherit;
+        line-height: 20px;
+        vertical-align: top;
+      }
     }
 
     /* 名称后的灰色徽章，异常黄 / 错误红例外 */

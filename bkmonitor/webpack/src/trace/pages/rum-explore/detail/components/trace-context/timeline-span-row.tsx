@@ -237,9 +237,9 @@ export default defineComponent({
           >
             <RumEllipsisText
               class='supplement-value'
+              v-overflow-tips={{ placement: 'bottom' }}
               mode={props.ellipsis}
               text={text}
-              v-overflow-tips={{ placement: 'bottom' }}
             />
           </span>
         );
@@ -285,9 +285,9 @@ export default defineComponent({
           {segments.length === 1 && !segments[0].panel ? (
             <RumEllipsisText
               class='supplement-text'
+              v-overflow-tips={{ placement: 'bottom' }}
               mode={props.ellipsis}
               text={getSupplementText()}
-              v-overflow-tips={{ placement: 'bottom' }}
             />
           ) : (
             <span class='supplement-segments'>
@@ -334,7 +334,10 @@ export default defineComponent({
             </span>
           ) : null}
           <span class='col-time'>{data.timeText}</span>
-          <div class='col-name'>
+          <div
+            class='col-name'
+            data-ellipsis-container
+          >
             {renderTreeGutter()}
             {data.icon ? (
               <img
@@ -344,11 +347,24 @@ export default defineComponent({
               />
             ) : null}
             <RumEllipsisText
-              class='row-title'
+              class={['row-title', { 'is-fixed': !!data.titleTarget }]}
+              v-overflow-tips={{ placement: 'bottom' }}
               mode={props.ellipsis}
               text={data.title}
-              v-overflow-tips={{ placement: 'bottom' }}
             />
+            {/* click 类型 Action 的操作元素紧跟名称后单独展示：尖括号固定展示，仅内容随省略方式联动 */}
+            {data.titleTarget ? (
+              <span class='row-title-target'>
+                <span class='target-bracket is-left'>&lt;</span>
+                <RumEllipsisText
+                  class='target-text'
+                  v-overflow-tips={{ placement: 'bottom' }}
+                  mode={props.ellipsis}
+                  text={data.titleTarget}
+                />
+                <span class='target-bracket is-right'>&gt;</span>
+              </span>
+            ) : null}
             {renderChips()}
             {trace ? (
               <span

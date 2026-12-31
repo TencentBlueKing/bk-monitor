@@ -28,9 +28,6 @@ import type { IRumDetailOverview, IRumDetailSection, IRumHoverInfo } from './det
 import type { RumTimelineTagToneType } from './enum';
 import type { IRumWaterfallVM } from './view-model';
 
-/** 事件列表可排序列的字段：时间 / 资源大小 / 耗时，空串表示不排序（保持接口顺序） */
-export type RumTimelineSortFieldType = '' | 'duration' | 'size' | 'time';
-
 /** 时间线的一张卡片：一个 View 及其 Span 列表 */
 export interface IRumTimelineCardVM {
   items: IRumTimelineSpanVM[];
@@ -127,8 +124,6 @@ export interface IRumTimelineSpanVM {
   isMatch: boolean;
   /** 资源大小文本，非 Resource 或缺失时为 -- */
   sizeText: string;
-  spanId: string;
-  spanType: string;
   /**
    * 「耗时」列排序键：elapsed_time（微秒），缺失时为 null，仅用于排序、不参与展示。
    */
@@ -141,11 +136,16 @@ export interface IRumTimelineSpanVM {
    * 「时间」列排序键：start_time（微秒），缺失时为 null，仅用于排序、不参与展示。
    */
   sortStartTime: null | number;
+  spanId: string;
+  spanType: string;
   /** 补充信息 K-V 段：单段省略 Key，多段完整展示 Key Value；带 panel 的段悬浮展开面板 */
   supplement: IRumTimelineSupplementSegment[];
   /** 开始时间，HH:mm:ss.SSS */
   timeText: string;
+  /** 事件名称；click 类型 Action 仅含 span_name，操作元素见 titleTarget */
   title: string;
+  /** click 类型 Action 的操作元素名称：紧跟名称后以 <操作元素> 展示，并单独参与省略联动，缺省为空串 */
+  titleTarget?: string;
   /** 关联 Trace，仅 links 里有值且检索到对应 Trace 时存在 */
   trace?: IRumTraceInfo;
   /** 原始关联的 trace_id，行进入视口时用于检索所属应用；无关联时为空串 */
@@ -224,6 +224,9 @@ export interface IRumTimelineVitalVM {
   /** 指标值文本，缺失时为 -- */
   valueText: string;
 }
+
+/** 事件列表可排序列的字段：时间 / 资源大小 / 耗时，空串表示不排序（保持接口顺序） */
+export type RumTimelineSortFieldType = '' | 'duration' | 'size' | 'time';
 
 /** 会话 / View 状态 */
 export type RumTimelineStatusType = 'active' | 'ended' | 'expired';

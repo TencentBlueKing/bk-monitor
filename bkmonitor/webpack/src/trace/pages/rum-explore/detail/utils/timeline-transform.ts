@@ -493,15 +493,22 @@ function buildSupplement(spanType: string, record?: IRumTimelineRecord): IRumTim
   }
 }
 
-/** 构造事件名称：click 类型的 Action 将「操作元素」以尖括号追加在名称后，与设计稿 click <查询> 一致 */
-function buildTitle(spanType: string, origin: Record<string, any>, node: IRumTimelineNode): string {
+/**
+ * 构造事件名称：click 类型的 Action 将「操作元素」以尖括号追加在名称后，与设计稿 click <查询> 一致。
+ * 操作元素单独返回，供渲染层对 <操作元素> 内容单独做省略联动；非 click 或无操作元素时为空串。
+ */
+function buildTitle(
+  spanType: string,
+  origin: Record<string, any>,
+  node: IRumTimelineNode
+): { target: string; title: string } {
   const attributes: Record<string, any> = origin.attributes ?? {};
   const base = origin.span_name || node.span_id;
   if (spanType === 'action' && String(attributes['action.type'] ?? '') === 'click') {
     const targetName = String(attributes['action.target.name'] ?? '').trim();
-    if (targetName) return `${base} <${targetName}>`;
+    if (targetName) return { title: base, target: targetName };
   }
-  return base;
+  return { title: base, target: '' };
 }
 
 /**
@@ -733,10 +740,12 @@ function buildSpanVM(
   const isCurrent = node.span_id === ctx.currentSpanId;
   /** 原始关联的 trace_id 与检索结果分开：先渲染行，检索到所属应用后才展示入口 */
   const traceId = String(origin.links?.[0]?.trace_id ?? '');
+  const { title, target: titleTarget } = buildTitle(spanType, origin, node);
   return {
     spanId: node.span_id,
     spanType,
-    title: buildTitle(spanType, origin, node),
+    title,
+    titleTarget,
     /** 开始时间以微秒存储，按毫秒交给 dayjs，展示到毫秒 */
     timeText: isValidNumber(origin.start_time)
       ? dayjs.tz(Number(origin.start_time) / 1000).format('HH:mm:ss.SSS')
