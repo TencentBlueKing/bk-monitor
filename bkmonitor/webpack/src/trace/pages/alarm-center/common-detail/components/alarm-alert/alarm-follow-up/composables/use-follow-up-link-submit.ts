@@ -86,6 +86,8 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   let lastCreateRequestKey = '';
   /** 当前创建会话首次提交的展示快照 */
   let lastSubmittedDisplayInfo: CreateIssueDisplayInfo | null = null;
+  /** 当前创建会话首次提交的完整表单快照，幂等重试时原样重放 */
+  let lastSubmittedData: CreateIssueFormData | null = null;
   /** 当前创建会话首次提交的提醒人展示名称映射，用于结果回显 */
   let lastSubmittedReceiverNames = new Map<string, string>();
 
@@ -94,6 +96,7 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     createRequestId = '';
     lastCreateRequestKey = '';
     lastSubmittedDisplayInfo = null;
+    lastSubmittedData = null;
     lastSubmittedReceiverNames = new Map();
     pendingCreateRetry.value = null;
   }
@@ -103,9 +106,10 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     submitError.value = false;
   }
 
-  /** 记录当前创建会话的首次提交展示快照 */
+  /** 记录当前创建会话的首次提交快照 */
   function rememberCreateSessionContext(data: CreateIssueFormData, displayInfo?: CreateIssueDisplayInfo) {
     lastSubmittedDisplayInfo = displayInfo ?? null;
+    lastSubmittedData = data;
     const nameMap = new Map<string, string>();
     (data.remind_receivers || []).forEach(item => {
       nameMap.set(`${item.type}:${String(item.id)}`, item.display_name || String(item.id));
@@ -206,13 +210,18 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   }
 
   /** 执行新建 Issue 请求 */
-  async function executeCreateSubmit(data: CreateIssueFormData, displayInfo: CreateIssueDisplayInfo | undefined, requestKey: string) {
+  async function executeCreateSubmit(
+    data: CreateIssueFormData,
+    displayInfo: CreateIssueDisplayInfo | undefined,
+    requestKey: string
+  ) {
     if (submitLoading.value) return;
     if (!createRequestId) {
       createRequestId = generateClientRequestId();
       lastCreateRequestKey = requestKey;
       rememberCreateSessionContext(data, displayInfo);
     }
+    const submittedData = lastSubmittedData || data;
     submitError.value = false;
     submitLoading.value = true;
     try {
@@ -220,9 +229,9 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
         bk_biz_id: Number(props.bizId),
         alert_id: props.alertId,
         client_request_id: createRequestId,
-        expected_resolve_time: data.expected_resolve_time,
-        remind_receivers: data.remind_receivers.map(({ type, id }) => ({ type, id })),
-        shield: data.shield,
+        expected_resolve_time: submittedData.expected_resolve_time,
+        remind_receivers: submittedData.remind_receivers.map(({ type, id }) => ({ type, id })),
+        shield: submittedData.shield,
       };
       const res = await createIssueFromAlert<CreateIssueRequest, CreateIssueResponse>(payload, { needMessage: false });
       const issueId = String(res?.issue_id || '');
@@ -236,28 +245,27 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
       resultIssueId.value = issueId;
       resultIssueName.value = issueName;
       resultIssueFallback.value = buildCreateIssueFallback(res, issueId, issueName);
-      resultExpectedResolveTime.value = res.expected_resolve_time ?? data.expected_resolve_time;
+      resultExpectedResolveTime.value = res.expected_resolve_time ?? submittedData.expected_resolve_time;
       const fallbackNames = lastSubmittedDisplayInfo?.remind_receiver_names?.length
         ? lastSubmittedDisplayInfo.remind_receiver_names
-        : data.remind_receivers.map(item => item.display_name || String(item.id));
+        : submittedData.remind_receivers.map(item => item.display_name || String(item.id));
       resultRemindReceiverNames.value = Array.isArray(res.remind_receivers)
         ? res.remind_receivers.map(
             item => lastSubmittedReceiverNames.get(`${item.type}:${String(item.id)}`) || String(item.id)
           )
         : fallbackNames;
-      const displayShield =
-        res.created === false && lastSubmittedDisplayInfo?.shield
-          ? lastSubmittedDisplayInfo.shield
-          : displayInfo?.shield || {
-              dimensions: '--',
-              enabled: Boolean(data.shield?.enabled),
-              end_time: '',
-              strategy: '--',
-            };
+      const displayShield = lastSubmittedDisplayInfo?.shield || displayInfo?.shield || {
+        dimensions: '--',
+        enabled: Boolean(submittedData.shield?.enabled),
+        end_time: '',
+        strategy: '--',
+      };
       resultShieldDisplay.value = displayShield;
       const shieldResult = res.shield_result;
       const shieldRequested =
-        typeof shieldResult?.requested === 'boolean' ? shieldResult.requested : Boolean(data.shield?.enabled);
+        typeof shieldResult?.requested === 'boolean'
+          ? shieldResult.requested
+          : Boolean(submittedData.shield?.enabled);
       resultShieldRequested.value = shieldRequested;
       resultShieldError.value =
         shieldRequested && shieldResult?.status === 'failed' ? String(shieldResult.error || '') : null;
