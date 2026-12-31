@@ -653,6 +653,7 @@ class AiopsMonitorData extends Mixins(metricTipsContentMixin) {
     if (!this.readonly) {
       return (
         <StrategyIpv6
+          cachePanelRequests={true}
           checkedNodes={this.targetList || []}
           nodeType={targetType as INodeType}
           objectType={objectType as TargetObjectType}

@@ -23,6 +23,7 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+
 import { Component, Emit, Prop, Watch } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
@@ -50,6 +51,7 @@ interface IStrategyIpv6Events {
 }
 interface IStrategyIpv6Props {
   bizId?: number | string;
+  cachePanelRequests?: boolean;
   checkedNodes?: any[];
   nodeType?: INodeType;
   objectType?: TargetObjectType;
@@ -83,6 +85,7 @@ function resolveTargetObjectType(objectType?: string): TargetObjectType {
 export default class StrategyIpv6 extends tsc<IStrategyIpv6Props, IStrategyIpv6Events> {
   // 是否显示弹窗
   @Prop({ default: false, type: Boolean }) showDialog: boolean;
+  @Prop({ default: false, type: Boolean }) cachePanelRequests: boolean;
   // 策略id
   @Prop({ type: Array, default: () => [] }) strategyIds: string[];
   @Prop({ type: Array, default: () => [] }) checkedNodes: any[];
@@ -100,6 +103,8 @@ export default class StrategyIpv6 extends tsc<IStrategyIpv6Props, IStrategyIpv6E
   countInstanceType: CountInstanceName = 'host';
   /** True only after getTargetDetail returned a record for the first strategy. */
   targetDetailReady = false;
+  private dialogController?: AbortController;
+  private initTimer?: ReturnType<typeof setTimeout>;
   get hasStrategy() {
     return this.strategyIds?.length > 0;
   }
@@ -119,15 +124,24 @@ export default class StrategyIpv6 extends tsc<IStrategyIpv6Props, IStrategyIpv6E
     }
     return undefined;
   }
-  @Watch('showDialog', { immediate: true })
-  async onShowDialogChange(v: boolean) {
-    if (v) {
-      this.initialized = false;
-      this.targetDetailReady = false;
+  get dialogScope() {
+    if (!this.showDialog) return '';
+    // 获取目标详情期间仍可点选其他策略，此时 showDialog 可能始终为 true。
+    return this.cachePanelRequests
+      ? JSON.stringify([this.$store.getters.bizId, this.strategyIds, this.objectType])
+      : 'dialog';
+  }
+  @Watch('dialogScope', { immediate: true })
+  async onShowDialogChange(scope: string) {
+    this.resetDialog();
+    if (scope) {
+      const controller = new AbortController();
+      this.dialogController = controller;
+      const { signal } = controller;
       if (this.hasStrategy) {
         // 策略增删目标
-        const loaded = await this.getStrategyConfigTargets();
-        if (!loaded) return;
+        const loaded = await this.getStrategyConfigTargets(signal);
+        if (!loaded || signal.aborted) return;
       } else {
         // 新增策略
         this.ipNodeType = this.nodeType || 'TOPO';
@@ -140,18 +154,27 @@ export default class StrategyIpv6 extends tsc<IStrategyIpv6Props, IStrategyIpv6E
       }
       this.countInstanceType = this.ipObjectType === 'SERVICE' ? 'service_instance' : 'host';
       this.panelList = getPanelListByObjectType(this.ipObjectType);
-      setTimeout(() => {
+      this.initTimer = setTimeout(() => {
         this.initialized = true;
       }, 100);
     }
   }
-  @Emit('closeDialog')
-  closeDialog(v: boolean) {
+  beforeDestroy() {
+    this.resetDialog();
+  }
+  private resetDialog() {
+    clearTimeout(this.initTimer);
+    this.dialogController?.abort();
+    this.loading = false;
     this.ipCheckValue = {};
-    this.originValue = {};
+    this.originValue = undefined;
     this.panelList = [];
     this.targetDetailReady = false;
     this.initialized = false;
+  }
+  @Emit('closeDialog')
+  closeDialog(v: boolean) {
+    this.resetDialog();
     return v;
   }
   failToLoadTargetDetail() {
@@ -160,7 +183,7 @@ export default class StrategyIpv6 extends tsc<IStrategyIpv6Props, IStrategyIpv6E
     this.closeDialog(false);
     return false;
   }
-  async getStrategyConfigTargets() {
+  async getStrategyConfigTargets(signal: AbortSignal) {
     this.loading = true;
     this.targetDetailReady = false;
     const [strategyId] = this.strategyIds;
@@ -169,7 +192,8 @@ export default class StrategyIpv6 extends tsc<IStrategyIpv6Props, IStrategyIpv6E
       return this.failToLoadTargetDetail();
     }
     try {
-      const data = await getTargetDetail({ strategy_ids: [strategyId] });
+      const data = await getTargetDetail({ strategy_ids: [strategyId] }, { signal });
+      if (signal.aborted) return false;
       const detail = data?.[strategyId];
       // Missing record: do not default to HOST or allow save.
       if (!detail) {
@@ -186,9 +210,10 @@ export default class StrategyIpv6 extends tsc<IStrategyIpv6Props, IStrategyIpv6E
       this.targetDetailReady = true;
       return true;
     } catch {
+      if (signal.aborted) return false;
       return this.failToLoadTargetDetail();
     } finally {
-      this.loading = false;
+      if (!signal.aborted) this.loading = false;
     }
   }
   async handleIpChange(v: IIpV6Value) {
@@ -234,11 +259,13 @@ export default class StrategyIpv6 extends tsc<IStrategyIpv6Props, IStrategyIpv6E
       <div v-bkloading={{ isLoading: this.loading }}>
         {this.panelList.length > 0 && (
           <MonitorIpSelector
+            key={this.dialogScope}
             class={this.countInstanceType === 'service_instance' ? 'service-instance-selector' : ''}
             countInstanceType={this.countInstanceType}
             mode={'dialog'}
             originalValue={this.originValue}
             panelList={this.panelList}
+            panelRequestSignal={this.cachePanelRequests ? this.dialogController.signal : undefined}
             showDialog={this.initialized && this.showDialog}
             showViewDiff={!!this.originValue}
             value={this.ipCheckValue}

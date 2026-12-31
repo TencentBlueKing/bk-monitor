@@ -3103,6 +3103,7 @@ class StrategyConfig extends Mixins(UserConfigMixin, authorityMixinCreate(strate
       <StrategyIpv6
         key={5}
         bizId={this.targetSet.bizId}
+        cachePanelRequests={true}
         nodeType={this.targetSet.nodeType as INodeType}
         objectType={this.targetSet.objectType as TargetObjectType}
         showDialog={this.targetSet.show}

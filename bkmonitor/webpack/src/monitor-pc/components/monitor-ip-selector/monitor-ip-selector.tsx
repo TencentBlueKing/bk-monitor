@@ -51,6 +51,7 @@ import {
   updateConfigIpChooserConfig,
 } from 'monitor-api/modules/model';
 
+import PanelRequests, { type Query, type ReadMode, type Table } from './panel-requests';
 import { PanelTargetMap, transformCacheMapToOriginData, transformOriginDataToCacheMap } from './utils';
 
 import type {
@@ -105,6 +106,7 @@ export interface IMonitorIpSelectorProps {
   outputFieldList?: string[];
   outputFieldOptionalHostTableColumn?: string[];
   panelList?: string[];
+  panelRequestSignal?: AbortSignal;
   readonly?: boolean;
   service?: IpSelectorService;
   serviceTemplateTableCustomColumnList?: IpSelectorHostTableCustomColumn[];
@@ -130,6 +132,10 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
   // 'serviceInstance', 'manualInput'）
   @Prop({ default: () => ['staticTopo', 'dynamicTopo', 'serviceTemplate', 'setTemplate', 'manualInput'], type: Array })
   panelList: string[];
+  // 仅由需要复用面板数据的弹框传入，生命周期与本次打开绑定。
+  @Prop({ type: AbortSignal }) panelRequestSignal?: AbortSignal;
+  private panelRequests?: PanelRequests;
+  private groupStatistics?: Promise<unknown>;
   @Prop({ default: () => ({}), type: Object }) value: IIpV6Value;
   // 自定义主机列表列
   @Prop({ type: Array }) hostTableCustomColumnList: IpSelectorHostTableCustomColumn[];
@@ -194,12 +200,15 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
   // 初始的数据源缓存(未经 ip 选择器处理的原始数据)
   serverOriginDataMapForChange: any = {};
   created() {
+    if (this.panelRequestSignal) this.panelRequests = new PanelRequests(this.panelRequestSignal);
+    const table = <P, T>(fetch: (params: P, table?: Table) => Promise<T>) =>
+      this.panelRequests ? this.panelRequests.bindTable(fetch) : fetch;
     this.ipSelectorServices = {
-      fetchTopologyHostCount: this.fetchTopologyHostCount, // 拉取topology
-      fetchTopologyHostsNodes: this.fetchTopologyHostsNodes, // 静态拓扑 - 选中节点
+      fetchTopologyHostCount: table(this.fetchTopologyHostCount), // 拉取topology
+      fetchTopologyHostsNodes: table(this.fetchTopologyHostsNodes), // 静态拓扑 - 选中节点
 
-      fetchNodesQueryPath: this.fetchNodesQueryPath, // 动态拓扑 - 勾选节点
-      fetchHostAgentStatisticsNodes: this.fetchHostAgentStatisticsNodes, // 动态拓扑 - 勾选节点
+      fetchNodesQueryPath: table(this.fetchNodesQueryPath), // 动态拓扑 - 勾选节点
+      fetchHostAgentStatisticsNodes: table(this.fetchHostAgentStatisticsNodes), // 动态拓扑 - 勾选节点
       fetchTopologyHostIdsNodes: this.fetchTopologyHostIdsNodes, // 根据多个拓扑节点与搜索条件批量分页查询所包含的主机
       fetchHostsDetails: this.fetchHostsDetails, // 静态 - IP选择回显(host_id查不到时显示失效)
       fetchHostCheck: this.fetchHostCheck, // 手动输入 - 根据用户手动输入的`IP`/`IPv6`/`主机名`/`host_id`等关键字信息获取真实存在的机器信息
@@ -209,19 +218,19 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
       fetchTopologyServiceInstance: this.fetchTopologyServiceInstance, // 拉取服务实例topology
       fetchSeriviceInstanceList: this.fetchServiceInstanceList, // 拉取服务实例topology
       fetchSeriviceInstanceDetails: this.fetchServiceInstanceDetails, // 拉取服务实例topology
-      fetchServiceTemplates: this.fetchServiceTemplates,
-      fetchNodesServiceTemplate: this.fetchNodesServiceTemplate,
-      fetchHostServiceTemplate: this.fetchHostServiceTemplate,
+      fetchServiceTemplates: table(this.fetchServiceTemplates),
+      fetchNodesServiceTemplate: table(this.fetchNodesServiceTemplate),
+      fetchHostServiceTemplate: table(this.fetchHostServiceTemplate),
       fetchHostAgentStatisticsServiceTemplate: this.fetchHostAgentStatisticsServiceTemplate,
-      fetchSetTemplates: this.fetchSetTemplates,
-      fetchNodesSetTemplate: this.fetchNodesSetTemplate,
-      fetchHostSetTemplate: this.fetchHostSetTemplate,
+      fetchSetTemplates: table(this.fetchSetTemplates),
+      fetchNodesSetTemplate: table(this.fetchNodesSetTemplate),
+      fetchHostSetTemplate: table(this.fetchHostSetTemplate),
       fetchHostAgentStatisticsSetTemplate: this.fetchHostAgentStatisticsSetTemplate,
       fetchCustomSettings: this.fetchCustomSettings,
       updateCustomSettings: this.updateCustomSettings,
       fetchConfig: this.fetchConfig,
-      fetchDynamicGroups: this.fetchDynamicGroups, // 动态分组列表
-      fetchHostsDynamicGroup: this.fetchHostsDynamicGroup, // 动态分组下的节点
+      fetchDynamicGroups: table(this.fetchDynamicGroups), // 动态分组列表
+      fetchHostsDynamicGroup: table(this.fetchHostsDynamicGroup), // 动态分组下的节点
       fetchHostAgentStatisticsDynamicGroups: this.fetchHostAgentStatisticsDynamicGroups,
       ...this.service,
     };
@@ -256,49 +265,68 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
       warningSelectAllBusinesses: false,
     };
   }
+  private read(query: Query, params: CommonParams, mode?: ReadMode, table?: Table) {
+    return this.panelRequests ? this.panelRequests.read(query, params, mode, table) : query(params);
+  }
   // 动态分组api
-  async fetchDynamicGroups(p) {
-    const data = await groupsIpChooserDynamicGroup(
+  async fetchDynamicGroups(p: CommonParams, table?: Table) {
+    const data = await this.read(
+      groupsIpChooserDynamicGroup,
       this.transformParams({
         scope_list: this.scopeList,
         ...p,
-      })
+      }),
+      p ? 'pending' : 'list',
+      p ? undefined : table
     );
     const nodeType = 'DYNAMIC_GROUP';
-    this.serverOriginDataMapForChange[nodeType] = transformOriginDataToCacheMap(data, nodeType);
+    if (!this.panelRequestSignal?.aborted) {
+      this.serverOriginDataMapForChange[nodeType] = transformOriginDataToCacheMap(data, nodeType);
+    }
     return data;
   }
-  async fetchHostsDynamicGroup(p) {
-    const data = await executeIpChooserDynamicGroup(
+  async fetchHostsDynamicGroup(p: CommonParams, table?: Table) {
+    const data = await this.read(
+      executeIpChooserDynamicGroup,
       this.transformParams({
         scope_list: this.scopeList,
         ...p,
-      })
+      }),
+      'page',
+      table
     );
     return data;
   }
   async fetchHostAgentStatisticsDynamicGroups(p) {
-    const data = await agentStatisticsIpChooserDynamicGroup(
+    const request = this.read(
+      agentStatisticsIpChooserDynamicGroup,
       this.transformParams({
         scope_list: this.scopeList,
         ...p,
       })
     );
-    return data;
+    if (!this.panelRequests) return request;
+    // 1.0.6 首批 30 个分组直接替换统计，后续批次才合并。并行发请求，按发起顺序交给面板。
+    const result = Promise.all([this.groupStatistics, request]).then(([, data]) => data);
+    this.groupStatistics = result;
+    return result;
   }
 
   // 拉取topology
-  async fetchTopologyHostCount(): Promise<ITreeItem[]> {
-    return await treesIpChooserTopo(this.transformParams({ scope_list: this.scopeList })).catch(() => []);
+  async fetchTopologyHostCount(node?: CommonParams, table?: Table): Promise<ITreeItem[]> {
+    const params = this.transformParams({ scope_list: this.scopeList });
+    return await this.read(treesIpChooserTopo, params, node ? 'pending' : 'list', node ? undefined : table).catch(
+      () => []
+    );
   }
   // 选中节点(根据多个拓扑节点与搜索条件批量分页查询所包含的主机信息)
-  async fetchTopologyHostsNodes(params: IQuery) {
+  async fetchTopologyHostsNodes(params: IQuery, table?: Table) {
     const { search_content, ...p } = params;
     const data = {
       scope_list: this.scopeList,
       ...(search_content ? params : p),
     };
-    return await queryHostsIpChooserTopo(data).catch(() => []);
+    return await this.read(queryHostsIpChooserTopo, data, 'page', table).catch(() => []);
   }
 
   async fetchTopologyHostIdsNodes(params: IQuery) {
@@ -307,7 +335,7 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
       scope_list: this.scopeList,
       ...(search_content ? params : p),
     };
-    return await queryHostIdInfosIpChooserTopo(data).then(list => {
+    return await this.read(queryHostIdInfosIpChooserTopo, data, 'pending').then(list => {
       return {
         ...list,
         data:
@@ -324,33 +352,52 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
   }
 
   // 动态拓扑 - 勾选节点(查询多个节点拓扑路径)
-  async fetchNodesQueryPath(node: IFetchNode): Promise<Array<INode>[]> {
-    return await queryPathIpChooserTopo(
+  async fetchNodesQueryPath(node: IFetchNode, table?: Table): Promise<Array<INode>[]> {
+    return await this.read(
+      queryPathIpChooserTopo,
       this.transformParams({
         scope_list: this.scopeList,
         ...node,
-      })
+      }),
+      'list',
+      table
     ).catch(() => []);
   }
   // 动态拓扑 - 勾选节点(获取多个拓扑节点的主机 Agent 状态统计信息)
-  async fetchHostAgentStatisticsNodes(node: IFetchNode): Promise<{ agent_statistics: IStatistics; node: INode }[]> {
-    return await agentStatisticsIpChooserTopo({
-      scope_list: this.scopeList,
-      ...node,
-    }).catch(() => []);
+  async fetchHostAgentStatisticsNodes(
+    node: IFetchNode,
+    table?: Table
+  ): Promise<{ agent_statistics: IStatistics; node: INode }[]> {
+    return await this.read(
+      agentStatisticsIpChooserTopo,
+      {
+        scope_list: this.scopeList,
+        ...node,
+      },
+      'list',
+      table
+    ).catch(() => []);
   }
   async fetchHostsDetails(node) {
-    return await detailsIpChooserHost({
-      scope_list: this.scopeList,
-      ...node,
-    }).catch(() => []);
+    return await this.read(
+      detailsIpChooserHost,
+      {
+        scope_list: this.scopeList,
+        ...node,
+      },
+      'pending'
+    ).catch(() => []);
   }
   // 手动输入
   async fetchHostCheck(node: IFetchNode) {
-    return await checkIpChooserHost({
-      scope_list: this.scopeList,
-      ...node,
-    }).catch(() => []);
+    return await this.read(
+      checkIpChooserHost,
+      {
+        scope_list: this.scopeList,
+        ...node,
+      },
+      'pending'
+    ).catch(() => []);
   }
   // // 获取动态分组列表
   // async fetchDynamicGroup(): Promise<Array<IGroupItem>[]> {
@@ -379,33 +426,44 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
   //   return res?.data || [];
   // }
   // 获取服务模板列表
-  async fetchServiceTemplates(params: Record<string, any>): Promise<Array<ITemplateItem>[]> {
-    return await templatesIpChooserTemplate(
+  async fetchServiceTemplates(params: Record<string, any>, table?: Table): Promise<Array<ITemplateItem>[]> {
+    return await this.read(
+      templatesIpChooserTemplate,
       this.transformParams({
         scope_list: this.scopeList,
         template_type: 'SERVICE_TEMPLATE',
         ...params,
-      })
+      }),
+      params ? 'pending' : 'list',
+      params ? undefined : table
     ).catch(() => []);
   }
   // 获取服务模板下各个节点
-  async fetchNodesServiceTemplate(query: IQuery): Promise<Array<ITemplateNode>[]> {
-    return await nodesIpChooserTemplate(
+  async fetchNodesServiceTemplate(query: IQuery, table?: Table): Promise<Array<ITemplateNode>[]> {
+    return await this.read(
+      nodesIpChooserTemplate,
       this.transformParams({
         scope_list: this.scopeList,
         template_type: 'SERVICE_TEMPLATE',
         ...query,
-      })
+      }),
+      'page',
+      table
     ).catch(() => []);
   }
   // 获取服务模板下各个主机
-  async fetchHostServiceTemplate(query: IQuery): Promise<Array<ITemplateHost>[]> {
-    return await hostsIpChooserTemplate({
-      scope_list: this.scopeList,
-      template_type: 'SERVICE_TEMPLATE',
-      template_id: query.id,
-      ...query,
-    }).catch(() => []);
+  async fetchHostServiceTemplate(query: IQuery, table?: Table): Promise<Array<ITemplateHost>[]> {
+    return await this.read(
+      hostsIpChooserTemplate,
+      {
+        scope_list: this.scopeList,
+        template_type: 'SERVICE_TEMPLATE',
+        template_id: query.id,
+        ...query,
+      },
+      'page',
+      table
+    ).catch(() => []);
   }
   // 获取服务模板Agent统计状态
   async fetchHostAgentStatisticsServiceTemplate(query: CommonParams) {
@@ -415,7 +473,7 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
       ...query,
     };
     if (this.countInstanceType === 'service_instance') {
-      return await serviceInstanceCountIpChooserTemplate(params)
+      return await this.read(serviceInstanceCountIpChooserTemplate, params)
         .then(data =>
           data.map(item => ({
             ...item,
@@ -429,36 +487,47 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
         )
         .catch(() => []);
     }
-    return await agentStatisticsIpChooserTemplate(params).catch(() => []);
+    return await this.read(agentStatisticsIpChooserTemplate, params).catch(() => []);
   }
   // 获取集群模板列表
-  async fetchSetTemplates(query: IQuery): Promise<Array<ITemplateItem>[]> {
-    return await templatesIpChooserTemplate(
+  async fetchSetTemplates(query: IQuery, table?: Table): Promise<Array<ITemplateItem>[]> {
+    return await this.read(
+      templatesIpChooserTemplate,
       this.transformParams({
         scope_list: this.scopeList,
         template_type: 'SET_TEMPLATE',
         ...query,
-      })
+      }),
+      query ? 'pending' : 'list',
+      query ? undefined : table
     ).catch(() => []);
   }
   // 获取集群模板下各个节点
-  async fetchNodesSetTemplate(query: IQuery): Promise<Array<ITemplateNode>[]> {
-    return await nodesIpChooserTemplate(
+  async fetchNodesSetTemplate(query: IQuery, table?: Table): Promise<Array<ITemplateNode>[]> {
+    return await this.read(
+      nodesIpChooserTemplate,
       this.transformParams({
         scope_list: this.scopeList,
         template_type: 'SET_TEMPLATE',
         ...query,
-      })
+      }),
+      'page',
+      table
     ).catch(() => []);
   }
   // 获取集群模板下各个主机
-  async fetchHostSetTemplate(query: IQuery): Promise<Array<ITemplateHost>[]> {
-    return await hostsIpChooserTemplate({
-      scope_list: this.scopeList,
-      template_type: 'SET_TEMPLATE',
-      template_id: query.id,
-      ...query,
-    }).catch(() => []);
+  async fetchHostSetTemplate(query: IQuery, table?: Table): Promise<Array<ITemplateHost>[]> {
+    return await this.read(
+      hostsIpChooserTemplate,
+      {
+        scope_list: this.scopeList,
+        template_type: 'SET_TEMPLATE',
+        template_id: query.id,
+        ...query,
+      },
+      'page',
+      table
+    ).catch(() => []);
   }
   // 获取集群模板Agent统计状态
   async fetchHostAgentStatisticsSetTemplate(query: CommonParams) {
@@ -468,7 +537,7 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
       ...query,
     };
     if (this.countInstanceType === 'service_instance') {
-      return await serviceInstanceCountIpChooserTemplate(params)
+      return await this.read(serviceInstanceCountIpChooserTemplate, params)
         .then(data =>
           data.map(item => ({
             ...item,
@@ -482,10 +551,10 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
         )
         .catch(() => []);
     }
-    return await agentStatisticsIpChooserTemplate(params).catch(() => []);
+    return await this.read(agentStatisticsIpChooserTemplate, params).catch(() => []);
   }
   async fetchCustomSettings(params: CommonParams) {
-    const settings = await batchGetIpChooserConfig(params).catch(() => ({}));
+    const settings = await this.read(batchGetIpChooserConfig, params, 'settings').catch(() => ({}));
     const hostSettings = settings.ip_selector_host_list3;
     const columnSort = hostSettings?.hostListColumnSort;
     // 1.0.6 新增拓扑路径、CPU 架构列，补全排序才能继续使用旧版保存的显示列。
@@ -502,10 +571,14 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
     return settings;
   }
   async updateCustomSettings(params: CommonParams) {
-    return await updateConfigIpChooserConfig(params).catch(() => ({}));
+    return await updateConfigIpChooserConfig(params)
+      .finally(() => this.panelRequests?.invalidate(batchGetIpChooserConfig))
+      .catch(() => ({}));
   }
   async fetchConfig() {
-    const { CC_ROOT_URL } = await globalConfigIpChooserConfig().catch(() => ({}));
+    const { CC_ROOT_URL } = await this.read(globalConfigIpChooserConfig, {}, 'settings').catch(() => ({}));
+    // 组件将配置写到模块级状态；取消或失败时不要用无效链接阻止下次初始化。
+    if (this.panelRequestSignal && (this.panelRequestSignal.aborted || !CC_ROOT_URL)) return {};
     const { bizId } = this.$store.getters;
     return {
       // CMDB 动态分组链接
@@ -563,6 +636,7 @@ export default class MonitorIpSelector extends tsc<IMonitorIpSelectorProps, IMon
   }
   @Emit('targetTypeChange')
   panelChange(v: string) {
+    this.panelRequests?.changePanel();
     return PanelTargetMap[v] || 'TOPO';
   }
   @Emit('closeDialog')
