@@ -16,11 +16,12 @@ from apm.models import ApmApplication
 from bkm_space.api import SpaceApi
 from bkm_space.define import SpaceTypeEnum
 from constants.common import DEFAULT_TENANT_ID
+from constants.data_source import DATA_LINK_V4_VERSION_NAME
 from core.drf_resource import api
 from core.errors.api import BKAPIError
 from metadata.models import DataSource
-from metadata.models.data_link import DataIdConfig
 from metadata.models.data_link.constants import BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR
+from metadata.models.data_link.utils import find_registered_bkdata_data_id_name
 
 MANAGED_NAMESPACES = (BKBASE_NAMESPACE_BK_LOG, BKBASE_NAMESPACE_BK_MONITOR)
 
@@ -36,13 +37,32 @@ class Command(BaseCommand):
             help="目标 BKBase 项目英文名；指定后按目标项目自身的所属业务登记，"
             "不要求空间关联 CMDB 业务；未指定时按空间关联 CMDB 业务自动选择唯一项目",
         )
-        parser.add_argument("--dry-run", action="store_true", help="只核对数据源和目标项目，不提交下发")
+        parser.add_argument(
+            "--target-bk-biz-id",
+            "--target_bk_biz_id",
+            type=int,
+            help="与 --namespace 一起指定目标项目所属业务 ID，传入后不再反查项目归属",
+        )
+        parser.add_argument("--dry-run", action="store_true", help="检查数据源并预览下发参数，不提交下发")
 
     def handle(self, *args, **options):
         bk_biz_id = options["bk_biz_id"]
         app_name = options["app_name"]
+        namespace = options["namespace"]
+        target_biz_id = options["target_bk_biz_id"]
         if not bk_biz_id:
             raise CommandError("请指定有效的业务或空间 ID")
+        if namespace is not None:
+            namespace = namespace.strip()
+            if not namespace or len(namespace) > 64:
+                raise CommandError("请指定有效的目标 BKBase 项目，长度为 1 至 64 个字符")
+            if namespace in MANAGED_NAMESPACES:
+                raise CommandError(f"不能将 Trace Data ID 登记到平台受管命名空间 {namespace!r}")
+        if target_biz_id is not None:
+            if namespace is None:
+                raise CommandError("--target-bk-biz-id 必须与 --namespace 一起指定")
+            if target_biz_id <= 0:
+                raise CommandError("--target-bk-biz-id 必须是正整数")
 
         application = ApmApplication.objects.filter(bk_biz_id=bk_biz_id, app_name=app_name).first()
         if application is None:
@@ -52,26 +72,23 @@ class Command(BaseCommand):
             raise CommandError("应用尚未创建 Trace Data ID")
         if trace.is_shared:
             raise CommandError("共享 Trace Data ID 包含其他应用的数据，不支持按单应用下发")
-        if not trace.is_bkbase_v4_link():
-            raise CommandError("应用 Trace 尚未接入 BKBase V4")
 
         tenant = application.bk_tenant_id if settings.ENABLE_MULTI_TENANT_MODE else DEFAULT_TENANT_ID
         if not tenant:
             raise CommandError("APM 应用缺少租户归属")
         source = DataSource.objects.filter(bk_tenant_id=tenant, bk_data_id=trace.bk_data_id).first()
-        if source is None or not (
-            DataIdConfig.objects.filter(
-                bk_tenant_id=tenant, bk_data_id=trace.bk_data_id, namespace__in=MANAGED_NAMESPACES
-            )
-            .exclude(name="")
-            .exists()
-        ):
+        if source is None:
+            raise CommandError(f"本租户不存在 Trace Data ID {trace.bk_data_id}")
+        # 批量迁移时 APM 的版本标记可能未同步，DataId 也可能在切换前已登记，以 Metadata 的链路版本为准。
+        if source.datalink_version != DATA_LINK_V4_VERSION_NAME:
+            raise CommandError("应用 Trace 尚未接入 BKBase V4")
+        if not any(find_registered_bkdata_data_id_name(source, ns) for ns in MANAGED_NAMESPACES):
             raise CommandError(f"Trace Data ID {trace.bk_data_id} 尚未在本租户的 bklog 或 bkmonitor 登记")
 
-        namespace = options["namespace"]
         try:
-            if namespace is not None:
-                # 显式指定目标项目时，以目标项目自身配置的所属业务为准，不反查空间关联的 CMDB 业务。
+            if target_biz_id is not None:
+                self.stdout.write(self.style.WARNING("直接使用指定的目标项目和业务 ID，未核验项目归属"))
+            elif namespace is not None:
                 target_biz_id = self.resolve_explicit_namespace(tenant, namespace)
             else:
                 target_biz_id = self.resolve_business(bk_biz_id, tenant)
@@ -150,13 +167,7 @@ class Command(BaseCommand):
 
     @staticmethod
     def resolve_explicit_namespace(tenant: str, namespace: str) -> int:
-        """校验显式指定的目标项目，并返回该项目自身配置的所属业务 ID。"""
-        if not namespace:
-            raise CommandError("请指定有效的目标 BKBase 项目")
-        if namespace in MANAGED_NAMESPACES:
-            raise CommandError(f"不能将 Trace Data ID 登记到平台受管命名空间 {namespace!r}")
-
-        # 与 DataSource.apply_to_namespace 一致，按当前租户读取项目详情，项目不存在时由接口报错。
+        """查询显式指定的目标项目自身配置的所属业务 ID。"""
         project = api.bkdata.get_namespace(bk_tenant_id=tenant, name=namespace)
         spec = (project or {}).get("spec") or {}
         target_biz_id = spec.get("bk_biz_id", spec.get("bkBizId"))
