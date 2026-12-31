@@ -11,6 +11,10 @@ specific language governing permissions and limitations under the License.
 import logging
 import math
 import re
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
+from collections.abc import Iterable
 from typing import Any
 
 import arrow
@@ -18,6 +22,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from bkmonitor.data_source import PrometheusTimeSeriesDataSource
+from bkmonitor.utils.thread_backend import ThreadPool
 from bkmonitor.utils.time_tools import time_interval_align
 from core.drf_resource import api
 from monitor_web.grafana.utils import get_cookies_filter
@@ -28,7 +33,7 @@ logger = logging.getLogger(__name__)
 K8S_SHORT_WINDOW_SECONDS = 600
 # 默认基础步长（秒）
 K8S_BASE_STEP_SECONDS = 60
-# 历史按天串行查询，单次最多 1440 个分钟求值点，不扩大 step 或 rate 窗口。
+# 历史按天查询，单次最多 1440 个分钟求值点，不扩大 step 或 rate 窗口。
 K8S_HISTORY_WINDOW_SECONDS = 24 * 60 * K8S_BASE_STEP_SECONDS
 # 表格允许两个采集周期的延迟。历史候选可以更早，不能作为当前值展示。
 K8S_RECENT_WINDOW_SECONDS = 3 * K8S_BASE_STEP_SECONDS
@@ -240,7 +245,33 @@ def _confirmed_table_ids(response) -> set[str] | None:
     return None
 
 
-def empty_network_history_windows(bk_biz_id, selector, first, upper, table_ids) -> set[int]:
+# 每个 Web 进程最多一组并行补查，其他请求仍按原串行路径执行。
+_history_pool_slot = BoundedSemaphore(1)
+
+
+def query_history_windows(bk_biz_id, promql, windows: Iterable[tuple[int, int]], workers: int):
+    """限制预取数量，按时间从近到远交付结果，避免较早的值覆盖最新值。windows 可为生成器，按需惰性消费。"""
+    workers = min(workers, 4)
+    if workers <= 1 or not _history_pool_slot.acquire(blocking=False):
+        for start, end in windows:
+            yield query_k8s_promql_series(bk_biz_id=bk_biz_id, promql=promql, start_time=start, end_time=end)
+        return
+
+    try:
+        query = ThreadPool.get_func_with_local(query_k8s_promql_series)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = deque()
+            for start, end in windows:
+                pending.append(pool.submit(query, bk_biz_id=bk_biz_id, promql=promql, start_time=start, end_time=end))
+                if len(pending) == workers:
+                    yield pending.popleft().result()
+            while pending:
+                yield pending.popleft().result()
+    finally:
+        _history_pool_slot.release()
+
+
+def empty_namespace_history_windows(bk_biz_id, selector, first, upper, table_ids) -> set[int]:
     """按历史分段的右边界探测原始样本。只有明确返回 1 的分段才能跳过。"""
     day = K8S_HISTORY_WINDOW_SECONDS
     ends = range(upper, first, -day)
@@ -251,17 +282,20 @@ def empty_network_history_windows(bk_biz_id, selector, first, upper, table_ids) 
     params["not_time_align"] = True
     try:
         response = api.unify_query.query_data_by_promql(**params)
-        if not _complete_response(response) or _confirmed_table_ids(response) != table_ids:
-            return set()
-        if len(response["series"]) != 1:
+        valid = (
+            _complete_response(response)
+            and _confirmed_table_ids(response) == table_ids
+            and len(response["series"]) == 1
+            and response["series"][0].get("columns") == ["_time", "_value"]
+        )
+        if not valid:
+            logger.warning("K8s namespace history probe response incomplete or unexpected, using minute queries")
             return set()
         # 直接核对原始毫秒时间和标记，不能用图表的精度取整把其他值变成 1。
         row = response["series"][0]
-        if row.get("columns") != ["_time", "_value"]:
-            return set()
         expected = {ts * 1000: ts for ts in ends}
         return {expected[ts] for ts, value in row["values"] if ts in expected and value == 1 and value is not True}
     except Exception:
         # 旧版查询服务可能不支持缺失探测，仍使用原始分钟查询。
-        logger.warning("K8s network history probe failed, using minute queries", exc_info=True)
+        logger.warning("K8s namespace history probe failed, using minute queries", exc_info=True)
         return set()

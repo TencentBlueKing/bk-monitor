@@ -8,10 +8,13 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import logging
+import time
 from collections.abc import Iterable
 from contextlib import contextmanager
 from typing import Any
 
+from django.conf import settings
 from django.db.models import F, Max, Min, Value
 from django.db.models.functions import Concat
 from django.utils.functional import cached_property
@@ -35,12 +38,16 @@ from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
     K8S_HISTORY_WINDOW_SECONDS,
     K8S_RECENT_WINDOW_SECONDS,
-    empty_network_history_windows,
+    empty_namespace_history_windows,
     get_k8s_query_bounds,
     get_k8s_recent_point,
     get_k8s_short_window,
+    query_history_windows,
     query_k8s_promql_series,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class FilterCollection:
@@ -406,6 +413,7 @@ class K8sResourceMeta:
         *,
         count_mode="total",
         sort_series=None,
+        chart_scenario=None,
     ):
         """按排序列取资源。滚动列表多取一个候选探测下一页，图表只取 TopK。"""
         try:
@@ -449,23 +457,38 @@ class K8sResourceMeta:
                 # 按同一网格划分左闭右开区间，避免不足一分钟的尾差触发额外求值。
                 first, _ = get_k8s_query_bounds(start_time, end_time)
                 boundary, _ = get_k8s_query_bounds(query_start, end_time)
+                day = K8S_HISTORY_WINDOW_SECONDS
+                windows = range(boundary, first, -day)
+                if not windows:
+                    return
+                lower = max(first, boundary - day)
+                batch = query(lower, boundary, topk)
+                yield batch
+
+                # 消费方可在首日结束后停止。其余日期仅跳过已确认没有新资源的日段。
                 skip = set()
-                for index, upper in enumerate(range(boundary, first, -K8S_HISTORY_WINDOW_SECONDS)):
-                    if upper in skip:
-                        continue
-                    lower = max(first, upper - K8S_HISTORY_WINDOW_SECONDS)
-                    batch = query(lower, upper, topk)
-                    yield batch
-                    # 展示行不足时必须跨段比较。只缺下一页依据时仍按原逻辑逐段早停。
-                    if (
-                        index == 0
-                        and isinstance(self, K8sNamespaceMeta)
-                        and count_mode == "has_more"
-                        and method == "sum"
-                        and len(series) < page_size
-                        and lower - first >= 2 * K8S_HISTORY_WINDOW_SECONDS
-                    ):
-                        skip = self._empty_network_windows(order_by.lstrip("-"), series, batch, first, lower)
+                if isinstance(self, K8sNamespaceMeta) and len(series) < page_size and lower - first >= 2 * day:
+                    skip = self._empty_namespace_windows(
+                        order_by.lstrip("-"), series, batch, first, lower, chart_scenario, method, count_mode, topk
+                    )
+
+                remaining = (upper for upper in windows[1:] if upper not in skip)
+                column = order_by.lstrip("-")
+                workers = "1"
+                if isinstance(self, K8sNamespaceMeta) and self._namespace_parallel_allowed(
+                    column, method, count_mode, chart_scenario
+                ):
+                    configured = str(settings.K8S_NAMESPACE_HISTORY_WORKERS)
+                    if configured in {"2", "3", "4"}:
+                        workers = configured
+                if workers == "1":
+                    for upper in remaining:
+                        yield query(max(first, upper - day), upper, topk)
+                    return
+                # 过滤器可能持有可变状态，在请求线程构造一次，工作线程只接收查询参数与惰性窗口生成器。
+                promql = self.meta_prom_by_sort(order_by=order_by, page_size=topk)
+                bounds = ((max(first, upper - day), upper) for upper in remaining)
+                yield from query_history_windows(self.bk_biz_id, promql, bounds, int(workers))
 
             current, historical, empty = self._classify_promql_series(batches(), page_size, count_mode)
             reverse = order_by.startswith("-")
@@ -1587,46 +1610,148 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
         self.column_mapping = {"pod_name": "name", "service": "name", "ingress": "name"}
         return self.get_from_meta()
 
-    def _empty_network_windows(self, column, tail, recent, first, upper) -> set[int]:
-        # 只为小集合做一次探测，限制排除正则的规模和单次查询覆盖的天数。
-        if not 0 < len(tail) <= 20 or len(tail) != len(recent) or upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
-            return set()
-        # 仅处理直接从网络计数器按 namespace 聚合的列，不推断关联或比率的历史身份。
-        if self.federated_resource_filter is not None:
-            return set()
-        if column not in {
+    @staticmethod
+    def _namespace_network_columns() -> set[str]:
+        return {
             "nw_container_network_receive_bytes_total",
             "nw_container_network_transmit_bytes_total",
             "nw_container_network_receive_packets_total",
             "nw_container_network_transmit_packets_total",
             "nw_container_network_receive_errors_total",
             "nw_container_network_transmit_errors_total",
-        }:
-            return set()
-        if any(f.resource_type in {"service", "ingress"} for f in self.filter.filters.values()):
-            return set()
-        if not (getattr(tail, "complete", False) and getattr(recent, "complete", False)):
-            return set()
-        if not tail.table_ids or tail.table_ids != recent.table_ids:
+        }
+
+    def _namespace_probe_block_reason(self, column, method, count_mode, chart_scenario) -> str | None:
+        """集中管理「场景 × 列 × 汇聚方法 × count_mode」的空窗探测支持范围，返回 None 表示允许。"""
+        network_columns = self._namespace_network_columns()
+        if chart_scenario and count_mode == "none":
+            if chart_scenario not in settings.K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS:
+                return "scenario_disabled"
+            if chart_scenario == "performance":
+                if column != "container_cpu_usage_seconds_total":
+                    return "unsupported_column"
+            elif column not in network_columns:
+                return "unsupported_column"
+            if method != "sum":
+                return "unsupported_method"
+            return None
+        # 非首屏图表路径保留原有 has_more + sum + 网络列契约（不受图表场景开关影响）。
+        if count_mode != "has_more":
+            return "count_mode"
+        if method != "sum":
+            return "unsupported_method"
+        if column not in network_columns:
+            return "unsupported_column"
+        return None
+
+    def _namespace_probe_allowed(self, column, method, count_mode, chart_scenario) -> bool:
+        return self._namespace_probe_block_reason(column, method, count_mode, chart_scenario) is None
+
+    def _namespace_parallel_allowed(self, column, method, count_mode, chart_scenario) -> bool:
+        """并发仅覆盖探测可放行的轻量直接聚合（sum），排除重型极值均值与关联/联邦查询。"""
+        if not (chart_scenario and method == "sum"):
+            return False
+        if not self._namespace_probe_allowed(column, method, count_mode, chart_scenario):
+            return False
+        return self.federated_resource_filter is None and not any(
+            f.resource_type in {"service", "ingress"} for f in self.filter.filters.values()
+        )
+
+    def _empty_namespace_windows(
+        self, column, tail, recent, first, upper, chart_scenario, method, count_mode, topk=None
+    ) -> set[int]:
+        log_probe = bool(chart_scenario and count_mode == "none")
+        reason = self._namespace_probe_block_reason(column, method, count_mode, chart_scenario)
+        if reason is None:
+            reason = self._namespace_probe_data_block_reason(
+                tail, recent, first, upper, topk, chart_scenario, count_mode
+            )
+        if reason is not None:
+            if log_probe:
+                logger.info(
+                    "k8s namespace history probe bypassed bk_biz_id=%s cluster=%s scenario=%s method=%s reason=%s",
+                    self.bk_biz_id,
+                    self.bcs_cluster_id,
+                    chart_scenario,
+                    method,
+                    reason,
+                )
             return set()
 
-        def namespaces(batch):
-            return {
-                line["dimensions"]["namespace"]
-                for line in batch
-                if line["dimensions"].keys() == {"namespace"}
-                and isinstance(line["dimensions"]["namespace"], str)
-                and line["dimensions"]["namespace"]
-                and any(pt[0] is not None for pt in line["datapoints"])
-            }
-
-        known = namespaces(tail)
-        if len(known) != len(tail) or known != namespaces(recent):
-            return set()
-        # 已见时序的最后有效点不会再变。排除条件仅用于存在性探测，绝不能下推到 TopK 排序。
+        # 并集只包含短窗与首日实际返回的已知 namespace；首日即使达到或超过 TopK 被截断，
+        # 未入榜的 namespace 也不在 known 中，仍会被探测到；已知 namespace 的重复点由 seen 去重。
+        known = self._batch_namespaces(tail) | self._batch_namespaces(recent)  # has_more 两集合相等，取并集等价于原集合
         names = "|".join(escape_promql_regex(ns) for ns in sorted(known))
-        selector = f'{self.clean_metric_name(column)}{{{self.pod_filters.filter_string()},namespace!~"^({names})$"}}'
-        return empty_network_history_windows(self.bk_biz_id, selector, first, upper, tail.table_ids)
+        # 与 tpl_prom_with_rate / nw_tpl_prom_with_rate 使用相同的原始选择器。
+        filters = self.filter if chart_scenario == "performance" else self.pod_filters
+        selector = f'{self.clean_metric_name(column)}{{{filters.filter_string()},namespace!~"^({names})$"}}'
+        started = time.perf_counter()
+        skip = empty_namespace_history_windows(self.bk_biz_id, selector, first, upper, tail.table_ids)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        if log_probe:
+            total_days = len(range(upper, first, -K8S_HISTORY_WINDOW_SECONDS))
+            logger.info(
+                "k8s namespace history probe done bk_biz_id=%s cluster=%s scenario=%s method=%s "
+                "known_ns=%s probe_ms=%.1f skip_days=%s remain_days=%s",
+                self.bk_biz_id,
+                self.bcs_cluster_id,
+                chart_scenario,
+                method,
+                len(known),
+                elapsed_ms,
+                len(skip),
+                total_days - len(skip),
+            )
+        return skip
+
+    def _namespace_probe_data_block_reason(
+        self, tail, recent, first, upper, topk, chart_scenario, count_mode
+    ) -> str | None:
+        chart_probe = bool(chart_scenario and count_mode == "none")
+        if topk is None or not 0 < len(tail) < topk:
+            return "tail_empty_or_truncated"
+        if chart_probe:
+            # 首屏短窗受调用方 len(series) < page_size 约束；首日允许达到或超过 topk，
+            # 未入榜的 namespace 不在 known 中，仍会被探测覆盖。
+            if not len(recent):
+                return "recent_empty"
+        elif not 0 < len(recent) < topk:
+            return "recent_truncated_or_empty"
+        if upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
+            return "span_too_large"
+        if self.federated_resource_filter is not None:
+            return "federated_filter"
+        if any(f.resource_type in {"service", "ingress"} for f in self.filter.filters.values()):
+            return "related_filter"
+        if not (getattr(tail, "complete", False) and getattr(recent, "complete", False)):
+            return "incomplete_batch"
+        if not tail.table_ids or tail.table_ids != recent.table_ids:
+            return "table_mismatch"
+
+        tail_ns = self._batch_namespaces(tail)
+        recent_ns = self._batch_namespaces(recent)
+        if len(tail_ns) != len(tail) or len(recent_ns) != len(recent):
+            return "ambiguous_dimensions"
+        known = tail_ns | recent_ns
+        if chart_probe:
+            if not 0 < len(known) <= 20:
+                return "too_many_namespaces"
+            return None
+        # has_more 保持原契约：两批 namespace 集合完全一致且不超过 20 个才探测。
+        if not 0 < len(tail_ns) <= 20 or tail_ns != recent_ns:
+            return "namespace_set_mismatch"
+        return None
+
+    @staticmethod
+    def _batch_namespaces(batch) -> set[str]:
+        return {
+            line["dimensions"]["namespace"]
+            for line in batch
+            if line["dimensions"].keys() == {"namespace"}
+            and isinstance(line["dimensions"]["namespace"], str)
+            and line["dimensions"]["namespace"]
+            and any(pt[0] is not None for pt in line["datapoints"])
+        }
 
     def nw_tpl_prom_with_rate(self, metric_name, exclude="container_exclude"):
         metric_name = self.clean_metric_name(metric_name)

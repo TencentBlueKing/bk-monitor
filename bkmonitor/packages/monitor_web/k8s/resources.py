@@ -707,6 +707,15 @@ class ListK8SResources(K8sOverviewResource):
             validated_request_data["method"],
             count_mode=count_mode,
             sort_series=sort_series,
+            chart_scenario=(
+                scenario
+                if count_mode == "none"
+                and page == 1
+                and validated_request_data.get("page_type") == "scrolling"
+                and resource_meta.resource_field == "namespace"
+                and scenario in {"network", "performance"}
+                else None
+            ),
         )
         # 表格只探测下一行，图表只取 TopK。够用时不展开当前集群的元数据。
         limit = page_count + int(count_mode == "has_more")
