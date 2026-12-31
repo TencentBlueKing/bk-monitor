@@ -8,15 +8,16 @@ import logging
 import re
 import time
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
-from requests.exceptions import HTTPError, Timeout
 from rest_framework.exceptions import PermissionDenied
 
 from ai_agent.services.generative_ui import normalize_bk_biz_id
-from ai_agent.services.observability_tools import CapturedUserContext, capture_user_context, inprocess_request_scope
+
+if TYPE_CHECKING:
+    from ai_agent.services.observability_tools import CapturedUserContext
 
 logger = logging.getLogger("ai_whale")
 
@@ -27,13 +28,32 @@ _INCIDENT_ID_RE = re.compile(r"^[1-9][0-9]{0,18}\Z")
 _INTERNAL_VERSION_PARAM_RE = re.compile(r"([?&])(?:workspace_version_id|incident_version_id)=[^&#\s]*")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _CLUE_USAGE_NOTE = "仅作排查线索或局部范围观察，不得当成当前告警已确认的根因"
+_FALSY_STRINGS = frozenset({"", "0", "false", "no", "off", "disabled", "none", "null"})
+_TRUTHY_STRINGS = frozenset({"1", "true", "yes", "on", "enabled"})
+
+
+def _setting_bool(name: str, default: bool) -> bool:
+    raw = getattr(settings, name, default)
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int | float):
+        return raw != 0
+    if isinstance(raw, str):
+        norm = raw.strip().lower()
+        if norm in _TRUTHY_STRINGS:
+            return True
+        if norm in _FALSY_STRINGS:
+            return False
+    return default
 
 
 def workspace_evidence_available(user_ctx: CapturedUserContext | None, bk_biz_id: Any) -> bool:
     """Workspace read-only endpoints require an enabled switch, positive bkcc biz, and verified gateway user auth."""
-    if not bool(getattr(settings, "AI_WHALE_WORKSPACE_EVIDENCE_ENABLED", True)):
+    if not _setting_bool("AI_WHALE_WORKSPACE_EVIDENCE_ENABLED", True):
         return False
-    if bool(getattr(settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False)):
+    if _setting_bool("AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", False):
         return False
     biz_id = normalize_bk_biz_id(bk_biz_id)
     if biz_id is None or biz_id <= 0:
@@ -118,13 +138,16 @@ def project_workspace_record(raw: Any) -> dict[str, Any] | None:
     links_complete = bool(raw.get("links_complete", True))
     clue_only = reference_only or (not links_complete)
 
-    record: dict[str, Any] = {}
-    for id_key in ("workspace_id", "record_id"):
-        val = str(raw.get(id_key) or "").strip()
-        if _is_valid_uuid(val):
-            record[id_key] = val
-    if type(ver := raw.get("record_version")) is int and 1 <= ver <= 2**31 - 1:
-        record["record_version"] = ver
+    ws_id = str(raw.get("workspace_id") or "").strip()
+    rec_id = str(raw.get("record_id") or "").strip()
+    ver = raw.get("record_version")
+    if not (_is_valid_uuid(ws_id) and _is_valid_uuid(rec_id) and type(ver) is int and 1 <= ver <= 2**31 - 1):
+        return None
+    record: dict[str, Any] = {
+        "workspace_id": ws_id,
+        "record_id": rec_id,
+        "record_version": ver,
+    }
     for text_key, limit in (("kind", 32), ("schema_ref", 128), ("publication", 32)):
         if text_val := _clean_workspace_text(raw.get(text_key), max_length=limit):
             record[text_key] = text_val
@@ -181,6 +204,11 @@ def strip_workspace_summaries_for_storage(payload: Any) -> dict[str, Any]:
 
 def _classify_upstream_error(error: Exception) -> tuple[str, int | None]:
     """Classify BKAPIError / requests failure into ('not_found' | 'forbidden' | 'timeout' | 'unavailable', status)."""
+    try:
+        from requests.exceptions import HTTPError, Timeout
+    except ImportError:  # pragma: no cover - minimal CI without requests
+        HTTPError = Timeout = ()  # type: ignore[assignment,misc]
+
     current: BaseException | None = error
     while current is not None:
         if isinstance(current, DjangoPermissionDenied | PermissionDenied) or getattr(current, "status_code", 0) == 403:
@@ -220,6 +248,7 @@ def _authorize_subject_in_monitor(
 ) -> dict[str, Any] | None:
     """Enforce Monitor-side IAM and alert tenant/business ownership before forwarding to BKFARA."""
     from ai_agent.services.alert_diagnosis_cards import _matches_scope, sanitize_apply_url
+    from ai_agent.services.observability_tools import inprocess_request_scope
     from bkmonitor.iam import ActionEnum
     from kernel_api.unified_mcp.permissions import (
         AuthorizationUnavailable,
@@ -346,12 +375,13 @@ def prefetch_alert_workspace_evidence(
     biz_id = normalize_bk_biz_id(bk_biz_id)
     assert user_ctx is not None and biz_id is not None
 
+    subject = {"type": "alert", "alert_id": clean_alert}
     try:
         raw = _call_find_resource(user_ctx, biz_id=biz_id, alert_id=clean_alert, timeout_sec=timeout_sec)
     except Exception as error:  # pylint: disable=broad-except
         kind, _ = _classify_upstream_error(error)
         if kind == "not_found":
-            return {"status": "empty", "records": [], "next_before": None}
+            return {"status": "empty", "subject": subject, "records": [], "next_before": None}
         logger.info("Slow-path Workspace pre-check skipped (%s)", kind)
         return None
 
@@ -361,6 +391,7 @@ def prefetch_alert_workspace_evidence(
     next_before = raw.get("next_before") if type(raw.get("next_before")) is int else None
     return {
         "status": "ok" if records else "empty",
+        "subject": subject,
         "records": records,
         "next_before": next_before,
     }
@@ -576,6 +607,54 @@ def execute_read_analysis_evidence(
     }
 
 
+def verify_workspace_record_ref_access(
+    user_ctx: CapturedUserContext | None,
+    *,
+    bk_biz_id: int,
+    workspace_id: Any,
+    record_id: Any,
+    record_version: Any,
+    alert_id: str = "",
+    incident_id: str = "",
+) -> bool:
+    """Fail-closed replay check: re-read the exact RecordRef under current user's gateway credentials."""
+    if not workspace_evidence_available(user_ctx, bk_biz_id):
+        return False
+    ws_id = str(workspace_id or "").strip()
+    rec_id = str(record_id or "").strip()
+    if not (_is_valid_uuid(ws_id) and _is_valid_uuid(rec_id)):
+        return False
+    if (
+        isinstance(record_version, bool)
+        or not isinstance(record_version, int)
+        or not (1 <= record_version <= 2**31 - 1)
+    ):
+        return False
+    clean_alert, clean_incident, err = _validate_subject_args(alert_id, incident_id)
+    if err is not None:
+        return False
+    assert user_ctx is not None
+    try:
+        raw = _call_read_resource(
+            user_ctx,
+            biz_id=bk_biz_id,
+            workspace_id=ws_id,
+            record_id=rec_id,
+            record_version=record_version,
+            alert_id=clean_alert,
+            incident_id=clean_incident,
+        )
+    except Exception:  # pylint: disable=broad-except
+        return False
+    projected = project_workspace_record(raw)
+    return bool(
+        projected is not None
+        and projected.get("workspace_id") == ws_id
+        and projected.get("record_id") == rec_id
+        and projected.get("record_version") == record_version
+    )
+
+
 def build_workspace_evidence_tools(
     *,
     bk_biz_id: Any,
@@ -588,7 +667,8 @@ def build_workspace_evidence_tools(
     from hermes_core import HermesTool
     from opentelemetry import trace
 
-    from ai_agent.services.hermes_executor import _tool_timeout_seconds, run_sync_with_timeout
+    from ai_agent.services import hermes_executor
+    from ai_agent.services.observability_tools import capture_user_context
 
     user_ctx = captured_user or capture_user_context(request=request)
     if not workspace_evidence_available(user_ctx, bk_biz_id):
@@ -669,7 +749,7 @@ def build_workspace_evidence_tools(
 
         def _make_handler(name: str):
             def _handler(**arguments):
-                timeout_sec = _tool_timeout_seconds()
+                timeout_sec = hermes_executor._tool_timeout_seconds()
                 if deadline is not None:
                     timeout_sec = min(timeout_sec, deadline - time.monotonic())
                     if timeout_sec <= 0:
@@ -703,8 +783,24 @@ def build_workspace_evidence_tools(
                     set_status_on_exception=False,
                 ) as span:
                     span.set_attribute("bk.workspace.tool", name)
-                    raw_out = run_sync_with_timeout(_invoke, timeout_sec)
-                    span.set_attribute("bk.workspace.status", str(raw_out.get("status") or raw_out.get("error") or ""))
+                    timed_out, raw_out = hermes_executor.run_sync_with_timeout(_invoke, timeout=timeout_sec)
+                    if timed_out:
+                        logger.warning("Workspace evidence tool timeout: %s (>%ss)", name, timeout_sec)
+                        raw_out = {
+                            "isError": True,
+                            "error": "timeout",
+                            "status": "unavailable",
+                            "tool_name": name,
+                            "message": "Workspace 证据查询超时，请停止重试并改用监控只读工具排查。",
+                        }
+                    span.set_attribute(
+                        "bk.workspace.status",
+                        str(
+                            (raw_out.get("status") or raw_out.get("error") or "")
+                            if isinstance(raw_out, dict)
+                            else "unknown"
+                        ),
+                    )
                     return json.dumps(raw_out, ensure_ascii=False)
 
             return _handler

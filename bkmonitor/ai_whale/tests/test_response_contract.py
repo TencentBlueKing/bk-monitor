@@ -186,6 +186,7 @@ def test_bk_incident_workspace_evidence_headers_and_space_guard(monkeypatch):
     )
     assert out == {"records": [], "next_before": None}
     call_kwargs = get_mock.call_args.kwargs
+    assert call_kwargs["verify"] is True
     assert call_kwargs["params"] == {"scope_type": "bkcc", "scope_value": "2", "alert_id": "170000000000000123"}
     assert "bk_username" not in call_kwargs["params"]
     assert "bk_tenant_id" not in call_kwargs["params"]
@@ -196,6 +197,13 @@ def test_bk_incident_workspace_evidence_headers_and_space_guard(monkeypatch):
         "bk_ticket": "test-login-cred",
     }
 
+    from core.errors.api import BKAPIError
+
+    monkeypatch.setattr(settings, "BKFARA_CA_BUNDLE", "/nonexistent/ca.pem", raising=False)
+    with pytest.raises(BKAPIError):
+        find_res.request({"bk_biz_id": 2, "alert_id": "42", "_user_auth": {"bk_ticket": "test-login-cred"}})
+    monkeypatch.setattr(settings, "BKFARA_CA_BUNDLE", "", raising=False)
+
     monkeypatch.setattr("api.bk_incident.default.extract_gateway_user_auth", lambda *_a, **_kw: {})
     with pytest.raises(PermissionDenied):
         find_res.request({"bk_biz_id": 2, "alert_id": "42"})
@@ -203,6 +211,232 @@ def test_bk_incident_workspace_evidence_headers_and_space_guard(monkeypatch):
     monkeypatch.setattr("api.bk_incident.default.bk_biz_id_to_scope_id", lambda _biz: "bcs_100")
     with pytest.raises(PermissionDenied):
         find_res.request({"bk_biz_id": -100, "alert_id": "42", "_user_auth": {"bk_ticket": "test-login-cred"}})
+
+
+def test_workspace_evidence_agui_history_replay_and_revocation(monkeypatch):
+    from types import SimpleNamespace
+
+    from django.conf import settings
+
+    from ai_agent.services import agui_api, observability_tools, workspace_evidence as ws
+    from ai_agent.services.agui import public_tool_call
+    from ai_agent.services.agui_history import AguiSessionHistory
+    from ai_agent.tests.test_generative_ui import _fake_api
+    from ai_whale.mcp import projection, sessions
+    from ai_whale.mcp.identity import WhaleActor
+
+    ws_id = "11111111-2222-5333-8444-555555555555"
+    rec_id = "aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee"
+    session_code = "monitor-7-" + "a" * 32
+    user_obj = SimpleNamespace(username="user-a", tenant_id="system", is_authenticated=True, is_superuser=False)
+    actor = WhaleActor(username="user-a", tenant_id="system", user=user_obj)
+    browser_ctx = observability_tools.CapturedUserContext(
+        user=user_obj,
+        username="user-a",
+        tenant_id="system",
+        gateway_user_auth={"bk_ticket": "test-login-cred"},
+    )
+    monkeypatch.setattr(settings, "AI_AGENT_STREAM_PROTOCOL", "agui", raising=False)
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda **_kw: browser_ctx)
+    monkeypatch.setattr(sessions, "authorize_business_id", lambda _actor, biz: {"bk_biz_id": biz})
+    monkeypatch.setattr(sessions, "authorize_incident_view", lambda _actor, biz: {"bk_biz_id": biz})
+    monkeypatch.setattr(
+        sessions,
+        "authorize_observability_tool",
+        lambda _actor, _biz, tool_name, **_kw: (_ for _ in ()).throw(KeyError(tool_name))
+        if tool_name != "get_alert_info"
+        else True,
+    )
+
+    live_state = {"revoked": False}
+
+    def fake_read_resource(_ctx, *, biz_id, workspace_id, record_id, record_version, alert_id="", incident_id=""):
+        assert biz_id == 7
+        if live_state["revoked"]:
+            raise RuntimeError("not_found")
+        return {
+            "workspace_id": workspace_id,
+            "record_id": record_id,
+            "record_version": record_version,
+            "kind": "finding",
+            "summary": "共享排查结论",
+            "publication": "final",
+            "reference_only": True,
+            "links_complete": True,
+        }
+
+    monkeypatch.setattr(ws, "_call_read_resource", fake_read_resource)
+
+    def _persist_turn(records: list, turn_id: str, question: str, call_ns: SimpleNamespace, answer: str):
+        records.append({"id": len(records) + 1, "role": "user", "content": question, "property": {"turn_id": turn_id}})
+        hist = AguiSessionHistory(_fake_api(records), session_code, username="user-a", turn_id=turn_id)
+        pub = public_tool_call(call_ns, "end")
+        hist.record(
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": pub["id"],
+                "toolCallName": pub["name"],
+                "description": pub["display_name"],
+            }
+        )
+        hist.record({"type": "TOOL_CALL_ARGS", "toolCallId": pub["id"], "delta": pub["arguments"]})
+        hist.record(
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": pub["id"],
+                "content": pub["result"],
+                "isError": pub["is_error"],
+                "duration": 12,
+            }
+        )
+        msg_id = f"{turn_id}:ans"
+        hist.record({"type": "TEXT_MESSAGE_START", "messageId": msg_id})
+        hist.record({"type": "TEXT_MESSAGE_CONTENT", "messageId": msg_id, "delta": answer})
+        hist.finish()
+
+    # 1) Turn 1: slow-path publish_alert_diagnosis prefetch hits Workspace record (no cards published)
+    # 2) Turn 2: explicit find_analysis_evidence + read_analysis_evidence
+    rows: list[dict] = []
+    _persist_turn(
+        rows,
+        "turn-1",
+        "分析告警 42",
+        SimpleNamespace(
+            id="c1",
+            name="publish_alert_diagnosis",
+            arguments={"alert_id": "42"},
+            result=json.dumps(
+                {
+                    "isError": True,
+                    "error": "analysis_task_missing",
+                    "workspace_checked": True,
+                    "workspace_evidence": {
+                        "status": "ok",
+                        "subject": {"type": "alert", "alert_id": "42"},
+                        "records": [
+                            {
+                                "workspace_id": ws_id,
+                                "record_id": rec_id,
+                                "record_version": 1,
+                                "summary": "预检命中的共享判断",
+                            }
+                        ],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        ),
+        "根据预检线索回答第一轮",
+    )
+    _persist_turn(
+        rows,
+        "turn-2",
+        "继续查看共享证据详情",
+        SimpleNamespace(
+            id="c2",
+            name="read_analysis_evidence",
+            arguments={"workspace_id": ws_id, "record_id": rec_id, "record_version": 1, "alert_id": "42"},
+            result=json.dumps(
+                {
+                    "status": "ok",
+                    "subject": {"type": "alert", "alert_id": "42"},
+                    "record": {
+                        "workspace_id": ws_id,
+                        "record_id": rec_id,
+                        "record_version": 1,
+                        "summary": "显式读取的共享证据",
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        ),
+        "显式读取后的第二轮回答",
+    )
+    _persist_turn(
+        rows,
+        "turn-2b",
+        "查看关联故障 9 的共享线索",
+        SimpleNamespace(
+            id="c3",
+            name="find_analysis_evidence",
+            arguments={"incident_id": "9"},
+            result=json.dumps(
+                {
+                    "status": "ok",
+                    "subject": {"type": "incident", "incident_id": "9"},
+                    "records": [
+                        {
+                            "workspace_id": ws_id,
+                            "record_id": rec_id,
+                            "record_version": 1,
+                            "summary": "故障级关联判断",
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+        ),
+        "关联故障线索回答",
+    )
+
+    session_meta = {"data": {"session_code": session_code, "bk_biz_id": 7, "bk_tenant_id": "system"}}
+
+    # While Workspace record is live -> BOTH turns pass Web frontend_history and next-turn model history
+    web_ok = agui_api.frontend_history(
+        {"result": True, "data": rows},
+        session_code=session_code,
+        username="user-a",
+        bk_biz_id=7,
+        session=session_meta,
+    )
+    assert "根据预检线索回答第一轮" in str(web_ok)
+    assert "显式读取后的第二轮回答" in str(web_ok)
+    assert "关联故障线索回答" in str(web_ok)
+
+    rows_with_followup = [*rows, {"id": 99, "role": "user", "content": "第三轮追问", "property": {"turn_id": "turn-3"}}]
+    filter_fn, _ = sessions.web_history_access(session_code, "user-a", 7)
+    accepted_ok = filter_fn(session_meta, rows_with_followup).records
+    assert "根据预检线索回答第一轮" in str(accepted_ok)
+    assert "显式读取后的第二轮回答" in str(accepted_ok)
+    assert "关联故障线索回答" in str(accepted_ok)
+
+    # Once Workspace record is revoked (404) -> ALL THREE turns are hidden even though user still has Monitor IAM!
+    live_state["revoked"] = True
+    web_revoked = agui_api.frontend_history(
+        {"result": True, "data": rows},
+        session_code=session_code,
+        username="user-a",
+        bk_biz_id=7,
+        session=session_meta,
+    )
+    assert "根据预检线索回答第一轮" not in str(web_revoked)
+    assert "显式读取后的第二轮回答" not in str(web_revoked)
+    assert "关联故障线索回答" not in str(web_revoked)
+
+    accepted_revoked = filter_fn(session_meta, rows_with_followup).records
+    assert accepted_revoked == [rows_with_followup[-1]]
+    assert "根据预检线索回答第一轮" not in str(accepted_revoked)
+    assert "显式读取后的第二轮回答" not in str(accepted_revoked)
+
+    # Without gateway_user_auth (e.g. MCP personal token), replay also fails closed even when record is unrevoked
+    live_state["revoked"] = False
+    mcp_ctx = observability_tools.CapturedUserContext(
+        user=user_obj,
+        username="user-a",
+        tenant_id="system",
+        gateway_user_auth=None,
+    )
+    monkeypatch.setattr(observability_tools, "capture_user_context", lambda **_kw: mcp_ctx)
+    mcp_turns, _ = projection.project_session_turns(
+        rows,
+        tenant_id="system",
+        username="user-a",
+        session_code=session_code,
+        bk_biz_id=7,
+        turn_access_checker=sessions._turn_access_checker(actor, 7),
+    )
+    assert "根据预检线索回答第一轮" not in str(mcp_turns)
+    assert "显式读取后的第二轮回答" not in str(mcp_turns)
 
 
 @pytest.mark.parametrize(

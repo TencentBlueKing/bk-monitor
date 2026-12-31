@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from django.conf import settings as django_settings
 from requests.exceptions import HTTPError
 
 from ai_agent.services import observability_tools as obs
@@ -69,7 +72,7 @@ def test_extract_gateway_user_auth_strips_app_and_unverified_username(monkeypatc
     assert user_auth.extract_gateway_user_auth(mcp_req) == {}
 
 
-def test_workspace_tools_not_mounted_without_gateway_user_auth_or_on_negative_space(monkeypatch):
+def test_workspace_tools_not_mounted_without_gateway_user_auth_or_on_negative_space_or_false_string_switch(monkeypatch):
     monkeypatch.setattr(user_auth, "_resolve_login_ticket", lambda _r: {"bk_ticket": "test-login-cred"})
     browser_ctx = obs.capture_user_context(request=_browser_request())
     assert browser_ctx is not None
@@ -84,11 +87,48 @@ def test_workspace_tools_not_mounted_without_gateway_user_auth_or_on_negative_sp
     assert ws.build_workspace_evidence_tools(bk_biz_id=2, captured_user=mcp_ctx) == []
     assert ws.build_workspace_evidence_tools(bk_biz_id=-5, captured_user=browser_ctx) == []
 
+    for falsy in ("false", "FALSE", "0", "off", "disabled", False, 0):
+        monkeypatch.setattr(django_settings, "AI_WHALE_WORKSPACE_EVIDENCE_ENABLED", falsy, raising=False)
+        assert ws.workspace_evidence_available(browser_ctx, 2) is False
+        assert ws.build_workspace_evidence_tools(bk_biz_id=2, captured_user=browser_ctx) == []
 
-def test_fast_path_and_ready_report_never_query_workspace_while_slow_path_missing_task_prefetches(
-    settings, monkeypatch
-):
-    settings.AI_WHALE_GENERATIVE_UI_REQUIRE_DB_PERSISTENCE = False
+    monkeypatch.setattr(django_settings, "AI_WHALE_WORKSPACE_EVIDENCE_ENABLED", "true", raising=False)
+    assert ws.workspace_evidence_available(browser_ctx, 2) is True
+
+    monkeypatch.setattr(django_settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", "false", raising=False)
+    assert ws.workspace_evidence_available(browser_ctx, 2) is True
+    monkeypatch.setattr(django_settings, "AI_WHALE_ALERT_ANALYSIS_MOCK_ENABLED", "true", raising=False)
+    assert ws.workspace_evidence_available(browser_ctx, 2) is False
+
+
+def test_workspace_evidence_module_imports_without_requests_or_jsonschema(monkeypatch):
+    """Simulate minimal agui-contract CI environment where requests and jsonschema are absent."""
+    monkeypatch.setitem(sys.modules, "requests", None)
+    monkeypatch.setitem(sys.modules, "requests.exceptions", None)
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    reloaded = importlib.reload(ws)
+    out, is_err = tool_presentation.format_public_tool_result(
+        "find_analysis_evidence",
+        {
+            "status": "ok",
+            "subject": {"type": "alert", "alert_id": "42"},
+            "records": [
+                {
+                    "workspace_id": SYNTHETIC_WS_ID,
+                    "record_id": SYNTHETIC_REC_ID,
+                    "record_version": 1,
+                    "summary": "敏感摘要",
+                }
+            ],
+        },
+    )
+    assert is_err is False
+    assert "敏感摘要" not in out
+    assert reloaded.WORKSPACE_EVIDENCE_TOOL_NAMES == frozenset({"find_analysis_evidence", "read_analysis_evidence"})
+
+
+def test_fast_path_and_ready_report_never_query_workspace_while_slow_path_missing_task_prefetches(monkeypatch):
+    monkeypatch.setattr(django_settings, "AI_WHALE_GENERATIVE_UI_REQUIRE_DB_PERSISTENCE", False, raising=False)
     user_ctx = obs.CapturedUserContext(
         user=SimpleNamespace(username="synthetic_user", tenant_id="system", is_authenticated=True),
         username="synthetic_user",
@@ -285,7 +325,17 @@ def test_find_and_read_tools_enforce_monitor_iam_revocation_and_storage_strippin
     assert json.loads(stored_json)["ref"]["record_version"] == 1
 
 
-def test_mounted_workspace_hermes_tools_and_system_prompt_enforce_monitor_iam(monkeypatch):
+def test_mounted_workspace_hermes_tools_execute_handlers_and_handle_timeout_and_iam(monkeypatch):
+    from ai_agent.services import hermes_executor
+
+    class _FakeHermesTool:
+        def __init__(self, *, name, description, parameters, handler):
+            self.name = name
+            self.description = description
+            self.parameters = parameters
+            self.handler = handler
+
+    monkeypatch.setitem(sys.modules, "hermes_core", SimpleNamespace(HermesTool=_FakeHermesTool))
     user_ctx = obs.CapturedUserContext(
         user=SimpleNamespace(username="synthetic_user", tenant_id="system", is_authenticated=True),
         username="synthetic_user",
@@ -295,25 +345,90 @@ def test_mounted_workspace_hermes_tools_and_system_prompt_enforce_monitor_iam(mo
     monkeypatch.setattr(
         registry, "get_tool_registry", lambda: {"get_alert_info": SimpleNamespace(iam_action="using_alarm_mcp")}
     )
-    monkeypatch.setattr(
-        permissions,
-        "session_permission_state",
-        lambda *_a, **_kw: {
+    allowed = {"flag": False}
+
+    def fake_perm(*_a, **_kw):
+        if allowed["flag"]:
+            return {"authorized": True, "state": "granted", "authorization_source": "native"}
+        return {
             "authorized": False,
             "state": "missing",
             "action_id": "view_event_v2",
             "apply_url": "https://iam.example.test/apply",
-        },
-    )
-    upstream_mock = Mock()
-    monkeypatch.setattr(ws, "_call_find_resource", upstream_mock)
+        }
 
-    # Without Hermes SDK installed in public test env, test execute_find_analysis_evidence IAM gate + prompt directly
-    denied = ws.execute_find_analysis_evidence(user_ctx, 2, alert_id="42")
+    monkeypatch.setattr(permissions, "session_permission_state", fake_perm)
+    find_mock = Mock(
+        return_value={
+            "records": [
+                {
+                    "workspace_id": SYNTHETIC_WS_ID,
+                    "record_id": SYNTHETIC_REC_ID,
+                    "record_version": 2,
+                    "kind": "finding",
+                    "summary": "上游网关连接池饱和",
+                    "publication": "final",
+                    "reference_only": False,
+                    "links_complete": True,
+                }
+            ],
+            "next_before": None,
+        }
+    )
+    read_mock = Mock(
+        return_value={
+            "workspace_id": SYNTHETIC_WS_ID,
+            "record_id": SYNTHETIC_REC_ID,
+            "record_version": 2,
+            "kind": "evidence",
+            "summary": "连接池活跃度 100%",
+            "publication": "final",
+            "reference_only": False,
+            "links_complete": True,
+        }
+    )
+    monkeypatch.setattr(ws, "_call_find_resource", find_mock)
+    monkeypatch.setattr(ws, "_call_read_resource", read_mock)
+
+    mounted = {
+        t.name: t
+        for t in ws.build_workspace_evidence_tools(
+            bk_biz_id=2,
+            captured_user=user_ctx,
+            followup_context={"dynamic_alert": True, "alert_id": "42"},
+        )
+    }
+    assert set(mounted) == {"find_analysis_evidence", "read_analysis_evidence"}
+
+    # 1) IAM denied via mounted HermesTool.handler -> does not hit upstream
+    denied = json.loads(mounted["find_analysis_evidence"].handler(alert_id="42"))
     assert denied["isError"] is True
     assert denied["error"] == "permission_denied"
     assert denied["apply_url"] == "https://iam.example.test/apply"
-    upstream_mock.assert_not_called()
+    find_mock.assert_not_called()
+
+    # 2) IAM granted -> actual mounted handlers invoke run_sync_with_timeout(fn, timeout=...) & unpack tuple
+    allowed["flag"] = True
+    find_out = json.loads(mounted["find_analysis_evidence"].handler())
+    assert find_out["status"] == "ok"
+    assert find_out["subject"] == {"type": "alert", "alert_id": "42"}
+    assert find_out["records"][0]["summary"] == "上游网关连接池饱和"
+
+    read_out = json.loads(
+        mounted["read_analysis_evidence"].handler(
+            workspace_id=SYNTHETIC_WS_ID,
+            record_id=SYNTHETIC_REC_ID,
+            record_version=2,
+        )
+    )
+    assert read_out["status"] == "ok"
+    assert read_out["record"]["summary"] == "连接池活跃度 100%"
+
+    # 3) Timeout unpack branch returns structured timeout error
+    monkeypatch.setattr(hermes_executor, "run_sync_with_timeout", lambda _fn, *, timeout: (True, None))
+    timeout_out = json.loads(mounted["find_analysis_evidence"].handler(alert_id="42"))
+    assert timeout_out["isError"] is True
+    assert timeout_out["error"] == "timeout"
 
     prompt_with_ws = tool_presentation.build_runtime_system_prompt(
         bk_biz_id=2,

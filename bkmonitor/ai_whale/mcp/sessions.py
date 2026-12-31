@@ -389,6 +389,105 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
     check_tool = _history_tool_access_checker(actor, bk_biz_id)
     check_artifact = _artifact_access_checker(actor, bk_biz_id, check_tool=check_tool)
     probes = {}
+    workspace_decisions: dict[str, bool] = {}
+
+    def check_workspace_subject(args: dict[str, Any]) -> tuple[bool, str, str]:
+        raw_alert = args.get("alert_id")
+        raw_incident = args.get("incident_id")
+        clean_alert = (
+            str(raw_alert).strip() if isinstance(raw_alert, str | int) and not isinstance(raw_alert, bool) else ""
+        )
+        clean_incident = (
+            str(raw_incident).strip()
+            if isinstance(raw_incident, str | int) and not isinstance(raw_incident, bool)
+            else ""
+        )
+        if bool(clean_alert) == bool(clean_incident):
+            return False, "", ""
+        if clean_alert:
+            if not re.fullmatch(r"[0-9]{1,32}\Z", clean_alert):
+                return False, "", ""
+            if len(clean_alert) > 10 and not clean_alert.startswith("0"):
+                from bkmonitor.documents import AlertDocument
+
+                docs = AlertDocument.mget(ids=[clean_alert], fields=["id", "bk_tenant_id", "event.bk_biz_id"])
+                if not docs or str(getattr(docs[0], "id", "")) != clean_alert:
+                    return False, "", ""
+                doc_tenant = getattr(docs[0], "bk_tenant_id", None)
+                if doc_tenant and str(doc_tenant) != actor.tenant_id:
+                    return False, "", ""
+                if getattr(settings, "ENABLE_MULTI_TENANT_MODE", False) and not doc_tenant:
+                    return False
+                ev = getattr(docs[0], "event", None)
+                if parse_strict_biz_id(getattr(ev, "bk_biz_id", None)) != bk_biz_id:
+                    return False, "", ""
+            if not check_tool("get_alert_info", {"id": clean_alert}):
+                return False, "", ""
+            return True, clean_alert, ""
+        if not re.fullmatch(r"[1-9][0-9]{0,18}\Z", clean_incident):
+            return False, "", ""
+        try:
+            authorize_incident_view(actor, bk_biz_id)
+        except Exception:
+            return False, "", ""
+        return True, "", clean_incident
+
+    def check_workspace(name: str, args: Any) -> bool:
+        if not isinstance(args, dict) or parse_strict_biz_id(args.get("bk_biz_id", bk_biz_id)) != bk_biz_id:
+            return False
+        if (getattr(actor.user, "username", None), getattr(actor.user, "tenant_id", None)) != (
+            actor.username,
+            actor.tenant_id,
+        ):
+            return False
+        if args.get("no_workspace_data") is True:
+            if args.get("alert_id") or args.get("incident_id"):
+                ok_subj, _, _ = check_workspace_subject(args)
+                return ok_subj
+            try:
+                authorize_business_id(actor, bk_biz_id)
+            except Exception:
+                return False
+            return True
+
+        ok_subj, clean_alert, clean_incident = check_workspace_subject(args)
+        if not ok_subj:
+            return False
+        if name == "find_analysis_evidence" and not args.get("verify_workspace_ref"):
+            return True
+
+        ws_id = args.get("workspace_id")
+        rec_id = args.get("record_id")
+        rec_ver = args.get("record_version")
+        cache_key = json.dumps(
+            {
+                "biz": bk_biz_id,
+                "alert_id": clean_alert,
+                "incident_id": clean_incident,
+                "ws": ws_id,
+                "rec": rec_id,
+                "ver": rec_ver,
+            },
+            sort_keys=True,
+        )
+        if cache_key not in workspace_decisions:
+            from ai_agent.services.observability_tools import capture_user_context
+            from ai_agent.services.workspace_evidence import verify_workspace_record_ref_access
+
+            captured = capture_user_context()
+            if captured is None or (captured.username, captured.tenant_id) != (actor.username, actor.tenant_id):
+                workspace_decisions[cache_key] = False
+            else:
+                workspace_decisions[cache_key] = verify_workspace_record_ref_access(
+                    captured,
+                    bk_biz_id=bk_biz_id,
+                    workspace_id=ws_id,
+                    record_id=rec_id,
+                    record_version=rec_ver,
+                    alert_id=clean_alert,
+                    incident_id=clean_incident,
+                )
+        return workspace_decisions[cache_key]
 
     def check_probe(args):
         from ai_agent.services.observability_tools import CapturedUserContext, InlineObservabilitySession
@@ -473,6 +572,11 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
                 continue
             if name == "lookup_permissions":
                 if not check_probe(args):
+                    return False
+                has_query = True
+                continue
+            if name in {"find_analysis_evidence", "read_analysis_evidence"}:
+                if not check_workspace(name, args):
                     return False
                 has_query = True
                 continue

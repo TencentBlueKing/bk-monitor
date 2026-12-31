@@ -19,6 +19,7 @@ from bkoauth.exceptions import TokenNotExist
 from django.conf import settings
 from django.utils import translation
 from django.utils.translation import gettext_lazy as _
+from pathlib import Path
 from requests.exceptions import HTTPError, ReadTimeout
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
@@ -609,13 +610,21 @@ class IncidentWorkspaceEvidenceBaseResource(IncidentBaseResource):
             raise PermissionDenied("Workspace 只读证据当前仅支持 bkcc 业务空间")
 
         request_url = self.get_request_url(params)
+        ca_bundle = getattr(settings, "BKFARA_CA_BUNDLE", "")
+        if ca_bundle and (not isinstance(ca_bundle, str) or not Path(ca_bundle).is_file()):
+            raise BKAPIError(
+                system_name=self.module_name,
+                url=self.action,
+                result={"message": "BKFARA_CA_BUNDLE must reference a trusted CA file"},
+            )
+        verify_tls: str | bool = ca_bundle or True
         headers = self._build_gateway_headers(bk_tenant_id=bk_tenant_id, user_auth=user_auth)
         try:
             response = self.session.get(
                 url=request_url,
                 params=params,
                 headers=headers,
-                verify=False,
+                verify=verify_tls,
                 timeout=self.TIMEOUT,
             )
             try:

@@ -189,6 +189,190 @@ def _strip_internal_artifact_fields(artifact: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _bind_workspace_turn_tools(
+    calls_by_id: dict[str, dict[str, Any]],
+    call_order: list[str],
+    tool_results: dict[str, dict[str, Any]],
+    turn_tools: list[tuple[str, dict[str, Any] | None]],
+) -> tuple[list[tuple[str, dict[str, Any] | None]], bool]:
+    """Bind persisted Workspace receipts (explicit find/read and slow-path diagnosis prefetch) into turn_tools."""
+    has_ws_call = any(name in {"find_analysis_evidence", "read_analysis_evidence"} for name, _ in turn_tools)
+    has_diag_ws = False
+    for cid in call_order:
+        name, _ = _tool_for_access(calls_by_id[cid])
+        if name == "publish_alert_diagnosis" and cid in tool_results:
+            raw_content = tool_results[cid].get("content")
+            if isinstance(raw_content, str) and "workspace_evidence" in raw_content:
+                has_diag_ws = True
+            elif isinstance(raw_content, dict) and "workspace_evidence" in raw_content:
+                has_diag_ws = True
+    if not has_ws_call and not has_diag_ws:
+        return turn_tools, True
+
+    non_ws_tools = [
+        (name, args) for name, args in turn_tools if name not in {"find_analysis_evidence", "read_analysis_evidence"}
+    ]
+    ws_checks: list[tuple[str, dict[str, Any] | None]] = []
+    for cid in call_order:
+        name, call_args = _tool_for_access(calls_by_id[cid])
+        if name not in {"find_analysis_evidence", "read_analysis_evidence", "publish_alert_diagnosis"}:
+            continue
+        if call_args is None:
+            return turn_tools, False
+        result_row = tool_results.get(cid)
+        if result_row is None and name in {"find_analysis_evidence", "read_analysis_evidence"}:
+            return turn_tools, False
+        if result_row is None:
+            continue
+        parsed = result_row.get("content")
+        if isinstance(parsed, str):
+            try:
+                parsed = json.loads(parsed)
+            except (TypeError, ValueError):
+                parsed = None
+
+        if name == "publish_alert_diagnosis":
+            if not isinstance(parsed, dict) or "workspace_evidence" not in parsed:
+                continue
+            ws_ev = parsed.get("workspace_evidence")
+            if not isinstance(ws_ev, dict):
+                return turn_tools, False
+            refs = ws_ev.get("refs") or []
+            rec_count = ws_ev.get("record_count", len(refs) if isinstance(refs, list) else -1)
+            if not isinstance(refs, list) or rec_count != len(refs):
+                return turn_tools, False
+            if not refs:
+                continue
+            subj = ws_ev.get("subject") if isinstance(ws_ev.get("subject"), dict) else {}
+            subj_alert = str(subj.get("alert_id") or call_args.get("alert_id") or "").strip()
+            if not subj_alert:
+                return turn_tools, False
+            for ref in refs:
+                if not (
+                    isinstance(ref, dict)
+                    and isinstance(ref.get("workspace_id"), str)
+                    and isinstance(ref.get("record_id"), str)
+                    and type(ref.get("record_version")) is int
+                ):
+                    return turn_tools, False
+                ws_checks.append(
+                    (
+                        "read_analysis_evidence",
+                        {
+                            "alert_id": subj_alert,
+                            "workspace_id": ref["workspace_id"],
+                            "record_id": ref["record_id"],
+                            "record_version": ref["record_version"],
+                            "verify_workspace_ref": True,
+                        },
+                    )
+                )
+            continue
+
+        if not isinstance(parsed, dict):
+            return turn_tools, False
+        subj = parsed.get("subject") if isinstance(parsed.get("subject"), dict) else {}
+        arg_alert = (
+            str(call_args["alert_id"]).strip()
+            if isinstance(call_args.get("alert_id"), str | int) and not isinstance(call_args.get("alert_id"), bool)
+            else ""
+        )
+        arg_incident = (
+            str(call_args["incident_id"]).strip()
+            if isinstance(call_args.get("incident_id"), str | int)
+            and not isinstance(call_args.get("incident_id"), bool)
+            else ""
+        )
+        subj_alert = str(subj.get("alert_id") or arg_alert or "").strip()
+        subj_incident = str(subj.get("incident_id") or arg_incident or "").strip()
+        if (arg_alert and subj.get("alert_id") and arg_alert != str(subj.get("alert_id")).strip()) or (
+            arg_incident and subj.get("incident_id") and arg_incident != str(subj.get("incident_id")).strip()
+        ):
+            return turn_tools, False
+
+        builtin = _record_builtin(result_row)
+        is_err_row = bool(
+            builtin.get("error") or result_row.get("error") or str(result_row.get("status") or "").lower() == "error"
+        )
+        if is_err_row and parsed.get("isError") is True and "refs" not in parsed and "ref" not in parsed:
+            err_args: dict[str, Any] = {"no_workspace_data": True}
+            if subj_alert and not subj_incident:
+                err_args["alert_id"] = subj_alert
+            elif subj_incident and not subj_alert:
+                err_args["incident_id"] = subj_incident
+            ws_checks.append((name, err_args))
+            continue
+
+        if bool(subj_alert) == bool(subj_incident):
+            return turn_tools, False
+        subj_kwargs = {"alert_id": subj_alert} if subj_alert else {"incident_id": subj_incident}
+        ws_checks.append(("find_analysis_evidence", subj_kwargs))
+        if name == "find_analysis_evidence":
+            refs = parsed.get("refs") or []
+            rec_count = parsed.get("record_count", 0)
+            if not isinstance(refs, list) or rec_count != len(refs):
+                return turn_tools, False
+            for ref in refs:
+                if not (
+                    isinstance(ref, dict)
+                    and isinstance(ref.get("workspace_id"), str)
+                    and isinstance(ref.get("record_id"), str)
+                    and type(ref.get("record_version")) is int
+                ):
+                    return turn_tools, False
+                ws_checks.append(
+                    (
+                        "read_analysis_evidence",
+                        {
+                            **subj_kwargs,
+                            "workspace_id": ref["workspace_id"],
+                            "record_id": ref["record_id"],
+                            "record_version": ref["record_version"],
+                            "verify_workspace_ref": True,
+                        },
+                    )
+                )
+        else:
+            ref = parsed.get("ref")
+            if not (
+                isinstance(ref, dict)
+                and isinstance(ref.get("workspace_id"), str)
+                and isinstance(ref.get("record_id"), str)
+                and type(ref.get("record_version")) is int
+            ):
+                return turn_tools, False
+            if (
+                call_args.get("workspace_id") != ref["workspace_id"]
+                or call_args.get("record_id") != ref["record_id"]
+                or call_args.get("record_version") != ref["record_version"]
+            ):
+                return turn_tools, False
+            ws_checks.append(
+                (
+                    "read_analysis_evidence",
+                    {
+                        **subj_kwargs,
+                        "workspace_id": ref["workspace_id"],
+                        "record_id": ref["record_id"],
+                        "record_version": ref["record_version"],
+                        "verify_workspace_ref": True,
+                    },
+                )
+            )
+    ws_calls_in_turn_tools = sum(
+        1 for name, _ in turn_tools if name in {"find_analysis_evidence", "read_analysis_evidence"}
+    )
+    ws_calls_by_id = sum(
+        1
+        for cid in call_order
+        if _tool_for_access(calls_by_id[cid])[0] in {"find_analysis_evidence", "read_analysis_evidence"}
+    )
+    if ws_calls_in_turn_tools != ws_calls_by_id:
+        # Duplicate or missing tool call IDs fail closed
+        return turn_tools, False
+    return [*non_ws_tools, *ws_checks], True
+
+
 def project_session_turns(
     raw_records: list[dict[str, Any]],
     *,
@@ -350,6 +534,9 @@ def project_session_turns(
                     evidence_complete = False
 
         tools = [_summarize_tool_pair(calls_by_id[cid], tool_results.get(cid)) for cid in call_order]
+        turn_tools, ws_bound_ok = _bind_workspace_turn_tools(calls_by_id, call_order, tool_results, turn_tools)
+        if not ws_bound_ok:
+            evidence_complete = False
         authorized_artifacts = GenerativeUIPublicationStore.list_authorized_for_mcp(
             pub_refs,
             tenant_id=tenant_id,
