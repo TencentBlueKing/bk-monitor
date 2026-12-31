@@ -444,3 +444,167 @@ def test_mounted_workspace_hermes_tools_execute_handlers_and_handle_timeout_and_
         include_generative_ui=False,
     )
     assert "find_analysis_evidence" not in prompt_without_ws
+
+
+def test_create_chat_completion_mounts_workspace_tools_only_on_agui_stream(monkeypatch):
+    from aidev_agent.services.agent import AgentInstanceFactory
+
+    from ai_agent.core.custom_config_manager import CustomConfigManager
+    from ai_agent.services import generative_ui, hermes_executor, whale_capabilities
+
+    monkeypatch.setattr(hermes_executor, "require_runtime", lambda: None)
+    monkeypatch.setattr(generative_ui, "generative_ui_enabled", lambda: False)
+    monkeypatch.setattr(CustomConfigManager, "for_request", classmethod(lambda cls, **_kw: object))
+    monkeypatch.setattr(
+        whale_capabilities,
+        "get_session_pref_store",
+        lambda: SimpleNamespace(overlay_session=lambda *_a, **_kw: {}),
+    )
+    monkeypatch.setattr(whale_capabilities, "session_pref_scope_key", lambda **_kw: "pref-key")
+    monkeypatch.setattr(
+        whale_capabilities,
+        "prepare_monitor_doc_schema_runtime",
+        lambda _iface, *, host_tools, pinned_tool_names, **_kw: (None, list(host_tools), ""),
+    )
+    monkeypatch.setattr(whale_capabilities, "current_request_tenant_id", lambda: "system")
+    monkeypatch.setattr(whale_capabilities, "interrupt_scope_key", lambda **_kw: "int-key")
+    monkeypatch.setattr(whale_capabilities, "stream_scope_key", lambda **_kw: "stream-key")
+    monkeypatch.setattr(
+        whale_capabilities,
+        "get_stream_hub",
+        lambda: SimpleNamespace(start_producer=lambda _key, fn: fn(None)),
+    )
+    monkeypatch.setattr(django_settings, "AI_WHALE_ARTIFACTS_ENABLED", False, raising=False)
+    monkeypatch.setattr(django_settings, "AI_WHALE_ASK_USER_ENABLED", False, raising=False)
+    monkeypatch.setattr(django_settings, "AI_WHALE_STREAM_ATTACH_ENABLED", False, raising=False)
+
+    class _FakeFactory:
+        def __init__(self, **_kw):
+            pass
+
+        def _build_from_session(self):
+            return {"agent_code": "agent", "session_context_data": [], "switch_agent": False}
+
+        def handle_agent_switch(self, *_a, **_kw):
+            return None
+
+    monkeypatch.setattr(AgentInstanceFactory, "__init__", _FakeFactory.__init__)
+    monkeypatch.setattr(AgentInstanceFactory, "_build_from_session", _FakeFactory._build_from_session)
+    monkeypatch.setattr(AgentInstanceFactory, "handle_agent_switch", _FakeFactory.handle_agent_switch)
+    monkeypatch.setattr(obs, "build_inline_observability_tools", lambda **_kw: [])
+
+    ws_mount_calls = []
+
+    def _fake_build_ws(**kwargs):
+        ws_mount_calls.append(kwargs)
+        return [
+            SimpleNamespace(name="find_analysis_evidence"),
+            SimpleNamespace(name="read_analysis_evidence"),
+        ]
+
+    monkeypatch.setattr(ws, "build_workspace_evidence_tools", _fake_build_ws)
+
+    captured_extra_tools: list[list[str]] = []
+
+    class _FakeExecutor:
+        def __init__(self, _iface, _code, agent_code, _user, _ctx, _cfg, *_a, extra_tools=(), **_kw):
+            self.agent_code = agent_code
+            self.steer_scope_key = None
+            self.steer_run_id = None
+            self.on_error = None
+            self.agui_history = None
+            captured_extra_tools.append([t.name for t in extra_tools])
+
+        def execute_invoke(self):
+            return {"ok": True}
+
+        def execute_stream(self):
+            return iter(())
+
+    monkeypatch.setattr(hermes_executor, "HermesChatExecutor", _FakeExecutor)
+
+    iface = SimpleNamespace(
+        api_client=SimpleNamespace(),
+        metrics_reporter=None,
+        retrieve_owned_chat_session=lambda *_a, **_kw: {"data": {"is_temporary": False}},
+    )
+
+    def _make_hist(*, trace_drilldown=False):
+        return SimpleNamespace(
+            session_code="s1",
+            username="alice",
+            is_temporary=False,
+            session_data={},
+            model_records=[],
+            evidence_store=None,
+            followup_context=None,
+            trace_drilldown=trace_drilldown,
+            trace_drilldown_context=None,
+            user_input="排查线索",
+            turn_id="t1",
+            alert_reader=None,
+            tools={},
+            failed=False,
+            finish=lambda **_kw: None,
+            record=lambda *_a, **_kw: None,
+        )
+
+    # 1) Legacy SSE (agui_history=None, stream=True) -> MUST NOT mount Workspace tools
+    hermes_executor.create_chat_completion(
+        iface,
+        session_code="s1",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=None,
+        bk_biz_id=2,
+    )
+    assert ws_mount_calls == []
+    assert captured_extra_tools[-1] == []
+
+    # 2) Non-streaming invoke (agui_history!=None, stream=False) -> MUST NOT mount Workspace tools
+    hermes_executor.create_chat_completion(
+        iface,
+        session_code="s1",
+        execute_kwargs={"stream": False},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=_make_hist(),
+        bk_biz_id=2,
+    )
+    assert ws_mount_calls == []
+    assert captured_extra_tools[-1] == []
+
+    # 3) AG-UI streaming + trace_drilldown=True -> MUST NOT mount Workspace tools
+    hermes_executor.create_chat_completion(
+        iface,
+        session_code="s1",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=_make_hist(trace_drilldown=True),
+        bk_biz_id=2,
+    )
+    assert ws_mount_calls == []
+    assert captured_extra_tools[-1] == []
+
+    # 4) AG-UI streaming + normal slow-path turn -> mounts Workspace tools
+    hermes_executor.create_chat_completion(
+        iface,
+        session_code="s1",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=_make_hist(trace_drilldown=False),
+        bk_biz_id=2,
+    )
+    assert len(ws_mount_calls) == 1
+    assert captured_extra_tools[-1] == ["find_analysis_evidence", "read_analysis_evidence"]

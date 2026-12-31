@@ -582,6 +582,7 @@ class HermesChatExecutor:
                     if self.agui_history is None:
                         # Legacy SSE sends this payload directly to the client.
                         tool_call.pop("_result_ref", None)
+                        tool_call.pop("_workspace_receipt", None)
                     if event.type == "tool_start":
                         text = json.dumps(
                             {"action": call.name, "action_input": json.loads(tool_call["arguments"])},
@@ -998,7 +999,7 @@ def create_chat_completion(
                 evidence_store=evidence_store,
                 followup_context=effective_followup,
             )
-            if not trace_drilldown:
+            if not trace_drilldown and agui_history is not None and execute_kwargs.get("stream", False):
                 from ai_agent.services.workspace_evidence import build_workspace_evidence_tools
 
                 workspace_tools = build_workspace_evidence_tools(
