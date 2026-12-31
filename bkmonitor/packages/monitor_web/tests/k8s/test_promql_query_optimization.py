@@ -10,7 +10,6 @@ specific language governing permissions and limitations under the License.
 
 import re
 import threading
-import time
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -1568,6 +1567,7 @@ class TestChartNamespaceHistory(TestCase):
         self.uq.side_effect = self.query
         self.data = [("a", 5, 60), ("a", 7, 3600)]
         self.markers = None
+        self.realistic_probe = False
         self.probe_extra = {}
         self.calls = []
 
@@ -1577,22 +1577,50 @@ class TestChartNamespaceHistory(TestCase):
         if params["promql"].startswith("absent_over_time"):
             if isinstance(self.probe_extra, Exception):
                 raise self.probe_extra
-            markers = self.markers if self.markers is not None else range(start, end + 1, ONE_DAY)
-            markers = [ts for ts in markers if start <= ts <= end]
+            if self.realistic_probe:
+                match = re.search(r'namespace!~"\^\(([^)]+)\)\$"', params["promql"])
+                self.assertIsNotNone(match)
+                known = set(match.group(1).split("|"))
+                markers = [
+                    ts
+                    for ts in range(start, end + 1, ONE_DAY)
+                    if not any(n not in known and (ts - 86580) < (self.end - age) <= ts for n, _, age in self.data)
+                ]
+            else:
+                markers = self.markers if self.markers is not None else range(start, end + 1, ONE_DAY)
+                markers = [ts for ts in markers if start <= ts <= end]
             series = [_raw_series({}, [[1, ts * 1000] for ts in markers])]
             return {"series": series, "result_table_id": ["table"], "is_partial": False, **self.probe_extra}
 
         self.assertEqual(params["step"], "60s")
         self.assertNotIn("namespace!~", params["promql"])
-        return {
-            "result_table_id": ["table"],
-            "is_partial": False,
-            "series": [
-                _raw_series({"namespace": name}, [[value, (self.end - age) * 1000]])
-                for name, value, age in self.data
-                if start <= self.end - age <= end
-            ],
-        }
+        # 按 PromQL 真实子查询窗口与汇聚函数计算聚合值，而非一律返回末点。
+        sub_range = re.search(r"\[(\d+)([smhd]):1m\]", params["promql"])
+        unit_seconds = {"s": 1, "m": 60, "h": 3600, "d": ONE_DAY}
+        window = (int(sub_range.group(1)) * unit_seconds[sub_range.group(2)]) if sub_range else 60
+        method = re.search(r"(last|max|min|avg|count)_over_time|\b(count) by", params["promql"])
+        agg = (method.group(1) or method.group(2)) if method else "last"
+        by_ns = {}
+        for name, value, age in self.data:
+            t = self.end - age
+            for ev in range(end, start - 60, -60):
+                if ev - window < t <= ev:
+                    by_ns.setdefault(name, []).append((value, ev))
+                    break
+        series = []
+        for name, vals in by_ns.items():
+            nums = [v for v, _ in vals]
+            if agg in {"last", "count"}:
+                out_val = nums[-1] if agg == "last" else len(nums)
+            elif agg == "max":
+                out_val = max(nums)
+            elif agg == "min":
+                out_val = min(nums)
+            else:
+                out_val = sum(nums) / len(nums)
+            ts = max(t for _, t in vals) * 1000
+            series.append(_raw_series({"namespace": name}, [[out_val, ts]]))
+        return {"result_table_id": ["table"], "is_partial": False, "series": series}
 
     def minute_calls(self):
         return [c for c in self.calls if not c["promql"].startswith("absent_over_time")]
@@ -1666,6 +1694,169 @@ class TestChartNamespaceHistory(TestCase):
         self.assertEqual(len(self.probe_calls()), 1)
         self.assertNotIn("container_name=", self.probe_calls()[0]["promql"])
 
+    def fetch_with_candidates(self, days=12, **kwargs):
+        """返回 (资源列表, 进入排序的候选值记录)，让聚合值差异也能被断言。"""
+        candidates = {}
+        orig = self.meta._classify_promql_series
+
+        def wrapped(batches, page_size, count_mode):
+            current, historical, empty = orig(batches, page_size, count_mode)
+            candidates["current"] = [(v, line["dimensions"].get("namespace")) for v, line in current]
+            candidates["historical"] = [(v, line["dimensions"].get("namespace")) for v, _, line in historical]
+            return current, historical, empty
+
+        with patch.object(self.meta, "_classify_promql_series", side_effect=wrapped):
+            names = self.fetch(days=days, **kwargs)
+        return names, candidates
+
+    def test_count_probe_matches_baseline_values_and_promql(self):
+        # 已知集合 {ns1, ns2} 在短窗与首日一致；第 4 天仅有已知 namespace 的极值 999（可跳过段内值不影响结果），
+        # 第 3、7 天有非已知 namespace（不可跳过段，决定补位顺序）。
+        self.data = [
+            ("ns1", 10, 60),
+            ("ns2", 30, 90),
+            ("ns1", 50, 3600),
+            ("ns2", 40, 3700),
+            ("ns1", 999, 4 * ONE_DAY + 600),
+            ("new_a", 80, 3 * ONE_DAY + 1200),
+            ("new_b", 70, 7 * ONE_DAY + 2400),
+        ]
+        self.realistic_probe = True
+        for col, scenario in ((self.cpu_column, "performance"), (self.column, "network")):
+            for order_by in (f"-{col}", col):
+                with self.subTest(col=col, order_by=order_by):
+                    opts = {"page_size": 3, "method": "count", "order_by": order_by, "chart_scenario": scenario}
+                    with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+                        base_names, base_cand = self.fetch_with_candidates(days=12, **opts)
+                        base_minutes = len(self.minute_calls())
+
+                    got_names, got_cand = self.fetch_with_candidates(days=12, **opts)
+                    self.assertEqual(got_names, base_names)
+                    self.assertEqual(got_cand, base_cand)
+                    self.assertEqual(len(self.probe_calls()), 1)
+                    self.assertTrue(len(self.minute_calls()) < base_minutes)
+
+                    probe_prom = self.probe_calls()[0]["promql"]
+                    self.assertIn("absent_over_time(", probe_prom)
+                    # lookback=86580 覆盖 86400 日段 + 180s 余量（大于子查询 60s + rate 60s 的最大回看 120s）
+                    self.assertIn("[86580s]", probe_prom)
+                    self.assertGreater(86580, ONE_DAY + 2 * 60)
+                    for q in self.minute_calls():
+                        self.assertIn("count by (namespace)", q["promql"])
+                        self.assertNotIn("_over_time", q["promql"])
+                        self.assertNotIn("namespace!~", q["promql"])  # 排除条件只在探测内
+                    self.assertIn('namespace!~"^(ns1|ns2)$"', probe_prom)
+
+    def test_network_aggregate_probe_window_switch_and_strict_guards(self):
+        # 首查子查询窗口为全跨度（如 [10d:1m]），补查段被切为 [1m:1m]。
+        # 当首查命中集合与首日一致（仅 ns1, ns2）且未截断时，可跳过只含已知 namespace 的日段。
+        self.data = [
+            ("ns1", 10, 60),
+            ("ns2", 30, 90),
+            ("ns1", 50, 3600),
+            ("ns2", 40, 3700),
+            ("ns1", 999, 4 * ONE_DAY + 600),
+        ]
+        self.realistic_probe = True
+        for method in ("max", "min", "avg"):
+            with self.subTest(method=method):
+                opts = {"page_size": 3, "method": method, "order_by": f"-{self.column}", "chart_scenario": "network"}
+                with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+                    base_names, base_cand = self.fetch_with_candidates(days=10, **opts)
+                    base_minutes = len(self.minute_calls())
+                # 确认 max 在窗口内真算出了非末点值（首日窗口内 ns1 为 50，而第 4 天 999 属更晚时刻）
+                got_names, got_cand = self.fetch_with_candidates(days=10, **opts)
+                self.assertEqual(got_names, base_names)
+                self.assertEqual(got_cand, base_cand)
+                self.assertEqual(len(self.probe_calls()), 1)
+                self.assertTrue(len(self.minute_calls()) < base_minutes)
+
+                proms = [c["promql"] for c in self.minute_calls()]
+                agg_name = {"max": "max_over_time", "min": "min_over_time", "avg": "avg_over_time"}[method]
+                self.assertIn(agg_name, proms[0])
+                self.assertIn("[10d:1m]", " ".join(proms[0].split()))
+                for seg_prom in proms[1:]:
+                    self.assertIn(agg_name, seg_prom)
+                    self.assertIn("[1m:1m]", " ".join(seg_prom.split()))
+                    self.assertNotIn("namespace!~", seg_prom)
+
+        # 安全边界：第 6 天有不在首日集合内的历史 namespace -> 首查全窗聚合已包含它，与首日集合不等，不探测且结果与全查一致。
+        self.data.append(("old_only", 77, 6 * ONE_DAY + 600))
+        opts = {"page_size": 5, "method": "max", "order_by": f"-{self.column}", "chart_scenario": "network"}
+        with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+            base_names, base_cand = self.fetch_with_candidates(days=10, **opts)
+            base_minutes = len(self.minute_calls())
+        got_names, got_cand = self.fetch_with_candidates(days=10, **opts)
+        self.assertEqual(got_names, base_names)
+        self.assertEqual(got_cand, base_cand)
+        self.assertEqual(self.probe_calls(), [])
+        self.assertEqual(len(self.minute_calls()), base_minutes)
+
+    def test_count_and_network_aggregate_concurrent_scope(self):
+        # Q2：并发仅对满足探测门禁的轻量 sum/count 生效；重聚合、探测关闭、联邦/关联/非白名单列均强制串行。
+        self.data.extend([("b", 80, 3 * ONE_DAY + 1200), ("b", 95, 3 * ONE_DAY + 2400), ("c", 60, 6 * ONE_DAY + 1200)])
+        self.realistic_probe = True
+        pool_spy = self.enterContext(patch("monitor_web.k8s.core.meta.query_history_windows", return_value=iter([])))
+
+        pool_spy.reset_mock()
+        with override_settings(K8S_NAMESPACE_HISTORY_WORKERS=2):
+            self.fetch(days=10, page_size=3, method="avg", order_by=f"-{self.column}", chart_scenario="network")
+        pool_spy.assert_not_called()
+
+        with override_settings(K8S_NAMESPACE_HISTORY_WORKERS=2, K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+            self.fetch(days=10, page_size=3, method="count", order_by=f"-{self.column}", chart_scenario="network")
+        pool_spy.assert_not_called()
+
+        self.meta.federated_resource_filter = object()
+        with override_settings(K8S_NAMESPACE_HISTORY_WORKERS=2):
+            self.fetch(days=10, page_size=3, method="count", order_by=f"-{self.column}", chart_scenario="network")
+        pool_spy.assert_not_called()
+        self.meta.federated_resource_filter = None
+
+        with override_settings(K8S_NAMESPACE_HISTORY_WORKERS=2):
+            self.fetch(
+                days=10,
+                page_size=3,
+                method="count",
+                order_by="-nw_container_network_receive_errors_ratio",
+                chart_scenario="network",
+            )
+        pool_spy.assert_not_called()
+
+        for related in ("service", "ingress"):
+            self.meta = _make_meta(K8sNamespaceMeta)
+            ListK8SResources().add_filter(self.meta, {related: ["example"]})
+            pool_spy.reset_mock()
+            with override_settings(K8S_NAMESPACE_HISTORY_WORKERS=2):
+                self.fetch(days=10, page_size=3, method="count", order_by=f"-{self.column}", chart_scenario="network")
+            pool_spy.assert_not_called()
+
+        # 并发范围命中 sum/count 时：委托真实并发函数，结果与关探测/关并发基线严格一致。
+        self.meta = _make_meta(K8sNamespaceMeta)
+        for method, col, scenario in (("count", self.cpu_column, "performance"), ("sum", self.column, "network")):
+            with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[], K8S_NAMESPACE_HISTORY_WORKERS=1):
+                baseline = self.fetch(days=10, page_size=3, method=method, order_by=f"-{col}", chart_scenario=scenario)
+            with patch(
+                "monitor_web.k8s.core.meta.query_history_windows", side_effect=query_history_windows
+            ) as real_spy:
+                with override_settings(K8S_NAMESPACE_HISTORY_WORKERS=2):
+                    got = self.fetch(days=10, page_size=3, method=method, order_by=f"-{col}", chart_scenario=scenario)
+            real_spy.assert_called_once()
+            self.assertEqual(got, baseline)
+
+    def test_cpu_aggregate_methods_keep_single_full_window_query_without_probe(self):
+        self.realistic_probe = True
+        for method in ("max", "min", "avg"):
+            with self.subTest(method=method):
+                with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+                    baseline = self.fetch(order_by=f"-{self.cpu_column}", method=method, chart_scenario="performance")
+                self.assertEqual(
+                    self.fetch(order_by=f"-{self.cpu_column}", method=method, chart_scenario="performance"),
+                    baseline,
+                )
+                self.assertEqual(len(self.minute_calls()), 1)
+                self.assertEqual(self.probe_calls(), [])
+
     def test_unsupported_column_or_scenario_switch_does_not_probe(self):
         self.assertEqual(
             self.fetch(order_by=f"-{self.cpu_column}", chart_scenario="network"),
@@ -1720,9 +1911,10 @@ class TestChartNamespaceHistory(TestCase):
             args = pool_spy.call_args.args
             self.assertEqual(args[0], BIZ_ID)
             self.assertIn(self.column[3:], args[1])
-            self.assertEqual(len(args[2]), 29)
+            bounds = list(args[2])  # 惰性生成器，消费验证窗口数量与切分
+            self.assertEqual(len(bounds), 29)
             self.assertEqual(args[3], 3)
-            self.assertEqual(args[2][0][1] - args[2][0][0], ONE_DAY)
+            self.assertEqual(bounds[0][1] - bounds[0][0], ONE_DAY)
 
             pool_spy.reset_mock()
             self.calls.clear()
@@ -1741,23 +1933,99 @@ class TestQueryHistoryWindows(TestCase):
         self.assertTrue(promql_query._history_pool_slot.acquire(blocking=False))
         promql_query._history_pool_slot.release()
 
-    def test_concurrent_keeps_near_to_far_order_and_bounds_parallelism(self):
+    def test_concurrent_keeps_near_to_far_order_with_out_of_order_completion(self):
+        # Q4：不依赖 sleep，用 Event 精确放行让后提交的窗口先完成，验证仍按提交顺序交付。
+        gates = [threading.Event() for _ in self.windows]
+        started = [threading.Event() for _ in self.windows]
+        finished = [threading.Event() for _ in self.windows]
         state = {"active": 0, "max_active": 0}
         lock = threading.Lock()
+        results = []
+        done = threading.Event()
 
         def fake_query(**kwargs):
+            idx = kwargs["start_time"] // 10
             with lock:
                 state["active"] += 1
                 state["max_active"] = max(state["max_active"], state["active"])
-            time.sleep(0.08)
+            started[idx].set()
+            self.assertTrue(gates[idx].wait(timeout=5))
             with lock:
                 state["active"] -= 1
+            finished[idx].set()
             return (kwargs["start_time"], kwargs["end_time"])
 
         self.query.side_effect = fake_query
-        result = list(query_history_windows(BIZ_ID, "up", self.windows, 3))
-        self.assertEqual(result, self.windows)
-        self.assertTrue(2 <= state["max_active"] <= 3)
+
+        def consume():
+            results.extend(query_history_windows(BIZ_ID, "up", self.windows, 3))
+            done.set()
+
+        worker = threading.Thread(target=consume)
+        worker.start()
+        try:
+            for idx in range(3):
+                self.assertTrue(started[idx].wait(timeout=2))
+            self.assertEqual(state["max_active"], 3)
+            # 后提交的窗口先完成，首个窗口未放行时结果队列必须为空（保序等待）
+            gates[2].set()
+            self.assertTrue(finished[2].wait(timeout=2))
+            gates[1].set()
+            self.assertTrue(finished[1].wait(timeout=2))
+            self.assertEqual(results, [])
+            self.assertFalse(done.is_set())
+            gates[0].set()
+            for g in gates[3:]:
+                g.set()
+            self.assertTrue(done.wait(timeout=5))
+        finally:
+            for g in gates:
+                g.set()
+            worker.join(timeout=5)
+        self.assertEqual(results, self.windows)
+        self.assert_slot_free()
+
+    def test_lazy_windows_generator_only_prefetches_workers(self):
+        # Q1：传入无限生成器时，拿到首个结果前预取的任务数恒等于 workers，绝不一次性展开。
+        pulled = []
+        gates = [threading.Event() for _ in range(10)]
+        started = [threading.Event() for _ in range(10)]
+        first_returned = threading.Event()
+        results = []
+
+        def infinite_windows():
+            i = 0
+            while True:
+                pulled.append(i)
+                yield (i * 10, (i + 1) * 10)
+                i += 1
+
+        def fake_query(**kwargs):
+            idx = kwargs["start_time"] // 10
+            started[idx].set()
+            if idx > 0:
+                gates[idx].wait(timeout=5)
+            return (kwargs["start_time"], kwargs["end_time"])
+
+        self.query.side_effect = fake_query
+
+        def consume():
+            gen = query_history_windows(BIZ_ID, "up", infinite_windows(), 3)
+            results.append(next(gen))
+            first_returned.set()
+            gen.close()
+
+        worker = threading.Thread(target=consume)
+        worker.start()
+        try:
+            self.assertTrue(first_returned.wait(timeout=3))
+        finally:
+            for g in gates:
+                g.set()
+            worker.join(timeout=5)
+        # workers=3 时最多消费 3 个窗口即可产出首项，且不依赖 len(windows)
+        self.assertEqual(results, [(0, 10)])
+        self.assertEqual(pulled, [0, 1, 2])
         self.assert_slot_free()
 
     def test_serial_when_workers_one_or_slot_busy(self):
@@ -1779,7 +2047,10 @@ class TestQueryHistoryWindows(TestCase):
         pool_cls = self.enterContext(patch("monitor_web.k8s.core.promql_query.ThreadPoolExecutor"))
         self.query.side_effect = lambda **kw: (kw["start_time"], kw["end_time"])
         self.assertEqual(list(query_history_windows(BIZ_ID, "up", [], 3)), [])
+        self.query.assert_not_called()
+        pool_cls.reset_mock()  # 空列表不提交任何任务；0 workers 走串行分支不创建池
         self.assertEqual(list(query_history_windows(BIZ_ID, "up", self.windows[:2], 0)), self.windows[:2])
+        self.assertEqual(self.query.call_count, 2)
         pool_cls.assert_not_called()
 
     def test_exception_and_early_close_release_slot(self):
@@ -1838,11 +2109,16 @@ class TestListResourcesChartScenario(TestCase):
         cases = [
             ({}, "performance"),
             ({"scenario": "network", "column": "nw_container_network_receive_bytes_total"}, "network"),
+            ({"method": "avg"}, "performance"),
+            ({"method": "count"}, "performance"),
+            (
+                {"scenario": "network", "column": "nw_container_network_receive_bytes_total", "method": "max"},
+                "network",
+            ),
             ({"page": 2}, None),
             ({"count_mode": "total"}, None),
             ({"count_mode": "has_more"}, None),
             ({"page_type": "traditional"}, None),
-            ({"method": "avg"}, None),
             ({"scenario": "capacity"}, None),
             ({"resource_type": "pod"}, None),
         ]

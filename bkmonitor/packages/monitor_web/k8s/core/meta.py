@@ -462,29 +462,27 @@ class K8sResourceMeta:
 
                 # 消费方可在首日结束后停止。其余日期仅跳过已确认没有新资源的日段。
                 skip = set()
-                if (
-                    isinstance(self, K8sNamespaceMeta)
-                    and method == "sum"
-                    and len(series) < page_size
-                    and lower - first >= 2 * day
-                    and (
-                        count_mode == "has_more"
-                        or (chart_scenario and chart_scenario in settings.K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS)
-                    )
-                ):
+                if isinstance(self, K8sNamespaceMeta) and len(series) < page_size and lower - first >= 2 * day:
                     skip = self._empty_namespace_windows(
-                        order_by.lstrip("-"), series, batch, first, lower, chart_scenario
+                        order_by.lstrip("-"), series, batch, first, lower, chart_scenario, method, count_mode
                     )
 
                 remaining = (upper for upper in windows[1:] if upper not in skip)
-                workers = str(settings.K8S_NAMESPACE_HISTORY_WORKERS) if chart_scenario else "1"
-                if workers not in {"2", "3", "4"}:
+                column = order_by.lstrip("-")
+                workers = "1"
+                if isinstance(self, K8sNamespaceMeta) and self._namespace_parallel_allowed(
+                    column, method, count_mode, chart_scenario
+                ):
+                    configured = str(settings.K8S_NAMESPACE_HISTORY_WORKERS)
+                    if configured in {"2", "3", "4"}:
+                        workers = configured
+                if workers == "1":
                     for upper in remaining:
                         yield query(max(first, upper - day), upper, topk)
                     return
-                # 过滤器可能持有可变状态，在请求线程构造一次，工作线程只接收查询参数。
+                # 过滤器可能持有可变状态，在请求线程构造一次，工作线程只接收查询参数与惰性窗口生成器。
                 promql = self.meta_prom_by_sort(order_by=order_by, page_size=topk)
-                bounds = [(max(first, upper - day), upper) for upper in remaining]
+                bounds = ((max(first, upper - day), upper) for upper in remaining)
                 yield from query_history_windows(self.bk_biz_id, promql, bounds, int(workers))
 
             current, historical, empty = self._classify_promql_series(batches(), page_size, count_mode)
@@ -1607,24 +1605,50 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
         self.column_mapping = {"pod_name": "name", "service": "name", "ingress": "name"}
         return self.get_from_meta()
 
-    def _empty_namespace_windows(self, column, tail, recent, first, upper, chart_scenario) -> set[int]:
-        # 只为小集合做一次探测，限制排除正则的规模和单次查询覆盖的天数。
-        if not 0 < len(tail) <= 20 or len(tail) != len(recent) or upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
-            return set()
-        # 仅处理直接从计数器按 namespace 聚合的列，不推断关联或比率的历史身份。
-        if self.federated_resource_filter is not None:
-            return set()
-        if chart_scenario == "performance":
-            if column != "container_cpu_usage_seconds_total":
-                return set()
-        elif column not in {
+    @staticmethod
+    def _namespace_network_columns() -> set[str]:
+        return {
             "nw_container_network_receive_bytes_total",
             "nw_container_network_transmit_bytes_total",
             "nw_container_network_receive_packets_total",
             "nw_container_network_transmit_packets_total",
             "nw_container_network_receive_errors_total",
             "nw_container_network_transmit_errors_total",
-        }:
+        }
+
+    def _namespace_probe_allowed(self, column, method, count_mode, chart_scenario) -> bool:
+        """集中管理「场景 × 列 × 汇聚方法 × count_mode」的空窗探测支持范围。"""
+        network_columns = self._namespace_network_columns()
+        if chart_scenario and count_mode == "none":
+            if chart_scenario not in settings.K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS:
+                return False
+            if chart_scenario == "performance":
+                return column == "container_cpu_usage_seconds_total" and method in {"sum", "count"}
+            # network 图表场景：6 个网络计数器列支持全部汇聚方法。
+            return column in network_columns
+        # 非首屏图表路径保留原有 has_more + sum + 网络列契约（不受图表场景开关影响）。
+        return count_mode == "has_more" and method == "sum" and column in network_columns
+
+    def _namespace_parallel_allowed(self, column, method, count_mode, chart_scenario) -> bool:
+        """并发仅覆盖探测可放行的轻量直接聚合（sum/count），排除重型极值均值与关联/联邦查询。"""
+        if not (chart_scenario and method in {"sum", "count"}):
+            return False
+        if not self._namespace_probe_allowed(column, method, count_mode, chart_scenario):
+            return False
+        return self.federated_resource_filter is None and not any(
+            f.resource_type in {"service", "ingress"} for f in self.filter.filters.values()
+        )
+
+    def _empty_namespace_windows(
+        self, column, tail, recent, first, upper, chart_scenario, method, count_mode
+    ) -> set[int]:
+        if not self._namespace_probe_allowed(column, method, count_mode, chart_scenario):
+            return set()
+        # 只为小集合做一次探测，限制排除正则的规模和单次查询覆盖的天数。
+        if not 0 < len(tail) <= 20 or len(tail) != len(recent) or upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
+            return set()
+        # 仅处理直接从计数器按 namespace 聚合的列，不推断关联或比率的历史身份。
+        if self.federated_resource_filter is not None:
             return set()
         if any(f.resource_type in {"service", "ingress"} for f in self.filter.filters.values()):
             return set()

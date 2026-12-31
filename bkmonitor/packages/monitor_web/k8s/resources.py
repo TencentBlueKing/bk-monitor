@@ -713,7 +713,6 @@ class ListK8SResources(K8sOverviewResource):
                 and page == 1
                 and validated_request_data.get("page_type") == "scrolling"
                 and resource_meta.resource_field == "namespace"
-                and validated_request_data["method"] == "sum"
                 and scenario in {"network", "performance"}
                 else None
             ),

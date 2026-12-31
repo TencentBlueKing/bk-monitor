@@ -14,6 +14,7 @@ import re
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from threading import BoundedSemaphore
+from collections.abc import Iterable
 from typing import Any
 
 import arrow
@@ -248,9 +249,9 @@ def _confirmed_table_ids(response) -> set[str] | None:
 _history_pool_slot = BoundedSemaphore(1)
 
 
-def query_history_windows(bk_biz_id, promql, windows, workers):
-    """限制预取数量，按时间从近到远交付结果，避免较早的值覆盖最新值。"""
-    workers = min(workers, len(windows), 4)
+def query_history_windows(bk_biz_id, promql, windows: Iterable[tuple[int, int]], workers: int):
+    """限制预取数量，按时间从近到远交付结果，避免较早的值覆盖最新值。windows 可为生成器，按需惰性消费。"""
+    workers = min(workers, 4)
     if workers <= 1 or not _history_pool_slot.acquire(blocking=False):
         for start, end in windows:
             yield query_k8s_promql_series(bk_biz_id=bk_biz_id, promql=promql, start_time=start, end_time=end)
