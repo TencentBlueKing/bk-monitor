@@ -57,7 +57,7 @@ export const SHIELD_DESCRIPTION_MAX_LENGTH = 100;
 
 export interface IssueShieldFieldHandle {
   reset: () => void;
-  validate: () => boolean;
+  validate: (stateOverride?: IssueShieldFormState) => boolean;
 }
 
 /** 创建默认屏蔽表单状态 */
@@ -252,12 +252,13 @@ export default defineComponent({
     }
 
     /** 校验屏蔽结束时间 */
-    function validate() {
-      if (!props.modelValue?.enabled) {
+    function validate(stateOverride?: IssueShieldFormState) {
+      const state = stateOverride ?? props.modelValue;
+      if (!state?.enabled) {
         errorMessage.value = '';
         return true;
       }
-      const endTime = props.modelValue.end_time;
+      const endTime = state.end_time;
       const now = Math.floor(Date.now() / 1000);
       if (!endTime || endTime <= now) {
         errorMessage.value = t('屏蔽结束时间需晚于当前时间');

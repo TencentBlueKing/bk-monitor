@@ -113,20 +113,25 @@ export default defineComponent({
     }
 
     // 屏蔽结束时间默认跟随 Issue 预期解决时间；用户手动调整后保持独立
-    watch(expectedResolveTime, value => {
+    function syncAutoShieldEndTime(value: null | number = expectedResolveTime.value) {
       if (shieldState.value.end_time_manual) return;
       if (shieldState.value.end_time === value) return;
       shieldState.value = {
         ...shieldState.value,
         end_time: value,
       };
+    }
+
+    watch(expectedResolveTime, value => {
+      syncAutoShieldEndTime(value);
     });
 
     /** 校验新建 Issue 表单 */
     function validate() {
       const deadlineValid = deadlineRef?.validate() ?? false;
       if (!deadlineValid) return false;
-      return shieldRef?.validate() ?? true;
+      syncAutoShieldEndTime();
+      return shieldRef?.validate?.(shieldState.value) ?? true;
     }
 
     /** 重置新建 Issue 表单 */
