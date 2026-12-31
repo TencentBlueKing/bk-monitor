@@ -29,8 +29,10 @@ import { Component as tsc } from 'vue-tsx-support';
 import { loadApp, mount, unmount } from '@blueking/bk-weweb';
 import EventDetailSlider from 'fta-solutions/pages/event/event-detail/event-detail-slider';
 import { random } from 'monitor-common/utils';
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
 
 import { getAiWhaleHandle } from '../../components/ai-whale/ai-whale-bridge';
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 
 import type { IShowDetail } from 'fta-solutions/pages/event/event-table';
 
@@ -50,7 +52,7 @@ export default class IncidentDetail extends tsc<{ id: string }> {
   randomKey = `trace_${random(4)}`;
   unmountCallback: () => void;
   get incidentDetailHost() {
-    return process.env.NODE_ENV === 'development' ? `http://${process.env.devHost}:7002` : location.origin;
+    return getAppOrigin('trace');
   }
   get incidentDetailUrl() {
     return process.env.NODE_ENV === 'development'
@@ -77,6 +79,7 @@ export default class IncidentDetail extends tsc<{ id: string }> {
     }
   }
   async mounted() {
+    if (process.env.NODE_ENV === 'development' && !(await waitForDevApp(this, 'trace'))) return;
     const data = {
       host: this.incidentDetailHost,
       parentRoute: '/trace/',

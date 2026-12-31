@@ -1,6 +1,5 @@
 const CopyPlugin = require('copy-webpack-plugin');
 const fs = require('node:fs');
-const net = require('node:net');
 const { availableParallelism } = require('node:os');
 const path = require('node:path');
 const webpack = require('webpack');
@@ -11,36 +10,6 @@ const { transformAppDir, transformDistDir } = require('./webpack/utils');
 
 const devProxyUrl = 'http://appdev.bktencent.com:9002';
 const devHost = 'appdev.bktencent.com';
-const devPort = 7001;
-/** 主应用 7001，子应用跨端口请求需要这些 CORS 头；尤其是 axios 注入的 traceparent */
-const getDevCorsHeaders = (host, port) => ({
-  'Access-Control-Allow-Origin': `http://${host}:${port}`,
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, PATCH, OPTIONS',
-  'Access-Control-Allow-Headers':
-    'traceparent, x-csrftoken, cookie, x-requested-with, source-app, authorization, content-type, accept, accept-encoding, accept-language, cache-control, pragma, origin, referer, user-agent, dnt',
-  'Access-Control-Allow-Credentials': true,
-});
-
-const applyDevCorsHeaders = (target, headers) => {
-  for (const [key, value] of Object.entries(headers)) {
-    target[key.toLowerCase()] = value;
-  }
-};
-
-/** OPTIONS 预检不能转发给后端：后端 Allow-Headers 不含 traceparent，浏览器会直接拦请求 */
-const handleDevCorsPreflight = headers => (req, res, next) => {
-  if (req.method === 'OPTIONS') {
-    for (const [key, value] of Object.entries(headers)) {
-      res.setHeader(key, value);
-    }
-    res.statusCode = 204;
-    res.setHeader('Content-Length', '0');
-    res.end();
-    return;
-  }
-  next();
-};
-
 /** trace Worker 源码以字符串打入主 bundle，运行时通过 Blob URL 创建 Worker */
 const setupTraceWorkerWebpack = config => {
   const workerRawRule = {
@@ -65,48 +34,11 @@ const setupDexieDedupeWebpack = config => {
 };
 
 const AUTH_HEADER_NAMES = new Set(['cookie', 'x-csrftoken']);
-/** 主应用 7001；weweb 子应用同时跑时各占一个固定口 */
-const DEV_APP_PORTS = {
-  trace: 7002,
-  apm: 7003,
-  fta: 7004,
-};
 const localSettingsPath = path.resolve(__dirname, './local.settings.js');
 
 // 会话和 CSRF Token 由浏览器提供，代理配置不能覆盖两者。
 const omitAuthHeaders = (headers = {}) =>
   Object.fromEntries(Object.entries(headers).filter(([key]) => !AUTH_HEADER_NAMES.has(key.toLowerCase())));
-
-/** 重启时等旧进程释放首选端口，不往后换口（weweb 宿主写死了 7001/7002） */
-const waitForPreferredPort = (port, host, timeoutMs = 5000) =>
-  new Promise((resolve, reject) => {
-    const started = Date.now();
-    const attempt = () => {
-      const server = net.createServer();
-      server.unref();
-      server.once('error', err => {
-        if (err.code !== 'EADDRINUSE') {
-          reject(err);
-          return;
-        }
-        if (Date.now() - started >= timeoutMs) {
-          reject(
-            Object.assign(new Error(`listen EADDRINUSE: address already in use ${host}:${port}`), {
-              code: 'EADDRINUSE',
-              address: host,
-              port,
-            })
-          );
-          return;
-        }
-        setTimeout(attempt, 150);
-      });
-      server.listen({ port, host }, () => {
-        server.close(closeErr => (closeErr ? reject(closeErr) : resolve(port)));
-      });
-    };
-    attempt();
-  });
 
 module.exports = async (baseConfig, { production, app }) => {
   await ensureApmVue3ForVue2(app, production);
@@ -139,47 +71,28 @@ module.exports = async (baseConfig, { production, app }) => {
   if (!production) {
     const { resolveDevProxy } = require('./webpack/dev-proxy');
     const local = fs.existsSync(localSettingsPath) ? require(localSettingsPath) : {};
-    const devConfig = { host: devHost, port: devPort, devProxyUrl, ...resolveDevProxy(local) };
-    const corsHeaders = getDevCorsHeaders(devConfig.host, devConfig.port);
-    // 固定端口，被占用则短等，不换口
-    const preferredPort = DEV_APP_PORTS[app] || devConfig.port;
-    const activePort = await waitForPreferredPort(preferredPort, devConfig.host);
-    config.devServer = {
-      port: activePort,
+    const { createDevServer } = require('./webpack/dev-server-registry');
+    const devConfig = { host: devHost, devProxyUrl, ...resolveDevProxy(local) };
+    const proxies = ['proxy', 'logProxy', 'tenantProxy']
+      .map(key => devConfig[key])
+      .filter(item => item?.target)
+      .map(item => ({
+        ...item,
+        headers: omitAuthHeaders(item.headers),
+        proxyTimeout: 5 * 60 * 1000,
+        timeout: 5 * 60 * 1000,
+      }));
+    const server = await createDevServer({
+      app,
       host: devConfig.host,
-      allowedHosts: [devConfig.host],
-      server: 'http',
-      proxy: ['proxy', 'logProxy', 'tenantProxy'] // 监控平台、日志平台、租户平台代理配置
-        .map(key => {
-          const proxyItem = devConfig[key];
-          if (!proxyItem?.target) return undefined;
-          const prevOnProxyRes = proxyItem.onProxyRes;
-          return {
-            ...proxyItem,
-            headers: omitAuthHeaders(proxyItem.headers),
-            proxyTimeout: 5 * 60 * 1000,
-            timeout: 5 * 60 * 1000,
-            onProxyRes: (proxyRes, req, res) => {
-              applyDevCorsHeaders(proxyRes.headers, corsHeaders);
-              prevOnProxyRes?.(proxyRes, req, res);
-            },
-          };
-        })
-        .filter(Boolean),
+      port: devConfig.port,
+      appPorts: devConfig.appPorts,
+      proxies,
+    });
+    config.devServer = {
+      ...server,
       client: {
         overlay: false,
-      },
-      headers: corsHeaders,
-      // 必须插在 http-proxy-middleware 之前，否则 OPTIONS 会被转发到测试环境
-      setupMiddlewares: middlewares => {
-        const proxyIndex = middlewares.findIndex(item => item.name === 'http-proxy-middleware');
-        const corsMiddleware = { name: 'dev-cors-preflight', middleware: handleDevCorsPreflight(corsHeaders) };
-        if (proxyIndex === -1) {
-          middlewares.unshift(corsMiddleware);
-        } else {
-          middlewares.splice(proxyIndex, 0, corsMiddleware);
-        }
-        return middlewares;
       },
       open: false,
       static: [],
@@ -200,7 +113,7 @@ module.exports = async (baseConfig, { production, app }) => {
           env: {
             NODE_ENV: JSON.stringify('development'),
             proxyUrl: JSON.stringify(devConfig.devProxyUrl),
-            devUrl: JSON.stringify(`${devConfig.host}:${activePort}`),
+            devUrl: JSON.stringify(`${devConfig.host}:${server.port}`),
             devHost: JSON.stringify(`${devConfig.host}`),
             defaultBizId: JSON.stringify(`${devConfig.defaultBizId || 2}`),
             APP: JSON.stringify(`${app}`),

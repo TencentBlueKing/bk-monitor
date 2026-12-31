@@ -27,6 +27,8 @@ import { Component } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import '@blueking/bk-weweb';
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 
 import './alarm-shield.scss';
 
@@ -34,8 +36,9 @@ const wewebId = 'alarmShield';
 Component.registerHooks(['beforeRouteLeave']);
 @Component
 export default class TraceRetrieval extends tsc<object> {
+  appReady = process.env.NODE_ENV !== 'development';
   get alarmShieldHost() {
-    return process.env.NODE_ENV === 'development' ? `http://${process.env.devHost}:7002` : location.origin;
+    return getAppOrigin('trace');
   }
   get alarmShieldUrl() {
     return process.env.NODE_ENV === 'development'
@@ -51,17 +54,22 @@ export default class TraceRetrieval extends tsc<object> {
   beforeRouteLeave(_to, _fromm, next) {
     next();
   }
+  async mounted() {
+    if (process.env.NODE_ENV === 'development') this.appReady = await waitForDevApp(this, 'trace', wewebId);
+  }
   render() {
     return (
       <div class='alarm-shield-wrap'>
-        <bk-weweb
-          id={wewebId}
-          class='alarm-shield-wrap-iframe'
-          data={this.alarmShieldData}
-          setShadowDom={true}
-          showSourceCode={true}
-          url={this.alarmShieldUrl}
-        />
+        {this.appReady && (
+          <bk-weweb
+            id={wewebId}
+            class='alarm-shield-wrap-iframe'
+            data={this.alarmShieldData}
+            setShadowDom={true}
+            showSourceCode={true}
+            url={this.alarmShieldUrl}
+          />
+        )}
       </div>
     );
   }

@@ -26,14 +26,18 @@
 import { Component } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
+
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 import '@blueking/bk-weweb';
 
 const wewebId = 'report';
 Component.registerHooks(['beforeRouteLeave']);
 @Component
 export default class TraceNewReport extends tsc<object> {
+  appReady = process.env.NODE_ENV !== 'development';
   get newReportHost() {
-    return process.env.NODE_ENV === 'development' ? `http://${process.env.devHost}:7002` : location.origin;
+    return getAppOrigin('trace');
   }
   get newReportUrl() {
     return process.env.NODE_ENV === 'development'
@@ -46,16 +50,21 @@ export default class TraceNewReport extends tsc<object> {
       parentRoute: '/trace/',
     });
   }
+  async mounted() {
+    if (process.env.NODE_ENV === 'development') this.appReady = await waitForDevApp(this, 'trace', wewebId);
+  }
   render() {
     return (
       <div>
-        <bk-weweb
-          id={wewebId}
-          data={this.newReportData}
-          setShadowDom={true}
-          showSourceCode={true}
-          url={this.newReportUrl}
-        />
+        {this.appReady && (
+          <bk-weweb
+            id={wewebId}
+            data={this.newReportData}
+            setShadowDom={true}
+            showSourceCode={true}
+            url={this.newReportUrl}
+          />
+        )}
       </div>
     );
   }

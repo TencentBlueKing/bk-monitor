@@ -23,10 +23,14 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+
 import { Component } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { unmount } from '@blueking/bk-weweb';
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
+
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 
 import './rotation.scss';
 
@@ -34,8 +38,9 @@ const wewebId = 'trace';
 Component.registerHooks(['beforeRouteLeave']);
 @Component
 export default class Rotation extends tsc<object> {
+  appReady = process.env.NODE_ENV !== 'development';
   get rotationHost() {
-    return process.env.NODE_ENV === 'development' ? `http://${process.env.devHost}:7002` : location.origin;
+    return getAppOrigin('trace');
   }
   get rotationUrl() {
     return process.env.NODE_ENV === 'development'
@@ -52,17 +57,22 @@ export default class Rotation extends tsc<object> {
     unmount(wewebId);
     next();
   }
+  async mounted() {
+    if (process.env.NODE_ENV === 'development') this.appReady = await waitForDevApp(this, 'trace', wewebId);
+  }
   render() {
     return (
       <div class='rotation-wrap'>
-        <bk-weweb
-          id={wewebId}
-          class='rotation-iframe'
-          data={this.rotationData}
-          setShadowDom={true}
-          showSourceCode={true}
-          url={this.rotationUrl}
-        />
+        {this.appReady && (
+          <bk-weweb
+            id={wewebId}
+            class='rotation-iframe'
+            data={this.rotationData}
+            setShadowDom={true}
+            showSourceCode={true}
+            url={this.rotationUrl}
+          />
+        )}
       </div>
     );
   }

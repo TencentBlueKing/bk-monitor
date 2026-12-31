@@ -1,6 +1,8 @@
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createInterface } = require('node:readline');
+const { stripVTControlCharacters } = require('node:util');
 
 const PKG_DIR = path.resolve(__dirname, '../apm-vue3-for-vue2');
 const DIST_JS = path.resolve(PKG_DIR, 'dist/index.js');
@@ -15,6 +17,7 @@ const LOCK_TIMEOUT_MS = 10 * 60 * 1000;
 const LOCK_POLL_MS = 300;
 /** Vue3 独立工程 / 移动端不会解析 monitor-ui 里的 Vue2 宿主容器，跳过以免白等一次 Vite */
 const SKIP_APPS = new Set(['trace', 'mobile']);
+let firstWatchBuild;
 
 const hasDist = () =>
   [DIST_JS, DIST_CSS, DIST_AI_WHALE, DIST_LLM_SESSION, DIST_PROFILING].every(file => fs.existsSync(file));
@@ -81,7 +84,7 @@ const releaseLock = () => {
 const spawnPnpm = (script, { sync, envNodeEnv }) => {
   const options = {
     cwd: WEBPACK_ROOT,
-    stdio: 'inherit',
+    stdio: sync ? 'inherit' : ['inherit', 'pipe', 'inherit'],
     shell: process.platform === 'win32',
     env: { ...process.env, NODE_ENV: envNodeEnv },
   };
@@ -112,9 +115,24 @@ const waitForDist = async ({ hasExited } = {}) => {
   }
 };
 
+// 已有 dist 时宿主可以提前开始编译。透传原始输出，只在本终端的 Vite 首次输出构建摘要后通知宿主。
+function forwardWatchOutput(input, output = process.stdout) {
+  input.pipe(output, { end: false });
+  return new Promise(resolve => {
+    const lines = createInterface({ input });
+    lines.on('line', line => {
+      if (!/^built in \d+ms\.$/.test(stripVTControlCharacters(line).trim())) return;
+      lines.close();
+      input.resume();
+      resolve();
+    });
+  });
+}
+
 const startWatch = () => {
   console.info('[ensure] watching @blueking/apm-vue3-for-vue2 (development) …');
   const child = spawnPnpm('dev:apm-vue3-for-vue2', { sync: false, envNodeEnv: 'development' });
+  firstWatchBuild = forwardWatchOutput(child.stdout);
   let exited = false;
   child.once('exit', () => {
     exited = true;
@@ -175,4 +193,4 @@ const ensureApmVue3ForVue2 = async (app, production) => {
   await ensureDevelopment();
 };
 
-module.exports = { ensureApmVue3ForVue2 };
+module.exports = { ensureApmVue3ForVue2, forwardWatchOutput, getFirstWatchBuild: () => firstWatchBuild };

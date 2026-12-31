@@ -27,6 +27,8 @@ import { Component, Prop, Ref } from 'vue-property-decorator';
 import { Component as tsc } from 'vue-tsx-support';
 
 import { loadApp, mount, unmount } from '@blueking/bk-weweb';
+import { getAppOrigin } from 'monitor-common/utils/app-origin';
+import { waitForDevApp } from '../../utils/wait-for-dev-app';
 
 import introduce from '../../common/introduce';
 import GuidePage from '../../components/guide-page/guide-page';
@@ -47,7 +49,7 @@ export default class Host extends tsc<object> {
   @Ref('hostApp') hostApp: HTMLElement;
   unmountCallback: () => void;
   get hostHost() {
-    return process.env.NODE_ENV === 'development' ? `http://${process.env.devHost}:7002` : location.origin;
+    return getAppOrigin('trace');
   }
   get hostUrl() {
     const baseUrl =
@@ -92,6 +94,7 @@ export default class Host extends tsc<object> {
   }
   async mounted() {
     if (this.showGuidePage) return;
+    if (process.env.NODE_ENV === 'development' && !(await waitForDevApp(this, 'trace', hostAppId))) return;
     await loadApp({
       url: this.hostUrl,
       id: hostAppId,

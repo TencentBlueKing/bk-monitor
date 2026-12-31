@@ -26,6 +26,11 @@
 
 // 反馈 弹窗 相关的词条
 export default {
+  '当前工作区的 {app} 子应用尚未启动': 'The {app} app is not running in this workspace yet.',
+  无法查询本地开发服务: 'Unable to check local development servers',
+  服务就绪后会自动加载此页面: 'This page will load automatically when the server is ready.',
+  复制启动命令: 'Copy start command',
+  请手动复制启动命令: 'Please copy the start command manually.',
   '空间目录加载中，请稍后重试': 'The space directory is loading. Please try again shortly.',
   '部分空间未能确认，请重试': 'Some spaces could not be verified. Please retry.',
   '空间目录加载失败，请刷新页面重试': 'Failed to load the space directory. Refresh the page to retry.',

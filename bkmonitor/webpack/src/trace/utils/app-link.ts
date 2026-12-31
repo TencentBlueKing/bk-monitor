@@ -23,17 +23,12 @@
  * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
  * IN THE SOFTWARE.
  */
+
+import { getDevAppPath } from 'monitor-common/utils/app-origin';
 import { isAidevEmbed } from 'monitor-common/utils/global-feature-map';
 import { getUrlHashValue } from 'monitor-common/utils/url';
 
 type TargetApp = 'apm' | 'monitor' | 'trace';
-
-/** 开发环境各应用的固定端口，与 webpack.config.js 一致 */
-const DEV_APP_PORTS: Record<TargetApp, string> = {
-  monitor: '7001',
-  trace: '7002',
-  apm: '7003',
-};
 
 /** 跳转时需要带上当前时间范围的页面，值是目标页面接收时间的参数名 */
 const TIME_RANGE_KEYS: Record<string, [string, string]> = {
@@ -89,8 +84,7 @@ export function getAppLink(hash: string, { withTimeRange = true } = {}): string 
     if (targetApp !== 'monitor') path = path.slice(targetApp.length + 1);
     if (targetApp !== window.source_app) {
       if (process.env.NODE_ENV === 'development') {
-        url.port = DEV_APP_PORTS[targetApp];
-        url.pathname = '/';
+        url.pathname = getDevAppPath(targetApp === 'monitor' ? 'pc' : targetApp);
       } else {
         // 子应用部署在站点根目录下的 apm/、trace/
         const sitePath = (window.site_url || '/').replace(/\/$/, '');

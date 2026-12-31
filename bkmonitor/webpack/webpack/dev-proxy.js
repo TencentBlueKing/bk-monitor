@@ -11,6 +11,7 @@ const MONITOR_ROUTES = [
   '/query-api',
   '/ai_agent',
   '/ai_whale',
+  '/rum',
 ];
 
 function resolveDevProxy(local) {
