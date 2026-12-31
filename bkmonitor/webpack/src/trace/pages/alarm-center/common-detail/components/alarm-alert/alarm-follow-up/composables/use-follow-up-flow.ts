@@ -245,6 +245,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     selectedId.value = '';
     selectedIssue.value = null;
     submit.clearSubmitError();
+    submit.resetCreateRequestId();
   }
 
   /** 摘要态点击「新建 Issue」：弹出继续新建确认弹窗 */
@@ -333,6 +334,9 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
   /** 跟进方式切换 */
   function handleFormModeChange(mode: string) {
     if (mode === 'create' || mode === 'link') {
+      if (mode !== followMode.value) {
+        submit.resetCreateRequestId();
+      }
       followMode.value = mode;
       submit.clearSubmitError();
     }
@@ -389,15 +393,14 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
   /** 确认关联 / 新建 Issue */
   async function handleConfirm(
     validateSelection: () => boolean,
-    getCreateFormData?: () => CreateIssueFormData | null,
-    getCreateRequestKey?: () => string
+    getCreateFormData?: () => CreateIssueFormData | null
   ) {
     if (submit.submitLoading.value || related.relatedLoading.value || !related.alertFound.value) return;
     if (followMode.value === 'create') {
       if (!validateSelection()) return;
       const formData = getCreateFormData?.();
       if (!formData) return;
-      await submit.submitCreate(formData, buildCreateDisplayInfo(formData), getCreateRequestKey?.() ?? '');
+      await submit.submitCreate(formData, buildCreateDisplayInfo(formData));
       return;
     }
     if (!selectedId.value) {
@@ -446,6 +449,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
         related.cancelRequest();
         shields.cancelRequest();
         submit.hideResult();
+        submit.resetCreateRequestId();
       }
     },
     { immediate: true }

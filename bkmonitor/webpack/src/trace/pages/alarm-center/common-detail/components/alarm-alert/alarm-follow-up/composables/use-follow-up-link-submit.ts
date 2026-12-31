@@ -72,21 +72,17 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   const resultShieldError = shallowRef<null | string>(null);
   /** 跟进提交失败状态（控制失败提示框与重试按钮） */
   const submitError = shallowRef(false);
-  /** 新建 Issue 幂等键（仅同一表单失败重试沿用，放弃或修改后重置） */
+  /** 新建 Issue 幂等键（创建会话内复用，创建成功或重置/放弃会话后清空） */
   let createRequestId = '';
-  /** 上一次新建提交的表单签名 */
-  let lastCreateRequestKey = '';
 
   /** 清空新建 Issue 幂等键 */
   function resetCreateRequestId() {
     createRequestId = '';
-    lastCreateRequestKey = '';
   }
 
-  /** 关闭失败提示并重置本次幂等键 */
+  /** 关闭失败提示（保留幂等键，等待重试或会话重置） */
   function clearSubmitError() {
     submitError.value = false;
-    resetCreateRequestId();
   }
 
   /**
@@ -125,22 +121,12 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     });
   }
 
-  /** 获取本次新建 Issue 的幂等键（同一表单重试复用，内容变化则重新生成） */
-  function getCreateRequestId(retryKey: string): string {
-    if (!createRequestId || lastCreateRequestKey !== retryKey) {
+  /** 获取创建会话内的幂等键；结果未知期间重试始终复用同一 ID */
+  function getCreateRequestId(): string {
+    if (!createRequestId) {
       createRequestId = generateClientRequestId();
-      lastCreateRequestKey = retryKey;
     }
     return createRequestId;
-  }
-
-  /** 构造新建 Issue 表单签名，用于判断是否为同一次提交重试 */
-  function buildCreateRequestKey(data: CreateIssueFormData): string {
-    return JSON.stringify({
-      expected_resolve_time: data.expected_resolve_time,
-      remind_receivers: data.remind_receivers,
-      shield: data.shield,
-    });
   }
 
   /** 新建 Issue 失败提示 */
@@ -191,20 +177,15 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   }
 
   /** 从告警新建 Issue */
-  async function submitCreate(
-    data: CreateIssueFormData,
-    displayInfo?: CreateIssueDisplayInfo,
-    requestKey?: string
-  ) {
+  async function submitCreate(data: CreateIssueFormData, displayInfo?: CreateIssueDisplayInfo) {
     if (submitLoading.value) return;
     submitError.value = false;
     submitLoading.value = true;
     try {
-      const retryKey = requestKey || buildCreateRequestKey(data);
       const payload: CreateIssueRequest = {
         bk_biz_id: Number(props.bizId),
         alert_id: props.alertId,
-        client_request_id: getCreateRequestId(retryKey),
+        client_request_id: getCreateRequestId(),
         expected_resolve_time: data.expected_resolve_time,
         remind_receivers: data.remind_receivers.map(({ type, id }) => ({ type, id })),
         shield: data.shield,
@@ -331,6 +312,7 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     resultShieldError,
     submitError,
     clearSubmitError,
+    resetCreateRequestId,
     submitCreate,
     submitLink,
     hideResult,
