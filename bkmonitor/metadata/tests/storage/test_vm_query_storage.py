@@ -24,9 +24,30 @@ from metadata.task.constants import BKBASE_V4_KIND_STORAGE_CONFIGS
 from metadata.task.tenant import _init_bkbase_cluster
 
 
+@pytest.fixture
+def consul_storage(mocker):
+    values = {}
+    consul = mocker.patch("metadata.models.storage.consul_tools.HashConsul").return_value
+    consul.put.side_effect = lambda key, value: values.update({key: value})
+    yield values
+    consul.list_keys.assert_not_called()
+    consul.delete.assert_not_called()
+
+
+@pytest.mark.django_db(databases="__all__")
+def test_consul_refresh_preserves_historical_storage(consul_storage):
+    key = f"{ClusterInfo.CONSUL_PREFIX_PATH}/999999999"
+    consul_storage[key] = {"address": "http://historical.invalid:8480"}
+
+    ClusterInfo.refresh_consul_storage_config()
+
+    assert consul_storage[key] == {"address": "http://historical.invalid:8480"}
+    assert ClusterInfo.CONSUL_VERSION_PATH in consul_storage
+
+
 @pytest.mark.django_db(databases="__all__")
 @pytest.mark.parametrize("update", [False, True])
-def test_vm_storage_refresh_and_removal(mocker, settings, update):
+def test_vm_storage_refresh_and_removal(mocker, settings, update, consul_storage):
     settings.SYNC_BKBASE_CLUSTER_INFO_UPDATE = update
     vm = next(config for config in BKBASE_V4_KIND_STORAGE_CONFIGS if config["cluster_type"] == ClusterInfo.TYPE_VM)
     mocker.patch("metadata.task.bkbase.BKBASE_V4_KIND_STORAGE_CONFIGS", [vm])
@@ -69,10 +90,13 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
     def refresh():
         sync_all_bkbase_cluster_info.__wrapped__()
         ClusterInfo.refresh_redis_storage_config()
+        ClusterInfo.refresh_consul_storage_config()
 
     def storage(tenant):
         cluster = ClusterInfo.objects.get(bk_tenant_id=tenant, cluster_type=ClusterInfo.TYPE_VM, cluster_name="shared")
-        return json.loads(client.get(f"{ClusterInfo.REDIS_PREFIX_KEY}:{cluster.pk}"))
+        value = json.loads(client.get(f"{ClusterInfo.REDIS_PREFIX_KEY}:{cluster.pk}"))
+        assert consul_storage[f"{ClusterInfo.CONSUL_PREFIX_PATH}/{cluster.pk}"] == value
+        return value
 
     def check_auth(expected_write):
         published = storage("a")
@@ -82,6 +106,7 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
         assert set(cluster.default_settings) == {"retention_time", "bk_biz_id"}
 
     refresh()
+    assert ClusterInfo.CONSUL_VERSION_PATH in consul_storage
     check_auth(original)
     first = storage("a")
     assert first["address"] == "http://write.invalid:8480"
@@ -143,7 +168,7 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
 
 
 @pytest.mark.django_db(databases="__all__")
-def test_optional_coverage_by_tenant_and_host(mocker, settings):
+def test_optional_coverage_by_tenant_and_host(mocker, settings, consul_storage):
     settings.ENABLE_MULTI_TENANT_MODE = True
     vm = next(config for config in BKBASE_V4_KIND_STORAGE_CONFIGS if config["cluster_type"] == ClusterInfo.TYPE_VM)
     mocker.patch("metadata.task.bkbase.BKBASE_V4_KIND_STORAGE_CONFIGS", [vm])
@@ -188,10 +213,16 @@ def test_optional_coverage_by_tenant_and_host(mocker, settings):
     def refresh():
         sync_all_bkbase_cluster_info.__wrapped__()
         ClusterInfo.refresh_redis_storage_config()
+        ClusterInfo.refresh_consul_storage_config()
         configs = {
             c.bk_tenant_id: json.loads(client.get(f"{ClusterInfo.REDIS_PREFIX_KEY}:{c.pk}"))["vm_query"]
             for c in ClusterInfo.objects.filter(cluster_type=ClusterInfo.TYPE_VM, cluster_name="s1")
         }
+        for cluster in ClusterInfo.objects.filter(cluster_type=ClusterInfo.TYPE_VM, cluster_name="s1"):
+            assert (
+                consul_storage[f"{ClusterInfo.CONSUL_PREFIX_PATH}/{cluster.pk}"]["vm_query"]
+                == configs[cluster.bk_tenant_id]
+            )
         assert configs["b"]["coverage_by_host"] == {"read.invalid": ["s5"]}
         return configs["a"]
 

@@ -931,45 +931,15 @@ class ClusterInfo(models.Model):
 
     @classmethod
     def refresh_consul_storage_config(cls):
-        """
-        刷新查询模块的table consul配置
-        :return: None
-        """
+        """仅刷新现有集群的查询配置，保留 Consul 中的历史集群键。"""
+        consul = consul_tools.HashConsul()
+        prefix = f"{cls.CONSUL_PREFIX_PATH}/"
+        configs = cls._storage_configs()
+        for cluster_id, value in configs.items():
+            consul.put(key=f"{prefix}{cluster_id}", value=value)
 
-        hash_consul = consul_tools.HashConsul()
-
-        # 1. 获取需要刷新的信息列表
-        info_list = cls.objects.all()
-
-        total_count = info_list.count()
-        logger.debug(f"total find->[{total_count}] es storage info to refresh")
-
-        # 2. 构建需要刷新的字典信息
-        refresh_dict = {}
-        for storage_info in info_list:
-            refresh_dict[storage_info.cluster_id] = storage_info
-
-        # 3. 遍历所有的字典信息并写入至consul
-        for cluster_id, storage_info in list(refresh_dict.items()):
-            consul_path = "/".join([cls.CONSUL_PREFIX_PATH, str(cluster_id)])
-
-            # 根据 schema 生成地址，如果 schema 不是 http 或 https，则默认使用 http
-            schema = storage_info.schema if storage_info.schema in ["http", "https"] else "http"
-
-            hash_consul.put(
-                key=consul_path,
-                value={
-                    "address": f"{schema}://{storage_info.domain_name}:{storage_info.port}",
-                    "username": storage_info.username,
-                    "password": storage_info.password,
-                    "type": storage_info.cluster_type,
-                },
-            )
-            logger.debug(f"consul path->[{consul_path}] is refresh with value->[{refresh_dict}] success.")
-
-        hash_consul.put(key=cls.CONSUL_VERSION_PATH, value={"time": time.time()})
-
-        logger.info(f"all es table info is refresh to consul success count->[{total_count}].")
+        consul.put(key=cls.CONSUL_VERSION_PATH, value={"time": time.time()})
+        logger.info("refreshed storage consul config: count=%s", len(configs))
 
     @staticmethod
     def _format_storage_address(schema: str, host: str, port: int) -> str:
@@ -985,8 +955,8 @@ class ClusterInfo(models.Model):
         return f"{schema}://{host}:{port}"
 
     @classmethod
-    def refresh_redis_storage_config(cls):
-        """全量发布 UQ Storage 配置，清理已删除集群后通知重载。"""
+    def _storage_configs(cls) -> dict[int, dict]:
+        """按租户和集群名补齐 VM 查询入口与查询认证。"""
         storage_by_id = {storage.cluster_id: storage for storage in cls.objects.all()}
         vm_configs = {}
         if any(storage.cluster_type == cls.TYPE_VM for storage in storage_by_id.values()):
@@ -1000,9 +970,7 @@ class ClusterInfo(models.Model):
                 )
                 if (config.origin_config or {}).get("vm_query")
             }
-        redis_client = RedisTools().client
-        expected_keys = {f"{cls.REDIS_PREFIX_KEY}:{cluster_id}" for cluster_id in storage_by_id}
-
+        configs = {}
         for cluster_id, storage in storage_by_id.items():
             schema = storage.schema if storage.schema in ("http", "https") else "http"
             value = {
@@ -1022,6 +990,17 @@ class ClusterInfo(models.Model):
                         "bk_tenant_id": storage.bk_tenant_id,
                         "storage_name": storage.cluster_name,
                     }
+            configs[cluster_id] = value
+        return configs
+
+    @classmethod
+    def refresh_redis_storage_config(cls):
+        """全量发布 UQ Storage 配置，清理已删除集群后通知重载。"""
+        storage_by_id = cls._storage_configs()
+        redis_client = RedisTools().client
+        expected_keys = {f"{cls.REDIS_PREFIX_KEY}:{cluster_id}" for cluster_id in storage_by_id}
+
+        for cluster_id, value in storage_by_id.items():
             # SET 不设 TTL，同时清除旧 Key 可能存在的过期时间。
             redis_client.set(f"{cls.REDIS_PREFIX_KEY}:{cluster_id}", json.dumps(value))
 
