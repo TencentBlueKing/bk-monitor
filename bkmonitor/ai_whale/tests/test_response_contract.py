@@ -133,6 +133,78 @@ def test_bk_incident_get_alert_analysis_result_resource_contract():
     assert serializer.validated_data["mock"] is True
 
 
+def test_bk_incident_workspace_evidence_resources_contract():
+    from api.bk_incident.default import FindAnalysisEvidenceResource, ReadAnalysisEvidenceResource
+
+    find_res = FindAnalysisEvidenceResource()
+    assert find_res.action == "/incident/incident_analysis/find_analysis_evidence/"
+    assert find_res.method == "GET"
+    assert find_res.INSERT_BK_USERNAME_TO_REQUEST_DATA is False
+    assert not find_res.RequestSerializer(data={"bk_biz_id": 2}).is_valid()
+    assert not find_res.RequestSerializer(data={"bk_biz_id": 2, "alert_id": "1", "incident_id": "2"}).is_valid()
+    assert find_res.RequestSerializer(data={"bk_biz_id": 2, "alert_id": "10086", "before": 5}).is_valid()
+
+    read_res = ReadAnalysisEvidenceResource()
+    assert read_res.action == "/incident/incident_analysis/read_analysis_evidence/"
+    assert read_res.method == "GET"
+    assert read_res.INSERT_BK_USERNAME_TO_REQUEST_DATA is False
+    valid_read = read_res.RequestSerializer(
+        data={
+            "bk_biz_id": 2,
+            "incident_id": "9",
+            "workspace_id": "11111111-2222-5333-8444-555555555555",
+            "record_id": "aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee",
+            "record_version": 1,
+        }
+    )
+    assert valid_read.is_valid(), valid_read.errors
+
+
+def test_bk_incident_workspace_evidence_headers_and_space_guard(monkeypatch):
+    from django.conf import settings
+    from rest_framework.exceptions import PermissionDenied
+
+    from api.bk_incident.default import FindAnalysisEvidenceResource
+
+    monkeypatch.setattr(settings, "APP_CODE", "bk_monitorv3", raising=False)
+    monkeypatch.setattr(settings, "SECRET_KEY", "synthetic-app-secret", raising=False)
+    monkeypatch.setattr(settings, "BK_INCIDENT_APIGW_URL", "https://incident.example.test/prod/", raising=False)
+
+    find_res = FindAnalysisEvidenceResource()
+    get_mock = Mock()
+    get_mock.return_value.raise_for_status = Mock()
+    get_mock.return_value.json.return_value = {"result": True, "code": 0, "data": {"records": [], "next_before": None}}
+    monkeypatch.setattr(find_res.session, "get", get_mock)
+
+    out = find_res.request(
+        {
+            "bk_biz_id": 2,
+            "alert_id": "170000000000000123",
+            "bk_tenant_id": "system",
+            "_user_auth": {"bk_ticket": "test-login-cred"},
+        }
+    )
+    assert out == {"records": [], "next_before": None}
+    call_kwargs = get_mock.call_args.kwargs
+    assert call_kwargs["params"] == {"scope_type": "bkcc", "scope_value": "2", "alert_id": "170000000000000123"}
+    assert "bk_username" not in call_kwargs["params"]
+    assert "bk_tenant_id" not in call_kwargs["params"]
+    assert call_kwargs["headers"]["X-Bk-Tenant-Id"] == "system"
+    assert json.loads(call_kwargs["headers"]["x-bkapi-authorization"]) == {
+        "bk_app_code": "bk_monitorv3",
+        "bk_app_secret": "synthetic-app-secret",
+        "bk_ticket": "test-login-cred",
+    }
+
+    monkeypatch.setattr("api.bk_incident.default.extract_gateway_user_auth", lambda *_a, **_kw: {})
+    with pytest.raises(PermissionDenied):
+        find_res.request({"bk_biz_id": 2, "alert_id": "42"})
+
+    monkeypatch.setattr("api.bk_incident.default.bk_biz_id_to_scope_id", lambda _biz: "bcs_100")
+    with pytest.raises(PermissionDenied):
+        find_res.request({"bk_biz_id": -100, "alert_id": "42", "_user_auth": {"bk_ticket": "test-login-cred"}})
+
+
 @pytest.mark.parametrize(
     ("options", "include"),
     [

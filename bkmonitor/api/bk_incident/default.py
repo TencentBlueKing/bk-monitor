@@ -19,12 +19,18 @@ from bkoauth.exceptions import TokenNotExist
 from django.conf import settings
 from django.utils import translation
 from django.utils.translation import gettext_lazy as _
-
+from requests.exceptions import HTTPError, ReadTimeout
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
+from urllib3.exceptions import ReadTimeoutError
 
 from api.bk_incident.client import BKFaraClient
+from api.bk_incident.denoise import DenoiseReadBaseResource
+from api.bk_incident.user_auth import clean_gateway_user_auth, extract_gateway_user_auth
+from bkm_space.api import SpaceApi
 from bkm_space.scope import MONITOR_SCOPE_QUERY_SENTINELS, bk_biz_id_to_scope_id
-from bkmonitor.utils.request import get_request
+from bkmonitor.utils.request import get_request, get_request_tenant_id
+from constants.common import DEFAULT_TENANT_ID
 from constants.issue import (
     SOURCE_ANALYSIS_AIDEV_ACCESS_TOKEN_PLACEHOLDER,
     SOURCE_ANALYSIS_BKAPI_ACCESS_TOKEN_PLACEHOLDER,
@@ -32,7 +38,6 @@ from constants.issue import (
 )
 from core.drf_resource.contrib.api import APIResource
 from core.errors.api import BKAPIError
-from api.bk_incident.denoise import DenoiseReadBaseResource
 
 
 class ListDenoiseDecisionsResource(DenoiseReadBaseResource):
@@ -546,6 +551,136 @@ class GetAlertAnalysisResultResource(IncidentBaseResource):
                 if attrs.get("analysis_id") or attrs["mock"] or not attrs.get(option):
                     attrs.pop(option, None)
             return attrs
+
+
+class IncidentWorkspaceEvidenceBaseResource(IncidentBaseResource):
+    """Workspace 只读证据查询公共基类：携带应用与当前用户双凭证，单例线程安全，不在 Query 注入 bk_username。"""
+
+    INSERT_BK_USERNAME_TO_REQUEST_DATA = False
+    USE_IMPLICIT_USER_AUTH = False
+    TIMEOUT = 8
+
+    @staticmethod
+    def _clean_user_auth(raw_auth) -> dict[str, str]:
+        return clean_gateway_user_auth(raw_auth)
+
+    @staticmethod
+    def _resolve_tenant_id(params: dict) -> str:
+        explicit = str(params.pop("bk_tenant_id", "") or "").strip()
+        if explicit:
+            return explicit
+        biz_id = params.get("bk_biz_id")
+        if isinstance(biz_id, int) and not isinstance(biz_id, bool) and biz_id != 0:
+            try:
+                space = SpaceApi.get_space_detail(bk_biz_id=biz_id)
+                if space and getattr(space, "bk_tenant_id", None):
+                    return str(space.bk_tenant_id)
+            except Exception:  # pylint: disable=broad-except
+                pass
+        req_tenant = get_request_tenant_id(peaceful=True)
+        return str(req_tenant).strip() if req_tenant else DEFAULT_TENANT_ID
+
+    def _build_gateway_headers(self, *, bk_tenant_id: str, user_auth: dict[str, str]) -> dict[str, str]:
+        headers = {
+            "x-bkapi-authorization": json.dumps(
+                {
+                    "bk_app_code": settings.APP_CODE,
+                    "bk_app_secret": settings.SECRET_KEY,
+                    **user_auth,
+                }
+            ),
+            "X-Bk-Tenant-Id": bk_tenant_id,
+        }
+        language = translation.get_language()
+        if language:
+            headers["blueking-language"] = language
+        return headers
+
+    def perform_request(self, validated_request_data):
+        params = dict(validated_request_data)
+        raw_user_auth = params.pop("_user_auth", None)
+        user_auth = self._clean_user_auth(raw_user_auth if raw_user_auth is not None else extract_gateway_user_auth())
+        if not user_auth:
+            raise PermissionDenied("缺少可用于网关验签的当前用户登录凭证")
+
+        bk_tenant_id = self._resolve_tenant_id(params)
+        params = self.convert_bk_biz_id_to_scope_value(params, {})
+        if params.get("scope_type") != "bkcc":
+            raise PermissionDenied("Workspace 只读证据当前仅支持 bkcc 业务空间")
+
+        request_url = self.get_request_url(params)
+        headers = self._build_gateway_headers(bk_tenant_id=bk_tenant_id, user_auth=user_auth)
+        try:
+            response = self.session.get(
+                url=request_url,
+                params=params,
+                headers=headers,
+                verify=False,
+                timeout=self.TIMEOUT,
+            )
+            try:
+                response.raise_for_status()
+            except HTTPError as err:
+                self.report_api_failure_metric(
+                    error_code=getattr(response, "status_code", 0), exception_type="HTTPError"
+                )
+                raise BKAPIError(system_name=self.module_name, url=self.action, result=str(response.text)) from err
+            result_json = response.json()
+        except (ReadTimeout, ReadTimeoutError) as err:
+            self.report_api_failure_metric(error_code=0, exception_type=type(err).__name__)
+            raise BKAPIError(system_name=self.module_name, url=self.action, result=_("接口返回结果超时")) from err
+
+        if not isinstance(result_json, dict):
+            return result_json
+        ret_code = result_json.get("code", -1)
+        self.report_api_request_count_metric(code=ret_code)
+        if result_json.get("result") is False or (not result_json.get("result", True) and ret_code != 0):
+            self.report_api_failure_metric(error_code=ret_code, exception_type=BKAPIError.__name__)
+            raise BKAPIError(system_name=self.module_name, url=self.action, result=result_json)
+        return self.render_response_data(params, result_json.get("data"))
+
+
+class _WorkspaceEvidenceSubjectSerializer(serializers.Serializer):
+    scope_type = serializers.CharField(label="空间类型", required=False, default="bkcc")
+    scope_value = serializers.CharField(label="空间ID", required=False)
+    bk_biz_id = serializers.IntegerField(label="业务ID", required=False)
+    alert_id = serializers.CharField(label="告警ID", required=False, allow_blank=True, max_length=255)
+    incident_id = serializers.CharField(label="故障ID", required=False, allow_blank=True, max_length=64)
+    bk_tenant_id = serializers.CharField(label="租户ID", required=False, allow_blank=True, max_length=64)
+    _user_auth = serializers.DictField(label="用户网关凭证", required=False, write_only=True)
+
+    def validate(self, attrs):
+        for field in ("alert_id", "incident_id", "bk_tenant_id"):
+            val = str(attrs.get(field) or "").strip()
+            if val:
+                attrs[field] = val
+            else:
+                attrs.pop(field, None)
+        if ("alert_id" in attrs) == ("incident_id" in attrs):
+            raise serializers.ValidationError("必须且仅能指定 alert_id 或 incident_id 之一")
+        return attrs
+
+
+class FindAnalysisEvidenceResource(IncidentWorkspaceEvidenceBaseResource):
+    """按告警或故障只读发现 Workspace 已发布证据与判断。"""
+
+    action = "/incident/incident_analysis/find_analysis_evidence/"
+    method = "GET"
+
+    class RequestSerializer(_WorkspaceEvidenceSubjectSerializer):
+        before = serializers.IntegerField(label="分页游标", required=False, min_value=1, max_value=2**63 - 1)
+
+
+class ReadAnalysisEvidenceResource(IncidentWorkspaceEvidenceBaseResource):
+    """按固定版本引用三元组只读回读 Workspace 证据摘要。"""
+
+    action = "/incident/incident_analysis/read_analysis_evidence/"
+    method = "GET"
+
+    class RequestSerializer(_WorkspaceEvidenceSubjectSerializer):
+        workspace_id = UUIDStringField(label="协作空间ID", required=True)
+        record_id = UUIDStringField(label="记录ID", required=True)
+        record_version = serializers.IntegerField(label="记录版本", required=True, min_value=1, max_value=2**31 - 1)
 
 
 class GetPanelDetailResource(IncidentBaseResource):

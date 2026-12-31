@@ -991,14 +991,22 @@ def create_chat_completion(
         )
         # 复杂原图回到模型时仍需完整的工具上下文。
         inline_obs_tools = []
+        workspace_tools = []
         if getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True) and bk_biz_id is not None:
             inline_obs_tools = build_inline_observability_tools(
                 bk_biz_id=bk_biz_id,
                 evidence_store=evidence_store,
                 followup_context=effective_followup,
             )
-        extra_tools = [*inline_obs_tools, *mounted_genui_tools]
-        pinned_system_tools = [tool.name for tool in mounted_genui_tools]
+            if not trace_drilldown:
+                from ai_agent.services.workspace_evidence import build_workspace_evidence_tools
+
+                workspace_tools = build_workspace_evidence_tools(
+                    bk_biz_id=bk_biz_id,
+                    followup_context=effective_followup,
+                )
+        extra_tools = [*inline_obs_tools, *workspace_tools, *mounted_genui_tools]
+        pinned_system_tools = [tool.name for tool in (*workspace_tools, *mounted_genui_tools)]
         if agui_history is not None and execute_kwargs.get("stream", False):
             try:
                 from hermes_core.whale import (

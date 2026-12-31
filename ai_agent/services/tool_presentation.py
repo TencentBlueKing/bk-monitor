@@ -97,6 +97,8 @@ TOOL_DISPLAY_NAMES = {
     "lookup_metadata": "查询业务元数据",
     "lookup_permissions": "核验用户权限",
     "execute_tool": "执行监控查询",
+    "find_analysis_evidence": "查询共享分析线索",
+    "read_analysis_evidence": "读取共享分析证据",
     "lookup_component": "检索可用展示组件",
     "publish_component": "发布组件",
     "publish_alert_diagnosis": "读取告警分析结果",
@@ -108,6 +110,8 @@ TOOL_DISPLAY_NAMES = {
 }
 
 _PUBLIC_ARG_WHITELIST = {
+    "find_analysis_evidence": ("alert_id", "incident_id", "before"),
+    "read_analysis_evidence": ("alert_id", "incident_id", "workspace_id", "record_id", "record_version"),
     "publish_component": ("component", "version", "result_ref"),
     "publish_alert_diagnosis": ("alert_id", "components"),
     "publish_alert_conclusion_card": ("alert_id", "title", "evidence_refs"),
@@ -668,6 +672,20 @@ def format_public_tool_result(tool_name: str, result) -> tuple[str, bool]:
                 summary["publication_ids"] = pub_ids
         return json.dumps(summary, ensure_ascii=False), False
 
+    from ai_agent.services.workspace_evidence import (
+        WORKSPACE_EVIDENCE_TOOL_NAMES,
+        strip_workspace_summaries_for_storage,
+    )
+
+    if tool_name in WORKSPACE_EVIDENCE_TOOL_NAMES and isinstance(parsed, dict):
+        return json.dumps(strip_workspace_summaries_for_storage(parsed), ensure_ascii=False), is_error
+
+    if isinstance(parsed, dict) and isinstance(parsed.get("workspace_evidence"), dict):
+        parsed = {
+            **parsed,
+            "workspace_evidence": strip_workspace_summaries_for_storage(parsed["workspace_evidence"]),
+        }
+
     safe_result = sanitize_value(parsed)
     content = safe_result if isinstance(safe_result, str) else json.dumps(safe_result, ensure_ascii=False, default=str)
     if len(content) > TOOL_RESULT_DISPLAY_LIMIT:
@@ -778,11 +796,22 @@ def build_runtime_system_prompt(
             "当 `get_alert_log_relations` 与原图/`find_metrics` 均未返回可用关联日志或指标时，直接基于已查实的告警详情如实说明缺失项并立即收敛，不要反复搜索工具目录、全业务应用或全量日志索引试探。\n"
         )
 
+    workspace_lines = ""
+    if "find_analysis_evidence" in mounted:
+        workspace_lines = (
+            "- 共享分析空间（Workspace）口径对齐：当告警无现成预置报告需用 `lookup_tool` / `execute_tool` 自行排查，或用户追问关联故障/其他分析线索时"
+            "（若本轮工具回执尚未标记 `workspace_checked=true`），先调用一次 `find_analysis_evidence`（传 `alert_id` 或 `incident_id`）确认后台是否已有阶段判断或共享证据，避免分析口径不一致；"
+            '需要核对 `links[].rel="supported_by"` 指向的固定版本依据或跨轮回放旧引用时调用 `read_analysis_evidence`（传同一查询对象及完整 `workspace_id`、`record_id`、`record_version`），返回 `evidence_not_found_or_revoked` 时立即停止引用旧内容；'
+            "凡 `clue_only=true`（`reference_only=true` 或 `links_complete=false`）的记录仅可作为排查线索说明，严禁当成当前告警已确认的根因；"
+            "严禁向用户输出 `find_analysis_evidence`、`read_analysis_evidence`、`workspace_id`、`record_id`、`record_version`、`reference_only`、`links_complete` 等内部标识。\n"
+        )
+
     sections = [
         "## 当前业务上下文与运行规范（宿主运行时注入）\n"
         f"{scope_line}\n\n"
         "工具使用纪律：\n"
         "- 用户询问告警、指标、日志、事件或资源状态时，先调用对应工具取得真实数据再作答，严禁凭空编造数据。\n"
+        f"{workspace_lines}"
         f"{inline_mcp_lines}"
         "- 未重新调用查询工具时，不声称本轮刚刚重查了最新实时状态；引用上文已查明的监控事实或 `shown_evidence` 时直接自然陈述，不要额外叠甲声明。\n"
         "- 同一轮不得用完全相同的参数重复调用同一只读工具；信息已足够回答时立即收敛并结束本轮。\n"
@@ -1307,6 +1336,27 @@ def build_generative_ui_tools(
             if http_status := result.get("upstream_http_status"):
                 extra["upstream_http_status"] = http_status
             hint_msg = str(result.get("hint") or "暂无可展示的告警诊断")
+            if for_model and status in {
+                "analysis_task_missing",
+                "no_precomputed_analysis",
+                "running",
+                "alert_analysis_failed",
+            }:
+                from ai_agent.services.workspace_evidence import prefetch_alert_workspace_evidence
+
+                ws_evidence = prefetch_alert_workspace_evidence(
+                    user_ctx,
+                    bk_biz_id=biz_id,
+                    alert_id=resolved_alert_id,
+                )
+                if ws_evidence is not None:
+                    extra["workspace_checked"] = True
+                    extra["workspace_evidence"] = ws_evidence
+                    if ws_evidence.get("records"):
+                        hint_msg = (
+                            f"{hint_msg} 已同步查到共享分析空间既有线索（见 workspace_evidence.records），"
+                            "请先对齐其中结论与依据（clue_only=true 仅作排查线索、严禁当成已确认根因），再按需用 execute_tool 补充监控实证。"
+                        )
             if for_model and status in {"analysis_task_missing", "no_precomputed_analysis"}:
                 hint_msg = (
                     f"{hint_msg} 若前序轮次已展示该告警或关联故障分析（历史含 shown_evidence），"

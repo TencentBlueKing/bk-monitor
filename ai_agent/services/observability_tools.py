@@ -411,6 +411,7 @@ class CapturedUserContext:
     user: Any
     username: str
     tenant_id: str
+    gateway_user_auth: dict[str, str] | None = None
 
 
 def _parse_strict_biz_id(value: Any) -> int:
@@ -421,6 +422,15 @@ def _parse_strict_biz_id(value: Any) -> int:
     if isinstance(value, str) and _STRICT_INT_RE.fullmatch(value.strip()):
         return int(value.strip())
     raise InlineObservabilityError("invalid_bk_biz_id", "当前会话缺少有效的整数业务 ID")
+
+
+def _capture_gateway_user_auth(request: Any) -> dict[str, str] | None:
+    try:
+        from api.bk_incident.user_auth import extract_gateway_user_auth
+    except Exception:  # pylint: disable=broad-except
+        return None
+    auth_map = extract_gateway_user_auth(request)
+    return dict(auth_map) if auth_map else None
 
 
 def capture_user_context(*, request: Any = None) -> CapturedUserContext | None:
@@ -442,7 +452,12 @@ def capture_user_context(*, request: Any = None) -> CapturedUserContext | None:
     captured = copy(user)
     captured.username = username.strip()
     captured.tenant_id = tenant_id.strip()
-    return CapturedUserContext(user=captured, username=captured.username, tenant_id=captured.tenant_id)
+    return CapturedUserContext(
+        user=captured,
+        username=captured.username,
+        tenant_id=captured.tenant_id,
+        gateway_user_auth=_capture_gateway_user_auth(req),
+    )
 
 
 @contextmanager
