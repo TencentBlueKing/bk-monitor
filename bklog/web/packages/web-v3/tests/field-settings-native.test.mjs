@@ -666,12 +666,26 @@ test('SQL field suggestions match Chinese aliases and insert the raw field name'
   scope.stop();
 });
 
-test('expand JSON disambiguates only duplicate visible aliases and preserves raw keys when disabled', () => {
+test('expand KV shows distinct aliases with raw names only when enabled', () => {
+  const component = loadScriptSetup(new URL('kv-list.vue', root), {
+    getFieldLabel, mapPiniaState: () => ({}), JsonFormatter: {},
+  });
+  const vm = { showFieldAlias: true };
+  const name = field => component.methods.getFieldName.call(vm, field);
+  const field = { field_name: 'a', field_alias: '默认', query_alias: '自定义' };
+  assert.equal(name(field), '自定义(a)');
+  assert.equal(name({ field_name: 'a', field_alias: '默认' }), '默认(a)');
+  assert.equal(name({ ...field, query_alias: 'a' }), 'a');
+  assert.equal(name({ field_name: 'a' }), 'a');
+  vm.showFieldAlias = false;
+  assert.equal(name(field), 'a');
+});
+
+test('expand JSON always uses raw keys regardless of alias settings', () => {
   const perfMeasure = (_, run) => run();
-  const getFieldNameByField = field => vm.showFieldAlias ? getFieldDisplayName(field, vm.names) : field.field_name;
   const component = loadScriptSetup(new URL('../components/result-cell-element/expand-view.vue', root), {
     perfMeasure,
-    getFieldNameByField,
+    TABLE_LOG_FIELDS_SORT_REGULAR: /^_/,
   });
   const vm = {
     ...component.data(),
@@ -682,28 +696,29 @@ test('expand JSON disambiguates only duplicate visible aliases and preserves raw
       { field_name: 'obj', field_alias: '时间' },
       { field_name: 'created', field_type: 'date', field_alias: '时间' },
       { field_name: 'plain' },
+      { field_name: 'same', field_alias: 'same' },
     ],
-    jsonList: { a: 1, obj: { b: 2 }, created: 3, plain: 4 },
+    jsonList: { a: 1, obj: { b: 2 }, created: 3, plain: 4, same: 6 },
     shouldHideExpandableObjectParent: field => field.field_name === 'obj',
     tableRowDeepView: (row, key) => key === 'obj.b' ? row.obj.b : row[key],
   };
   const render = () => component.computed.jsonShowData.call(vm);
-  assert.deepEqual(render(), { '同名(a)': 1, '同名(obj.b)': 2, 时间: 3, plain: 4 });
+  const sorted = component.computed.kvListData.call({
+    totalFields: [{ field_name: 'b', query_alias: 'a' }, { field_name: 'a', field_alias: 'z' }],
+    kvShowFieldsList: ['b', 'a'],
+    kvShowFieldsSet: new Set(['b', 'a']),
+    showFieldAlias: true,
+  });
+  assert.deepEqual(sorted.map(field => field.field_name), ['a', 'b']);
+  const expected = { a: 1, 'obj.b': 2, created: 3, plain: 4, same: 6 };
+  assert.deepEqual(render(), expected);
   vm.showFieldAlias = false;
-  assert.deepEqual(render(), { a: 1, 'obj.b': 2, created: 3, plain: 4 });
+  vm.jsonShowDataCache = null;
+  assert.deepEqual(render(), expected);
 
-  vm.kvListData.push({ field_name: 'extra', field_alias: '同名(a)' });
-  vm.jsonList.extra = 5;
   vm.showFieldAlias = true;
-  assert.deepEqual(render(), { '同名(a) #2': 1, '同名(obj.b)': 2, 时间: 3, plain: 4, '同名(a)': 5 });
-
   vm.kvListData = [{ field_name: 'a', field_alias: 'ip' }, { field_name: 'ip(a)' }];
-  vm.names = buildDisplayFieldAliasMap([...vm.kvListData, { field_name: 'hidden', field_alias: 'ip' }]);
   vm.jsonList = { a: 1, 'ip(a)': 2 };
-  component.watch.displayFieldAliasMap.call(vm);
-  assert.deepEqual(render(), { 'ip(a) #2': 1, 'ip(a)': 2 });
-
-  vm.names = buildDisplayFieldAliasMap(vm.kvListData);
-  component.watch.displayFieldAliasMap.call(vm);
-  assert.deepEqual(render(), { ip: 1, 'ip(a)': 2 });
+  vm.jsonShowDataCache = null;
+  assert.deepEqual(render(), { a: 1, 'ip(a)': 2 });
 });

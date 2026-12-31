@@ -144,7 +144,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
   // import { getTextPxWidth, TABLE_FOUNT_FAMILY } from '@/shared/lib/util';
   import { copyMessage, getRowFieldValue } from '@/shared/lib/util';
   import JsonFormatter from '@/shared/global/json-formatter.vue';
-  import { getFieldNameByField } from '@/shared/composables/use-field-name';
+  import { getFieldLabel } from '@/shared/lib/field-display';
   import { useTableRowDeepView } from '@/shared/composables/use-table-row-deep-view';
   import { retrieveRowCacheService } from '@/platform/persistence/index';
   import _escape from 'lodash/escape';
@@ -1072,7 +1072,7 @@ import { MessagePlugin as TDesignMessage } from 'tdesign-vue-next';
         return this.fieldItemMapByName[fieldName];
       },
       getFieldName(field) {
-        return getFieldNameByField(field, useApplicationStore());
+        return this.showFieldAlias ? getFieldLabel(field) : field.field_name;
       },
       /** 展开面板字段 KEY 同样应用页面高亮 */
       getHighlightedFieldNameHtml(field) {
