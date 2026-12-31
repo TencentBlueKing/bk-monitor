@@ -15,7 +15,12 @@ from django.conf import settings
 
 from core.drf_resource.exceptions import CustomException
 from kernel_api.rpc import KernelRPCRegistry
-from kernel_api.rpc.functions.admin.common import build_response, get_bk_tenant_id
+from kernel_api.rpc.functions.admin.common import (
+    build_response,
+    get_bk_tenant_id,
+    normalize_pagination,
+    require_bk_tenant_id,
+)
 from metadata import models
 from metadata.models.space.constants import (
     DATA_LABEL_TO_RESULT_TABLE_KEY,
@@ -418,4 +423,110 @@ def refresh_routes(params: dict[str, Any]) -> dict[str, Any]:
         bk_tenant_id=bk_tenant_id,
         data={"query": query, "refresh_results": refresh_results},
         warnings=warnings,
+    )
+
+
+VM_HOSTS = ("select_host", "common_select_host", "strategy_select_host", "history_select_host")
+
+
+def _storage_route(cluster, raw, tenant):
+    row = {**cluster, "published": raw is not None}
+    if raw is None:
+        return row
+    snapshot = json.loads(raw)
+    row.update(
+        type=snapshot.get("type"),
+        address=snapshot.get("address"),
+        authenticated=bool(snapshot.get("username") or snapshot.get("password")),
+    )
+    vm = snapshot.get("vm_query")
+    if vm and vm.get("bk_tenant_id") == tenant:
+        fields = (*VM_HOSTS, "select_port", "storage_name", "bk_biz_id", "coverage_by_host")
+        row["vm_query"] = {key: vm[key] for key in fields if key in vm}
+    return row
+
+
+def _storage_routes(clusters, tenant):
+    if not clusters:
+        return []
+    pipe = RedisTools().client.pipeline(transaction=False)
+    for cluster in clusters:
+        pipe.get(f"{models.ClusterInfo.REDIS_PREFIX_KEY}:{cluster['cluster_id']}")
+    return [_storage_route(cluster, raw, tenant) for cluster, raw in zip(clusters, pipe.execute())]
+
+
+def _clusters(tenant):
+    return (
+        models.ClusterInfo.objects.filter(bk_tenant_id=tenant)
+        .values("cluster_id", "cluster_name", "cluster_type")
+        .order_by("cluster_id")
+    )
+
+
+@KernelRPCRegistry.register(
+    "admin.query_route.storage_list",
+    summary="检索 Redis 集群路由",
+    description="按租户查询集群及已发布的 UQ Storage 地址，包含未发布的集群。",
+    params_schema={
+        "bk_tenant_id": "必填，租户 ID",
+        "cluster_id": "集群 ID",
+        "cluster_name": "集群名包含",
+        "cluster_type": "集群类型",
+        "address": "连接地址或 VM 查询地址包含",
+        "page": "页码",
+        "page_size": "每页条数，默认 20，最多 100",
+    },
+    example_params={"bk_tenant_id": "system", "cluster_type": "victoria_metrics"},
+)
+def storage_list(params):
+    tenant = require_bk_tenant_id(params)
+    page, size = normalize_pagination(params)
+    start = (page - 1) * size
+    clusters = _clusters(tenant)
+    for key in ("cluster_id", "cluster_type", "cluster_name"):
+        if params.get(key):
+            lookup = "cluster_name__icontains" if key == "cluster_name" else key
+            clusters = clusters.filter(**{lookup: params[key]})
+    address = str(params.get("address") or "").strip().lower()
+    if address:
+        # 地址仅存在于快照中。按批读取，匹配后分页。
+        items = []
+        total = 0
+        for offset in range(0, clusters.count(), 100):
+            for row in _storage_routes(list(clusters[offset : offset + 100]), tenant):
+                vm = row.get("vm_query", {})
+                targets = [row.get("address") or ""]
+                targets.extend(f"{vm[h]}:{vm.get('select_port', '')}" for h in VM_HOSTS if vm.get(h))
+                if any(address in target.lower() for target in targets):
+                    if start <= total < start + size:
+                        items.append(row)
+                    total += 1
+    else:
+        total = clusters.count()
+        items = _storage_routes(list(clusters[start : start + size]), tenant)
+    return build_response(
+        operation="query_route.storage_list",
+        func_name="admin.query_route.storage_list",
+        bk_tenant_id=tenant,
+        data={"items": items, "total": total, "page": page, "page_size": size},
+    )
+
+
+@KernelRPCRegistry.register(
+    "admin.query_route.storage_detail",
+    summary="读取 Redis 集群路由",
+    description="按租户及集群 ID 读取已发布的 UQ Storage 配置，不返回认证凭据。",
+    params_schema={"bk_tenant_id": "必填，租户 ID", "cluster_id": "必填，集群 ID"},
+    example_params={"bk_tenant_id": "system", "cluster_id": 1},
+)
+def storage_detail(params):
+    tenant = require_bk_tenant_id(params)
+    cluster = _clusters(tenant).filter(cluster_id=params.get("cluster_id")).first()
+    if not cluster:
+        raise CustomException(message="未找到集群")
+    return build_response(
+        operation="query_route.storage_detail",
+        func_name="admin.query_route.storage_detail",
+        bk_tenant_id=tenant,
+        data=_storage_routes([cluster], tenant)[0],
     )

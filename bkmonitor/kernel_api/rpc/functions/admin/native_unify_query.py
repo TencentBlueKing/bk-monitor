@@ -28,6 +28,8 @@ CONTROL = {
     "bk_tenant_id": {"type": "string", "minLength": 1, "not": {"const": "__all__"}},
     "bk_biz_id": {"type": "integer", "not": {"const": 0}},
     "uq_target": {"type": "string", "minLength": 1, "description": "服务端配置的实例名；省略按空间路由"},
+    "query_flags": {"type": "object", "description": "原样传给 UQ 的 X-Bk-Query-Flags，显式顶层开关优先"},
+    "vm_direct_query": {"type": "boolean", "description": "请求 VM 直查，须实例同时开启；省略走 BKBase"},
     "doris_direct_query": {"type": "boolean", "description": "本次请求的 Doris 直查偏好；省略使用实例默认值"},
     "space_uid": {"type": "string", "description": "可省略；提供时必须与租户和业务解析结果一致"},
 }
@@ -208,8 +210,12 @@ def invoke(name, validator, params):
         "X-Bk-Tenant-Id": tenant,
         "Bk-Query-Source": f"admin:{quote(tenant, safe='')}",
     }
-    if "doris_direct_query" in payload:
-        headers["X-Bk-Query-Flags"] = json.dumps({"doris_direct_query": payload.pop("doris_direct_query")})
+    flags = dict(payload.pop("query_flags", {}))
+    for key in ("doris_direct_query", "vm_direct_query"):
+        if key in payload:
+            flags[key] = payload.pop(key)
+    if flags:
+        headers["X-Bk-Query-Flags"] = json.dumps(flags)
     path = ENDPOINTS[name][0]
     # PromQL can encode a data source in a selector. Use the target UQ's parser, including for named outputs.
     expressions = []

@@ -82,12 +82,12 @@ def invoke(name, **updates):
 @pytest.mark.parametrize("name", native.ENDPOINTS)
 def test_native_endpoints(backend, name):
     calls, raw, spaces = backend
-    result = invoke(name, uq_target="test", doris_direct_query=False)
+    result = invoke(name, uq_target="test", doris_direct_query=False, vm_direct_query=True)
     url, headers, payload = calls[-1]
     assert headers["X-Bk-Scope-Space-Uid"] == "bkcc__2"
     assert "X-Bk-Scope-Skip-Space" not in headers
     assert headers["X-Bk-Tenant-Id"] == "system"
-    assert json.loads(headers["X-Bk-Query-Flags"]) == {"doris_direct_query": False}
+    assert json.loads(headers["X-Bk-Query-Flags"]) == {"doris_direct_query": False, "vm_direct_query": True}
     spaces.filter.assert_called_once_with(bk_tenant_id="system")
     if name == "label_values":
         assert urlsplit(url).path == "/test/query/ts/label/bk_target_ip/values"
@@ -114,6 +114,7 @@ def test_default_and_negative_space(backend):
 @pytest.mark.parametrize(
     "changes",
     [
+        {"vm_direct_query": "true"},
         {"tsdb_map": {}},
         {"TsDB_Map": {}},
         {"bk_tenant_id": "__all__"},
@@ -159,3 +160,17 @@ def test_promql_explicit_business_filter(backend):
     assert not calls
     invoke("promql", bk_biz_ids=["2"])
     assert calls[-1][2]["bk_biz_ids"] == ["2"]
+
+
+def test_vm_flag_without_doris(backend):
+    invoke("promql", vm_direct_query=False)
+    for _, headers, payload in backend[0]:
+        assert json.loads(headers["X-Bk-Query-Flags"]) == {"vm_direct_query": False}
+        assert "vm_direct_query" not in payload
+
+
+def test_query_flags_passthrough(backend):
+    invoke("promql", query_flags={"future_flag": True, "doris_direct_query": True}, doris_direct_query=False)
+    for _, headers, payload in backend[0]:
+        assert json.loads(headers["X-Bk-Query-Flags"]) == {"future_flag": True, "doris_direct_query": False}
+        assert "query_flags" not in payload
