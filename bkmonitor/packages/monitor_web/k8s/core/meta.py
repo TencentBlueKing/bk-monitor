@@ -8,6 +8,8 @@ an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express o
 specific language governing permissions and limitations under the License.
 """
 
+import logging
+import time
 from collections.abc import Iterable
 from contextlib import contextmanager
 from typing import Any
@@ -43,6 +45,9 @@ from monitor_web.k8s.core.promql_query import (
     query_history_windows,
     query_k8s_promql_series,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class FilterCollection:
@@ -464,7 +469,7 @@ class K8sResourceMeta:
                 skip = set()
                 if isinstance(self, K8sNamespaceMeta) and len(series) < page_size and lower - first >= 2 * day:
                     skip = self._empty_namespace_windows(
-                        order_by.lstrip("-"), series, batch, first, lower, chart_scenario, method, count_mode
+                        order_by.lstrip("-"), series, batch, first, lower, chart_scenario, method, count_mode, topk
                     )
 
                 remaining = (upper for upper in windows[1:] if upper not in skip)
@@ -1616,18 +1621,34 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
             "nw_container_network_transmit_errors_total",
         }
 
-    def _namespace_probe_allowed(self, column, method, count_mode, chart_scenario) -> bool:
-        """集中管理「场景 × 列 × 汇聚方法 × count_mode」的空窗探测支持范围。"""
+    def _namespace_probe_block_reason(self, column, method, count_mode, chart_scenario) -> str | None:
+        """集中管理「场景 × 列 × 汇聚方法 × count_mode」的空窗探测支持范围，返回 None 表示允许。"""
         network_columns = self._namespace_network_columns()
         if chart_scenario and count_mode == "none":
             if chart_scenario not in settings.K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS:
-                return False
+                return "scenario_disabled"
             if chart_scenario == "performance":
-                return column == "container_cpu_usage_seconds_total" and method in {"sum", "count"}
-            # network 图表场景：6 个网络计数器列支持全部汇聚方法。
-            return column in network_columns
+                if column != "container_cpu_usage_seconds_total":
+                    return "unsupported_column"
+                if method not in {"sum", "count"}:
+                    return "unsupported_method"
+                return None
+            if column not in network_columns:
+                return "unsupported_column"
+            if method not in {"sum", "count", "max", "min", "avg"}:
+                return "unsupported_method"
+            return None
         # 非首屏图表路径保留原有 has_more + sum + 网络列契约（不受图表场景开关影响）。
-        return count_mode == "has_more" and method == "sum" and column in network_columns
+        if count_mode != "has_more":
+            return "count_mode"
+        if method != "sum":
+            return "unsupported_method"
+        if column not in network_columns:
+            return "unsupported_column"
+        return None
+
+    def _namespace_probe_allowed(self, column, method, count_mode, chart_scenario) -> bool:
+        return self._namespace_probe_block_reason(column, method, count_mode, chart_scenario) is None
 
     def _namespace_parallel_allowed(self, column, method, count_mode, chart_scenario) -> bool:
         """并发仅覆盖探测可放行的轻量直接聚合（sum/count），排除重型极值均值与关联/联邦查询。"""
@@ -1640,42 +1661,93 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
         )
 
     def _empty_namespace_windows(
-        self, column, tail, recent, first, upper, chart_scenario, method, count_mode
+        self, column, tail, recent, first, upper, chart_scenario, method, count_mode, topk=None
     ) -> set[int]:
-        if not self._namespace_probe_allowed(column, method, count_mode, chart_scenario):
-            return set()
-        # 只为小集合做一次探测，限制排除正则的规模和单次查询覆盖的天数。
-        if not 0 < len(tail) <= 20 or len(tail) != len(recent) or upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
-            return set()
-        # 仅处理直接从计数器按 namespace 聚合的列，不推断关联或比率的历史身份。
-        if self.federated_resource_filter is not None:
-            return set()
-        if any(f.resource_type in {"service", "ingress"} for f in self.filter.filters.values()):
-            return set()
-        if not (getattr(tail, "complete", False) and getattr(recent, "complete", False)):
-            return set()
-        if not tail.table_ids or tail.table_ids != recent.table_ids:
+        log_probe = bool(chart_scenario and count_mode == "none")
+        reason = self._namespace_probe_block_reason(column, method, count_mode, chart_scenario)
+        if reason is None:
+            reason = self._namespace_probe_data_block_reason(
+                tail, recent, first, upper, topk, chart_scenario, count_mode
+            )
+        if reason is not None:
+            if log_probe:
+                logger.info(
+                    "k8s namespace history probe bypassed bk_biz_id=%s cluster=%s scenario=%s method=%s reason=%s",
+                    self.bk_biz_id,
+                    self.bcs_cluster_id,
+                    chart_scenario,
+                    method,
+                    reason,
+                )
             return set()
 
-        def namespaces(batch):
-            return {
-                line["dimensions"]["namespace"]
-                for line in batch
-                if line["dimensions"].keys() == {"namespace"}
-                and isinstance(line["dimensions"]["namespace"], str)
-                and line["dimensions"]["namespace"]
-                and any(pt[0] is not None for pt in line["datapoints"])
-            }
-
-        known = namespaces(tail)
-        if len(known) != len(tail) or known != namespaces(recent):
-            return set()
-        # 已见时序的最后有效点不会再变。排除条件仅用于存在性探测，绝不能下推到 TopK 排序。
+        # 并集只包含短窗与首日全部已见有效 namespace；首日与短窗均未截断且维度纯净时，更早的同 namespace 点已被 seen 去重。
+        known = self._batch_namespaces(tail) | self._batch_namespaces(recent)  # has_more 两集合相等，取并集等价于原集合
         names = "|".join(escape_promql_regex(ns) for ns in sorted(known))
         # 与 tpl_prom_with_rate / nw_tpl_prom_with_rate 使用相同的原始选择器。
         filters = self.filter if chart_scenario == "performance" else self.pod_filters
         selector = f'{self.clean_metric_name(column)}{{{filters.filter_string()},namespace!~"^({names})$"}}'
-        return empty_namespace_history_windows(self.bk_biz_id, selector, first, upper, tail.table_ids)
+        started = time.perf_counter()
+        skip = empty_namespace_history_windows(self.bk_biz_id, selector, first, upper, tail.table_ids)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        if log_probe:
+            total_days = len(range(upper, first, -K8S_HISTORY_WINDOW_SECONDS))
+            logger.info(
+                "k8s namespace history probe done bk_biz_id=%s cluster=%s scenario=%s method=%s "
+                "known_ns=%s probe_ms=%.1f skip_days=%s remain_days=%s",
+                self.bk_biz_id,
+                self.bcs_cluster_id,
+                chart_scenario,
+                method,
+                len(known),
+                elapsed_ms,
+                len(skip),
+                total_days - len(skip),
+            )
+        return skip
+
+    def _namespace_probe_data_block_reason(
+        self, tail, recent, first, upper, topk, chart_scenario, count_mode
+    ) -> str | None:
+        if topk is None or not 0 < len(tail) < topk:
+            return "tail_empty_or_truncated"
+        if not 0 < len(recent) < topk:
+            return "recent_truncated_or_empty"
+        if upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
+            return "span_too_large"
+        if self.federated_resource_filter is not None:
+            return "federated_filter"
+        if any(f.resource_type in {"service", "ingress"} for f in self.filter.filters.values()):
+            return "related_filter"
+        if not (getattr(tail, "complete", False) and getattr(recent, "complete", False)):
+            return "incomplete_batch"
+        if not tail.table_ids or tail.table_ids != recent.table_ids:
+            return "table_mismatch"
+
+        tail_ns = self._batch_namespaces(tail)
+        recent_ns = self._batch_namespaces(recent)
+        if len(tail_ns) != len(tail) or len(recent_ns) != len(recent):
+            return "ambiguous_dimensions"
+        known = tail_ns | recent_ns
+        if chart_scenario and count_mode == "none":
+            if not 0 < len(known) <= 20:
+                return "too_many_namespaces"
+            return None
+        # has_more 保持原契约：两批 namespace 集合完全一致且不超过 20 个才探测。
+        if not 0 < len(tail_ns) <= 20 or tail_ns != recent_ns:
+            return "namespace_set_mismatch"
+        return None
+
+    @staticmethod
+    def _batch_namespaces(batch) -> set[str]:
+        return {
+            line["dimensions"]["namespace"]
+            for line in batch
+            if line["dimensions"].keys() == {"namespace"}
+            and isinstance(line["dimensions"]["namespace"], str)
+            and line["dimensions"]["namespace"]
+            and any(pt[0] is not None for pt in line["datapoints"])
+        }
 
     def nw_tpl_prom_with_rate(self, metric_name, exclude="container_exclude"):
         metric_name = self.clean_metric_name(metric_name)

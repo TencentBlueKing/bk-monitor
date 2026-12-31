@@ -1780,7 +1780,8 @@ class TestChartNamespaceHistory(TestCase):
                     self.assertIn("[1m:1m]", " ".join(seg_prom.split()))
                     self.assertNotIn("namespace!~", seg_prom)
 
-        # 安全边界：第 6 天有不在首日集合内的历史 namespace -> 首查全窗聚合已包含它，与首日集合不等，不探测且结果与全查一致。
+        # 并集放宽：第 6 天有不在首日集合、但在首查全窗集合中的 namespace -> 并集 {ns1, ns2, old_only} 已覆盖它，
+        # 探测照常执行且结果与全查一致（其第 6 天的点因已在 seen 中去重，跳过安全）。
         self.data.append(("old_only", 77, 6 * ONE_DAY + 600))
         opts = {"page_size": 5, "method": "max", "order_by": f"-{self.column}", "chart_scenario": "network"}
         with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
@@ -1789,8 +1790,90 @@ class TestChartNamespaceHistory(TestCase):
         got_names, got_cand = self.fetch_with_candidates(days=10, **opts)
         self.assertEqual(got_names, base_names)
         self.assertEqual(got_cand, base_cand)
+        self.assertEqual(len(self.probe_calls()), 1)
+        self.assertIn('namespace!~"^(ns1|ns2|old_only)$"', self.probe_calls()[0]["promql"])
+        self.assertTrue(len(self.minute_calls()) < base_minutes)
+
+    def test_union_exclusion_handles_short_window_missing_namespace_with_new_days(self):
+        # 典型误伤场景：短窗只有 ns1（10 分钟未上报），首日多一个 ns2（23 小时前），并集 {ns1, ns2}；
+        # 第 4 天只有已知 ns1 的极高值（应被跳过且不能挤进补位），第 3 天出现并集外的新 namespace new_a。
+        self.data = [
+            ("ns1", 10, 60),
+            ("ns1", 12, 3600),
+            ("ns2", 50, 23 * 3600),
+            ("ns1", 999, 4 * ONE_DAY + 600),
+            ("new_a", 80, 3 * ONE_DAY + 1200),
+        ]
+        self.realistic_probe = True
+        for method, order_by, scenario in (
+            ("sum", f"-{self.column}", "network"),
+            ("count", f"-{self.column}", "network"),
+            ("sum", f"-{self.cpu_column}", "performance"),
+            ("sum", self.column, "network"),  # 升序
+        ):
+            with self.subTest(method=method, order_by=order_by):
+                opts = {
+                    "page_size": 3,  # len(tail)=1 < 3，len(recent)=2 < 3，均未被 TopK 截断；limit=3 需补位
+                    "method": method,
+                    "order_by": order_by,
+                    "chart_scenario": scenario,
+                }
+                with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+                    base_names, base_cand = self.fetch_with_candidates(days=12, **opts)
+                    base_minutes = len(self.minute_calls())
+                got_names, got_cand = self.fetch_with_candidates(days=12, **opts)
+                self.assertEqual(got_names, base_names)
+                self.assertEqual(got_cand, base_cand)
+                self.assertEqual(len(self.probe_calls()), 1)
+                self.assertIn('namespace!~"^(ns1|ns2)$"', self.probe_calls()[0]["promql"])
+                self.assertTrue(len(self.minute_calls()) < base_minutes)
+                self.assertEqual(len(got_names), 3)  # 确实发生了跨段历史补位，不是单批凑够即停
+
+    def test_union_exclusion_never_probes_when_first_day_truncated_or_union_too_large(self):
+        self.realistic_probe = True
+        # 首日有 3 个 namespace，TopK topk=2 只返回 2 个 -> len(recent)==topk，被截断，不能拿部分集合去排除。
+        self.data = [("ns1", 10, 60), ("ns2", 20, 3600), ("ns3", 30, 3700), ("ns4", 90, 3 * ONE_DAY + 600)]
+        opts = {"page_size": 2, "method": "sum", "order_by": f"-{self.column}", "chart_scenario": "network"}
+        with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+            base_names, base_cand = self.fetch_with_candidates(days=8, **opts)
+            base_minutes = len(self.minute_calls())
+        got_names, got_cand = self.fetch_with_candidates(days=8, **opts)
+        self.assertEqual(got_names, base_names)
+        self.assertEqual(got_cand, base_cand)
         self.assertEqual(self.probe_calls(), [])
         self.assertEqual(len(self.minute_calls()), base_minutes)
+
+        # 短窗 12 个 + 首日额外 10 个 = 并集 22 个 > 20，不探测。
+        self.data = [(f"t{i}", i + 1, 60) for i in range(12)] + [(f"r{i}", i + 20, 3600 + i * 60) for i in range(10)]
+        with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+            base = self.fetch(days=8, page_size=25, **{"order_by": f"-{self.column}"})
+            base_minutes = len(self.minute_calls())
+        got = self.fetch(days=8, page_size=25, order_by=f"-{self.column}")
+        self.assertEqual(got, base)
+        self.assertEqual(self.probe_calls(), [])
+        self.assertEqual(len(self.minute_calls()), base_minutes)
+
+    def test_probe_observability_logs_bypass_reason_and_probe_cost(self):
+        with override_settings(K8S_NAMESPACE_HISTORY_PROBE_SCENARIOS=[]):
+            with self.assertLogs("monitor_web.k8s.core.meta", level="INFO") as logs:
+                self.fetch(days=12)
+            self.assertTrue(
+                any("probe bypassed" in line and "reason=scenario_disabled" in line for line in logs.output)
+            )
+
+        self.meta.federated_resource_filter = object()
+        with self.assertLogs("monitor_web.k8s.core.meta", level="INFO") as logs:
+            self.fetch(days=12)
+        self.assertTrue(any("reason=federated_filter" in line for line in logs.output))
+        self.meta.federated_resource_filter = None
+
+        with self.assertLogs("monitor_web.k8s.core.meta", level="INFO") as logs:
+            self.fetch(days=12)
+        done = [line for line in logs.output if "probe done" in line]
+        self.assertEqual(len(done), 1)
+        self.assertIn("probe_ms=", done[0])
+        self.assertIn("skip_days=", done[0])
+        self.assertIn("remain_days=", done[0])
 
     def test_count_and_network_aggregate_concurrent_scope(self):
         # Q2：并发仅对满足探测门禁的轻量 sum/count 生效；重聚合、探测关闭、联邦/关联/非白名单列均强制串行。

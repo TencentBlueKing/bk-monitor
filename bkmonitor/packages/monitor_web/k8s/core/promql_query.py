@@ -282,14 +282,17 @@ def empty_namespace_history_windows(bk_biz_id, selector, first, upper, table_ids
     params["not_time_align"] = True
     try:
         response = api.unify_query.query_data_by_promql(**params)
-        if not _complete_response(response) or _confirmed_table_ids(response) != table_ids:
-            return set()
-        if len(response["series"]) != 1:
+        valid = (
+            _complete_response(response)
+            and _confirmed_table_ids(response) == table_ids
+            and len(response["series"]) == 1
+            and response["series"][0].get("columns") == ["_time", "_value"]
+        )
+        if not valid:
+            logger.warning("K8s namespace history probe response incomplete or unexpected, using minute queries")
             return set()
         # 直接核对原始毫秒时间和标记，不能用图表的精度取整把其他值变成 1。
         row = response["series"][0]
-        if row.get("columns") != ["_time", "_value"]:
-            return set()
         expected = {ts * 1000: ts for ts in ends}
         return {expected[ts] for ts, value in row["values"] if ts in expected and value == 1 and value is not True}
     except Exception:
