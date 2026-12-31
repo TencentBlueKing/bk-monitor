@@ -60,18 +60,20 @@
     justify-content: center;
     width: 16px;
     height: 16px;
-    padding: 0;
     margin-right: 8px;
     cursor: pointer;
     outline: none;
-    background-color: transparent;
-    border: 0;
   }
 
   &__collapse-icon {
-    display: block;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 16px;
     height: 16px;
+    font-size: 16px;
+    line-height: 16px;
+    color: #4d4f56;
     transition: transform 0.15s;
 
     &.is-expanded {
@@ -164,18 +166,21 @@
     border-radius: 4px;
   }
 
-  &__edit {
+  &__edit.bk-button.is-text {
     flex: 0 0 auto;
+    height: auto;
     padding: 0;
     font-family: inherit;
     font-size: 13px;
     line-height: 20px;
     color: #3a84ff;
     white-space: nowrap;
-    cursor: pointer;
-    outline: none;
-    background-color: transparent;
     border: 0;
+    border-radius: 0;
+
+    .bk-button-text {
+      line-height: 20px;
+    }
   }
 
   &__trigger-row {
@@ -191,24 +196,34 @@
     width: 100%;
   }
 
-  &__reason {
+  &__reason.bk-textarea {
+    position: relative;
     box-sizing: border-box;
     display: block;
     width: 100%;
     height: 76px;
-    padding: 4px 8px 20px;
-    font-family: inherit;
-    font-size: 13px;
-    line-height: 20px;
-    color: #63656e;
-    resize: none;
-    outline: none;
+    padding: 0;
+    overflow: hidden;
     background-color: #fff;
     border: 1px solid #c1cde5;
     border-radius: 4px;
 
-    &:focus {
+    > textarea {
+      box-sizing: border-box;
+      width: 100%;
+      height: 100%;
+      padding: 4px 8px 20px;
+      font-family: inherit;
+      font-size: 13px;
+      line-height: 20px;
+      color: #63656e;
+      resize: none;
+      outline: none;
+    }
+
+    &.is-focused {
       border-color: #3a84ff;
+      box-shadow: none;
     }
   }
 
@@ -276,10 +291,15 @@
   }
 
   &__endtime-icon {
-    display: block;
+    display: inline-flex;
     flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
     width: 18px;
     height: 18px;
+    font-size: 18px;
+    line-height: 18px;
+    color: #c1cde5;
   }
 
   &__endtime-text {

@@ -192,16 +192,6 @@ export function useIssueRemindReceivers(config: UseIssueRemindReceiversOptions) 
     await loadUsers(keyword.value.trim(), userPage.value + 1);
   }
 
-  /** 用户列表滚动到底部时自动加载更多 */
-  function handleOptionsScroll(event: Event) {
-    if (!hasMoreUsers.value || loadingUsers.value || loadingMoreUsers.value) return;
-    const target = event.target as HTMLElement | null;
-    if (!target) return;
-    if (target.scrollTop + target.clientHeight >= target.scrollHeight - 16) {
-      void loadMoreUsers();
-    }
-  }
-
   /** 当前关键词 */
   const normalizedKeyword = computed(() => keyword.value.trim().toLowerCase());
 
@@ -225,11 +215,17 @@ export function useIssueRemindReceivers(config: UseIssueRemindReceiversOptions) 
   /** 候选项加载态 */
   const isLoading = computed(() => loadingGroups.value || loadingUsers.value);
 
+  /** 候选项空态文案 */
+  const noDataText = computed(() => (isLoading.value ? t('加载中...') : t('无数据')));
+
   /** 已选 key 集合 */
   const selectedKeys = computed(() => {
     const list = config.value() || [];
     return new Set(list.map(item => getRemindReceiverKey(item)));
   });
+
+  /** 已选 key 列表（供 Select 多选绑定） */
+  const selectedKeyList = computed(() => Array.from(selectedKeys.value));
 
   /** 候选项映射，用于回显名称 */
   const optionMap = computed(() => {
@@ -243,6 +239,21 @@ export function useIssueRemindReceivers(config: UseIssueRemindReceiversOptions) 
   /** 判断候选项是否已选 */
   function isSelected(option: RemindReceiverOption) {
     return selectedKeys.value.has(option.key);
+  }
+
+  /** 根据 key 回显提醒人（优先使用已选数据，其次使用候选数据） */
+  function getReceiverByKey(key: string): RemindReceiver | undefined {
+    const current = config.value() || [];
+    const existing = current.find(item => getRemindReceiverKey(item) === key);
+    if (existing) return existing;
+    const option = optionMap.value.get(key);
+    return option
+      ? {
+          display_name: option.name,
+          id: option.id,
+          type: option.type,
+        }
+      : undefined;
   }
 
   /** 回显提醒人名称 */
@@ -280,34 +291,41 @@ export function useIssueRemindReceivers(config: UseIssueRemindReceiversOptions) 
   }
 
   /** 搜索输入 */
-  function handleKeywordInput(event: Event) {
-    keyword.value = (event.target as HTMLInputElement).value;
+  function handleSearchChange(value: unknown) {
+    keyword.value = value === null || value === undefined ? '' : String(value);
     debouncedLoadUsers(keyword.value);
   }
 
-  /** 切换提醒人选中态 */
-  function toggleReceiver(option: RemindReceiverOption) {
-    const list = config.value() || [];
-    if (selectedKeys.value.has(option.key)) {
-      config.onChange(list.filter(item => getRemindReceiverKey(item) !== option.key));
-      return;
+  /** Select 展开/收起 */
+  function handleToggle(val: boolean) {
+    if (val) {
+      openDropdown();
+    } else {
+      closeDropdown();
     }
-    config.onChange([
-      ...list,
-      {
-        type: option.type,
-        id: option.id,
-        display_name: option.name,
-      },
-    ]);
   }
 
-  /** 移除已选提醒人 */
-  function removeReceiver(index: number) {
-    const list = (config.value() || []).slice();
-    if (index < 0 || index >= list.length) return;
-    list.splice(index, 1);
-    config.onChange(list);
+  /** 多选 key 变化：回写提醒人对象数组，保留原有顺序与展示名称 */
+  function handleSelectedKeysChange(keys: unknown) {
+    const keyList = Array.isArray(keys) ? keys.map(key => String(key)) : [];
+    const currentMap = new Map((config.value() || []).map(item => [getRemindReceiverKey(item), item]));
+    const next: RemindReceiver[] = [];
+    keyList.forEach(key => {
+      const existing = currentMap.get(key);
+      if (existing) {
+        next.push(existing);
+        return;
+      }
+      const option = optionMap.value.get(key);
+      if (option) {
+        next.push({
+          display_name: option.name,
+          id: option.id,
+          type: option.type,
+        });
+      }
+    });
+    config.onChange(next);
   }
 
   /** 重置搜索/关闭状态（不修改已选值） */
@@ -328,23 +346,18 @@ export function useIssueRemindReceivers(config: UseIssueRemindReceiversOptions) 
 
   return {
     t,
-    open,
-    keyword,
     options,
     isLoading,
+    noDataText,
     loadingMoreUsers,
-    hasMoreUsers,
-    loadMoreUsers,
-    handleOptionsScroll,
+    selectedKeyList,
     isSelected,
-    getReceiverKey: getRemindReceiverKey,
     getReceiverName,
-    openDropdown,
-    closeDropdown,
-    toggleDropdown,
-    handleKeywordInput,
-    toggleReceiver,
-    removeReceiver,
+    getReceiverByKey,
+    handleToggle,
+    handleSearchChange,
+    handleSelectedKeysChange,
+    loadMoreUsers,
     reset,
   };
 }

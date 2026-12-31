@@ -28,11 +28,10 @@ import { type PropType, defineComponent } from 'vue';
 import { Radio } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
+import LinkExistingIssue, { type LinkExistingIssueItem } from '../../../../components/link-existing-issue/link-existing-issue';
 import CreateIssueForm from './create/create-issue-form';
-import LinkIssueSelector from './link/link-issue-selector';
 import { toFollowUpValidationHandle } from './validation';
 
-import type { LinkExistingIssueItem } from '../../../../components/link-existing-issue/link-existing-issue';
 import type { AlertIssueItem, FollowMode, FollowUpAlertDetail, FollowUpValidationHandleRef } from './types';
 
 export default defineComponent({
@@ -218,13 +217,13 @@ export default defineComponent({
         </div>
         <div class='follow-up-form__content'>
           <div style={{ display: isLink ? '' : 'none' }}>
-            <LinkIssueSelector
+            <LinkExistingIssue
               ref={this.setSelectRef}
               autoOpen={isLink && !this.selectedId}
               bizId={this.bizId}
+              disabled={this.relatedLoading}
               modelValue={this.selectedId}
               relatedIssueIds={this.relatedIssueIds}
-              relatedLoading={this.relatedLoading}
               onChange={this.handleSelectedIssueChange}
               onUpdate:modelValue={this.handleSelectedIdChange}
             />

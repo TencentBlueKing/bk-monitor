@@ -31,9 +31,12 @@ import ExpectedResolveTimePicker, {
   type ExpectedResolveTimePickerHandle,
 } from '../../../../../components/expected-resolve-time-picker/expected-resolve-time-picker';
 import { formatCurrentTime, formatUnixTime } from '../../../../../utils/time';
-import { type IssueShieldFormState, createDefaultIssueShieldState } from '../composables/use-issue-shield';
 import IssueRemindReceiversField, { type IssueRemindReceiversFieldHandle } from './issue-remind-receivers-field';
-import IssueShieldField, { type IssueShieldFieldHandle } from './issue-shield-field';
+import IssueShieldField, {
+  type IssueShieldFieldHandle,
+  type IssueShieldFormState,
+  createDefaultIssueShieldState,
+} from './issue-shield-field';
 
 import type { RemindReceiver } from '../composables/use-issue-remind-receivers';
 import type {
@@ -152,16 +155,19 @@ export default defineComponent({
 
       const selectedKeys = shield.dimension_keys || [];
       const dimensionMap = new Map((props.alertDetail?.dimensions || []).map(item => [String(item.key), item]));
-      const dimensionConditions: IssueDimensionCondition[] = selectedKeys
-        .map(key => dimensionMap.get(String(key)))
-        .filter((item): item is NonNullable<typeof item> => Boolean(item))
-        .map(item => ({
-          condition: 'and' as const,
+      const dimensionConditions = selectedKeys.reduce<IssueDimensionCondition[]>((result, key) => {
+        const item = dimensionMap.get(String(key));
+        if (!item?.key) return result;
+        const value = item.value === null || item.value === undefined ? '' : String(item.value);
+        if (!value.trim()) return result;
+        result.push({
+          condition: 'and',
           key: String(item.key),
-          method: 'eq' as const,
-          value: [String(item.value)],
-        }))
-        .filter(item => item.key && item.value[0]?.trim());
+          method: 'eq',
+          value: [value],
+        });
+        return result;
+      }, []);
 
       const endTimestamp = shield.end_time ?? expectedResolveTime.value;
       const payload: CreateIssueShieldPayload = {

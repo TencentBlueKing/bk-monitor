@@ -25,34 +25,54 @@
 */
 import { type PropType, computed, defineComponent, shallowRef, watch } from 'vue';
 
-import { Checkbox } from 'bkui-vue';
+import { Button, Checkbox, Input } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import DateTimePicker, { type DateTimePickerHandle } from '../../../../../components/date-time-picker/date-time-picker';
 import DimensionSelectDialog from '../../../../../components/dimension-select-dialog/dimension-select-dialog';
 import { formatDimension } from '../../../../../utils/dimension';
 import { formatUnixTime, parseDateTimeToUnix } from '../../../../../utils/time';
-import {
-  type IssueShieldFormState,
-  createDefaultIssueShieldState,
-  SHIELD_DESCRIPTION_MAX_LENGTH,
-} from '../composables/use-issue-shield';
 
 import type { IDimension } from '../../../../../typings';
 import type { FollowUpAlertDetail } from '../types';
 
 import './issue-shield-field.scss';
 
-/** 日历图标路径（对齐 Figma 430:1849 日期图标） */
-const CALENDAR_ICON_PATH =
-  'M15.75 2.25H14.0625V3.375H15.1875V5.0625H2.8125V3.375H3.9375V2.25H2.25C1.93887 2.25 1.6875 2.50137 1.6875 2.8125V15.75C1.6875 16.0611 1.93887 16.3125 2.25 16.3125H15.75C16.0611 16.3125 16.3125 16.0611 16.3125 15.75V2.8125C16.3125 2.50137 16.0611 2.25 15.75 2.25ZM15.1875 6.1875V15.1875H2.8125V6.1875H15.1875ZM10.6875 8.4375H6.75V9.24852H9.53861V9.26375L7.04813 13.5H8.20066L10.6875 9.07751V8.4375ZM6.1875 1.6875V3.9375H5.0625V1.6875H6.1875ZM12.9375 1.6875V3.9375H11.8125V1.6875H12.9375ZM10.6875 2.25V3.375H7.3125V2.25H10.6875Z';
+/** 新建 Issue 快捷屏蔽表单状态 */
+export interface IssueShieldFormState {
+  /** 屏蔽原因 */
+  description: string;
+  /** 保留的维度 key 列表 */
+  dimension_keys: string[];
+  /** 是否开启处理期间屏蔽 */
+  enabled: boolean;
+  /** 屏蔽结束时间（Unix 秒），默认跟随 Issue 预期解决时间 */
+  end_time: null | number;
+  /** 用户是否手动调整过结束时间 */
+  end_time_manual: boolean;
+}
 
-/** 折叠/展开箭头路径（对齐 Figma 437:2615 展开屏蔽内容图标） */
-const COLLAPSE_ICON_PATH = 'M8 12L1.5 5.43792L2.92431 4L8 9.12417L13.0757 4L14.5 5.43792L8 12Z';
+/** 屏蔽原因最大长度 */
+export const SHIELD_DESCRIPTION_MAX_LENGTH = 100;
 
 export interface IssueShieldFieldHandle {
   reset: () => void;
   validate: () => boolean;
+}
+
+/** 创建默认屏蔽表单状态 */
+export function createDefaultIssueShieldState(
+  dimensions: IDimension[] = [],
+  endTime: null | number = null,
+  description = ''
+): IssueShieldFormState {
+  return {
+    enabled: true,
+    dimension_keys: dimensions.map(item => item.key),
+    description,
+    end_time: endTime,
+    end_time_manual: false,
+  };
 }
 
 export default defineComponent({
@@ -114,9 +134,11 @@ export default defineComponent({
     const selectedDimensions = computed<IDimension[]>(() => {
       const keys = props.modelValue.dimension_keys || [];
       const dimensionMap = new Map(dimensions.value.map(item => [String(item.key), item]));
-      return keys
-        .map(key => dimensionMap.get(String(key)))
-        .filter((item): item is IDimension => Boolean(item));
+      return keys.reduce<IDimension[]>((result, key) => {
+        const item = dimensionMap.get(String(key));
+        if (item) result.push(item);
+        return result;
+      }, []);
     });
 
     /** 屏蔽原因字数 */
@@ -143,6 +165,14 @@ export default defineComponent({
     /** 切换屏蔽内容折叠/展开 */
     function toggleContentExpanded() {
       contentExpanded.value = !contentExpanded.value;
+    }
+
+    /** 屏蔽内容折叠/展开键盘操作 */
+    function handleCollapseKeydown(event: KeyboardEvent) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        toggleContentExpanded();
+      }
     }
 
     /** 屏蔽结束时间展示文案 */
@@ -189,11 +219,9 @@ export default defineComponent({
     }
 
     /** 屏蔽原因输入 */
-    function handleDescriptionInput(event: Event) {
-      const target = event.target as HTMLTextAreaElement | null;
-      if (!target) return;
+    function handleDescriptionChange(value: unknown) {
       updateState({
-        description: target.value.slice(0, SHIELD_DESCRIPTION_MAX_LENGTH),
+        description: String(value ?? '').slice(0, SHIELD_DESCRIPTION_MAX_LENGTH),
       });
     }
 
@@ -263,11 +291,12 @@ export default defineComponent({
       maxDescriptionLength: SHIELD_DESCRIPTION_MAX_LENGTH,
       formatDimension,
       toggleContentExpanded,
+      handleCollapseKeydown,
       handleEnabledChange,
       handleEditDimensions,
       handleDimensionShowChange,
       handleDimensionConfirm,
-      handleDescriptionInput,
+      handleDescriptionChange,
       openEndTimePicker,
       handleEndTimeKeydown,
       handleEndTimeConfirm,
@@ -291,28 +320,24 @@ export default defineComponent({
           <div class='issue-shield-field__details'>
             <div class='issue-shield-field__content-header'>
               <div class='issue-shield-field__label'>{this.t('屏蔽内容')}</div>
-              <button
+              <span
                 class='issue-shield-field__collapse'
                 aria-expanded={this.contentExpanded}
                 aria-label={this.contentExpanded ? this.t('收起屏蔽内容') : this.t('展开屏蔽内容')}
-                type='button'
+                role='button'
+                tabindex={0}
                 onClick={this.toggleContentExpanded}
+                onKeydown={this.handleCollapseKeydown}
               >
-                <svg
-                  width='16'
-                  height='16'
-                  class={['issue-shield-field__collapse-icon', { 'is-expanded': this.contentExpanded }]}
-                  fill='none'
-                  viewBox='0 0 16 16'
-                  xmlns='http://www.w3.org/2000/svg'
-                >
-                  <path
-                    d={COLLAPSE_ICON_PATH}
-                    fill='#4d4f56'
-                    {...{ 'fill-rule': 'evenodd', 'clip-rule': 'evenodd' }}
-                  />
-                </svg>
-              </button>
+                <i
+                  class={[
+                    'icon-monitor',
+                    'icon-mc-arrow-down',
+                    'issue-shield-field__collapse-icon',
+                    { 'is-expanded': this.contentExpanded },
+                  ]}
+                />
+              </span>
             </div>
             {this.contentExpanded ? (
               <div class='issue-shield-field__expand-content'>
@@ -337,13 +362,14 @@ export default defineComponent({
                           ))}
                         </div>
                       ) : undefined}
-                      <button
+                      <Button
                         class='issue-shield-field__edit'
-                        type='button'
+                        text={true}
+                        theme='primary'
                         onClick={this.handleEditDimensions}
                       >
                         {this.t('编辑')}
-                      </button>
+                      </Button>
                     </div>
                   </div>
                   <div class='issue-shield-field__card-row issue-shield-field__trigger-row'>
@@ -354,12 +380,13 @@ export default defineComponent({
                 <div class='issue-shield-field__reason-section'>
                   <div class='issue-shield-field__label'>{this.t('屏蔽原因')}</div>
                   <div class='issue-shield-field__reason-wrap'>
-                    <textarea
+                    <Input
                       class='issue-shield-field__reason'
                       maxlength={this.maxDescriptionLength}
+                      modelValue={this.modelValue.description}
                       rows={3}
-                      value={this.modelValue.description}
-                      onInput={this.handleDescriptionInput}
+                      type='textarea'
+                      onUpdate:modelValue={this.handleDescriptionChange}
                     />
                     <span class='issue-shield-field__reason-count'>
                       {`${this.descriptionLength}/${this.maxDescriptionLength}`}
@@ -387,20 +414,7 @@ export default defineComponent({
                   onClick={this.openEndTimePicker}
                   onKeydown={this.handleEndTimeKeydown}
                 >
-                  <svg
-                    width='18'
-                    height='18'
-                    class='issue-shield-field__endtime-icon'
-                    fill='none'
-                    viewBox='0 0 18 18'
-                    xmlns='http://www.w3.org/2000/svg'
-                  >
-                    <path
-                      d={CALENDAR_ICON_PATH}
-                      fill='#c1cde5'
-                      {...{ 'fill-rule': 'evenodd', 'clip-rule': 'evenodd' }}
-                    />
-                  </svg>
+                  <i class='icon-monitor icon-mc-calendar-service issue-shield-field__endtime-icon' />
                   <span class='issue-shield-field__endtime-text'>{this.formattedEndTime}</span>
                 </div>
                 <div class='issue-shield-field__endtime-picker'>

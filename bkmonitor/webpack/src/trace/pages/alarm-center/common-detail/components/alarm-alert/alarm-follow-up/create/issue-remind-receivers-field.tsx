@@ -23,18 +23,30 @@
 * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 * IN THE SOFTWARE.
 */
-import { type PropType, defineComponent, nextTick, onBeforeUnmount, onMounted } from 'vue';
+import { type PropType, defineComponent } from 'vue';
 
-import { type RemindReceiver, type RemindReceiverOption, useIssueRemindReceivers } from '../composables/use-issue-remind-receivers';
+import { Select } from 'bkui-vue';
+
+import {
+  type RemindReceiver,
+  type RemindReceiverOption,
+  useIssueRemindReceivers,
+} from '../composables/use-issue-remind-receivers';
 
 import './issue-remind-receivers-field.scss';
-
-/** 下拉箭头路径（与【关联已有 Issue】选择框箭头保持一致） */
-const ARROW_ICON_PATH = 'M288 448L336 400 512 576 688 400 736 448 512 672z';
 
 /** 超时通知提醒人模块句柄 */
 export interface IssueRemindReceiversFieldHandle {
   reset: () => void;
+}
+
+interface SelectInstance {
+  hidePopover?: () => void;
+}
+
+interface SelectTagItem {
+  label?: number | string;
+  value?: string;
 }
 
 export default defineComponent({
@@ -54,191 +66,101 @@ export default defineComponent({
       value: () => props.modelValue || [],
       onChange: value => emit('update:modelValue', value),
     });
-    let rootEl: HTMLElement | null = null;
-    let searchInputEl: HTMLInputElement | null = null;
+    /** Select 组件实例 */
+    let selectorRef: null | SelectInstance = null;
 
-    /** 记录根节点用于点击外部关闭 */
-    function setRootEl(el: unknown) {
-      rootEl = (el as HTMLElement | null) ?? null;
+    /** 记录 Select 组件实例 */
+    function setSelectorRef(el: unknown) {
+      selectorRef = (el as null | SelectInstance) ?? null;
     }
 
-    /** 记录搜索输入框用于展开时聚焦 */
-    function setSearchInputEl(el: unknown) {
-      searchInputEl = (el as HTMLInputElement | null) ?? null;
+    /** 渲染自定义人员/通知组标签 */
+    function renderTag(item: SelectTagItem) {
+      const key = item.value === null || item.value === undefined ? '' : String(item.value);
+      const receiver = reminders.getReceiverByKey(key);
+      const type = receiver?.type || (key.startsWith('group:') ? 'group' : 'user');
+      const name = receiver ? reminders.getReceiverName(receiver) : item.label ?? key;
+      return (
+        <span class='issue-remind-receivers-field__tag'>
+          <i
+            class={[
+              'icon-monitor',
+              type === 'group' ? 'icon-mc-user-group' : 'icon-mc-user-one',
+              'issue-remind-receivers-field__tag-icon',
+            ]}
+          />
+          <span class='issue-remind-receivers-field__tag-name'>{name}</span>
+        </span>
+      );
     }
 
-    /** 点击选择框切换下拉 */
-    function handleSelectClick() {
-      reminders.toggleDropdown();
-      if (reminders.open.value) {
-        nextTick(() => searchInputEl?.focus());
-      }
-    }
-
-    /** 移除已选提醒人 */
-    function handleRemoveReceiver(event: MouseEvent, index: number) {
-      event.stopPropagation();
-      reminders.removeReceiver(index);
-    }
-
-    /** 切换候选项选中态 */
-    function handleToggleOption(option: RemindReceiverOption) {
-      reminders.toggleReceiver(option);
-      nextTick(() => searchInputEl?.focus());
-    }
-
-    /** 搜索框回车/ESC 处理 */
-    function handleSearchKeydown(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        reminders.closeDropdown();
-      }
-    }
-
-    /** 点击外部关闭下拉 */
-    function handleDocumentMousedown(event: MouseEvent) {
-      if (!reminders.open.value) return;
-      const target = event.target as Node | null;
-      if (target && rootEl?.contains(target)) return;
-      reminders.closeDropdown();
-    }
-
-    onMounted(() => {
-      document.addEventListener('mousedown', handleDocumentMousedown);
-    });
-
-    onBeforeUnmount(() => {
-      document.removeEventListener('mousedown', handleDocumentMousedown);
-    });
-
-    /** 重置下拉搜索与展开状态 */
-    function reset() {
-      reminders.reset();
-    }
-
-    /** 渲染候选项 */
+    /** 渲染提醒人候选项 */
     function renderOption(option: RemindReceiverOption) {
       const selected = reminders.isSelected(option);
       return (
-        <div
+        <Select.Option
+          id={option.key}
           key={option.key}
-          class={['issue-remind-receivers-field__option', { 'is-selected': selected }]}
-          aria-selected={selected}
-          role='option'
-          onClick={() => handleToggleOption(option)}
+          name={option.name}
         >
-          <span class='issue-remind-receivers-field__option-name'>{option.name}</span>
-          {selected ? <i class='icon-monitor icon-mc-check-small issue-remind-receivers-field__option-check' /> : undefined}
-        </div>
+          <span class={['issue-remind-receivers-field__option', { 'is-selected': selected }]}>
+            <span class='issue-remind-receivers-field__option-name'>{option.name}</span>
+            {selected ? (
+              <i class='icon-monitor icon-mc-check-small issue-remind-receivers-field__option-check' />
+            ) : undefined}
+          </span>
+        </Select.Option>
       );
+    }
+
+    /** 重置下拉搜索与展开状态 */
+    function reset() {
+      selectorRef?.hidePopover?.();
+      reminders.reset();
     }
 
     return {
       ...reminders,
-      setRootEl,
-      setSearchInputEl,
-      handleSelectClick,
-      handleRemoveReceiver,
-      handleToggleOption,
-      handleSearchKeydown,
-      reset,
+      setSelectorRef,
+      renderTag,
       renderOption,
+      reset,
     };
   },
   render() {
-    const selected = this.modelValue || [];
     return (
-      <div
-        ref={this.setRootEl}
-        class='issue-remind-receivers-field'
-      >
+      <div class='issue-remind-receivers-field'>
         <div class='issue-remind-receivers-field__label'>{this.t('超时通知提醒人')}</div>
-        <div
-          class={['issue-remind-receivers-field__select', { 'is-open': this.open }]}
-          aria-expanded={this.open}
-          aria-haspopup='listbox'
-          role='combobox'
-          onClick={this.handleSelectClick}
-        >
-          <div class='issue-remind-receivers-field__tags'>
-            {selected.map((receiver, index) => (
-              <span
-                key={this.getReceiverKey(receiver)}
-                class='issue-remind-receivers-field__tag'
-              >
-                <i
-                  class={[
-                    'icon-monitor',
-                    receiver.type === 'user' ? 'icon-mc-user-one' : 'icon-mc-user-group',
-                    'issue-remind-receivers-field__tag-icon',
-                  ]}
-                />
-                <span class='issue-remind-receivers-field__tag-name'>{this.getReceiverName(receiver)}</span>
-                <i
-                  class='icon-monitor icon-mc-close issue-remind-receivers-field__tag-close'
-                  onClick={(event: MouseEvent) => this.handleRemoveReceiver(event, index)}
-                />
-              </span>
-            ))}
-            {selected.length === 0 ? (
-              <span class='issue-remind-receivers-field__placeholder'>{this.t('请选择通知接收人，可多选')}</span>
-            ) : undefined}
-          </div>
-          <span class={['issue-remind-receivers-field__arrow', { 'is-open': this.open }]}>
-            <svg
-              style={{
-                width: '1em',
-                height: '1em',
-                verticalAlign: 'middle',
-                fill: 'currentcolor',
-                overflow: 'hidden',
-              }}
-              viewBox='0 0 1024 1024'
-              xmlns='http://www.w3.org/2000/svg'
-            >
-              <path d={ARROW_ICON_PATH} />
-            </svg>
-          </span>
-        </div>
-        {this.open ? (
-          <div
-            class='issue-remind-receivers-field__dropdown'
-            onClick={(event: MouseEvent) => event.stopPropagation()}
-          >
-            <div class='issue-remind-receivers-field__search'>
-              <i class='icon-monitor icon-mc-search issue-remind-receivers-field__search-icon' />
-              <input
-                ref={this.setSearchInputEl}
-                class='issue-remind-receivers-field__search-input'
-                aria-label={this.t('搜索')}
-                autocomplete='off'
-                spellcheck={false}
-                value={this.keyword}
-                onInput={this.handleKeywordInput}
-                onKeydown={this.handleSearchKeydown}
-              />
-            </div>
-            <div
-              class='issue-remind-receivers-field__options'
-              role='listbox'
-              onScroll={this.handleOptionsScroll}
-            >
-              {this.options.length ? (
-                <>
-                  {this.options.map(option => this.renderOption(option))}
-                  {this.loadingMoreUsers ? (
-                    <div class='issue-remind-receivers-field__status'>{this.t('加载中...')}</div>
-                  ) : undefined}
-                </>
-              ) : (
-                <div class='issue-remind-receivers-field__status'>
-                  {this.isLoading ? this.t('加载中...') : this.t('无数据')}
-                </div>
-              )}
-            </div>
-          </div>
-        ) : undefined}
+        <Select
+          ref={this.setSelectorRef}
+          class='issue-remind-receivers-field__select'
+          v-slots={{
+            default: () => this.options.map(option => this.renderOption(option)),
+            tagRender: (item: SelectTagItem) => this.renderTag(item),
+          }}
+          popoverOptions={{
+            extCls: 'issue-remind-receivers-field-popover',
+            width: 400,
+          }}
+          autoHeight={true}
+          clearable={false}
+          filterable={true}
+          filterOption={() => true}
+          loading={this.isLoading}
+          modelValue={this.selectedKeyList}
+          multiple={true}
+          multipleMode='tag'
+          noDataText={this.noDataText}
+          placeholder={this.t('请选择通知接收人，可多选')}
+          scrollHeight={192}
+          scrollLoading={this.loadingMoreUsers}
+          searchPlaceholder=''
+          showSelectedIcon={false}
+          onScroll-end={this.loadMoreUsers}
+          onSearch-change={this.handleSearchChange}
+          onToggle={this.handleToggle}
+          onUpdate:modelValue={this.handleSelectedKeysChange}
+        />
       </div>
     );
   },

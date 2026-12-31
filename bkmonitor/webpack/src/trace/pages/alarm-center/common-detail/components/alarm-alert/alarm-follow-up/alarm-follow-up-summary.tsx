@@ -28,13 +28,12 @@ import { type PropType, defineComponent } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 import { ISSUES_STATUS_MAP } from '../../../../alarm-issues/constant';
-import LinkIssueSelector from './link/link-issue-selector';
+import LinkExistingIssue, {
+  type LinkExistingIssueItem,
+  type LinkExistingIssueRemindReceiver,
+} from '../../../../components/link-existing-issue/link-existing-issue';
 import { toFollowUpValidationHandle } from './validation';
 
-import type {
-  LinkExistingIssueItem,
-  LinkExistingIssueRemindReceiver,
-} from '../../../../components/link-existing-issue/link-existing-issue';
 import type { AlertIssueItem, FollowUpValidationHandleRef } from './types';
 
 export default defineComponent({
@@ -211,13 +210,13 @@ export default defineComponent({
           {this.readPartial ? this.renderPartialNotice(true) : undefined}
           {this.renderSummaryLinks()}
           <div class='follow-up-summary__selector'>
-            <LinkIssueSelector
+            <LinkExistingIssue
               ref={this.setSelectRef}
               autoOpen={!this.selectedId}
               bizId={this.bizId}
+              disabled={this.relatedLoading}
               modelValue={this.selectedId}
               relatedIssueIds={this.relatedIssueIds}
-              relatedLoading={this.relatedLoading}
               onChange={this.handleSelectedIssueChange}
               onUpdate:modelValue={this.handleSelectedIdChange}
             />
