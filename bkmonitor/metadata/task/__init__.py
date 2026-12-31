@@ -12,3 +12,4 @@ from .custom_report import *  # noqa
 from .config_refresh import *  # noqa
 from .bkbase import *  # noqa
 from . import datalink  # noqa: F401
+from . import operation  # noqa: F401

@@ -2308,3 +2308,6 @@ BKAPP_RUM_ENABLED = str(os.getenv("BKAPP_RUM_ENABLED", False)).lower() == "true"
 
 # 同一联邦子链路配置连续收敛失败上限（按轮次，不含投递/抢锁失败）。
 BCS_FEDERATION_RECONCILE_MAX_FAILURES = 5
+
+# 已验证的网关应用到可执行运维操作名列表的映射。
+METADATA_OPERATION_GRANTS = json.loads(os.getenv("BKAPP_METADATA_OPERATION_GRANTS", "{}"))
