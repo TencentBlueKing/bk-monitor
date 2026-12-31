@@ -743,8 +743,8 @@ importers:
         specifier: ^0.0.2
         version: 0.0.2
       '@blueking/monitor-apm-log':
-        specifier: 2.3.39
-        version: 2.3.39
+        specifier: 2.3.40
+        version: 2.3.40
       '@blueking/monitor-resource-topo':
         specifier: 0.0.1-beta.36
         version: 0.0.1-beta.36(@blueking/bkui-library@0.0.0-beta.6)(vue@2.7.16)
@@ -1901,8 +1901,8 @@ packages:
     peerDependencies:
       vue: ^3
 
-  '@blueking/monitor-apm-log@2.3.39':
-    resolution: {integrity: sha512-jR79vbg0Yz3oFHm1ImYKQUzyCF7QAnuBx8wwqZ4hgGxPwE0P6IKeJsmfslEkBVrWOyj516bA/4tYIaove7jsZg==}
+  '@blueking/monitor-apm-log@2.3.40':
+    resolution: {integrity: sha512-AAYAP2ixUCTPbJ4qiC4UbpYCUwGlXwk8O9DV0pD3q4jXsIY5QyBnQ/YbVGJcsxQYAzgSONPVu1Z7WTcMgwUBVw==}
 
   '@blueking/monitor-resource-topo@0.0.1-beta.36':
     resolution: {integrity: sha512-Bfe2w5AnFKX35zuu9Y0f4B6e4nkEjRRFvnvXfi5xxfzNkSmhjk4plWh+iOgxUJF6BA3qyCkhSCszjjzLUeheFw==}
@@ -5334,9 +5334,6 @@ packages:
 
   dompurify@3.4.17:
     resolution: {integrity: sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==}
-
-  dompurify@3.4.2:
-    resolution: {integrity: sha512-lHeS9SA/IKeIFFyYciHBr2n0v1VMPlSj843HdLOwjb2OxNwdq9Xykxqhk+FE42MzAdHvInbAolSE4mhahPpjXA==}
 
   domready@1.0.8:
     resolution: {integrity: sha512-uIzsOJUNk+AdGE9a6VDeessoMCzF8RrZvJCX/W8QtyfgdR6Uofn/MvRonih3OtCO79b2VDzDOymuiABrQ4z3XA==}
@@ -11196,7 +11193,7 @@ snapshots:
       tippy.js: 6.3.7
       vue: 2.7.16
 
-  '@blueking/monitor-apm-log@2.3.39': {}
+  '@blueking/monitor-apm-log@2.3.40': {}
 
   '@blueking/monitor-resource-topo@0.0.1-beta.36(@blueking/bkui-library@0.0.0-beta.6)(vue@2.7.16)':
     dependencies:
@@ -13934,7 +13931,7 @@ snapshots:
       '@floating-ui/dom': 1.5.4
       '@popperjs/core': 2.11.8
       date-fns: 2.30.0
-      dompurify: 3.4.2
+      dompurify: 3.4.17
       highlight.js: 11.11.1
       js-calendar: 1.2.3
       json-formatter-js: 2.3.4
@@ -14905,10 +14902,6 @@ snapshots:
       domelementtype: 2.3.0
 
   dompurify@3.4.17:
-    optionalDependencies:
-      '@types/trusted-types': 2.0.7
-
-  dompurify@3.4.2:
     optionalDependencies:
       '@types/trusted-types': 2.0.7
 
