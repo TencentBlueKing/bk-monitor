@@ -29,13 +29,19 @@ import { Radio } from 'bkui-vue';
 import { useI18n } from 'vue-i18n';
 
 import LinkExistingIssue, { type LinkExistingIssueItem } from '../../../../components/link-existing-issue/link-existing-issue';
+import CreateIssueForm from './create/create-issue-form';
 import { toFollowUpValidationHandle } from './validation';
 
-import type { AlertIssueItem, FollowMode, FollowUpValidationHandleRef } from './types';
+import type { AlertIssueItem, FollowMode, FollowUpAlertDetail, FollowUpValidationHandleRef } from './types';
 
 export default defineComponent({
   name: 'AlarmFollowUpForm',
   props: {
+    /** 当前告警详情（用于新建 Issue 屏蔽模块展示） */
+    alertDetail: {
+      type: Object as PropType<FollowUpAlertDetail | null>,
+      default: null,
+    },
     /** 业务 ID */
     bizId: {
       type: [Number, String],
@@ -92,10 +98,16 @@ export default defineComponent({
   setup(props, { emit }) {
     const { t } = useI18n();
     let selectRef: FollowUpValidationHandleRef = null;
+    let createRef: FollowUpValidationHandleRef = null;
 
     /** 记录选择组件实例 */
     function setSelectRef(el: unknown) {
       selectRef = toFollowUpValidationHandle(el);
+    }
+
+    /** 记录新建 Issue 表单实例 */
+    function setCreateRef(el: unknown) {
+      createRef = toFollowUpValidationHandle(el);
     }
 
     /** 校验当前表单 */
@@ -103,7 +115,22 @@ export default defineComponent({
       if (props.followMode === 'link') {
         return selectRef?.validate() ?? false;
       }
-      return true;
+      return createRef?.validate() ?? false;
+    }
+
+    /** 获取新建 Issue 表单提交数据 */
+    function getFormData() {
+      return createRef?.getFormData?.() ?? null;
+    }
+
+    /** 获取新建 Issue 表单语义标识 */
+    function getRequestKey() {
+      return createRef?.getRequestKey?.() ?? '';
+    }
+
+    /** 重置新建 Issue 表单 */
+    function reset() {
+      createRef?.reset?.();
     }
 
     /** 跟进方式切换 */
@@ -136,7 +163,11 @@ export default defineComponent({
     return {
       t,
       setSelectRef,
+      setCreateRef,
+      getFormData,
+      getRequestKey,
       validate,
+      reset,
       handleFormModeChange,
       handleSelectedIdChange,
       handleSelectedIssueChange,
@@ -203,11 +234,11 @@ export default defineComponent({
               onUpdate:modelValue={this.handleSelectedIdChange}
             />
           </div>
-          <div
-            style={{ display: isLink ? 'none' : '' }}
-            class='follow-up-building'
-          >
-            {this.t('功能建设中')}
+          <div style={{ display: isLink ? 'none' : '' }}>
+            <CreateIssueForm
+              ref={this.setCreateRef}
+              alertDetail={this.alertDetail}
+            />
           </div>
         </div>
       </div>
