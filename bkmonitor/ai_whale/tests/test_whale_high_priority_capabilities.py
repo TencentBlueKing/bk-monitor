@@ -758,7 +758,8 @@ def test_legacy_fork_recovers_each_turn_without_reusing_inherited_message_ids(fo
     assert all("message_id" not in row for row in copied)
 
 
-def test_web_fork_replays_linked_alert_diagnosis_multi_panel_cards(monkeypatch):
+@pytest.mark.parametrize("linked_panel", [False, True])
+def test_web_fork_replays_linked_alert_diagnosis_multi_panel_cards(monkeypatch, linked_panel):
     """Exact reproduction of forking a multi-panel linked-incident AI diagnosis turn (with text_only & JSON extras)."""
     from copy import deepcopy
 
@@ -813,6 +814,12 @@ def test_web_fork_replays_linked_alert_diagnosis_multi_panel_cards(monkeypatch):
     conclusion_spec = build_card_spec("alert_conclusion", conc_data)
     dim_spec = build_card_spec("alert_dimension", dim_card["data"])
 
+    # 回放已授权的原始发布物，不依赖上游当前是否可用。
+    lookup = Mock(side_effect=TimeoutError)
+    monkeypatch.setattr("ai_agent.services.alert_diagnosis_cards._fetch_standalone_alert_analysis", lookup)
+    panel_context = {"bk_biz_id": 2, "requires_alert_view": True}
+    if linked_panel:
+        panel_context.update(requires_incident_view=True, trusted_trace_source="alert_diagnosis")
     c_ref = GenerativeUIPublicationStore.save(
         session_code=root,
         username="demo-user",
@@ -840,7 +847,7 @@ def test_web_fork_replays_linked_alert_diagnosis_multi_panel_cards(monkeypatch):
         block_id="blk-dim-9",
         title="告警异常维度分析",
         spec=dim_spec,
-        query_context={"bk_biz_id": 2, "requires_alert_view": True},
+        query_context=panel_context,
         source_alert_id="100001",
     )
 
@@ -987,6 +994,7 @@ def test_web_fork_replays_linked_alert_diagnosis_multi_panel_cards(monkeypatch):
     # Intermediate text_only segment stays visible prose without duplicating cards
     pre_row = next(r for r in hist_data if r["role"] == "assistant" and "正在拉取关联分析" in r["content"])
     assert "```generative_ui" not in pre_row["content"]
+    lookup.assert_not_called()
 
 
 # -------------------- 2. PvFiles Upload, Download & Multimodal Hydration -------------------- #

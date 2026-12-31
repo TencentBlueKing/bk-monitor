@@ -172,7 +172,7 @@ def test_real_stream_publication_and_iam_replay(monkeypatch, interface, kind):
         ("denied", "无权"),
         ("unavailable", "暂时无法核实"),
         ("misconfigured", "暂时无法核实"),
-        ("empty", "暂无对应的分析结果"),
+        ("empty", "暂无现成的自动分析结论"),
     ],
 )
 def test_single_panel_distinguishes_missing_data_from_iam_errors(monkeypatch, interface, panel, access, expected):
