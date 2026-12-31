@@ -340,17 +340,71 @@ class _EvidenceTiming:
     ready_at: float
 
 
-def diagnosis_events(tool, arguments, question, span, *, observations=None, collector=None, manual=None):
+SLOW_PATH_FALLTHROUGH_ERRORS = frozenset(
+    {
+        "analysis_task_missing",
+        "no_precomputed_analysis",
+        "running",
+        "alert_analysis_failed",
+    }
+)
+
+
+def probe_report_diagnosis(tool, arguments):
+    """Run `publish_alert_diagnosis` once up front so web report requests can fall through
+    to the Hermes slow-path on missing preset reports without double-fetching ready reports.
+    """
     started = time.monotonic()
     call = SimpleNamespace(id=uuid4().hex, name=tool.name, arguments=arguments)
-    yield {"event": "think", "tool_call": public_tool_call(call, "start")}
-    with direct_tool_span(tool, call, arguments):
-        tool_started = time.monotonic()
-        raw = async_to_sync(tool.handler)(**arguments)
-        timing = _EvidenceTiming(started, time.monotonic())
-        call.elapsed_ms = round((timing.ready_at - tool_started) * 1000)
-        receipt = json.loads(raw)
-        call.result = {k: v for k, v in receipt.items() if k != "analysis_id"}
+    tool_started = time.monotonic()
+    raw = async_to_sync(tool.handler)(**arguments)
+    timing = _EvidenceTiming(started, time.monotonic())
+    call.elapsed_ms = round((timing.ready_at - tool_started) * 1000)
+    receipt = json.loads(raw)
+    return call, receipt, timing
+
+
+def should_fallthrough_to_slow_path(receipt: dict) -> bool:
+    """Return True when `publish_alert_diagnosis` found no ready report and no manual task ID."""
+    if not isinstance(receipt, dict):
+        return False
+    if receipt.get(GENERATIVE_UI_PUBLICATION_MARKER) and receipt.get("card_count"):
+        return False
+    if receipt.get("status") == "running" and receipt.get("analysis_id"):
+        return False
+    return receipt.get("error") in SLOW_PATH_FALLTHROUGH_ERRORS
+
+
+def build_fallthrough_diagnosis_call(call, receipt: dict):
+    """Sanitize a missing-report `publish_alert_diagnosis` call for AG-UI slow-path persistence."""
+    err_code = str(receipt.get("error") or "analysis_task_missing")
+    note = _TIMELINE_NOTES.get(err_code, "暂未查到这条告警的预置分析报告。")
+    result: dict = {"status": err_code, "message": note}
+    if code := receipt.get("upstream_http_status"):
+        result["upstream_http_status"] = code
+    call.result = result
+    return call
+
+
+def diagnosis_events(
+    tool, arguments, question, span, *, observations=None, collector=None, manual=None, precomputed=None
+):
+    if precomputed is not None:
+        call, receipt, timing = precomputed
+        yield {"event": "think", "tool_call": public_tool_call(call, "start")}
+        with direct_tool_span(tool, call, arguments):
+            call.result = {k: v for k, v in receipt.items() if k != "analysis_id"}
+    else:
+        started = time.monotonic()
+        call = SimpleNamespace(id=uuid4().hex, name=tool.name, arguments=arguments)
+        yield {"event": "think", "tool_call": public_tool_call(call, "start")}
+        with direct_tool_span(tool, call, arguments):
+            tool_started = time.monotonic()
+            raw = async_to_sync(tool.handler)(**arguments)
+            timing = _EvidenceTiming(started, time.monotonic())
+            call.elapsed_ms = round((timing.ready_at - tool_started) * 1000)
+            receipt = json.loads(raw)
+            call.result = {k: v for k, v in receipt.items() if k != "analysis_id"}
     # A failed multi-card write may have staged only part of the report. Never commit that turn.
     if receipt.get("error") in {"storage_error", "validation_error"}:
         raise RuntimeError("告警分析卡片登记失败")

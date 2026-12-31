@@ -59,4 +59,24 @@ def extract_gateway_user_auth(request: Any = None) -> dict[str, str]:
         except Exception:  # pylint: disable=broad-except
             return {}
 
+    meta = getattr(req, "META", None)
+    jwt_obj = getattr(req, "jwt", None)
+    jwt_user = getattr(jwt_obj, "user", None)
+    req_user = getattr(req, "user", None)
+    if (
+        isinstance(meta, dict)
+        and meta.get("HTTP_X_BKAPI_FROM") == "apigw"
+        and getattr(jwt_obj, "is_valid", False) is True
+        and isinstance(jwt_user, dict)
+        and jwt_user.get("verified") is True
+        and isinstance(jwt_user.get("username"), str)
+        and jwt_user["username"].strip()
+        and jwt_user["username"].strip() == str(getattr(req_user, "username", "") or "").strip()
+    ):
+        auth_header = meta.get("HTTP_AUTHORIZATION")
+        if isinstance(auth_header, str) and auth_header.startswith("Bearer "):
+            bearer = auth_header[7:].strip()
+            if bearer and not any(ch.isspace() for ch in bearer):
+                return {"access_token": bearer}
+
     return {}

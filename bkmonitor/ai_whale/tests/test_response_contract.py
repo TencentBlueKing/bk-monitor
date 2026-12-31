@@ -845,3 +845,163 @@ def test_manual_request_rebuild_keeps_signed_origin_with_receipt_only(monkeypatc
     assert second["property"]["extra"] == extra
     assert create.call_args.kwargs["params"]["property"]["extra"] == extra
     assert submit({**record, "content": "分析告警 42"}) == {"id": "saved"}
+
+
+def test_whale_get_alert_evidence_merges_workspace_clues_when_diagnosis_missing_and_user_auth_verified(monkeypatch):
+    from types import SimpleNamespace
+
+    from ai_agent.services import workspace_evidence as ws
+    from ai_whale.mcp import alert_evidence
+    from ai_whale.mcp.identity import WhaleActor
+
+    actor = WhaleActor(
+        username="synth_user",
+        tenant_id="system",
+        user=SimpleNamespace(username="synth_user", tenant_id="system", is_authenticated=True),
+    )
+    fake_doc = SimpleNamespace(
+        id="99001",
+        bk_tenant_id="system",
+        alert_name="合成延迟告警",
+        severity=2,
+        status="ABNORMAL",
+        is_ack=False,
+        is_handled=False,
+        is_shielded=False,
+        strategy_id=101,
+        begin_time=1730000000,
+        create_time=1730000000,
+        first_anomaly_time=1730000000,
+        end_time=0,
+        latest_time=1730000300,
+        update_time=1730000300,
+        ack_duration=0,
+        extra_info={},
+        event=SimpleNamespace(bk_biz_id=2, category="apm", target_type="service", target="synth-svc"),
+    )
+
+    class _FakeObsSession:
+        def __init__(self, **_kw):
+            pass
+
+        def execute_tool(self, payload):
+            name = payload.get("tool_name")
+            if name == "get_alert_info":
+                return {
+                    "data": {
+                        "id": "99001",
+                        "bk_biz_id": 2,
+                        "status": "ABNORMAL",
+                        "begin_time": 1730000000,
+                        "first_anomaly_time": 1730000000,
+                        "create_time": 1730000000,
+                        "latest_time": 1730000300,
+                        "end_time": 0,
+                    }
+                }
+            if name == "get_strategy_snapshot":
+                return {
+                    "data": {
+                        "id": 101,
+                        "name": "合成延迟策略",
+                        "items": [{"name": "p99", "query_configs": [{"metric_field": "duration"}]}],
+                    }
+                }
+            return {"data": {}}
+
+    verified_mcp_req = SimpleNamespace(
+        user=actor.user,
+        META={
+            "HTTP_X_BKAPI_FROM": "apigw",
+            "HTTP_AUTHORIZATION": "Bearer synth-personal-oauth",
+        },
+        jwt=SimpleNamespace(is_valid=True, user={"verified": True, "username": "synth_user"}),
+    )
+    monkeypatch.setattr("bkmonitor.utils.request.get_request", lambda **_kw: verified_mcp_req)
+
+    ws_calls = []
+
+    def _fake_find(ctx, *, biz_id, alert_id="", incident_id="", before=None, timeout_sec=None):
+        ws_calls.append((ctx.username, ctx.gateway_user_auth, biz_id, alert_id))
+        return {
+            "records": [
+                {
+                    "workspace_id": "11111111-2222-5333-8444-555555555555",
+                    "record_id": "aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee",
+                    "record_version": 2,
+                    "kind": "finding",
+                    "summary": "关联服务 ${APMService:synth-svc} 下游超时?workspace_version_id=7",
+                    "publication": "final",
+                    "reference_only": True,
+                    "links_complete": True,
+                }
+            ],
+            "next_before": None,
+        }
+
+    monkeypatch.setattr(ws, "_call_find_resource", _fake_find)
+
+    # 1) Missing preset diagnosis + verified gateway user auth -> merges sanitized workspace_evidence
+    ev_missing = alert_evidence.get_alert_evidence(
+        actor,
+        alert_id="99001",
+        include_metric=False,
+        include_instances=False,
+        include_traces=False,
+        include_logs=False,
+        alert_lookup_fn=lambda *_a: (fake_doc, 2),
+        session_factory=lambda *_a: _FakeObsSession(),
+        diagnosis_fn=lambda **_kw: {"status": "analysis_task_missing"},
+    )
+    assert ev_missing["status"] == "ok"
+    assert ev_missing["partial"] is False
+    assert ev_missing["diagnosis"]["status"] == "not_found"
+    assert ev_missing["diagnosis"]["workspace_checked"] is True
+    ws_pack = ev_missing["diagnosis"]["workspace_evidence"]
+    assert ws_pack["status"] == "ok"
+    assert ws_pack["records"][0]["clue_only"] is True
+    assert "synth-svc" in ws_pack["records"][0]["summary"]
+    assert "${APMService:" not in ws_pack["records"][0]["summary"]
+    assert "workspace_version_id" not in ws_pack["records"][0]["summary"]
+    assert ws_calls == [("synth_user", {"access_token": "synth-personal-oauth"}, 2, "99001")]
+
+    # 2) Ready preset diagnosis -> skips Workspace call (fast-path zero overhead)
+    ws_calls.clear()
+    ev_ready = alert_evidence.get_alert_evidence(
+        actor,
+        alert_id="99001",
+        include_metric=False,
+        include_instances=False,
+        include_traces=False,
+        include_logs=False,
+        alert_lookup_fn=lambda *_a: (fake_doc, 2),
+        session_factory=lambda *_a: _FakeObsSession(),
+        diagnosis_fn=lambda **_kw: {
+            "status": "ready",
+            "summary": "合成现成结论",
+            "cards": [{"card_type": "report"}],
+        },
+    )
+    assert ev_ready["diagnosis"]["status"] == "available"
+    assert "workspace_evidence" not in ev_ready["diagnosis"]
+    assert ws_calls == []
+
+    # 3) Missing verifiable user auth -> skips Workspace call cleanly without error
+    monkeypatch.setattr(
+        "bkmonitor.utils.request.get_request",
+        lambda **_kw: SimpleNamespace(user=actor.user, META={}),
+    )
+    ev_no_auth = alert_evidence.get_alert_evidence(
+        actor,
+        alert_id="99001",
+        include_metric=False,
+        include_instances=False,
+        include_traces=False,
+        include_logs=False,
+        alert_lookup_fn=lambda *_a: (fake_doc, 2),
+        session_factory=lambda *_a: _FakeObsSession(),
+        diagnosis_fn=lambda **_kw: {"status": "analysis_task_missing"},
+    )
+    assert ev_no_auth["status"] == "ok"
+    assert "workspace_evidence" not in ev_no_auth["diagnosis"]
+    assert ws_calls == []
