@@ -39,7 +39,7 @@ from apps.log_search.constants import (
 )
 from apps.log_search.export import state
 from apps.log_search.export.config import policy_from_snapshot
-from apps.log_search.export.planner import build_handler, encode_export_row
+from apps.log_search.export.planner import PlanError, build_handler, encode_export_row
 from apps.log_search.export.scheduler import request_finalization, request_parts_dispatch
 from apps.log_search.export.storage import (
     UnsupportedExportStorage,
@@ -233,6 +233,8 @@ def run_part(part_id, task_id):
             error_detail="分片执行超过软超时",
             retryable=True,
         )
+    except PlanError as error:
+        state.fail_part(part.pk, fence, error_code=error.code, error_detail=str(error), retryable=error.retryable)
     except PartError as error:
         logger.warning("[run_part] part=%s code=%s detail=%s", part.pk, error.code, error)
         state.fail_part(part.pk, fence, error_code=error.code, error_detail=str(error), retryable=True)

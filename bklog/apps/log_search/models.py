@@ -1982,6 +1982,40 @@ class IndexSetTag(models.Model):
         return matched
 
     @classmethod
+    def scene_tag_matcher(cls, filters):
+        """同一维度的所有条件必须由同一标签值满足，返回过滤后的标签 ID。"""
+        predicates = defaultdict(list)
+        for condition in cls._normalize_dimension_filters(filters):
+            name = condition.get("field_name")
+            if not name:
+                continue
+            values = condition.get("value") or []
+            op = condition.get("op") or "eq"
+            matches = cls._match_filter_tag_ids(name, [values] if isinstance(values, str) else values, op)
+            predicates[name].append((op in ("eq", "req"), matches))
+
+        by_name = defaultdict(set)
+        if predicates:
+            for name, tag_id in cls.objects.filter(tag_type=TAG_TYPE_SCENE, name__in=list(predicates)).values_list(
+                "name", "tag_id"
+            ):
+                by_name[name].add(str(tag_id))
+
+        def match(tag_ids):
+            result = {str(tag_id) for tag_id in tag_ids if tag_id}
+            for name, conditions in predicates.items():
+                actual = result & by_name[name]
+                remaining = actual.copy()
+                for positive, matches in conditions:
+                    remaining = remaining & matches if positive else remaining - matches
+                if not remaining and (actual or any(positive for positive, _ in conditions)):
+                    return set()
+                result -= actual - remaining
+            return result
+
+        return match
+
+    @classmethod
     def get_dimension_values(
         cls, bk_biz_id: int, scene: str, dimension_key: str, filters=None, space_uids=None
     ) -> list:
@@ -2003,24 +2037,7 @@ class IndexSetTag(models.Model):
         spaces are included.
         """
         scene_tag_id = cls.get_tag_id(name="scene", value=scene, tag_type=TAG_TYPE_SCENE)
-        required_groups = [{str(scene_tag_id)}]
-        excluded_tag_ids = set()
-
-        for f in cls._normalize_dimension_filters(filters):
-            field_name = f.get("field_name")
-            if not field_name:
-                continue
-            values = f.get("value") or []
-            if isinstance(values, str):
-                values = [values]
-            op = f.get("op") or "eq"
-            matched = cls._match_filter_tag_ids(field_name, values, op)
-            if op in ("eq", "req") and not matched:
-                return []
-            if op in ("eq", "req"):
-                required_groups.append(matched)
-            else:
-                excluded_tag_ids |= matched
+        match = cls.scene_tag_matcher(filters)
 
         # 必须按完整 space_uid 精确匹配（space_uid__in 给定列表）；
         # 旧实现 space_uid__endswith=str(bk_biz_id) 会串业务
@@ -2036,12 +2053,9 @@ class IndexSetTag(models.Model):
         for raw_tag_ids in index_sets:
             if not raw_tag_ids:
                 continue
-            id_set = {str(t) for t in raw_tag_ids if t}
-            if not all(group & id_set for group in required_groups):
-                continue
-            if excluded_tag_ids & id_set:
-                continue
-            candidate_tag_ids.update(id_set)
+            id_set = match(raw_tag_ids)
+            if str(scene_tag_id) in id_set:
+                candidate_tag_ids.update(id_set)
 
         if not candidate_tag_ids:
             return []

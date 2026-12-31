@@ -530,6 +530,18 @@ class TestSceneSearchViewSetTotal(TestCase):
 class TestSceneUnifyQueryHandler(TestCase):
     """Test handler initialization and method assembly."""
 
+    def test_legacy_cluster_export_requires_new_job(self):
+        from apps.log_search.constants import ExportSearchType
+        from apps.log_search.export.models import ExportJob
+        from apps.log_search.export.planner import PlanError, build_handler
+
+        job = ExportJob(search_type=ExportSearchType.SCENE, search_params=SEARCH_POST_BODY)
+        with self.assertRaises(PlanError) as error:
+            build_handler(job)
+        self.assertFalse(error.exception.retryable)
+        with self.assertRaises(PlanError):
+            build_handler(job, start=0, end=1)
+
     @patch("apps.log_unifyquery.handler.scene_search.get_request_external_username", return_value="")
     @patch("apps.log_unifyquery.handler.scene_search.get_request_username", return_value="admin")
     @patch("apps.log_unifyquery.handler.scene_search.get_local_param", return_value="UTC")
@@ -547,7 +559,13 @@ class TestSceneUnifyQueryHandler(TestCase):
         self.assertEqual(handler.table_id_conditions, TABLE_ID_CONDITIONS)
         self.assertIn("query_list", handler.base_dict)
         self.assertEqual(handler.base_dict["space_uid"], SPACE_UID)
-        self.assertEqual(handler.base_dict["query_list"][0]["table_id_conditions"], TABLE_ID_CONDITIONS)
+        self.assertEqual(len(handler.base_dict["query_list"]), 1)
+        groups = handler.base_dict["query_list"][0]["table_id_conditions"]
+        self.assertEqual([group[:-1] for group in groups], TABLE_ID_CONDITIONS)
+        for group in groups:
+            self.assertEqual(group[-1]["field_name"], "is_custom_bcs")
+            self.assertEqual(group[-1]["op"], "ne")
+            self.assertEqual(group[-1]["value"], ["true"])
 
     @patch("apps.log_unifyquery.handler.scene_search.get_request_external_username", return_value="")
     @patch("apps.log_unifyquery.handler.scene_search.get_request_username", return_value="admin")
