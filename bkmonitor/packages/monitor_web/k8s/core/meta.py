@@ -1630,12 +1630,9 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
             if chart_scenario == "performance":
                 if column != "container_cpu_usage_seconds_total":
                     return "unsupported_column"
-                if method not in {"sum", "count"}:
-                    return "unsupported_method"
-                return None
-            if column not in network_columns:
+            elif column not in network_columns:
                 return "unsupported_column"
-            if method not in {"sum", "count", "max", "min", "avg"}:
+            if method != "sum":
                 return "unsupported_method"
             return None
         # 非首屏图表路径保留原有 has_more + sum + 网络列契约（不受图表场景开关影响）。
@@ -1651,8 +1648,8 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
         return self._namespace_probe_block_reason(column, method, count_mode, chart_scenario) is None
 
     def _namespace_parallel_allowed(self, column, method, count_mode, chart_scenario) -> bool:
-        """并发仅覆盖探测可放行的轻量直接聚合（sum/count），排除重型极值均值与关联/联邦查询。"""
-        if not (chart_scenario and method in {"sum", "count"}):
+        """并发仅覆盖探测可放行的轻量直接聚合（sum），排除重型极值均值与关联/联邦查询。"""
+        if not (chart_scenario and method == "sum"):
             return False
         if not self._namespace_probe_allowed(column, method, count_mode, chart_scenario):
             return False
@@ -1681,7 +1678,8 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
                 )
             return set()
 
-        # 并集只包含短窗与首日全部已见有效 namespace；首日与短窗均未截断且维度纯净时，更早的同 namespace 点已被 seen 去重。
+        # 并集只包含短窗与首日实际返回的已知 namespace；首日即使达到或超过 TopK 被截断，
+        # 未入榜的 namespace 也不在 known 中，仍会被探测到；已知 namespace 的重复点由 seen 去重。
         known = self._batch_namespaces(tail) | self._batch_namespaces(recent)  # has_more 两集合相等，取并集等价于原集合
         names = "|".join(escape_promql_regex(ns) for ns in sorted(known))
         # 与 tpl_prom_with_rate / nw_tpl_prom_with_rate 使用相同的原始选择器。
@@ -1709,9 +1707,15 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
     def _namespace_probe_data_block_reason(
         self, tail, recent, first, upper, topk, chart_scenario, count_mode
     ) -> str | None:
+        chart_probe = bool(chart_scenario and count_mode == "none")
         if topk is None or not 0 < len(tail) < topk:
             return "tail_empty_or_truncated"
-        if not 0 < len(recent) < topk:
+        if chart_probe:
+            # 首屏短窗受调用方 len(series) < page_size 约束；首日允许达到或超过 topk，
+            # 未入榜的 namespace 不在 known 中，仍会被探测覆盖。
+            if not len(recent):
+                return "recent_empty"
+        elif not 0 < len(recent) < topk:
             return "recent_truncated_or_empty"
         if upper - first > 30 * K8S_HISTORY_WINDOW_SECONDS:
             return "span_too_large"
@@ -1729,7 +1733,7 @@ class K8sNamespaceMeta(K8sResourceMeta, NetworkWithRelation):
         if len(tail_ns) != len(tail) or len(recent_ns) != len(recent):
             return "ambiguous_dimensions"
         known = tail_ns | recent_ns
-        if chart_scenario and count_mode == "none":
+        if chart_probe:
             if not 0 < len(known) <= 20:
                 return "too_many_namespaces"
             return None
