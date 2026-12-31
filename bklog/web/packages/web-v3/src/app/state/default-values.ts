@@ -132,10 +132,12 @@ const getUrlArgs = (_route?: Pick<RouteLocationNormalizedLoadedGeneric, 'query' 
         {
           name: 'retrieve',
           path: '/retrieve/:indexId?',
+          component: () => null,
           children: [],
         },
         {
           path: '/:pathMatch(.*)*',
+          component: () => null,
         },
       ],
     });

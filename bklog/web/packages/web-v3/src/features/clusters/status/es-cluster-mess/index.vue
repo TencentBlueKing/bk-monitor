@@ -162,14 +162,13 @@
             >
             </log-button>
           </template>
-          <template #table-settings><bk-table-setting-content
-            v-en-style="'width: 530px'"
-            :fields="clusterSetting.fields"
-            :max="clusterSetting.max"
-            :selected="clusterSetting.selectedFields"
-            @setting-change="handleSettingChange"
-          >
-          </bk-table-setting-content></template>
+          <template #table-settings>
+            <TableColumnSetting
+              :fields="clusterSetting.fields"
+              :selected="clusterSetting.selectedFields"
+              @change="handleSettingChange"
+            />
+          </template>
           <template #empty>
           <div>
             <empty-status
@@ -236,6 +235,7 @@ import { ServicesInstance } from '@/platform/services';
   } from '../../../../shared/lib/util';
   import IntroPanel from './components/intro-panel.vue';
   import EsSlider from './es-slider';
+  import TableColumnSetting from '@/features/client-logs/management/components/table-column-setting';
 
   export default {
     setup() { return useIntroResize(1); },
@@ -245,6 +245,7 @@ import { ServicesInstance } from '@/platform/services';
       IntroPanel,
       EmptyStatus,
       BklogLoading,
+      TableColumnSetting,
     },
     data() {
       const settingFields = [

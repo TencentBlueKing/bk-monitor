@@ -29,7 +29,8 @@ test('user selector uses the official Vue3 entry and ID update contract', () => 
   assert.match(adapter, /name: 'SdkPopover'/);
   assert.match(adapter, /visible: props\.isShow/);
   assert.match(adapter, /overlayClassName: props\.extCls/);
-  assert.match(adapter, /trigger: props\.trigger as 'hover'/);
+  assert.match(adapter, /const popupTriggers = new Set\(\['hover', 'click', 'focus', 'mousedown', 'context-menu'\]\)/);
+  assert.match(adapter, /trigger: \(popupTriggers\.has\(props\.trigger\) \? props\.trigger : 'click'\) as 'hover'/);
   assert.match(adapter, /emit\('clickoutside', \{ event: context\.e \}\)/);
   assert.match(adapter, /name: 'SdkTag'/);
   assert.match(adapter, /closable: props\.closable === '' \|\| props\.closable === true/);

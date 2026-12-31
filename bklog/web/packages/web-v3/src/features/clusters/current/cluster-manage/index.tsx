@@ -243,6 +243,7 @@ export default defineComponent({
         });
         isAllowedCreate.value = res.isAllowed;
       } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
         console.warn(err);
         isAllowedCreate.value = false;
       }

@@ -33,6 +33,7 @@ import type { PermissionFailure } from '@/platform/http/permission';
 import EmptyStatus from '@/shared/ui/empty-status/index.vue';
 import ManagementListLoading from '@/shared/ui/loading/management-list-loading';
 import { t } from '@/shared/composables/use-locale';
+import TableColumnSetting from '@/features/client-logs/management/components/table-column-setting';
 import { useTableSetting } from '@/features/management/manage-v2/hooks/use-table-setting';
 
 import { IGrokItem } from './types';
@@ -300,11 +301,10 @@ export default defineComponent({
               ...(checkFields('updated_by') ? [{ colKey: 'updated_by', title: t('更新人'), width: '120', className: 'filter-column', filter: tableFilterOptions([{ text: t('全部'), value: '' }, ...props.updatedBys], false), cell: tableCell(updatedBySlot) }] : []),
               ...(checkFields('updated_at') ? [{ colKey: 'updated_at', title: t('更新时间'), width: '190', sorter: true, className: 'filter-column' }] : []),
               { colKey: 'column-8', title: t('操作'), width: '120', fixed: 'right', cell: tableCell(operateSlot) },
-              { colKey: 'table-settings', title: () => (<bk-table-setting-content
-                v-en-style='width: 530px'
+              { colKey: 'table-settings', title: () => (<TableColumnSetting
                 fields={columnSetting.value.fields}
                 selected={columnSetting.value.selectedFields}
-                onSettingChange={handleSettingChange}
+                onChange={handleSettingChange}
               />), width: 42, fixed: 'right', className: 'bklog-table-setting-column', cell: () => '' },
             ]}
             onPageChange={next => updateTablePage(props.pagination, next, handlePageChange, handlePageLimitChange)}

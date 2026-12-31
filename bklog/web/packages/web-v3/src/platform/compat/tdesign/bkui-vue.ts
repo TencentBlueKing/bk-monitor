@@ -73,6 +73,8 @@ const popupPlacement = {
   'right-end': 'right-bottom',
 } as const;
 
+const popupTriggers = new Set(['hover', 'click', 'focus', 'mousedown', 'context-menu']);
+
 export const Popover = defineComponent({
   name: 'SdkPopover',
   inheritAttrs: false,
@@ -112,7 +114,7 @@ export const Popover = defineComponent({
             ],
           },
           showArrow: props.arrow,
-          trigger: props.trigger as 'hover',
+          trigger: (popupTriggers.has(props.trigger) ? props.trigger : 'click') as 'hover',
           visible: props.isShow,
           onVisibleChange: (visible: boolean, context: { e?: Event; trigger?: string }) => {
             if (!visible && context.trigger === 'document') emit('clickoutside', { event: context.e });

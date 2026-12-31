@@ -116,6 +116,7 @@ export const useCollectList = () => {
       const res = await checkPermission(store, buildSpaceCreateApplyData());
       isAllowedCreate.value = Boolean(res?.isAllowed);
     } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
       console.log(err);
       isAllowedCreate.value = false;
     }
