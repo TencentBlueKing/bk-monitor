@@ -32,6 +32,7 @@ from monitor_web.k8s.core.filters import load_resource_filter
 from monitor_web.k8s.core.meta import K8sResourceMeta, load_resource_meta
 from monitor_web.k8s.core.promql_query import (
     K8S_RECENT_WINDOW_SECONDS,
+    clamp_k8s_time_range,
     get_k8s_query_bounds,
     get_k8s_recent_point,
     get_k8s_short_window,
@@ -837,6 +838,9 @@ class ResourceTrendResource(K8sOverviewResource):
         resource_meta: K8sResourceMeta = load_resource_meta(resource_type, bk_biz_id, bcs_cluster_id)
         agg_method = validated_request_data["method"]
         resource_meta.set_agg_method(agg_method)
+        time_range = clamp_k8s_time_range(start_time, end_time)
+        empty_range = time_range is None
+        start_time, end_time = time_range if time_range is not None else (end_time, end_time)
         # 外层只取三个完整分钟，表达式内的时间聚合仍用用户选择的窗口。
         resource_meta.set_agg_interval(start_time, end_time)
         start_time, end_time = get_k8s_short_window(start_time, end_time, K8S_RECENT_WINDOW_SECONDS)
@@ -853,6 +857,9 @@ class ResourceTrendResource(K8sOverviewResource):
         # 旧客户端的无命名空间 ID 需要在所有批次中判断是否唯一。
         series = []
         complete_ids = set()
+        if empty_range:
+            complete_ids = {key for _, ids in queries for key in ids}
+            queries = []
         for promql, ids in queries:
             batch = query_k8s_promql_series(
                 bk_biz_id=bk_biz_id, promql=promql, start_time=start_time, end_time=end_time

@@ -35,6 +35,7 @@ from monitor_web.k8s.core.promql_query import (
     K8S_BASE_STEP_SECONDS,
     K8S_HISTORY_WINDOW_SECONDS,
     K8S_RECENT_WINDOW_SECONDS,
+    clamp_k8s_time_range,
     empty_network_history_windows,
     get_k8s_query_bounds,
     get_k8s_recent_point,
@@ -408,6 +409,11 @@ class K8sResourceMeta:
         sort_series=None,
     ):
         """按排序列取资源。滚动列表多取一个候选探测下一页，图表只取 TopK。"""
+        # 结束时间超出当前时间时先收敛，避免未来区间让最新态和历史探测都拿不到数据。
+        time_range = clamp_k8s_time_range(start_time, end_time)
+        if time_range is None:
+            return []
+        start_time, end_time = time_range
         try:
             self.set_agg_method(method)
             self.set_agg_interval(start_time, end_time)

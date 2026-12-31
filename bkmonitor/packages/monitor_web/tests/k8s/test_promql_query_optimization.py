@@ -762,6 +762,41 @@ class TestNamespaceHistory(TestCase):
         self.assertEqual(self.listing(), ["a", "b"])
         self.assertEqual(len(self.calls), 8)
 
+    def test_future_end_time_is_clamped_to_now_before_probing(self):
+        # 结束时间落在未来时，尾窗和历史日段都会为空；收敛到当前时间后才能继续探测。
+        now = self.end + 17
+        future_end = now + 2 * ONE_DAY
+        self.calls.clear()
+        with patch("monitor_web.k8s.core.promql_query.time.time", return_value=now):
+            values = self.meta.get_from_promql(
+                self.end - 7 * ONE_DAY + 17,
+                future_end,
+                order_by="-" + self.column,
+                page_size=2,
+                method="sum",
+                count_mode="has_more",
+            )
+        self.assertEqual([v.namespace for v in values], ["a"])
+        tail, recent, probe = self.calls
+        self.assertEqual(int(tail["end"]), (self.end // 60 * 60) - 60)
+        self.assertEqual(probe["promql"][:16], "absent_over_time")
+        self.assertEqual(len(self.calls), 3)
+
+    def test_future_only_range_returns_empty_without_query(self):
+        now = self.end + 17
+        self.calls.clear()
+        with patch("monitor_web.k8s.core.promql_query.time.time", return_value=now):
+            values = self.meta.get_from_promql(
+                now + ONE_DAY,
+                now + 2 * ONE_DAY,
+                order_by="-" + self.column,
+                page_size=2,
+                method="sum",
+                count_mode="has_more",
+            )
+        self.assertEqual(values, [])
+        self.assertEqual(self.calls, [])
+
     def test_unconfirmed_history_does_not_probe(self):
         for recent in (
             {"is_partial": None},
@@ -861,6 +896,37 @@ class TestListAndTrendContract(TestCase):
                         self.assertNotIn("sort_values", listing)
                         self.assertEqual(trend[0][self.column]["datapoints"], [])
                         self.assertEqual(listing["items"][0]["pod"], "a")
+
+    def test_future_time_range_is_clamped_for_list_and_trend(self):
+        now = self.end + 17
+        params = {**self.params, "page_size": 1, "count_mode": "none"}
+        with patch("monitor_web.k8s.core.promql_query.time.time", return_value=now):
+            self.uq.return_value = {"series": [self.row("a", 0)]}
+            listing = ListK8SResources().perform_request({**params, "end_time": now + 2 * ONE_DAY})
+            trend = ResourceTrendResource().perform_request(
+                {**params, "end_time": now + 2 * ONE_DAY, "resource_list": ["ns|a:app"]}
+            )
+        self.assertEqual(listing["sort_values"], trend)
+        self.assertEqual(trend[0][self.column]["datapoints"], [[0, (self.end - 60) * 1000]])
+        for call in self.uq.call_args_list:
+            self.assertEqual(int(call.args[0]["end"]), self.end - 60)
+
+    def test_future_only_trend_returns_empty_without_query(self):
+        now = self.end + 17
+        self.uq.reset_mock()
+        with patch("monitor_web.k8s.core.promql_query.time.time", return_value=now):
+            trend = ResourceTrendResource().perform_request(
+                {
+                    **self.params,
+                    "resource_list": ["ns|a:app"],
+                    "start_time": now + ONE_DAY,
+                    "end_time": now + 2 * ONE_DAY,
+                }
+            )
+        self.uq.assert_not_called()
+        self.assertEqual(
+            [(item["resource_name"], item[self.column]["datapoints"]) for item in trend], [("ns|a:app", [])]
+        )
 
     def test_latest_valid_point_per_resource_skips_nonfinite_and_incomplete_points(self):
         column = "container_cpu_cfs_throttled_ratio"

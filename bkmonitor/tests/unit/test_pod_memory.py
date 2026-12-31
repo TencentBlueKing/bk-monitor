@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import re
+import time
 import unittest
 from collections import defaultdict
 from enum import Enum
@@ -60,6 +61,7 @@ def builders():
     namespace = {
         "re": re,
         "math": math,
+        "time": time,
         "logging": logging,
         "arrow": arrow,
         "promql_parser": Mock(),  # Selector budgets are tested against the real parser in test_trend_batching.

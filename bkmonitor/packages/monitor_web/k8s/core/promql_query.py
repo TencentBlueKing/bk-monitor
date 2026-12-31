@@ -11,6 +11,7 @@ specific language governing permissions and limitations under the License.
 import logging
 import math
 import re
+import time
 from typing import Any
 
 import arrow
@@ -35,6 +36,16 @@ K8S_RECENT_WINDOW_SECONDS = 3 * K8S_BASE_STEP_SECONDS
 
 # 与 UnifyQuery.RE_DIMENSION_SUFFIX 保持一致：剥离多表关联后缀 "_tableN"
 RE_DIMENSION_SUFFIX = re.compile(r"_table\d+$")
+
+
+def clamp_k8s_time_range(start_time: int, end_time: int, now: int | None = None) -> tuple[int, int] | None:
+    """把超出当前时间的结束时间收敛到当前时间；整个区间落在未来时返回 None（无数据）。"""
+    now_ts = int(time.time()) if now is None else int(now)
+    start_ts = int(start_time)
+    end_ts = min(int(end_time), now_ts)
+    if start_ts > end_ts:
+        return None
+    return start_ts, end_ts
 
 
 def get_k8s_short_window(
