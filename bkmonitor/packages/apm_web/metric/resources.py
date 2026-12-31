@@ -2001,6 +2001,14 @@ class EndpointListResource(ServiceAndComponentCompatibleResource):
     return_time_range = True
     timestamp_fields = ["start_time", "end_time"]
 
+    SPAN_KEY_TO_CATEGORY = {
+        SpanAttributes.DB_SYSTEM: CategoryCachedEnum.DB.value,
+        SpanAttributes.MESSAGING_SYSTEM: CategoryCachedEnum.MESSAGING.value,
+        SpanAttributes.RPC_SYSTEM: CategoryCachedEnum.RPC.value,
+        SpanAttributes.HTTP_METHOD: CategoryCachedEnum.HTTP.value,
+        SpanAttributes.MESSAGING_DESTINATION: CategoryCachedEnum.MESSAGING.value,
+    }
+
     class RequestSerializer(serializers.Serializer):
         bk_biz_id = serializers.IntegerField(label="业务ID")
         app_name = serializers.CharField(label="应用名称")
@@ -2234,9 +2242,12 @@ class EndpointListResource(ServiceAndComponentCompatibleResource):
     def calc_status_count(self, data, endpoints_metric):
         status_count = {"success": 0, "failed": 0, "disabled": 0}
 
-        for i in data:
-            endpoint_metric = endpoints_metric.get(self._build_status_count_group_key(i), {})
-            status_count[self.get_status(endpoint_metric)["type"]] += 1
+        for endpoint in data:
+            endpoint_metric = endpoints_metric.get(self._build_status_count_group_key(endpoint), {})
+            if endpoint_metric or "status" not in endpoint:
+                status_count[self.get_status(endpoint_metric)["type"]] += 1
+            else:
+                status_count[endpoint["status"]["type"]] += 1
 
         return status_count
 
@@ -2335,6 +2346,16 @@ class EndpointListResource(ServiceAndComponentCompatibleResource):
 
         # 获取时间范围内endpoint的指标
         endpoints_metric = endpoints_metric_res.get()
+        endpoints = self._merge_metric_endpoints(
+            endpoints=endpoints,
+            endpoints_metric=endpoints_metric,
+            query_param=query_param,
+            service_name=service_name,
+            endpoint_name=endpoint_name,
+            node_mapping=node_mapping,
+            bk_biz_id=bk_biz_id,
+            app_name=application.app_name,
+        )
         request_all_count = 0
         error_all_count = 0
         duration_all_count = 0
@@ -2417,18 +2438,125 @@ class EndpointListResource(ServiceAndComponentCompatibleResource):
         return endpoints, endpoints_metric
 
     @classmethod
-    def get_endpoint_metric(cls, metric, node, endpoint):
+    def _merge_metric_endpoints(
+        cls,
+        endpoints,
+        endpoints_metric,
+        query_param,
+        service_name,
+        endpoint_name,
+        node_mapping,
+        bk_biz_id,
+        app_name,
+    ):
+        if not endpoints_metric:
+            return endpoints
+        if query_param.get("bk_instance_id") and not service_name:
+            return endpoints
+
+        matched_metric_keys = set()
+        existing_identities = set()
+        for endpoint in endpoints:
+            node_name = endpoint["service_name"]
+            category_kind = endpoint.get("category_kind") or {}
+            if category_kind.get("key") in [SpanAttributes.DB_SYSTEM, SpanAttributes.MESSAGING_SYSTEM]:
+                node_name = ComponentHandler.generate_component_name(node_name, category_kind.get("value", ""))
+            if node_name not in node_mapping:
+                node_mapping[node_name] = ServiceHandler.get_node(
+                    bk_biz_id,
+                    app_name,
+                    node_name,
+                    raise_exception=False,
+                )
+            matched_key = cls._match_endpoint_metric_key(endpoints_metric, node_mapping.get(node_name), endpoint)
+            if matched_key is not None:
+                matched_metric_keys.add(matched_key)
+            existing_identities.add(
+                (
+                    endpoint["endpoint_name"],
+                    str(endpoint["kind"]),
+                    endpoint["service_name"],
+                    category_kind.get("key", ""),
+                    str(category_kind.get("value", "")),
+                )
+            )
+
+        raw_category_filter = query_param.get("category")
+        if isinstance(raw_category_filter, str):
+            category_filter = {raw_category_filter} if raw_category_filter else set()
+        elif raw_category_filter:
+            category_filter = set(raw_category_filter)
+        else:
+            category_filter = set()
+        category_kind_value_filter = query_param.get("category_kind_value")
+        target_service_name = query_param.get("service_name")
+        is_remote_service = bool(
+            service_name and ServiceHandler.is_remote_service_by_node(node_mapping.get(service_name))
+        )
+        span_keys = CategoryCachedEnum.list_span_keys()
+        expected_parts = len(span_keys) + 3
+
+        merged_endpoints = list(endpoints)
+        for group_key, metric_value in endpoints_metric.items():
+            if group_key in matched_metric_keys or not metric_value:
+                continue
+            parts = group_key.rsplit("|", len(span_keys) + 2)
+            if len(parts) != expected_parts:
+                continue
+            span_name, raw_kind, metric_service_name, *category_values = parts
+            if not span_name or not metric_service_name:
+                continue
+            kind = int(raw_kind) if raw_kind.isdigit() else 0
+            category_kind_key = ""
+            category_kind_value = ""
+            for span_key, value in zip(span_keys, category_values):
+                if value:
+                    category_kind_key = span_key
+                    category_kind_value = value
+                    break
+            category = cls.SPAN_KEY_TO_CATEGORY.get(category_kind_key, CategoryCachedEnum.OTHER.value)
+            endpoint_service_name = service_name if is_remote_service else metric_service_name
+
+            if category_filter and category not in category_filter:
+                continue
+            if category_kind_value_filter and category_kind_value != category_kind_value_filter:
+                continue
+            if endpoint_name and span_name != endpoint_name:
+                continue
+            if target_service_name and not is_remote_service and endpoint_service_name != target_service_name:
+                continue
+
+            identity = (span_name, str(kind), endpoint_service_name, category_kind_key, category_kind_value)
+            if identity in existing_identities:
+                continue
+            existing_identities.add(identity)
+            merged_endpoints.append(
+                {
+                    "endpoint_name": span_name,
+                    "kind": kind,
+                    "service_name": endpoint_service_name,
+                    "category_kind": {"key": category_kind_key, "value": category_kind_value},
+                    "category": category,
+                    "extra_data": None,
+                    "app_name": app_name,
+                }
+            )
+
+        return merged_endpoints
+
+    @classmethod
+    def _match_endpoint_metric_key(cls, metric, node, endpoint):
         if node and ServiceHandler.is_remote_service_by_node(node):
             # 自定义服务需要忽略掉调用方的服务名称来匹配指标
             remote_service_prefix = "|".join([endpoint["endpoint_name"], str(endpoint["kind"])])
             remote_service_suffix = "|".join([endpoint["category_kind"]["value"], ""])
             return next(
                 (
-                    v
-                    for k, v in metric.items()
-                    if k.startswith(remote_service_prefix) and k.endswith(remote_service_suffix)
+                    key
+                    for key in metric
+                    if key.startswith(remote_service_prefix) and key.endswith(remote_service_suffix)
                 ),
-                {},
+                None,
             )
         elif node and ComponentHandler.is_component_by_node(node):
             if node["extra_data"]["category"] == CategoryCachedEnum.DB.value:
@@ -2450,10 +2578,21 @@ class EndpointListResource(ServiceAndComponentCompatibleResource):
                 component_prefix = cls._build_group_key(endpoint)
 
             # 组件类服务因为 endpoints 表已经根据特征字段(predicate_key)进行区分 所以直接对比前三项即可
-            return next((v for k, v in metric.items() if k.startswith(component_prefix)), {})
+            return next((key for key in metric if key.startswith(component_prefix)), None)
 
         else:
-            return metric.get(cls._build_group_key(endpoint), {})
+            group_key = cls._build_group_key(endpoint)
+            if group_key in metric:
+                return group_key
+            if endpoint.get("category_kind", {}).get("key") == SpanAttributes.MESSAGING_SYSTEM:
+                component_prefix = cls._build_group_key(endpoint, ignore_index=-1)
+                return next((key for key in metric if key.startswith(component_prefix)), None)
+            return None
+
+    @classmethod
+    def get_endpoint_metric(cls, metric, node, endpoint):
+        matched_key = cls._match_endpoint_metric_key(metric, node, endpoint)
+        return metric.get(matched_key, {}) if matched_key is not None else {}
 
 
 class AlertQueryResource(Resource):

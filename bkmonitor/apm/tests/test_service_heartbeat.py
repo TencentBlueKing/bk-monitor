@@ -804,3 +804,100 @@ def test_metric_dimensions_optional_sample_time_and_single_window() -> None:
     )
     node.refresh_from_db()
     assert node.heartbeat["metric"]["last_data_at"] == 90
+
+
+def test_metric_heartbeat_creates_missing_nodes_and_refreshes_existing_updated_at() -> None:
+    stale_time = timezone.now() - timezone.timedelta(days=200)
+    existing = make_node(
+        "svc-existing",
+        source=["trace"],
+        extra_data={"category": "http", "kind": "service", "predicate_value": "GET", "service_language": "python"},
+    )
+    TopoNode.objects.filter(pk=existing.pk).update(updated_at=stale_time)
+    existing.refresh_from_db()
+
+    series = [
+        metric_series(["service_name"], ["svc-existing"], [[190000, 150]]),
+        metric_series(["service_name", "db_system"], ["svc-new", "mysql"], [[190000, 160]]),
+        metric_series(["service_name", "messaging_system"], ["svc-new", "kafka"], [[190000, 170]]),
+        metric_series(["peer_service"], ["remote.example"], [[190000, 180]]),
+    ]
+    template = {"category": "other", "kind": "service", "predicate_value": "", "service_language": ""}
+    with (
+        mock.patch(
+            "apm.core.discover.metric.service.api.unify_query.query_data_by_promql",
+            return_value={"series": series},
+        ),
+        mock.patch.object(TopoNode, "get_empty_extra_data", return_value=template),
+    ):
+        MetricServiceDiscover(datasource()).discover_heartbeat(100, 200)
+
+    existing.refresh_from_db()
+    assert existing.updated_at > stale_time
+    assert existing.extra_data == {
+        "category": "http",
+        "kind": "service",
+        "predicate_value": "GET",
+        "service_language": "python",
+    }
+    assert existing.source == ["trace", "metric"]
+    assert existing.heartbeat["metric"]["last_data_at"] == 150
+
+    created_service = TopoNode.objects.get(topo_key="svc-new")
+    assert created_service.extra_data == template
+    assert created_service.source == ["metric"]
+    assert created_service.heartbeat["metric"]["last_data_at"] == 170
+    assert "trace" not in created_service.heartbeat
+
+    created_db = TopoNode.objects.get(topo_key="svc-new-mysql")
+    assert created_db.extra_data == {
+        "category": "db",
+        "kind": "component",
+        "predicate_value": "mysql",
+        "service_language": "",
+    }
+    assert created_db.source == ["metric", "trace"]
+    assert created_db.heartbeat["metric"]["last_data_at"] == 160
+    assert created_db.heartbeat["trace"]["last_data_at"] == 160
+
+    created_mq = TopoNode.objects.get(topo_key="svc-new-kafka")
+    assert created_mq.extra_data == {
+        "category": "messaging",
+        "kind": "component",
+        "predicate_value": "kafka",
+        "service_language": "",
+    }
+    assert created_mq.source == ["metric", "trace"]
+    assert created_mq.heartbeat["metric"]["last_data_at"] == 170
+    assert created_mq.heartbeat["trace"]["last_data_at"] == 170
+
+    created_remote = TopoNode.objects.get(topo_key="http:remote.example")
+    assert created_remote.extra_data == {
+        "category": "http",
+        "kind": "remote_service",
+        "predicate_value": "remote.example",
+        "service_language": "",
+    }
+    assert created_remote.source == ["metric", "trace"]
+    assert created_remote.heartbeat["metric"]["last_data_at"] == 180
+    assert created_remote.heartbeat["trace"]["last_data_at"] == 180
+
+
+def test_metric_discover_creates_node_when_only_bk_apm_count_exists() -> None:
+    discover = MetricServiceDiscover(datasource())
+    series = metric_series(["service_name"], ["svc-only-apm-count"], [[190000, 190]])
+    template = {"category": "other", "kind": "service", "predicate_value": "", "service_language": ""}
+    with (
+        mock.patch(
+            "apm.core.discover.metric.service.api.unify_query.query_data_by_promql",
+            side_effect=[{"series": []}, {"series": []}, {"series": [series]}],
+        ) as query,
+        mock.patch.object(TopoNode, "get_empty_extra_data", return_value=template),
+    ):
+        discover.discover(100, 300)
+
+    assert query.call_count == 3
+    created = TopoNode.objects.get(topo_key="svc-only-apm-count")
+    assert created.extra_data == template
+    assert created.source == ["metric"]
+    assert created.heartbeat["metric"]["last_data_at"] == 190

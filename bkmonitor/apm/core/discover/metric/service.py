@@ -14,10 +14,11 @@ from datetime import datetime
 from typing import Any
 
 from django.conf import settings
+from django.utils import timezone
 
 from apm.core.discover.base import combine_list
 from apm.core.discover.metric.base import Discover
-from apm.models import TopoNode
+from apm.models import ApmTopoDiscoverRule, TopoNode
 from constants.apm import TelemetryDataType, CUSTOM_METRICS_PROMQL_FILTER, TraceMetric
 from core.drf_resource import api
 
@@ -82,10 +83,15 @@ class ServiceDiscover(Discover):
         """一次查询四个维度，按服务键合并最大的秒级样本时间。
 
         timestamp() 的返回值是样本时间，_time 是求值时间，不用于心跳。
-        仅更新观测节点的指标心跳，并为组件、远程服务补写 Trace 心跳。
+        补齐缺失的观测节点并刷新存活时间，再更新指标心跳及组件、远程服务的 Trace 心跳。
         """
         observed: dict[str, int] = {}
         trace_observed: dict[str, int] = {}
+        observed_extra_data: dict[str, dict[str, Any] | None] = {}
+        component_categories: tuple[tuple[str, str], ...] = (
+            ("db_system", ApmTopoDiscoverRule.APM_TOPO_CATEGORY_DB),
+            ("messaging_system", ApmTopoDiscoverRule.APM_TOPO_CATEGORY_MESSAGING),
+        )
         metric_table: str = self.result_table_id.replace(".", ":")
         promql = (
             "max by (service_name, db_system, messaging_system, peer_service) "
@@ -98,15 +104,35 @@ class ServiceDiscover(Discover):
             service_name: str | None = dimensions.get("service_name")
             if service_name:
                 observed[service_name] = max(observed.get(service_name, 0), timestamp)
-                for field in ("db_system", "messaging_system"):
+                observed_extra_data.setdefault(service_name, None)
+                for field, category in component_categories:
                     if component := dimensions.get(field):
                         key = f"{service_name}-{component}"
                         trace_observed[key] = max(trace_observed.get(key, 0), timestamp)
+                        observed_extra_data.setdefault(
+                            key,
+                            {
+                                "category": category,
+                                "kind": ApmTopoDiscoverRule.TOPO_COMPONENT,
+                                "predicate_value": component,
+                                "service_language": "",
+                            },
+                        )
             if peer := dimensions.get("peer_service"):
                 key = f"http:{peer}"
                 trace_observed[key] = max(trace_observed.get(key, 0), timestamp)
+                observed_extra_data.setdefault(
+                    key,
+                    {
+                        "category": ApmTopoDiscoverRule.APM_TOPO_CATEGORY_HTTP,
+                        "kind": ApmTopoDiscoverRule.TOPO_REMOTE_SERVICE,
+                        "predicate_value": peer,
+                        "service_language": "",
+                    },
+                )
         for key, timestamp in trace_observed.items():
             observed[key] = max(observed.get(key, 0), timestamp)
+        self._upsert_observed_nodes(observed_extra_data, trace_observed)
         checked_at: int = int(time.time())
         metric_heartbeat_success: bool = TopoNode.touch_heartbeat(
             self.bk_biz_id, self.app_name, TelemetryDataType.METRIC.value, observed, checked_at
@@ -126,6 +152,56 @@ class ServiceDiscover(Discover):
             metric_heartbeat_success,
             trace_heartbeat_success,
         )
+
+    def _upsert_observed_nodes(
+        self,
+        observed_extra_data: dict[str, dict[str, Any] | None],
+        trace_observed: dict[str, int],
+    ) -> None:
+        if not observed_extra_data:
+            return
+
+        now = timezone.now()
+        existing_nodes: list[TopoNode] = list(
+            TopoNode.objects.filter(
+                bk_biz_id=self.bk_biz_id,
+                app_name=self.app_name,
+                topo_key__in=observed_extra_data,
+            ).only("id", "topo_key")
+        )
+        existing_keys: set[str] = {node.topo_key for node in existing_nodes}
+        if existing_nodes:
+            TopoNode.objects.filter(id__in=[node.id for node in existing_nodes]).update(updated_at=now)
+
+        default_service_extra_data: dict[str, Any] | None = None
+        missing_nodes: list[TopoNode] = []
+        for topo_key, extra_data in sorted(observed_extra_data.items()):
+            if topo_key in existing_keys:
+                continue
+            if extra_data is None:
+                if default_service_extra_data is None:
+                    default_service_extra_data = TopoNode.get_empty_extra_data()
+                extra_data = default_service_extra_data
+            sources: list[str] = [TelemetryDataType.METRIC.value]
+            if topo_key in trace_observed:
+                sources.append(TelemetryDataType.TRACE.value)
+            missing_nodes.append(
+                TopoNode(
+                    bk_biz_id=self.bk_biz_id,
+                    app_name=self.app_name,
+                    topo_key=topo_key,
+                    extra_data=extra_data,
+                    source=sources,
+                )
+            )
+        if missing_nodes:
+            TopoNode.objects.bulk_create(missing_nodes, batch_size=200)
+            logger.info(
+                "[MetricServiceDiscover] (%s:%s) created %s topo nodes from metric heartbeat",
+                self.bk_biz_id,
+                self.app_name,
+                len(missing_nodes),
+            )
 
     @classmethod
     def merge_dimensions(cls, dimensions_list: list[list[dict[str, str | None]]]) -> list[dict[str, str | None]]:
