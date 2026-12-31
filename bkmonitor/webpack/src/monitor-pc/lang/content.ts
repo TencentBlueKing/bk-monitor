@@ -470,6 +470,8 @@ export default {
   '继续提交新建 Issue？': 'Continue submitting the new Issue?',
   '上次提交结果未知，修改表单后重新提交可能重复创建 Issue，是否继续？':
     'The previous submission result is unknown. Resubmitting after changing the form may create a duplicate Issue. Continue?',
+  '上次提交的预期解决时间或屏蔽结束时间已过期，继续将按当前表单重新提交并可能重复创建 Issue，是否继续？':
+    'The previous expected resolve time or mute end time has expired. Continuing will resubmit with the current form and may create a duplicate Issue. Continue?',
   继续提交: 'Continue Submitting',
   '正在提交，请稍候': 'Submitting, please wait',
   '跟进处理失败，请重试': 'Follow-up failed. Please try again.',

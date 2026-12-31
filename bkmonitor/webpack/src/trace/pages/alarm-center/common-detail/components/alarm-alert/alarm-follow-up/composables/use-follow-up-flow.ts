@@ -398,6 +398,11 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
   ) {
     if (submit.submitLoading.value || related.relatedLoading.value || !related.alertFound.value) return;
     if (followMode.value === 'create') {
+      const currentRequestKey = getCreateRequestKey?.() ?? '';
+      if (submit.canReplayCreateSession(currentRequestKey)) {
+        await submit.replayCreateSession();
+        return;
+      }
       if (!validateSelection()) return;
       const formData = getCreateFormData?.();
       if (!formData) return;
@@ -411,6 +416,29 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     const issueId = selectedId.value;
     const issueName = selectedIssue.value?.name || issueId;
     await submit.submitLink(issueId, issueName);
+  }
+
+  /** 确认表单变更或快照过期后开启新的创建会话：确认时重新校验并读取当前表单 */
+  async function handleCreateRetryConfirm(
+    validateSelection: () => boolean,
+    getCreateFormData?: () => CreateIssueFormData | null,
+    getCreateRequestKey?: () => string
+  ) {
+    if (submit.submitLoading.value) return;
+    if (!validateSelection()) {
+      submit.cancelPendingCreateRetry();
+      return;
+    }
+    const formData = getCreateFormData?.();
+    if (!formData) {
+      submit.cancelPendingCreateRetry();
+      return;
+    }
+    await submit.startNewCreateSession(
+      formData,
+      buildCreateDisplayInfo(formData),
+      getCreateRequestKey?.() ?? ''
+    );
   }
 
   /** 结果弹窗显隐变化 */
@@ -508,6 +536,7 @@ export function useFollowUpFlow(props: FollowUpDialogProps, dependencies: Follow
     handleSummaryIssueClick,
     handleViewActiveIssueDetail,
     handleConfirm,
+    handleCreateRetryConfirm,
     enterSummaryLinkMode,
     exitSummaryLinkMode,
     handleSummaryCreateClick,

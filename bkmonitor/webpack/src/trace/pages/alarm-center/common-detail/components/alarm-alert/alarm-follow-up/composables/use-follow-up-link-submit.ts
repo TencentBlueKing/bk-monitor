@@ -29,6 +29,8 @@ import { Message } from 'bkui-vue';
 import { createIssueFromAlert, linkAlert } from 'monitor-api/modules/issue';
 import { useI18n } from 'vue-i18n';
 
+import { parseDateTimeToUnix } from '../../../../../utils/time';
+
 import type {
   AlertIssueItem,
   CreateIssueDisplayInfo,
@@ -41,11 +43,10 @@ import type {
 } from '../types';
 
 interface PendingCreateRetry {
-  data: CreateIssueFormData;
-  displayInfo?: CreateIssueDisplayInfo;
-  requestKey: string;
+  reason: PendingCreateRetryReason;
 }
 
+type PendingCreateRetryReason = 'expired' | 'formChanged';
 export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   const { t } = useI18n();
 
@@ -115,6 +116,58 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
       nameMap.set(`${item.type}:${String(item.id)}`, item.display_name || String(item.id));
     });
     lastSubmittedReceiverNames = nameMap;
+  }
+
+  /** 判断创建会话快照中的绝对时间是否已过期 */
+  function isSubmittedDataExpired(data: CreateIssueFormData | null): boolean {
+    if (!data) return false;
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      data.expected_resolve_time !== null &&
+      data.expected_resolve_time !== undefined &&
+      data.expected_resolve_time <= now
+    ) {
+      return true;
+    }
+    if (data.shield?.enabled) {
+      const endTime = data.shield.end_time?.trim();
+      if (endTime) {
+        const endUnix = parseDateTimeToUnix(endTime);
+        if (endUnix !== null && endUnix <= now) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** 当前表单是否可直接原样重放有效的创建会话快照 */
+  function canReplayCreateSession(requestKey: string): boolean {
+    return Boolean(
+      requestKey &&
+        createRequestId &&
+        lastSubmittedData &&
+        requestKey === lastCreateRequestKey &&
+        !isSubmittedDataExpired(lastSubmittedData)
+    );
+  }
+
+  /** 原样重放当前创建会话的首次 payload */
+  async function replayCreateSession() {
+    if (!createRequestId || !lastSubmittedData || submitLoading.value) return;
+    await executeCreateSubmit(lastSubmittedData, lastSubmittedDisplayInfo ?? undefined, lastCreateRequestKey);
+  }
+
+  /** 以当前已校验表单开启新的创建会话并提交 */
+  async function startNewCreateSession(
+    data: CreateIssueFormData,
+    displayInfo?: CreateIssueDisplayInfo,
+    requestKey = ''
+  ) {
+    if (submitLoading.value) return;
+    pendingCreateRetry.value = null;
+    resetCreateRequestId();
+    await executeCreateSubmit(data, displayInfo, requestKey || buildCreateRequestKey(data));
   }
 
   /**
@@ -285,22 +338,20 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
   ) {
     if (submitLoading.value || pendingCreateRetry.value) return;
     const currentRequestKey = requestKey || buildCreateRequestKey(data);
-    if (createRequestId && currentRequestKey !== lastCreateRequestKey) {
-      pendingCreateRetry.value = { data, displayInfo, requestKey: currentRequestKey };
-      return;
+    if (createRequestId) {
+      if (currentRequestKey !== lastCreateRequestKey) {
+        pendingCreateRetry.value = { reason: 'formChanged' };
+        return;
+      }
+      if (isSubmittedDataExpired(lastSubmittedData)) {
+        pendingCreateRetry.value = { reason: 'expired' };
+        return;
+      }
     }
     await executeCreateSubmit(data, displayInfo, currentRequestKey);
   }
 
-  /** 确认表单已变更后开启新的创建会话并提交 */
-  async function confirmPendingCreateRetry() {
-    const pending = pendingCreateRetry.value;
-    if (!pending || submitLoading.value) return;
-    resetCreateRequestId();
-    await executeCreateSubmit(pending.data, pending.displayInfo, pending.requestKey);
-  }
-
-  /** 取消表单变更后的重试确认 */
+  /** 取消表单变更或快照过期后的重试确认 */
   function cancelPendingCreateRetry() {
     pendingCreateRetry.value = null;
   }
@@ -389,8 +440,10 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     pendingCreateRetry,
     clearSubmitError,
     resetCreateRequestId,
+    canReplayCreateSession,
+    replayCreateSession,
+    startNewCreateSession,
     submitCreate,
-    confirmPendingCreateRetry,
     cancelPendingCreateRetry,
     submitLink,
     hideResult,

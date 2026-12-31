@@ -139,12 +139,19 @@ export default defineComponent({
       void flow.handleConfirm(validateCurrentSelection, getCreateFormData, getCreateRequestKey);
     }
 
-    /** 失败后表单变化时的新会话确认弹窗 */
+    /** 失败后表单变更或快照过期时的新会话确认弹窗 */
     const createRetryConfirmShow = computed(() => submit.pendingCreateRetry.value !== null);
 
-    /** 确认开启新创建会话并提交 */
+    /** 新会话确认弹窗提示文案 */
+    const createRetryConfirmMessage = computed(() =>
+      submit.pendingCreateRetry.value?.reason === 'expired'
+        ? t('上次提交的预期解决时间或屏蔽结束时间已过期，继续将按当前表单重新提交并可能重复创建 Issue，是否继续？')
+        : t('上次提交结果未知，修改表单后重新提交可能重复创建 Issue，是否继续？')
+    );
+
+    /** 确认开启新创建会话：重新校验当前表单并提交 */
     function handleCreateRetryConfirm() {
-      void submit.confirmPendingCreateRetry();
+      void flow.handleCreateRetryConfirm(validateCurrentSelection, getCreateFormData, getCreateRequestKey);
     }
 
     /** 取消新创建会话提交 */
@@ -323,6 +330,7 @@ export default defineComponent({
       setSummaryRef,
       handleConfirm,
       createRetryConfirmShow,
+      createRetryConfirmMessage,
       handleCreateRetryConfirm,
       handleCreateRetryCancel,
       handleCreateRetryConfirmShowChange,
@@ -591,9 +599,7 @@ export default defineComponent({
           class='alarm-follow-up-dialog alarm-follow-up-recreate-dialog'
           v-slots={{
             default: () => (
-              <div class='alarm-follow-up-recreate-dialog__content'>
-                {this.t('上次提交结果未知，修改表单后重新提交可能重复创建 Issue，是否继续？')}
-              </div>
+              <div class='alarm-follow-up-recreate-dialog__content'>{this.createRetryConfirmMessage}</div>
             ),
             footer: () => (
               <div class='alarm-follow-up-dialog__footer'>
