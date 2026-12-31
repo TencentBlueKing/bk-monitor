@@ -149,14 +149,6 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
     });
   }
 
-  /** 获取创建会话内的幂等键；结果未知期间原样重试复用同一 ID */
-  function getCreateRequestId(): string {
-    if (!createRequestId) {
-      createRequestId = generateClientRequestId();
-    }
-    return createRequestId;
-  }
-
   /** 构造新建 Issue 表单兜底标识（调用方未传语义 key 时使用） */
   function buildCreateRequestKey(data: CreateIssueFormData): string {
     return JSON.stringify({
@@ -253,12 +245,15 @@ export function useFollowUpLinkSubmit(props: FollowUpDialogProps) {
             item => lastSubmittedReceiverNames.get(`${item.type}:${String(item.id)}`) || String(item.id)
           )
         : fallbackNames;
-      const displayShield = lastSubmittedDisplayInfo?.shield || {
-        dimensions: '--',
-        enabled: Boolean(data.shield?.enabled),
-        end_time: '',
-        strategy: '--',
-      };
+      const displayShield =
+        res.created === false && lastSubmittedDisplayInfo?.shield
+          ? lastSubmittedDisplayInfo.shield
+          : displayInfo?.shield || {
+              dimensions: '--',
+              enabled: Boolean(data.shield?.enabled),
+              end_time: '',
+              strategy: '--',
+            };
       resultShieldDisplay.value = displayShield;
       const shieldResult = res.shield_result;
       const shieldRequested =
