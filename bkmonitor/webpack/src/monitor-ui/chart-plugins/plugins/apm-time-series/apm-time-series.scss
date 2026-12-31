@@ -58,5 +58,41 @@
       top: 0;
       right: 0;
     }
+
+    .chart-type-switch {
+      display: flex;
+      align-items: center;
+      height: 24px;
+      padding: 3px;
+      margin-right: 18px;
+      background: #f0f1f5;
+      border-radius: 2px;
+
+      .chart-type-switch-item {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 18px;
+        color: #63656e;
+        cursor: pointer;
+        border-radius: 2px;
+
+        svg {
+          display: block;
+          width: 12px;
+          height: 12px;
+        }
+
+        &:hover {
+          color: #3a84ff;
+        }
+
+        &.is-active {
+          color: #3a84ff;
+          background: #fff;
+        }
+      }
+    }
   }
 }
