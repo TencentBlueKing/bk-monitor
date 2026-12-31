@@ -539,7 +539,7 @@ test('installed service proxies share a node request without replacing the selec
   assert.deepEqual(await stale, [second.node_list]);
 });
 
-test('column updates invalidate cached settings while full-list actions do not replace the paginated table', async t => {
+test('column updates invalidate cached settings', async t => {
   const { calls, services } = dialogHarness(t);
   const params = { module_list: ['ip_selector_host_list3'] };
   const settings = services.fetchCustomSettings(params);
@@ -553,14 +553,31 @@ test('column updates invalidate cached settings while full-list actions do not r
   const newer = services.fetchCustomSettings(params);
   calls[2].resolve({ version: 2 });
   assert.deepEqual(await newer, { version: 2 });
-  const page = services.fetchTopologyHostsNodes({ start: 0, page_size: 10 });
-  const all = services.fetchTopologyHostsNodes({ start: 0, page_size: -1 });
-  assert.equal(calls[3].signal.aborted, false);
-  calls[4].resolve({ data: [1, 2], total: 2 });
-  calls[3].resolve({ data: [1], total: 2 });
-  assert.deepEqual((await all).data, [1, 2]);
-  assert.deepEqual((await page).data, [1]);
 });
+
+for (const sizeKey of ['page_size', 'pageSize']) {
+  test(`${sizeKey}: copying all hosts leaves the pending page intact`, async t => {
+    const { calls, services } = dialogHarness(t);
+    const page = services.fetchTopologyHostsNodes({ start: 0, [sizeKey]: 1 });
+    const copy = services.fetchTopologyHostsNodes({ start: 0, [sizeKey]: -1 });
+    assert.equal(calls[0].signal.aborted, false);
+    calls[1].resolve({ data: [1, 2], total: 2 });
+    assert.deepEqual((await copy).data, [1, 2]);
+    calls[0].resolve({ data: [1], total: 2 });
+    assert.deepEqual((await page).data, [1]);
+  });
+
+  test(`${sizeKey}: changing pages during a copy still returns all hosts`, async t => {
+    const { calls, services } = dialogHarness(t);
+    const copy = services.fetchTopologyHostsNodes({ start: 0, [sizeKey]: -1 });
+    const page = services.fetchTopologyHostsNodes({ start: 1, [sizeKey]: 1 });
+    assert.equal(calls[0].signal.aborted, false);
+    calls[1].resolve({ data: [2], total: 2 });
+    assert.deepEqual((await page).data, [2]);
+    calls[0].resolve({ data: [1, 2], total: 2 });
+    assert.deepEqual((await copy).data, [1, 2]);
+  });
+}
 
 test('config failures retry and an older dialog cannot change the active business links', async t => {
   const first = dialogHarness(t);

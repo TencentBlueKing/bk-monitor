@@ -115,7 +115,7 @@ export default class PanelRequests {
     if (this.signal.aborted) return empty;
 
     // 跨页全选和复制另取完整列表，不替换当前分页。
-    const allRows = mode === 'page' && params.page_size === -1;
+    const allRows = mode === 'page' && (params.page_size === -1 || params.pageSize === -1);
     if (allRows) table = undefined;
     // 只保留首屏，避免缓存任意搜索和翻页历史。当前表格主动重查时即使同参也刷新。
     const key = queryKey(params);
