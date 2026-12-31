@@ -453,6 +453,467 @@ def test_graph_fails_closed_for_incomplete_or_unknown_strategy(monkeypatch):
     read.assert_not_called()
 
 
+@pytest.mark.parametrize("scale", [1, 1000])
+@pytest.mark.parametrize("gap", [False, True])
+def test_graph_chart_trims_only_boundary_nulls_and_labels_local_midnight(scale, gap):
+    midnight = int(datetime(2024, 1, 1, 16, tzinfo=timezone.utc).timestamp())
+    values = [None, 3, None if gap else 2, 1, None, None]
+    raw = [[value, (midnight + (i - 2) * 60) * scale] for i, value in enumerate(values)]
+    result = project_alert_graph_result({"series": [{"datapoints": raw}]})
+    (series,) = result["series"]
+    assert result["status"] == "partial"
+    assert series["points"] == [[ts, value] for value, ts in raw]
+    assert series["missing_points"] == 3 + int(gap)
+    assert series["boundary_missing_points"] == 3
+    assert series["interior_missing_points"] == int(gap)
+    assert series["chart_points"] == [
+        {"time": "2024-01-01T23:59:00+08:00", "label": "01-01 23:59", "value": 3},
+        {"time": "2024-01-02T00:00:00+08:00", "label": "01-02 00:00", "value": values[2]},
+        {"time": "2024-01-02T00:01:00+08:00", "label": "01-02 00:01", "value": 1},
+    ]
+
+
+def test_graph_chart_preserves_extrema_and_two_distinct_gaps_before_downsampling():
+    values = list(range(241))
+    values[7], values[11] = -1, 500
+    values[21:24] = [None] * 3
+    values[101] = values[150] = None
+    raw = [[value, 1704124800 + i * 60] for i, value in enumerate(values)]
+    graph = {"series": [{"datapoints": raw}]}
+    (series,) = project_alert_graph_result(graph)["series"]
+    assert series["points_downsampled"] and len(series["points"]) <= 120
+    assert series["interior_missing_points"] == 5 and series["boundary_missing_points"] == 0
+    points = series["chart_points"]
+    assert [p["value"] for p in points] == [0, -1, 500, 20, None, 24, 100, None, 102, 240]
+    assert [p["time"] for p in points] == sorted({p["time"] for p in points})
+    assert [points[0]["label"], points[-1]["label"]] == ["00:00", "04:00"]
+    assert project_alert_graph_result(graph)["series"][0]["chart_points"] == points
+
+
+def test_graph_chart_handles_empty_single_and_evenly_sampled_series():
+    def project(values):
+        raw = [[value, 1704124800 + i * 60] for i, value in enumerate(values)]
+        return project_alert_graph_result({"series": [{"datapoints": raw}]})["series"]
+
+    assert project([None, None]) == []
+    (single,) = project([None, 4, None])
+    assert single["boundary_missing_points"] == 2 and single["interior_missing_points"] == 0
+    assert [p["label"] for p in single["chart_points"]] == ["00:01"]
+    for size in (10, 11, 100):
+        points = project(range(size))[0]["chart_points"]
+        assert len(points) == 10
+        assert points[0]["value"] == 0 and points[-1]["value"] == size - 1
+        assert [p["time"] for p in points] == sorted({p["time"] for p in points})
+
+
+@pytest.fixture
+def pod_evidence(monkeypatch):
+    import re
+    from ai_agent.services import observability_tools as obs
+    from bkmonitor.data_source.unify_query import query as uq_mod
+    from kernel_api.resource.event import SearchEventLogResource
+    from kernel_api.unified_mcp import permissions
+    from packages.monitor_web.data_explorer.event.core.processors.context import BcsClusterContext
+
+    case = SimpleNamespace(
+        dimensions={"bcs_cluster_id": "BCS-K8S-00000", "pod": "synth-worker-pod-1", "namespace": "test"},
+        info={"id": "1", "bk_biz_id": 2, "begin_time": 1704124800, "latest_time": 1704124920},
+        catalog=[{"name": "Events (BCS-K8S-00000)", "id": "synth.events", "is_platform": False}],
+        rows=[],
+        calls=[],
+        uq_calls=[],
+        checks=[],
+        denied=None,
+        enforce_storage_query=True,
+    )
+
+    def check(tool, request, biz, context, **kwargs):
+        case.checks.append((tool.name, request.user.username, request.user.tenant_id, biz, context))
+        return {
+            "state": "denied" if case.denied == tool.name else "granted",
+            "authorization_source": "native",
+            "matched_action_id": "explore_metric_v2",
+        }
+
+    def _match_uq_es_rows(params: dict):
+        # Mirror UnifyQuery Go FormatFactory.RangeQuery (inclusive Gte/Lte: start_ms <= ts_ms <= end_ms)
+        # combined with FormatFactory.ParserQueryString Lucene predicates (`dimensions.<k>:"<v>"` and `time:<N`).
+        start_ms = int(params["start_time"]) * 1000
+        end_ms = int(params["end_time"]) * 1000
+        qs_text = params["query_list"][0].get("query_string") or ""
+        dim_clauses = dict(re.findall(r'(dimensions\.[a-zA-Z0-9_]+):"([^"]*)"', qs_text))
+        lt_bounds = [int(v) for v in re.findall(r"(?<![a-zA-Z0-9_.])time:\s*<(\d+)", qs_text)]
+        matched = []
+        for row in case.rows:
+            raw = row.get("origin_data") if isinstance(row, dict) else None
+            if not isinstance(raw, dict):
+                continue
+            ts = raw.get("time")
+            if type(ts) is not int or ts <= 0:
+                continue
+            ts_ms = ts if ts > 10_000_000_000 else ts * 1000
+            if not (start_ms <= ts_ms <= end_ms):
+                continue
+            if any(not (ts_ms < bound) for bound in lt_bounds):
+                continue
+            if any(raw.get(k) != v for k, v in dim_clauses.items()):
+                continue
+            doc = dict(raw)
+            meta = row.get("_meta") if isinstance(row.get("_meta"), dict) else {}
+            if meta.get("__domain"):
+                doc.setdefault("dimensions.domain", meta["__domain"])
+            if meta.get("__source"):
+                doc.setdefault("dimensions.source", meta["__source"])
+            matched.append((ts_ms, doc))
+        matched.sort(key=lambda item: -item[0])
+        return [doc for _, doc in matched]
+
+    def fake_query_raw(**params):
+        case.uq_calls.append(("query_raw", params))
+        docs = _match_uq_es_rows(params)
+        limit = int(params.get("limit") or 1)
+        return {"list": docs[:limit]}
+
+    def fake_query_reference(**params):
+        case.uq_calls.append(("query_reference", params))
+        docs = _match_uq_es_rows(params)
+        return {
+            "series": [
+                {
+                    "name": "_result0",
+                    "columns": ["_time", "_value"],
+                    "types": ["time", "double"],
+                    "group_keys": [],
+                    "group_values": [],
+                    "values": [[int(params["start_time"]), len(docs)]],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(uq_mod, "bk_biz_id_to_space_uid", lambda biz_id: f"bkcc__{biz_id}")
+    monkeypatch.setattr(uq_mod, "bk_biz_id_to_bk_tenant_id", lambda _biz_id: "system")
+    monkeypatch.setattr(uq_mod.metrics, "report_all", lambda *a, **kw: None)
+    monkeypatch.setattr(uq_mod.api.unify_query, "query_raw", fake_query_raw)
+    monkeypatch.setattr(uq_mod.api.unify_query, "query_reference", fake_query_reference)
+    monkeypatch.setattr(BcsClusterContext, "fetch", lambda self, *a, **kw: {})
+
+    def dispatch(tool, args):
+        case.calls.append((tool, args))
+        if tool == "list_events":
+            return case.catalog
+        if not case.enforce_storage_query:
+            return {"list": case.rows, "total": len(case.rows)}
+        # Execute real SearchEventLogResource -> EventLogsResource + EventTotalResource -> UnifyQuery!
+        return SearchEventLogResource().request(**args)
+
+    monkeypatch.setattr(permissions, "session_permission_state", check)
+    monkeypatch.setattr(obs, "session_permission_state", check)
+    monkeypatch.setattr(obs, "dispatch_tool", dispatch)
+
+    def run():
+        case.info["dimensions"] = [{"key": k, "value": v} for k, v in case.dimensions.items()]
+        primary = Mock()
+        primary.execute_tool.side_effect = [{"data": case.info}, {"data": {"id": 3}}]
+
+        def make_session(captured, biz, alert_id):
+            if not primary.execute_tool.called:
+                return primary
+            return obs.InlineObservabilitySession(user_ctx=captured, bk_biz_id=biz, direct_alert_id=alert_id)
+
+        return get_alert_evidence(
+            _actor(),
+            alert_id="1",
+            include_metric=False,
+            include_diagnosis=False,
+            include_instances=False,
+            include_logs=False,
+            include_traces=False,
+            alert_lookup_fn=lambda *args: (SimpleNamespace(), 2),
+            session_factory=make_session,
+        )
+
+    case.run = run
+    return case
+
+
+def _pod_event(**overrides):
+    return {
+        "_meta": {"__domain": "K8S", "__source": "BCS"},
+        "origin_data": {
+            "dimensions.kind": "Pod",
+            "dimensions.name": "synth-worker-pod-1",
+            "dimensions.bcs_cluster_id": "BCS-K8S-00000",
+            "dimensions.namespace": "test",
+            "dimensions.type": "Warning",
+            "time": 1704124860000,
+            "event_name": "SyntheticWarning",
+            "event.content": "retry token=private_value",
+            **overrides,
+        },
+    }
+
+
+def test_pod_events_use_scoped_inline_protocol_and_redact(pod_evidence):
+    case = pod_evidence
+    case.dimensions["pod_name"] = case.dimensions.pop("pod")
+    case.rows = [_pod_event(), _pod_event(time=1704124800), _pod_event(time=1704124920)]
+    events = case.run()["k8s_events"]
+    assert events["status"] == "ok" and len(events["items"]) == 3
+    assert events["items"][0]["time"] == "2024-01-02T00:01:00+08:00"
+    assert events["items"][0]["event_name"] == "SyntheticWarning"
+    assert "REDACTED" in str(events) and "private_value" not in str(events) and "origin_data" not in str(events)
+    assert [tool for tool, _ in case.calls] == ["list_events", "search_event_log"]
+    assert case.calls[0][1]["return_dimensions"] is False
+    args = case.calls[1][1]
+    assert args["limit"] == 3 and args["table"] == "synth.events"
+    assert (args["start_time"], args["end_time"]) == ("1704124800", "1704124921")
+    assert set(args["query_string"].split(" AND ")) == {
+        'dimensions.kind:"Pod"',
+        'dimensions.name:"synth-worker-pod-1"',
+        'dimensions.bcs_cluster_id:"BCS-K8S-00000"',
+        'dimensions.namespace:"test"',
+        "time:<1704124921000",
+    }
+    assert [c[0] for c in case.checks] == ["list_events"] * 2 + ["search_event_log"] * 2
+    for tool, user, tenant, biz, context in case.checks:
+        assert (user, tenant, biz) == ("user-a", "system", 2)
+        assert (context["data_source_label"], context["data_type_label"]) == ("custom", "event")
+        if tool == "search_event_log":
+            assert context["table"] == "synth.events"
+
+
+@pytest.mark.parametrize("tool", ["list_events", "search_event_log"])
+def test_pod_events_iam_denial_stops_before_query(pod_evidence, tool):
+    pod_evidence.denied = tool
+    result = pod_evidence.run()
+    assert result["partial"] and result["k8s_events"] == {"status": "permission_denied"}
+    assert [t for t, _ in pod_evidence.calls] == ([] if tool == "list_events" else ["list_events"])
+
+
+@pytest.mark.parametrize("field,value", [("id", "2"), ("bk_biz_id", 3), ("bk_tenant_id", "other")])
+def test_pod_events_reject_mismatched_detail(pod_evidence, field, value):
+    pod_evidence.info[field] = value
+    assert pod_evidence.run()["k8s_events"] == {"status": "permission_denied"}
+    assert not pod_evidence.checks and not pod_evidence.calls
+
+
+@pytest.mark.parametrize(
+    "dimensions",
+    [
+        {"ip": "example.org"},
+        {"pod": "synth-worker-pod-1"},
+        {"bcs_cluster_id": "BCS-K8S-00000"},
+        {"bcs_cluster_id": "BCS-K8S-00000", "pod": 'x" OR *'},
+        {"bcs_cluster_id": "BCS-K8S-00000", "pod": "a", "pod_name": "b"},
+        {"tags.bcs_cluster_id": "BCS-K8S-00000", "pod": "a", "tags.pod": "b"},
+        {"tags.tags.bcs_cluster_id": "BCS-K8S-00000", "tags.pod": "synth-worker-pod-1"},
+    ],
+)
+def test_pod_events_no_fanout_without_exact_target(pod_evidence, dimensions):
+    pod_evidence.dimensions = dimensions
+    assert pod_evidence.run()["k8s_events"] == {"status": "not_applicable"}
+    assert not pod_evidence.checks and not pod_evidence.calls
+
+
+def test_pod_events_accept_tags_prefixed_alert_dimensions_and_subsecond_upper_bound(pod_evidence):
+    pod_evidence.dimensions = {
+        "tags.bcs_cluster_id": "BCS-K8S-00000",
+        "tags.pod": "synth-worker-pod-1",
+        "pod_name": "synth-worker-pod-1",
+        "tags.namespace": "test",
+    }
+    # Under UnifyQuery's inclusive RangeQuery (start_ms <= ts_ms <= end_ms), an event at exact (end+1)*1000
+    # (1704124921000) would displace one of the 3 valid events in limit=3 and inflate total to 4 unless
+    # excluded in ES before limit/total by `time:<1704124921000`.
+    pod_evidence.rows = [
+        _pod_event(time=1704124799999),
+        _pod_event(time=1704124801000),
+        _pod_event(time=1704124920500),
+        _pod_event(time=1704124920999),
+        _pod_event(time=1704124921000),
+    ]
+    events = pod_evidence.run()["k8s_events"]
+    assert events["status"] == "ok" and len(events["items"]) == 3
+    assert [op for op, _ in pod_evidence.uq_calls] == ["query_raw", "query_reference"]
+    assert (pod_evidence.calls[-1][1]["start_time"], pod_evidence.calls[-1][1]["end_time"]) == (
+        "1704124800",
+        "1704124921",
+    )
+    assert set(pod_evidence.calls[-1][1]["query_string"].split(" AND ")) == {
+        'dimensions.kind:"Pod"',
+        'dimensions.name:"synth-worker-pod-1"',
+        'dimensions.bcs_cluster_id:"BCS-K8S-00000"',
+        'dimensions.namespace:"test"',
+        "time:<1704124921000",
+    }
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"dimensions.name": "synth-worker-pod-10"},
+        {"dimensions.kind": "Node"},
+        {"dimensions.namespace": "other"},
+        {"dimensions.bcs_cluster_id": "BCS-K8S-00001"},
+        {"time": 1704124799999},
+        {"time": 1704124921},
+        {"time": 1704124921000},
+    ],
+)
+def test_pod_events_recheck_target_and_bounds(pod_evidence, override):
+    # Bypass storage-layer filtering to test _project_pod_events defense-in-depth rechecks directly.
+    pod_evidence.enforce_storage_query = False
+    pod_evidence.rows = [_pod_event(**override), _pod_event()]
+    result = pod_evidence.run()["k8s_events"]
+    assert result["status"] == "partial" and len(result["items"]) == 1
+
+
+def test_pod_events_skip_ambiguous_tables_and_invalid_window(pod_evidence):
+    # Exact 24h half-open millisecond window [start_sec*1000, (start_sec+86400)*1000) (end_sec - start_sec == 86399)
+    # fits within MCP 86400s limit and retains sub-second events in the 86399th second.
+    pod_evidence.info["latest_time"] = pod_evidence.info["begin_time"] + 86399
+    pod_evidence.rows = [_pod_event(time=(pod_evidence.info["begin_time"] + 86399) * 1000 + 999)]
+    max_valid = pod_evidence.run()["k8s_events"]
+    assert max_valid["status"] == "ok" and len(max_valid["items"]) == 1
+
+    # end_sec - start_sec >= 86400 requires >86400s inclusive span and must conservatively skip before list_events.
+    pod_evidence.calls.clear()
+    pod_evidence.info["latest_time"] = pod_evidence.info["begin_time"] + 86400
+    assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+    assert not pod_evidence.calls
+
+    # Ambiguous cluster event tables still conservatively skip after list_events.
+    pod_evidence.info["latest_time"] = pod_evidence.info["begin_time"] + 120
+    pod_evidence.catalog.append({**pod_evidence.catalog[0], "id": "other.events"})
+    assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+    assert [t for t, _ in pod_evidence.calls] == ["list_events"]
+
+
+@pytest.mark.parametrize("scope", [{"dimensions.bk_biz_id": 3}, {"bk_tenant_id": "other"}])
+def test_pod_events_fail_closed_on_mismatched_row_scope(pod_evidence, scope):
+    pod_evidence.rows = [_pod_event(), _pod_event(**scope)]
+    assert pod_evidence.run()["k8s_events"] == {"status": "permission_denied"}
+
+
+def test_pod_events_no_namespace_rejects_ambiguous_truncated_or_missing_namespace_rows(monkeypatch, pod_evidence):
+    del pod_evidence.dimensions["namespace"]
+    # Unambiguous non-truncated rows sharing one valid namespace remain usable, even when another event exists
+    # at the exact exclusive upper bound (end+1)*1000 (excluded in ES before limit/total despite UQ Lte).
+    pod_evidence.rows = [
+        _pod_event(),
+        _pod_event(time=1704124805000),
+        _pod_event(time=1704124921000, **{"dimensions.namespace": "other"}),
+    ]
+    ok_no_ns = pod_evidence.run()["k8s_events"]
+    assert ok_no_ns["status"] == "ok" and len(ok_no_ns["items"]) == 2
+
+    # Cross-namespace rows in first 3 items (including sub-second event in final second) must fail closed.
+    pod_evidence.rows = [_pod_event(), _pod_event(time=1704124920500, **{"dimensions.namespace": "other"})]
+    assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+
+    # Sub-second event in another namespace beyond limit=3 (4th item at end*1000+999) increases total to 4 and fails closed.
+    pod_evidence.rows = [_pod_event(time=1704124800000 + i * 1000) for i in range(3)] + [
+        _pod_event(time=1704124920999, **{"dimensions.namespace": "other"})
+    ]
+    assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+
+    # Missing or blank namespace on any returned event cannot prove Pod uniqueness.
+    for bad_ns in ("", None, "Invalid_NS"):
+        pod_evidence.rows = [_pod_event(**{"dimensions.namespace": bad_ns})]
+        assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+
+    # Truncated result (total > 3) could hide another namespace in uninspected events.
+    pod_evidence.rows = [_pod_event(time=1704124800 + i) for i in range(4)]
+    assert pod_evidence.run()["k8s_events"] == {"status": "insufficient_correlation"}
+
+    # Non-dict catalog response degrades cleanly to unavailable without AttributeError.
+    from ai_whale.mcp import alert_evidence as ae
+
+    orig_invoke = ae._invoke_tool
+    monkeypatch.setattr(
+        ae,
+        "_invoke_tool",
+        lambda sess, payload: ("ok", None) if payload["tool_name"] == "list_events" else orig_invoke(sess, payload),
+    )
+    assert pod_evidence.run()["k8s_events"] == {"status": "unavailable"}
+
+
+def test_pod_events_empty_and_capped_results(pod_evidence):
+    assert pod_evidence.run()["k8s_events"] == {"status": "empty", "items": []}
+    pod_evidence.rows = [_pod_event(time=1704124800 + i) for i in range(4)]
+    result = pod_evidence.run()["k8s_events"]
+    assert result["status"] == "partial" and len(result["items"]) == 3
+
+
+def test_pod_events_share_evidence_deadline(monkeypatch, pod_evidence):
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.EVIDENCE_TIMEOUT_SECONDS", 0)
+    assert pod_evidence.run()["k8s_events"] == {"status": "timeout"}
+    assert not pod_evidence.checks and not pod_evidence.calls
+
+
+def test_pod_events_and_graph_handle_single_point_and_millisecond_timestamps(monkeypatch, pod_evidence):
+    # 1. Single-point newly triggered alert (begin_time == latest_time) expands to [T-60, T+59] and captures triggering event.
+    pod_evidence.info["begin_time"] = 1704124800
+    pod_evidence.info["latest_time"] = 1704124800
+    pod_evidence.rows = [_pod_event(time=1704124785000)]
+    single_out = pod_evidence.run()["k8s_events"]
+    assert single_out["status"] == "ok" and len(single_out["items"]) == 1
+    assert (pod_evidence.calls[-1][1]["start_time"], pod_evidence.calls[-1][1]["end_time"]) == (
+        "1704124740",
+        "1704124860",
+    )
+
+    # 2. 13-digit millisecond timestamps normalize cleanly to seconds for both k8s_events and graph fallback window,
+    # while still fetching sub-second events in the final second (1704124920750ms).
+    pod_evidence.calls.clear()
+    pod_evidence.checks.clear()
+    pod_evidence.info["begin_time"] = 1704124800250
+    pod_evidence.info["latest_time"] = 1704124920800
+    pod_evidence.rows = [_pod_event(time=1704124920750)]
+    captured_graph: dict[str, int | None] = {}
+
+    def fake_graph(**kwargs):
+        captured_graph["start_time"] = kwargs.get("start_time")
+        captured_graph["end_time"] = kwargs.get("end_time")
+        return {"status": "empty", "series": []}
+
+    monkeypatch.setattr("ai_whale.mcp.alert_evidence.read_authorized_alert_graph", fake_graph)
+    primary = Mock()
+    primary.execute_tool.side_effect = [
+        {
+            "data": {
+                **pod_evidence.info,
+                "dimensions": [{"key": k, "value": v} for k, v in pod_evidence.dimensions.items()],
+            }
+        },
+        {"data": {"id": 3}},
+    ]
+    from ai_agent.services import observability_tools as obs
+
+    def make_sess(captured, biz, alert_id):
+        if not primary.execute_tool.called:
+            return primary
+        return obs.InlineObservabilitySession(user_ctx=captured, bk_biz_id=biz, direct_alert_id=alert_id)
+
+    ms_res = get_alert_evidence(
+        _actor(),
+        alert_id="1",
+        include_metric=True,
+        include_diagnosis=False,
+        include_instances=False,
+        include_logs=False,
+        include_traces=False,
+        alert_lookup_fn=lambda *args: (SimpleNamespace(), 2),
+        session_factory=make_sess,
+    )
+    assert ms_res["k8s_events"]["status"] == "ok" and len(ms_res["k8s_events"]["items"]) == 1
+    assert (pod_evidence.calls[-1][1]["start_time"], pod_evidence.calls[-1][1]["end_time"]) == (
+        "1704124800",
+        "1704124921",
+    )
+    assert captured_graph == {"start_time": 1704124800 - 1800, "end_time": 1704124920 + 600}
+
+
 def test_general_alert_graph_projection_and_evidence_pack(monkeypatch):
     # General alert graph filters auxiliary/threshold lines and preserves missing None points.
     graph_raw = {
@@ -2281,10 +2742,15 @@ def test_promql_suggestion_keeps_quoted_arguments_separate_from_secrets_and_pros
     assert "private_value" not in str(result)
 
 
-def test_promql_suggestion_keeps_quoted_urls_outside_query_arguments():
-    line = '检查 ("https://a.example.org", "https://b.example.org")'
-    expected = '检查 ("a.example.org", "b.example.org")'
-    for value, suggestions in ((line, [expected]), ([line, "retry"], [expected, "retry"])):
+@pytest.mark.parametrize("prefix", ["检查 ", "check ", "check"])
+def test_promql_suggestion_keeps_quoted_urls_outside_query_arguments(prefix):
+    line = f'{prefix}("https://a.example.org", "https://b.example.org")'
+    expected = f'{prefix}("a.example.org", "b.example.org")'
+    for value, suggestions in (
+        (line, [expected]),
+        ([line, "retry"], [expected, "retry"]),
+        (line + "\nretry", [expected, "retry"]),
+    ):
         result = _project_analysis({"handling_suggestions": value})
         assert result["status"] == "available"
         assert result["suggestions"] == suggestions
@@ -2384,8 +2850,33 @@ def test_promql_suggestion_does_not_weaken_neighboring_json_redaction():
     assert "private_" not in str(result)
 
 
+@pytest.mark.parametrize("length", [241, 600, 601, 900])
+def test_suggestion_body_limits_plain_text_after_sanitizing(length):
+    line = "查" * length
+    result = _project_analysis({"handling_suggestions": line + "\nretry"})
+    assert result["suggestions"] == [line if length <= 600 else line[:599] + "…", "retry"]
+
+
+def test_promql_suggestion_preserves_long_aggregation_and_redacts_sensitive_labels():
+    labels = ",".join(f'field_{i}="sample_{i}"' for i in range(18))
+    query = f'sum by (job) (rate(total{{{labels},token="private_value"}}[5m])) > 0'
+    assert 300 <= len(query) <= 500
+    result = _project_analysis({"handling_suggestions": query})
+    assert result["suggestions"] == [query.replace("private_value", "[REDACTED]")]
+    promql_parser.parse(result["suggestions"][0])
+
+
+@pytest.mark.parametrize("length", [800, 801])
+def test_promql_suggestion_limit_applies_to_whole_expression(length):
+    suffix = " > 0"
+    query = "a" * (length - len(suffix)) + suffix
+    for line in (query, "1. " + query):
+        result = _project_analysis({"handling_suggestions": line})
+        assert result["suggestions"] == [query if length == 800 else "查询建议过长，已省略。"]
+
+
 @pytest.mark.parametrize(
-    "query", ['total{code=~"' + "a|" * 120 + 'b"}', "rate(total[5m])" + " + up" * 50, "up" + " + up" * 50 + " > 0"]
+    "query", ['total{code=~"' + "a|" * 400 + 'b"}', "rate(total[5m])" + " + up" * 160, "up" + " + up" * 160 + " > 0"]
 )
 def test_promql_suggestion_never_truncates_a_query_into_a_different_expression(query):
     result = _project_analysis({"handling_suggestions": f"inspect\n{query}\nretry"})

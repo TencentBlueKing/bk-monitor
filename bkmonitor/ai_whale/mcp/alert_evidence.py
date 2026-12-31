@@ -396,7 +396,8 @@ _SUGGESTION_BOUNDARY = re.compile(
     r"(?<=[\w:)}])[ \t]*(?P<window>\[[ \t]*[0-9][0-9.smhdwy \t]*(?::[a-zA-Z0-9.: \t-]*)?\])(?!\()|"
     + _DESCRIPTION_CONTAINER.pattern
 )
-_SUGGESTION_LIMIT = 240
+_SUGGESTION_LIMIT = 600
+_QUERY_SUGGESTION_LIMIT = 800
 # Bound parser calls for ambiguous prose, even on lines containing many short words.
 _MAX_QUERY_BOUNDARIES = 8
 # A colon can introduce a function without whitespace, but can also be part of a metric name.
@@ -441,7 +442,8 @@ def _suggestion_selector(text: str, start: int) -> tuple[str, int] | None:
 def _suggestion_text(chunk: str) -> str:
     if not chunk or chunk.isspace():
         return " " if chunk else ""
-    clean = sanitize_untrusted_text(chunk, max_length=_SUGGESTION_LIMIT + 1)
+    # Apply the limit only after removing numbering and joining the full expression.
+    clean = sanitize_untrusted_text(chunk, max_length=len(chunk))
     return (" " if chunk[0].isspace() else "") + clean + (" " if chunk[-1].isspace() else "")
 
 
@@ -510,8 +512,10 @@ def _suggestion_line(parts: list[str], has_query: bool) -> str:
     line = _NUMBERED_PREFIX_RE.sub("", "".join(parts).lstrip(" #*")).strip()
     if not comparison:
         line = line.rstrip(" #*")
-    if len(line) > _SUGGESTION_LIMIT:
-        return "查询建议过长，已省略。" if has_query else line[: _SUGGESTION_LIMIT - 1] + "…"
+    if has_query and len(line) > _QUERY_SUGGESTION_LIMIT:
+        return "查询建议过长，已省略。"
+    if not has_query and len(line) > _SUGGESTION_LIMIT:
+        return line[: _SUGGESTION_LIMIT - 1] + "…"
     if "<" in line or ">" in line:
         # Tags can span step boundaries and can also parse as chained comparisons.
         if re.search(r"<[a-zA-Z!/][^<>]*>", line):
@@ -644,7 +648,7 @@ def _suggestion_lines(text: str) -> list[str]:
             # A malformed fragment has no reliable end. Do not expose its inner lines.
             return []
         redacted = _redacted_json(decode_json_containers(parsed, _depth=1))
-        parts.append(sanitize_untrusted_text(sanitize_value(redacted), max_length=_SUGGESTION_LIMIT))
+        parts.append(sanitize_untrusted_text(sanitize_value(redacted), max_length=_QUERY_SUGGESTION_LIMIT + 1))
         pos = end
     return lines
 
@@ -1588,6 +1592,179 @@ def _fetch_instances_summary(
     }
 
 
+def _pod_event_target(info: dict[str, Any]) -> dict[str, str] | None:
+    """Use only unmodified, unambiguous alert dimensions in the event query."""
+    aliases = {
+        "bcs_cluster_id": "bcs_cluster_id",
+        "cluster_id": "bcs_cluster_id",
+        "pod": "name",
+        "pod_name": "name",
+        "namespace": "namespace",
+    }
+    target = {"kind": "Pod"}
+    for row in info.get("dimensions") or []:
+        if not isinstance(row, dict):
+            continue
+        raw_key = row.get("key")
+        if not isinstance(raw_key, str) or not (key := aliases.get(raw_key.removeprefix("tags."))):
+            continue
+        value = row.get("value")
+        if not isinstance(value, str) or (key in target and target[key] != value):
+            return None
+        if key == "bcs_cluster_id":
+            if not re.fullmatch(r"BCS-K8S-[0-9]+", value):
+                return None
+        elif len(value) > 253 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", value):
+            return None
+        target[key] = value
+    return target if "bcs_cluster_id" in target and "name" in target else None
+
+
+def _normalize_epoch_seconds(value: Any) -> int | None:
+    """Normalize positive second or millisecond epoch timestamps to integer seconds."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        return None
+    sec = int(value // 1000) if value > 10_000_000_000 else int(value)
+    return sec if 0 < sec <= 10_000_000_000 else None
+
+
+def _event_time_ms(value: Any) -> int | None:
+    """Normalize positive integer second or millisecond event timestamps to epoch milliseconds."""
+    if type(value) is not int or value <= 0:
+        return None
+    ms = value if value > 10_000_000_000 else value * 1000
+    return ms if 0 < ms <= 10_000_000_000_000 else None
+
+
+def _fetch_pod_events(session, actor, bk_biz_id, target, start, end, deadline):
+    """Read one cluster's event table under the same user and deadline as the alert."""
+    start_sec = _normalize_epoch_seconds(start)
+    end_sec = _normalize_epoch_seconds(end)
+    if start_sec is None or end_sec is None or start_sec > end_sec:
+        return {"status": "insufficient_correlation"}
+    if start_sec == end_sec:
+        query_start, query_end = max(1, start_sec - 60), end_sec + 59
+    else:
+        query_start, query_end = start_sec, end_sec
+    # Event storage queries [1000 * start_time, 1000 * end_time) with time_align=False;
+    # advance the exclusive integer-second upper bound by 1s so sub-second events in query_end are fetched and counted.
+    fetch_end = query_end + 1
+    if fetch_end - query_start > 86400:
+        return {"status": "insufficient_correlation"}
+    source = {"data_source_label": "custom", "data_type_label": "event"}
+
+    def read(tool, args, **kwargs):
+        if time.monotonic() >= deadline:
+            return "timeout", None
+        context = {"bk_biz_id": bk_biz_id, **source}
+        if "table" in args:
+            context["table"] = args["table"]
+        authorize_observability_tool(actor, bk_biz_id, tool, resource_context=context)
+        if time.monotonic() >= deadline:
+            return "timeout", None
+        return _invoke_tool(session, {"tool_name": tool, "tool_args": args, **kwargs})
+
+    try:
+        status, catalog = read("list_events", {**source, "return_dimensions": False})
+        if status != "ok":
+            return {"status": status}
+        if not isinstance(catalog, dict) or catalog.get("host_truncation") or not isinstance(catalog.get("data"), list):
+            return {"status": "unavailable"}
+        # The event catalog identifies cluster-specific tables by the exact trailing cluster ID.
+        tables = [
+            row["id"]
+            for row in catalog["data"]
+            if isinstance(row, dict)
+            and not row.get("is_platform")
+            and str(row.get("name")).endswith(f"({target['bcs_cluster_id']})")
+            and isinstance(row.get("id"), str)
+            and row["id"]
+            and row["id"] == row["id"].strip()
+        ]
+        if len(tables) != 1:
+            return {"status": "insufficient_correlation"}
+        start_ms, end_ms = query_start * 1000, fetch_end * 1000
+        # Non-* query_string routes through UnifyQuery raw ES search, whose RangeQuery defaults to Lte (<= end_ms).
+        # Include an explicit Lucene `time:<end_ms` clause so events at exact end_ms are excluded before limit=3 and total.
+        query = " AND ".join([*(f'dimensions.{key}:"{value}"' for key, value in target.items()), f"time:<{end_ms}"])
+        status, response = read(
+            "search_event_log",
+            {**source, "table": tables[0], "query_string": query, "limit": 3},
+            time_range={"start": format_shanghai_iso(query_start), "end": format_shanghai_iso(fetch_end)},
+        )
+    except PermissionDenied:
+        return {"status": "permission_denied"}
+    except AuthorizationUnavailable:
+        return {"status": "unavailable"}
+    if response is None:
+        return {"status": status}
+    return _project_pod_events(response, status, target, start_ms, end_ms, actor.tenant_id, bk_biz_id)
+
+
+def _project_pod_events(response, status, target, start_ms, end_ms, tenant_id, bk_biz_id):
+    """Recheck raw dimensions and half-open millisecond bounds [start_ms, end_ms) before showing event text."""
+    if not isinstance(response, dict):
+        return {"status": "unavailable"}
+    data = response.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        return {"status": "unavailable"}
+
+    items = []
+    raw_namespaces = []
+    for row in data["list"][:3]:
+        if not isinstance(row, dict):
+            continue
+        meta, raw = row.get("_meta"), row.get("origin_data")
+        if not isinstance(meta, dict) or meta.get("__domain") != "K8S" or meta.get("__source") != "BCS":
+            continue
+        if not isinstance(raw, dict) or any(raw.get(f"dimensions.{k}") != v for k, v in target.items()):
+            continue
+        if (
+            raw.get("bk_tenant_id", tenant_id) != tenant_id
+            or raw.get("dimensions.bk_tenant_id", tenant_id) != tenant_id
+            or parse_strict_biz_id(raw.get("bk_biz_id", bk_biz_id)) != bk_biz_id
+            or parse_strict_biz_id(raw.get("dimensions.bk_biz_id", bk_biz_id)) != bk_biz_id
+        ):
+            return {"status": "permission_denied"}
+        ts = raw.get("time")
+        ts_ms = _event_time_ms(ts)
+        if ts_ms is None or not (start_ms <= ts_ms < end_ms):
+            continue
+        raw_ns = raw.get("dimensions.namespace")
+        raw_namespaces.append(
+            raw_ns
+            if isinstance(raw_ns, str)
+            and len(raw_ns) <= 63
+            and re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", raw_ns)
+            else ""
+        )
+        items.append(
+            {
+                "time": format_shanghai_iso(ts),
+                "event_name": _sanitize_evidence_text(raw.get("event_name"), max_length=80),
+                "type": _sanitize_evidence_text(raw.get("dimensions.type"), max_length=24),
+                "namespace": _sanitize_evidence_text(raw_ns, max_length=63),
+                "content": _sanitize_evidence_text(raw.get("event.content")),
+            }
+        )
+    total = data.get("total")
+    is_partial = (
+        bool(response.get("host_truncation"))
+        or len(items) != len(data["list"])
+        or type(total) is not int
+        or total != len(items)
+    )
+    if "namespace" not in target and (
+        is_partial or any(not ns for ns in raw_namespaces) or len(set(raw_namespaces)) > 1
+    ):
+        return {"status": "insufficient_correlation"}
+    if is_partial:
+        status = "partial"
+    elif not items and status == "ok":
+        status = "empty"
+    return {"status": status, "items": items}
+
+
 def _build_next_actions(
     *,
     alert_id: str,
@@ -1763,6 +1940,7 @@ def get_alert_evidence(
         "instances": {"status": "not_requested"} if not include_instances else {"status": "timeout"},
         "traces": {"status": "not_requested"} if not include_traces else {"status": "timeout"},
         "logs": {"status": "not_requested"} if not include_logs else {"status": "timeout"},
+        "k8s_events": {"status": "not_applicable"},
     }
 
     def _run_branch(name: str, fn):
@@ -1786,16 +1964,10 @@ def get_alert_evidence(
         or (alert_info or {}).get("latest_time")
         or getattr(alert_doc, "latest_time", None)
     )
-    graph_start = (
-        int(raw_begin) - 1800
-        if isinstance(raw_begin, int | float) and not isinstance(raw_begin, bool) and raw_begin > 0
-        else None
-    )
-    graph_end = (
-        int(raw_end) + 600
-        if isinstance(raw_end, int | float) and not isinstance(raw_end, bool) and raw_end > 0
-        else None
-    )
+    begin_sec = _normalize_epoch_seconds(raw_begin)
+    end_sec = _normalize_epoch_seconds(raw_end)
+    graph_start = begin_sec - 1800 if begin_sec is not None else None
+    graph_end = end_sec + 600 if end_sec is not None else None
 
     tasks: list[tuple[str, Any]] = []
     if include_metric:
@@ -1873,6 +2045,31 @@ def get_alert_evidence(
     elif include_logs:
         results["logs"] = {"status": "insufficient_correlation", "reason": "缺少告警详情，无法定位日志关联范围"}
 
+    if alert_info and (target := _pod_event_target(alert_info)):
+        if info_status != "ok" or info_res.get("host_truncation") or alert_info.get("truncated"):
+            results["k8s_events"] = {"status": "partial"}
+        elif (
+            str(alert_info.get("id")) != alert_id
+            or parse_strict_biz_id(alert_info.get("bk_biz_id")) != resolved_biz
+            or alert_info.get("bk_tenant_id", actor.tenant_id) != actor.tenant_id
+        ):
+            results["k8s_events"] = {"status": "permission_denied"}
+        else:
+            tasks.append(
+                (
+                    "k8s_events",
+                    lambda: _fetch_pod_events(
+                        mk_session(captured, resolved_biz, alert_id),
+                        actor,
+                        resolved_biz,
+                        target,
+                        raw_begin,
+                        raw_end,
+                        deadline,
+                    ),
+                )
+            )
+
     if tasks:
         remaining = max(0.5, deadline - time.monotonic())
         pool = ThreadPoolExecutor(max_workers=min(_MAX_WORKERS, len(tasks)), thread_name_prefix="whale-evidence")
@@ -1907,9 +2104,9 @@ def get_alert_evidence(
         or strategy_summary["status"] != "ok"
         or bool(diag_res.get("omitted_panels"))
         or any(
-            isinstance(results[k], dict)
-            and results[k].get("status") in {"partial", "timeout", "unavailable", "permission_denied", "forbidden"}
-            for k in ("metrics", "diagnosis", "instances", "traces", "logs")
+            isinstance(branch, dict)
+            and branch.get("status") in {"partial", "timeout", "unavailable", "permission_denied", "forbidden"}
+            for branch in results.values()
         )
     )
 
@@ -1924,6 +2121,7 @@ def get_alert_evidence(
         "instances": results["instances"],
         "traces": results["traces"],
         "logs": results["logs"],
+        "k8s_events": results["k8s_events"],
         "next_actions": _build_next_actions(
             alert_id=alert_id,
             bk_biz_id=resolved_biz,
