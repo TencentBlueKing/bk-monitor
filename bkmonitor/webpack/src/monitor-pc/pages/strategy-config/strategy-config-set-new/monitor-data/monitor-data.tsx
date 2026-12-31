@@ -40,7 +40,7 @@ import AIWhaleIcon from '../../../../components/ai-whale-icon/ai-whale-icon';
 import MetricSelector from '../../../../components/metric-selector/metric-selector';
 import { transformValueToMonitor } from '../../../../components/monitor-ip-selector/utils';
 import { handleSetTargetDesc as getTargetDesc } from '../../common';
-import { type PromqlQuery } from '../../strategy-config-common/promql-query/model';
+import type { PromqlQuery } from '../../strategy-config-common/promql-query/model';
 import PromqlQueryEditor from '../../strategy-config-common/promql-query/promql-query-editor';
 import StrategyTargetTable from '../../strategy-config-detail/strategy-config-detail-table.vue';
 import StrategyIpv6 from '../../strategy-ipv6/strategy-ipv6';
@@ -459,6 +459,7 @@ export default class MyComponent extends tsc<IMonitorDataProps, IMonitorDataEven
     if (!this.readonly) {
       return (
         <StrategyIpv6
+          cachePanelRequests={true}
           checkedNodes={this.targetList || []}
           nodeType={this.target?.targetType || (targetType as INodeType)}
           objectType={objectType as TargetObjectType}
