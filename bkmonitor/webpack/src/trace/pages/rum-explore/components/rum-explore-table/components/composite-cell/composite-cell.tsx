@@ -27,9 +27,12 @@ import { type PropType, computed, defineComponent } from 'vue';
 
 import { useI18n } from 'vue-i18n';
 
+import { COMMON_TABLE_ELLIPSIS_CLASS_NAME } from '../../../../../alarm-center/typings/constants';
 import { ARRAY_ITEM_EMPTY_PLACEHOLDER } from '../../../../utils/array-field-formatter';
+import RumEllipsisText from '../../../ellipsis-text';
 import { getFieldRule } from '../../field-rules';
-import { hasFieldValue } from '../../utils';
+import { formatCellText, getConditionMenuClass, hasFieldValue } from '../../utils';
+import FieldTarget from '../field-target/field-target';
 import FieldValue from '../field-value/field-value';
 import CompositeUrlLink from './components/composite-url-link/composite-url-link';
 import FieldBadge from './components/field-badge/field-badge';
@@ -175,6 +178,37 @@ export default defineComponent({
     }
 
     /**
+     * @description 渲染接口标记为 element 的操作元素：尖括号固定展示，仅内容随省略方式截断。
+     * @param member 已关联原始值的复合成员
+     * @returns 操作元素节点
+     */
+    const renderElement = (member: CompositeValue) => {
+      const { field, key, value } = member;
+      const memberFieldName = field.name;
+      const text = formatCellText({ field, fieldName: memberFieldName, placement: 'item', row, rowId, value });
+      return (
+        <FieldTarget
+          key={key}
+          class={[
+            'rum-composite-element',
+            COMMON_TABLE_ELLIPSIS_CLASS_NAME,
+            getConditionMenuClass(!!field.is_searched),
+          ]}
+          fieldName={memberFieldName}
+          rowId={rowId}
+        >
+          <span class='rum-composite-element-bracket'>&lt;</span>
+          <RumEllipsisText
+            class='rum-composite-element-text'
+            mode={ellipsisMode}
+            text={text}
+          />
+          <span class='rum-composite-element-bracket'>&gt;</span>
+        </FieldTarget>
+      );
+    };
+
+    /**
      * @description 依次尝试复合列覆盖、成员字段规则和默认渲染，null 表示隐藏内容。
      * @param member 已关联原始值的复合成员
      * @param placement 成员所在的正文或标签区域
@@ -237,13 +271,15 @@ export default defineComponent({
         {rows.map(section => {
           const entry = { ...cell, section };
           const prefix = composite?.renderPrefix?.(entry);
+          const elementBadges = section.badges.filter(badge => badge.type === 'element');
+          const badges = section.badges.filter(badge => badge.type !== 'element');
           return (
             <div
               key={section.index}
               class={['rum-composite-line', { 'is-secondary': section.index > 0 }]}
             >
               {prefix === undefined ? this.renderDefaultPrefix(section) : prefix}
-              {section.items.length > 0 && (
+              {(section.items.length > 0 || elementBadges.length > 0) && (
                 <span class='rum-composite-main'>
                   {section.items.map((item, index) => (
                     <span
@@ -256,11 +292,12 @@ export default defineComponent({
                       {renderMember(item, 'item', entry)}
                     </span>
                   ))}
+                  {elementBadges.map(renderElement)}
                 </span>
               )}
-              {section.badges.length > 0 && (
+              {badges.length > 0 && (
                 <span class='rum-composite-badges'>
-                  {section.badges.map(badge => (
+                  {badges.map(badge => (
                     <span
                       key={badge.key}
                       class='rum-composite-badge'
