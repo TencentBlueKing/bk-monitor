@@ -75,7 +75,8 @@ from apps.log_esquery.utils.es_client import (
     get_es_client,
 )
 from apps.log_esquery.utils.es_route import EsRoute
-from apps.log_search.models import BizProperty, Scenario, Space
+from apps.log_search.constants import IndexSetDataType
+from apps.log_search.models import BizProperty, LogIndexSet, LogIndexSetData, Scenario, Space
 from apps.utils.local import get_local_param, get_request_tenant_id, get_request_username
 from apps.utils.log import logger
 from apps.utils.thread import MultiExecuteFunc
@@ -1234,11 +1235,22 @@ class StorageHandler:
         return cluster_obj
 
     def destroy(self):
+        """删除存储集群前校验主表与活跃结果表明细的集群引用。"""
         from apps.log_search.handlers.index_set import IndexSetHandler
 
         # check index_set
         index_sets = IndexSetHandler.get_index_set_for_storage(self.cluster_id)
         if index_sets.filter(is_active=True).exists():
+            raise StorageHaveResource
+
+        # 索引集主表切换存储集群后，结果表明细可能残留旧集群引用，删除前需要拦截；
+        # 只检查未删除且启用中的索引集，已软删除索引集的历史明细不阻塞集群下线。
+        active_index_set_ids = LogIndexSet.objects.filter(is_active=True).values("index_set_id")
+        if LogIndexSetData.objects.filter(
+            storage_cluster_id=self.cluster_id,
+            type=IndexSetDataType.RESULT_TABLE.value,
+            index_set_id__in=active_index_set_ids,
+        ).exists():
             raise StorageHaveResource
 
         # TODO 检查计算平台关联的集群

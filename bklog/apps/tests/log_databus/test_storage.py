@@ -35,6 +35,7 @@ from apps.log_databus.constants import (
 )
 from apps.exceptions import ValidationError
 from apps.log_databus.exceptions import (
+    StorageHaveResource,
     StorageNotExistException,
     StorageNotPermissionException,
 )
@@ -43,8 +44,9 @@ from apps.log_databus.handlers.etl_storage import EtlStorage
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.serializers import DorisVisibleConfigUpdateSerializer
 from apps.log_databus.utils.storage_config import build_storage_retention_config, get_storage_retention
+from apps.log_search.constants import IndexSetDataType
 from apps.log_search.handlers.index_set import IndexSetHandler
-from apps.log_search.models import Scenario
+from apps.log_search.models import LogIndexSet, LogIndexSetData, Scenario
 
 
 BLUEKING_BK_BIZ_ID = 2
@@ -2440,3 +2442,89 @@ class TestDorisPublicClusterVisibleConfigWrite(TestCase):
             VisibleEnum.MULTI_BIZ.value,
         )
         self.mock_record.assert_called_once()
+
+
+class TestStorageDestroy(TestCase):
+    """StorageHandler.destroy 删除存储集群前的引用校验。"""
+
+    TARGET_CLUSTER_ID = 9001
+    NEW_CLUSTER_ID = 9002
+
+    def _create_index_set(self, **kwargs):
+        params = {
+            "index_set_name": "destroy_check_index_set",
+            "space_uid": "bkcc__2",
+            "scenario_id": Scenario.LOG,
+            "storage_cluster_id": self.NEW_CLUSTER_ID,
+        }
+        params.update(kwargs)
+        return LogIndexSet.objects.create(**params)
+
+    def _create_index_set_data(self, index_set, **kwargs):
+        params = {
+            "index_set_id": index_set.index_set_id,
+            "result_table_id": f"rt_{index_set.index_set_id}",
+            "scenario_id": Scenario.LOG,
+            "storage_cluster_id": self.TARGET_CLUSTER_ID,
+            "apply_status": LogIndexSetData.Status.NORMAL,
+        }
+        params.update(kwargs)
+        return LogIndexSetData.objects.create(**params)
+
+    def test_destroy_rejects_active_index_set_data_reference(self):
+        """活跃索引集存在子表集群引用时拒绝删除集群。"""
+        index_set = self._create_index_set()
+        self._create_index_set_data(index_set)
+        with patch(
+            "apps.log_databus.handlers.storage.TransferApi.delete_cluster_info"
+        ) as mock_delete_cluster:
+            with self.assertRaises(StorageHaveResource):
+                StorageHandler(cluster_id=self.TARGET_CLUSTER_ID).destroy()
+        mock_delete_cluster.assert_not_called()
+
+    def test_destroy_rejects_active_index_set_reference(self):
+        """活跃索引集主表集群引用仍按既有逻辑拒绝删除集群。"""
+        self._create_index_set(storage_cluster_id=self.TARGET_CLUSTER_ID)
+        with patch(
+            "apps.log_databus.handlers.storage.TransferApi.delete_cluster_info"
+        ) as mock_delete_cluster:
+            with self.assertRaises(StorageHaveResource):
+                StorageHandler(cluster_id=self.TARGET_CLUSTER_ID).destroy()
+        mock_delete_cluster.assert_not_called()
+
+    def test_destroy_ignores_orphan_data_of_soft_deleted_index_set(self):
+        """已软删除索引集的孤儿 LogIndexSetData 不阻塞集群删除。"""
+        index_set = self._create_index_set()
+        data = self._create_index_set_data(index_set)
+        index_set.delete()
+        self.assertEqual(
+            LogIndexSetData.origin_objects.filter(index_id=data.index_id, is_deleted=False).count(),
+            1,
+        )
+        with patch(
+            "apps.log_databus.handlers.storage.TransferApi.delete_cluster_info"
+        ) as mock_delete_cluster:
+            StorageHandler(cluster_id=self.TARGET_CLUSTER_ID).destroy()
+        mock_delete_cluster.assert_called_once_with({"cluster_id": self.TARGET_CLUSTER_ID})
+
+    def test_destroy_ignores_inactive_index_set_data_reference(self):
+        """停用索引集的子表集群引用不阻塞集群删除。"""
+        index_set = self._create_index_set(is_active=False)
+        self._create_index_set_data(index_set)
+        with patch(
+            "apps.log_databus.handlers.storage.TransferApi.delete_cluster_info"
+        ) as mock_delete_cluster:
+            StorageHandler(cluster_id=self.TARGET_CLUSTER_ID).destroy()
+        mock_delete_cluster.assert_called_once_with({"cluster_id": self.TARGET_CLUSTER_ID})
+
+    def test_destroy_ignores_non_result_table_and_soft_deleted_data(self):
+        """非结果表类型及已软删除的明细记录不阻塞集群删除。"""
+        index_set = self._create_index_set()
+        self._create_index_set_data(index_set, type=IndexSetDataType.INDEX_SET.value)
+        deleted_data = self._create_index_set_data(index_set, result_table_id="rt_deleted")
+        deleted_data.delete()
+        with patch(
+            "apps.log_databus.handlers.storage.TransferApi.delete_cluster_info"
+        ) as mock_delete_cluster:
+            StorageHandler(cluster_id=self.TARGET_CLUSTER_ID).destroy()
+        mock_delete_cluster.assert_called_once_with({"cluster_id": self.TARGET_CLUSTER_ID})

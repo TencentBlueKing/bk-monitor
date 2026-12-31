@@ -22,7 +22,8 @@ the project delivered to anyone in the future.
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call, patch
 
 import arrow
 from blueapps.account.models import User
@@ -31,13 +32,15 @@ from django.db import transaction
 from django.test import TestCase, override_settings
 from rest_framework.test import APIRequestFactory
 
+from apps.feature_toggle.models import FeatureToggle
 from apps.log_clustering.constants import StorageTypeEnum
 from apps.log_clustering.handlers.group import sync_group_clustering_routes
 from apps.log_clustering.models import ClusteringConfig
 from apps.log_databus.constants import DORIS_CLUSTER_TYPE, STORAGE_CLUSTER_TYPE
+from apps.log_databus.exceptions import StorageNotExistException
 from apps.log_databus.models import CollectorConfig, DataLinkConfig
 from apps.log_search.constants import IndexSetDataType, IndexSetType
-from apps.log_search.exceptions import IndexSetDorisQueryException
+from apps.log_search.exceptions import IndexSetDorisQueryException, PlatformIndexRouterSyncException
 from apps.log_search.handlers.index_group import IndexGroupHandler
 from apps.log_search.handlers.index_set import BaseIndexSetHandler, IndexSetHandler
 from apps.log_search.handlers.search.chart_handlers import ChartHandler
@@ -2314,6 +2317,552 @@ class TestSyncRouter(TestCase):
         self.assertEqual(len(result), 2)
         self.assertEqual(result[0]["cluster_id"], self.DORIS_CLUSTER_ID)
         self.assertNotIn("cluster_id", result[1])
+
+
+class TestRouterStorageClusterFallback(TestCase):
+    """索引集路由同步在存储集群失效时的回退、跳过与保留路由，以及索引集删除的级联软删行为。"""
+
+    def setUp(self):
+        super().setUp()
+        group_sync_patcher = patch(
+            "apps.log_search.handlers.index_set.schedule_group_clustering_route_sync"
+        )
+        self.mock_group_sync = group_sync_patcher.start()
+        self.addCleanup(group_sync_patcher.stop)
+
+    FALLBACK_CLUSTER_ID = 7101
+    NORMAL_CLUSTER_ID = 7102
+    INVALID_CLUSTER_ID = 7103
+    INVALID_FALLBACK_CLUSTER_ID = 7104
+
+    @staticmethod
+    def _fake_cluster_info(valid_cluster_ids):
+        def _get_cluster_info(params):
+            if params["cluster_id"] in valid_cluster_ids:
+                return [{"cluster_type": STORAGE_CLUSTER_TYPE}]
+            return []
+
+        return _get_cluster_info
+
+    def _create_index_set(self, name, **kwargs):
+        params = {
+            "index_set_name": name,
+            "space_uid": SPACE_UID,
+            "scenario_id": Scenario.ES,
+            "is_active": True,
+        }
+        params.update(kwargs)
+        return LogIndexSet.objects.create(**params)
+
+    def _create_index_set_data(self, index_set, result_table_id, storage_cluster_id, **kwargs):
+        params = {
+            "index_set_id": index_set.index_set_id,
+            "result_table_id": result_table_id,
+            "scenario_id": Scenario.ES,
+            "bk_biz_id": 2,
+            "storage_cluster_id": storage_cluster_id,
+            "apply_status": LogIndexSetData.Status.NORMAL,
+        }
+        params.update(kwargs)
+        return LogIndexSetData.objects.create(**params)
+
+    def _create_group(self, child_index_sets):
+        group = self._create_index_set("fallback_group", is_group=True)
+        for child in child_index_sets:
+            self._create_index_set_data(
+                group,
+                str(child.index_set_id),
+                None,
+                type=IndexSetDataType.INDEX_SET.value,
+            )
+        return group
+
+    def test_sync_router_falls_back_to_index_set_storage_cluster(self):
+        """子表集群失效时回退主表集群、记录 WARNING 并推送整组路由。"""
+        fallback_child = self._create_index_set("fallback_child", storage_cluster_id=self.FALLBACK_CLUSTER_ID)
+        normal_child = self._create_index_set("normal_child", storage_cluster_id=self.NORMAL_CLUSTER_ID)
+        group = self._create_group([fallback_child, normal_child])
+        stale_data = self._create_index_set_data(fallback_child, "es_fallback_rt", self.INVALID_CLUSTER_ID)
+        self._create_index_set_data(normal_child, "es_normal_rt", self.NORMAL_CLUSTER_ID)
+        expected_warning = (
+            "storage cluster fallback for result table: "
+            f"index_group_id={group.index_set_id}, index_set_id={fallback_child.index_set_id}, "
+            f"result_table_id=es_fallback_rt, storage_cluster_id={self.INVALID_CLUSTER_ID}, "
+            f"fallback_storage_cluster_id={self.FALLBACK_CLUSTER_ID}, "
+            "action=fallback_to_index_set_storage_cluster"
+        )
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=self._fake_cluster_info({self.FALLBACK_CLUSTER_ID, self.NORMAL_CLUSTER_ID}),
+            ) as mock_get_cluster_info,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router",
+                return_value={},
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            self.assertLogs("root", level="WARNING") as captured,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                BaseIndexSetHandler.sync_router(group)
+
+        self.assertEqual(captured.output[0].split(" | ", 1)[-1], expected_warning)
+        mock_get_cluster_info.assert_has_calls(
+            [
+                call({"cluster_id": self.INVALID_CLUSTER_ID}),
+                call({"cluster_id": self.FALLBACK_CLUSTER_ID}),
+                call({"cluster_id": self.NORMAL_CLUSTER_ID}),
+            ],
+            any_order=True,
+        )
+        self.assertEqual(mock_get_cluster_info.call_count, 3)
+        mock_bulk_router.assert_called_once()
+        request_params = mock_bulk_router.call_args.args[0]
+        self.assertEqual(request_params["data_label"], f"bklog_index_set_{group.index_set_id}")
+        self.assertEqual(
+            sorted(
+                (item["index_set"], item["cluster_id"], item["storage_type"])
+                for item in request_params["table_info"]
+            ),
+            [
+                ("es_fallback_rt", self.FALLBACK_CLUSTER_ID, STORAGE_CLUSTER_TYPE),
+                ("es_normal_rt", self.NORMAL_CLUSTER_ID, STORAGE_CLUSTER_TYPE),
+            ],
+        )
+        self.assertEqual(
+            mock_clean_router.call_args_list,
+            [
+                call(
+                    {
+                        "data_label": f"bklog_index_set_{group.index_set_id}_analysis",
+                        "space_type": "bkcc",
+                        "space_id": "2",
+                    }
+                )
+            ],
+        )
+        self.assertEqual(
+            LogIndexSetData.origin_objects.get(index_id=stale_data.index_id).storage_cluster_id,
+            self.INVALID_CLUSTER_ID,
+        )
+        self.mock_group_sync.assert_called_once_with([group.index_set_id])
+
+    def test_sync_router_skips_invalid_child_table_and_syncs_other_children(self):
+        """主子表集群均失效时记录 ERROR、跳过失效子表并同步其余有效成员。"""
+        invalid_child = self._create_index_set(
+            "invalid_child",
+            storage_cluster_id=self.INVALID_FALLBACK_CLUSTER_ID,
+        )
+        normal_child = self._create_index_set("normal_child", storage_cluster_id=self.NORMAL_CLUSTER_ID)
+        group = self._create_group([invalid_child, normal_child])
+        self._create_index_set_data(invalid_child, "es_invalid_rt", self.INVALID_CLUSTER_ID)
+        self._create_index_set_data(normal_child, "es_normal_rt", self.NORMAL_CLUSTER_ID)
+        FeatureToggle.objects.create(
+            name="nano_migrate_list",
+            feature_config={"nano_migrate_map": {"es_invalid_rt": "es_invalid_old_rt"}},
+        )
+        expected_error = (
+            "storage cluster unavailable for result table: "
+            f"index_group_id={group.index_set_id}, index_set_id={invalid_child.index_set_id}, "
+            f"result_table_id=es_invalid_rt, storage_cluster_id={self.INVALID_CLUSTER_ID}, "
+            f"index_set_storage_cluster_id={self.INVALID_FALLBACK_CLUSTER_ID}, action=skip_result_table"
+        )
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=self._fake_cluster_info({self.NORMAL_CLUSTER_ID}),
+            ) as mock_get_cluster_info,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router",
+                return_value={},
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            self.assertLogs("root", level="ERROR") as captured,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                BaseIndexSetHandler.sync_router(group)
+
+        self.assertEqual(captured.output[0].split(" | ", 1)[-1], expected_error)
+        mock_get_cluster_info.assert_has_calls(
+            [
+                call({"cluster_id": self.INVALID_CLUSTER_ID}),
+                call({"cluster_id": self.INVALID_FALLBACK_CLUSTER_ID}),
+                call({"cluster_id": self.NORMAL_CLUSTER_ID}),
+            ],
+            any_order=True,
+        )
+        self.assertEqual(mock_get_cluster_info.call_count, 3)
+        mock_bulk_router.assert_called_once()
+        table_info = mock_bulk_router.call_args.args[0]["table_info"]
+        self.assertEqual(
+            [(item["index_set"], item["cluster_id"], item["storage_type"]) for item in table_info],
+            [("es_normal_rt", self.NORMAL_CLUSTER_ID, STORAGE_CLUSTER_TYPE)],
+        )
+        self.assertEqual(
+            mock_clean_router.call_args_list,
+            [
+                call(
+                    {
+                        "data_label": f"bklog_index_set_{group.index_set_id}_analysis",
+                        "space_type": "bkcc",
+                        "space_id": "2",
+                    }
+                )
+            ],
+        )
+        self.mock_group_sync.assert_called_once_with([group.index_set_id])
+
+    def test_sync_router_keeps_existing_router_when_all_tables_skipped(self):
+        """全部成员因集群失效被跳过时保留已有路由，只记录 ERROR，不触发空路由清理。"""
+        invalid_child = self._create_index_set(
+            "all_invalid_child",
+            storage_cluster_id=self.INVALID_FALLBACK_CLUSTER_ID,
+        )
+        group = self._create_group([invalid_child])
+        self._create_index_set_data(invalid_child, "es_all_invalid_rt", self.INVALID_CLUSTER_ID)
+        expected_skip_error = (
+            "storage cluster unavailable for result table: "
+            f"index_group_id={group.index_set_id}, index_set_id={invalid_child.index_set_id}, "
+            f"result_table_id=es_all_invalid_rt, storage_cluster_id={self.INVALID_CLUSTER_ID}, "
+            f"index_set_storage_cluster_id={self.INVALID_FALLBACK_CLUSTER_ID}, action=skip_result_table"
+        )
+        expected_keep_error = (
+            "all result tables skipped due to unavailable storage clusters, keep existing router: "
+            f"index_group_id={group.index_set_id}, index_set_id={group.index_set_id}, "
+            f"result_table_ids=['es_all_invalid_rt'], storage_cluster_ids=[{self.INVALID_CLUSTER_ID}], "
+            "action=keep_existing_router"
+        )
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=self._fake_cluster_info(set()),
+            ),
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router",
+                return_value={},
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            self.assertLogs("root", level="ERROR") as captured,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                BaseIndexSetHandler.sync_router(group)
+
+        self.assertEqual(
+            [item.split(" | ", 1)[-1] for item in captured.output],
+            [expected_skip_error, expected_keep_error],
+        )
+        mock_bulk_router.assert_not_called()
+        mock_clean_router.assert_not_called()
+        self.mock_group_sync.assert_called_once_with([group.index_set_id])
+
+    def test_platform_router_sync_raises_when_all_clusters_invalid(self):
+        """平台级索引集主子表集群均失效时保持严格失败语义。"""
+        platform = self._create_index_set(
+            "platform_invalid",
+            is_platform_index=True,
+            platform_index_visibility={"type": "multi_biz", "bk_biz_ids": [7]},
+            platform_index_filter={"field": "app_code", "value_ref": "space_id"},
+            storage_cluster_id=self.INVALID_FALLBACK_CLUSTER_ID,
+        )
+        self._create_index_set_data(platform, "es_platform_rt", self.INVALID_CLUSTER_ID)
+        expected_error = (
+            "storage cluster unavailable for result table: "
+            f"index_group_id=None, index_set_id={platform.index_set_id}, "
+            f"result_table_id=es_platform_rt, storage_cluster_id={self.INVALID_CLUSTER_ID}, "
+            f"index_set_storage_cluster_id={self.INVALID_FALLBACK_CLUSTER_ID}, action=raise"
+        )
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=self._fake_cluster_info(set()),
+            ),
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router",
+                return_value={},
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            self.assertLogs("root", level="ERROR") as captured,
+        ):
+            with self.assertRaises(PlatformIndexRouterSyncException):
+                BaseIndexSetHandler.sync_router(platform)
+        self.assertEqual(captured.output[0].split(" | ", 1)[-1], expected_error)
+        mock_bulk_router.assert_not_called()
+        mock_clean_router.assert_not_called()
+
+    def test_raise_exception_router_sync_raises_when_all_clusters_invalid(self):
+        """raise_exception=True 时主子表集群均失效仍按严格失败语义抛出。"""
+        index_set = self._create_index_set(
+            "strict_invalid",
+            storage_cluster_id=self.INVALID_FALLBACK_CLUSTER_ID,
+        )
+        self._create_index_set_data(index_set, "es_strict_rt", self.INVALID_CLUSTER_ID)
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=self._fake_cluster_info(set()),
+            ),
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router",
+                return_value={},
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+        ):
+            with self.assertRaises(PlatformIndexRouterSyncException):
+                BaseIndexSetHandler.sync_router(index_set, raise_exception=True)
+        mock_bulk_router.assert_not_called()
+        mock_clean_router.assert_not_called()
+
+    def test_get_table_info_list_default_raises_and_skip_flag_skips_invalid_table(self):
+        """主子表均失效时直接调用默认抛错，显式关闭严格模式时跳过失效子表。"""
+        index_set = self._create_index_set(
+            "direct_strict",
+            storage_cluster_id=self.INVALID_FALLBACK_CLUSTER_ID,
+        )
+        self._create_index_set_data(index_set, "es_direct_rt", self.INVALID_CLUSTER_ID)
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=self._fake_cluster_info(set()),
+            ) as mock_get_cluster_info,
+            self.assertLogs("root", level="ERROR"),
+        ):
+            with self.assertRaises(StorageNotExistException):
+                BaseIndexSetHandler.get_index_set_table_info_list(index_set)
+            result = BaseIndexSetHandler.get_index_set_table_info_list(
+                index_set, raise_on_invalid_storage=False
+            )
+        self.assertEqual(result, [])
+        mock_get_cluster_info.assert_has_calls(
+            [
+                call({"cluster_id": self.INVALID_CLUSTER_ID}),
+                call({"cluster_id": self.INVALID_FALLBACK_CLUSTER_ID}),
+                call({"cluster_id": self.INVALID_CLUSTER_ID}),
+                call({"cluster_id": self.INVALID_FALLBACK_CLUSTER_ID}),
+            ]
+        )
+        self.assertEqual(mock_get_cluster_info.call_count, 4)
+
+    def test_get_table_info_list_default_falls_back_for_child_only_invalid_cluster(self):
+        """直接调用默认参数时，仅子表集群失效仍回退主表集群并记录 WARNING。"""
+        index_set = self._create_index_set("direct_fallback", storage_cluster_id=self.FALLBACK_CLUSTER_ID)
+        self._create_index_set_data(index_set, "es_direct_fallback_rt", self.INVALID_CLUSTER_ID)
+        expected_warning = (
+            "storage cluster fallback for result table: "
+            f"index_group_id=None, index_set_id={index_set.index_set_id}, "
+            f"result_table_id=es_direct_fallback_rt, storage_cluster_id={self.INVALID_CLUSTER_ID}, "
+            f"fallback_storage_cluster_id={self.FALLBACK_CLUSTER_ID}, "
+            "action=fallback_to_index_set_storage_cluster"
+        )
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=self._fake_cluster_info({self.FALLBACK_CLUSTER_ID}),
+            ) as mock_get_cluster_info,
+            self.assertLogs("root", level="WARNING") as captured,
+        ):
+            result = BaseIndexSetHandler.get_index_set_table_info_list(index_set)
+        self.assertEqual(captured.output[0].split(" | ", 1)[-1], expected_warning)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["cluster_id"], self.FALLBACK_CLUSTER_ID)
+        self.assertEqual(result[0]["storage_type"], STORAGE_CLUSTER_TYPE)
+        mock_get_cluster_info.assert_has_calls(
+            [
+                call({"cluster_id": self.INVALID_CLUSTER_ID}),
+                call({"cluster_id": self.FALLBACK_CLUSTER_ID}),
+            ]
+        )
+        self.assertEqual(mock_get_cluster_info.call_count, 2)
+
+    def test_expected_routes_admin_uses_fallback_for_child_only_invalid_cluster(self):
+        """只读路由对账默认调用同样按子表失效回退主表集群并记录 WARNING。"""
+        from apps.log_admin_resource.handlers.index_set_route import _build_expected_routes
+
+        index_set = self._create_index_set("admin_fallback", storage_cluster_id=self.FALLBACK_CLUSTER_ID)
+        self._create_index_set_data(index_set, "es_admin_fallback_rt", self.INVALID_CLUSTER_ID)
+        expected_warning = (
+            "storage cluster fallback for result table: "
+            f"index_group_id=None, index_set_id={index_set.index_set_id}, "
+            f"result_table_id=es_admin_fallback_rt, storage_cluster_id={self.INVALID_CLUSTER_ID}, "
+            f"fallback_storage_cluster_id={self.FALLBACK_CLUSTER_ID}, "
+            "action=fallback_to_index_set_storage_cluster"
+        )
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=self._fake_cluster_info({self.FALLBACK_CLUSTER_ID}),
+            ),
+            self.assertLogs("root", level="WARNING") as captured,
+        ):
+            routes = _build_expected_routes(index_set)
+        self.assertEqual(captured.output[0].split(" | ", 1)[-1], expected_warning)
+        self.assertEqual(len(captured.output), 1)
+        self.assertEqual(len(routes), 1)
+        self.assertEqual(routes[0]["data_label"], f"bklog_index_set_{index_set.index_set_id}")
+        self.assertEqual(routes[0]["table_info"][0]["cluster_id"], self.FALLBACK_CLUSTER_ID)
+        self.assertEqual(routes[0]["table_info"][0]["storage_type"], STORAGE_CLUSTER_TYPE)
+
+    def test_delete_index_set_soft_deletes_only_result_table_data_and_skips_archive_sync(self):
+        """删除索引集时仅软删除 type=result_table 明细、共用 deleted_at，且不调度归档同步。"""
+        index_set = self._create_index_set("delete_cascade", storage_cluster_id=self.NORMAL_CLUSTER_ID)
+        result_table_data = self._create_index_set_data(index_set, "es_delete_rt", self.NORMAL_CLUSTER_ID)
+        relation_data = self._create_index_set_data(
+            index_set,
+            f"child_{index_set.index_set_id}",
+            None,
+            type=IndexSetDataType.INDEX_SET.value,
+        )
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            patch("apps.log_search.handlers.index_set.sync_index_set_archive.delay") as mock_archive_sync,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            BaseIndexSetHandler(
+                index_set_name=index_set.index_set_name,
+                space_uid=index_set.space_uid,
+                storage_cluster_id=index_set.storage_cluster_id,
+                view_roles=index_set.view_roles,
+                action="delete",
+            ).delete_index_set(index_set)
+
+        self.assertEqual(
+            LogIndexSet.origin_objects.filter(index_set_id=index_set.index_set_id, is_deleted=True).count(),
+            1,
+        )
+        deleted_index_set = LogIndexSet.origin_objects.get(index_set_id=index_set.index_set_id)
+        deleted_row = LogIndexSetData.origin_objects.get(index_id=result_table_data.index_id)
+        self.assertEqual(deleted_row.is_deleted, True)
+        self.assertEqual(deleted_row.deleted_at, deleted_index_set.deleted_at)
+        self.assertEqual(
+            LogIndexSetData.origin_objects.get(index_id=relation_data.index_id).is_deleted,
+            False,
+        )
+        self.assertEqual(mock_clean_router.call_count, 4)
+        mock_archive_sync.assert_not_called()
+
+    def test_delete_index_set_rollback_keeps_data_and_skips_callbacks(self):
+        """删除事务回滚时不残留软删，且不调度归档同步与路由清理。"""
+        index_set = self._create_index_set("delete_rollback", storage_cluster_id=self.NORMAL_CLUSTER_ID)
+        data = self._create_index_set_data(index_set, "es_rollback_rt", self.NORMAL_CLUSTER_ID)
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            patch("apps.log_search.handlers.index_set.sync_index_set_archive.delay") as mock_archive_sync,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            with self.assertRaises(RuntimeError):
+                with transaction.atomic():
+                    BaseIndexSetHandler(
+                        index_set_name=index_set.index_set_name,
+                        space_uid=index_set.space_uid,
+                        storage_cluster_id=index_set.storage_cluster_id,
+                        view_roles=index_set.view_roles,
+                        action="delete",
+                    ).delete_index_set(index_set)
+                    raise RuntimeError("simulate rollback")
+        self.assertEqual(LogIndexSetData.origin_objects.get(index_id=data.index_id).is_deleted, False)
+        self.assertEqual(LogIndexSet.origin_objects.get(index_set_id=index_set.index_set_id).is_deleted, False)
+        mock_clean_router.assert_not_called()
+        mock_archive_sync.assert_not_called()
+
+    def test_bkdata_clean_delete_index_set_shares_deleted_at_and_skips_archive_sync(self):
+        """BKDataCleanUtils 删除索引集链路复用 BaseIndexSetHandler.delete，共用 deleted_at 且不调度归档同步。"""
+        from apps.log_databus.utils.bkdata_clean import BKDataCleanUtils
+
+        index_set = self._create_index_set(
+            "bkdata_delete_cascade",
+            scenario_id=Scenario.BKDATA,
+            storage_cluster_id=self.NORMAL_CLUSTER_ID,
+        )
+        data = self._create_index_set_data(
+            index_set,
+            "bkdata_delete_rt",
+            self.NORMAL_CLUSTER_ID,
+            scenario_id=Scenario.BKDATA,
+        )
+        with (
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            patch("apps.log_search.handlers.index_set.sync_index_set_archive.delay") as mock_archive_sync,
+            patch("apps.decorators.user_operation_record.delay"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            BKDataCleanUtils.delete_index_set([SimpleNamespace(log_index_set_id=index_set.index_set_id)])
+        deleted_row = LogIndexSetData.origin_objects.get(index_id=data.index_id)
+        deleted_index_set = LogIndexSet.origin_objects.get(index_set_id=index_set.index_set_id)
+        self.assertEqual(deleted_row.is_deleted, True)
+        self.assertEqual(deleted_index_set.is_deleted, True)
+        self.assertEqual(deleted_row.deleted_at, deleted_index_set.deleted_at)
+        self.assertEqual(mock_clean_router.call_count, 4)
+        mock_archive_sync.assert_not_called()
+
+    def test_sync_router_keeps_non_storage_not_exist_error_on_original_path(self):
+        """非 StorageNotExistException 异常不进入回退/跳过，普通索引集按原路径记录失败。"""
+        index_set = self._create_index_set(
+            "other_error",
+            storage_cluster_id=self.FALLBACK_CLUSTER_ID,
+        )
+        self._create_index_set_data(index_set, "es_other_error_rt", self.INVALID_CLUSTER_ID)
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=RuntimeError("metadata unavailable"),
+            ),
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router",
+                return_value={},
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            self.assertLogs("root", level="ERROR") as captured,
+        ):
+            BaseIndexSetHandler.sync_router(index_set)
+        output = "\\n".join(captured.output)
+        self.assertIn("create or update index set", output)
+        self.assertNotIn("action=fallback_to_index_set_storage_cluster", output)
+        self.assertNotIn("action=skip_result_table", output)
+        mock_bulk_router.assert_not_called()
+        mock_clean_router.assert_not_called()
+
+    def test_sync_router_non_storage_not_exist_error_keeps_strict_semantics(self):
+        """非 StorageNotExistException 异常在 raise_exception=True 时仍抛 PlatformIndexRouterSyncException。"""
+        index_set = self._create_index_set(
+            "other_error_strict",
+            storage_cluster_id=self.FALLBACK_CLUSTER_ID,
+        )
+        self._create_index_set_data(index_set, "es_other_error_strict_rt", self.INVALID_CLUSTER_ID)
+        with (
+            patch(
+                "apps.log_databus.handlers.storage.TransferApi.get_cluster_info",
+                side_effect=RuntimeError("metadata unavailable"),
+            ),
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.bulk_create_or_update_log_router",
+                return_value={},
+            ) as mock_bulk_router,
+            patch(
+                "apps.log_search.handlers.index_set.TransferApi.clean_log_router", return_value={}
+            ) as mock_clean_router,
+            self.assertLogs("root", level="ERROR"),
+        ):
+            with self.assertRaises(PlatformIndexRouterSyncException):
+                BaseIndexSetHandler.sync_router(index_set, raise_exception=True)
+        mock_bulk_router.assert_not_called()
+        mock_clean_router.assert_not_called()
 
 
 class TestSqlAndGrepApi(TestCase):

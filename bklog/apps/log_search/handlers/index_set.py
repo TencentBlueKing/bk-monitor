@@ -37,6 +37,7 @@ from apps.decorators import user_operation_record
 from apps.exceptions import CreateOrUpdateLogRouterException
 from apps.feature_toggle.handlers.toggle import feature_switch
 from apps.iam import Permission, ResourceEnum
+from apps.log_databus.exceptions import StorageNotExistException
 from apps.log_databus.handlers.doris_cluster import DorisClusterHandler
 from apps.log_databus.handlers.storage import StorageHandler
 from apps.log_databus.models import CollectorConfig
@@ -2100,6 +2101,28 @@ class BaseIndexSetHandler:
             ),
         }
 
+    @staticmethod
+    def _resolve_table_storage_cluster(index_set: LogIndexSet, obj: LogIndexSetData) -> tuple[int, dict, bool]:
+        """解析子表路由使用的存储集群，子表集群失效时回退到所属索引集的集群。
+
+        仅做读时解析，不修改 ``LogIndexSetData``。子表与其所属索引集的存储集群
+        均无法解析时抛出 ``StorageNotExistException``。
+
+        :param index_set: 子表所属索引集
+        :param obj: 索引集明细记录
+        :return: (实际使用的存储集群ID, 集群信息, 是否使用了索引集集群回退)
+        :raises StorageNotExistException: 子表及所属索引集的存储集群均不存在
+        """
+        try:
+            cluster_info = StorageHandler(cluster_id=obj.storage_cluster_id).get_cluster_info_by_id()
+            return obj.storage_cluster_id, cluster_info, False
+        except StorageNotExistException:
+            fallback_cluster_id = index_set.storage_cluster_id
+            if not fallback_cluster_id or fallback_cluster_id == obj.storage_cluster_id:
+                raise
+            fallback_info = StorageHandler(cluster_id=fallback_cluster_id).get_cluster_info_by_id()
+            return fallback_cluster_id, fallback_info, True
+
     @classmethod
     def get_index_set_table_info_list(
         cls,
@@ -2108,12 +2131,20 @@ class BaseIndexSetHandler:
         parent_index_set: LogIndexSet = None,
         rt_alias_mappings=None,
         for_field_enum=False,
+        raise_on_invalid_storage: bool = True,
+        skipped_invalid_tables: list | None = None,
     ):
         """
         生成路由表信息。
 
         ``for_field_enum=True`` 时仅保留决定 ``table_id`` 集合的分支，跳过集群解析、
         别名与 options 拼装等无关处理，供后端字段快照刷新使用。
+
+        子表存储集群不存在时优先回退到所属索引集的 ``storage_cluster_id``（所有调用方均适用）；
+        主子表存储集群均不可用时，``raise_on_invalid_storage=True`` 抛出
+        ``StorageNotExistException``，为 ``False`` 时记录错误日志并跳过该失效子表。
+        跳过时若提供 ``skipped_invalid_tables``，会将失效子表信息追加到该列表，
+        供调用方判断是否全部子表因集群失效被跳过。
         """
         table_info_list = []
         # 索引组场景下使用索引组ID生成table_id，否则使用当前索引集ID
@@ -2205,7 +2236,44 @@ class BaseIndexSetHandler:
                     table_info["options"].append(copy.deepcopy(query_router_config_option))
 
             if obj.storage_cluster_id and not for_field_enum:
-                cluster_info = StorageHandler(cluster_id=obj.storage_cluster_id).get_cluster_info_by_id()
+                index_group_id = parent_index_set.index_set_id if parent_index_set else None
+                try:
+                    cluster_id, cluster_info, used_fallback = cls._resolve_table_storage_cluster(index_set, obj)
+                except StorageNotExistException:
+                    action = "raise" if raise_on_invalid_storage else "skip_result_table"
+                    logger.error(
+                        "storage cluster unavailable for result table: index_group_id=%s, index_set_id=%s, "
+                        "result_table_id=%s, storage_cluster_id=%s, index_set_storage_cluster_id=%s, action=%s",
+                        index_group_id,
+                        index_set.index_set_id,
+                        obj.result_table_id,
+                        obj.storage_cluster_id,
+                        index_set.storage_cluster_id,
+                        action,
+                    )
+                    if raise_on_invalid_storage:
+                        raise
+                    if skipped_invalid_tables is not None:
+                        skipped_invalid_tables.append(
+                            {
+                                "index_set_id": index_set.index_set_id,
+                                "result_table_id": obj.result_table_id,
+                                "storage_cluster_id": obj.storage_cluster_id,
+                            }
+                        )
+                    continue
+                if used_fallback:
+                    logger.warning(
+                        "storage cluster fallback for result table: index_group_id=%s, index_set_id=%s, "
+                        "result_table_id=%s, storage_cluster_id=%s, fallback_storage_cluster_id=%s, "
+                        "action=fallback_to_index_set_storage_cluster",
+                        index_group_id,
+                        index_set.index_set_id,
+                        obj.result_table_id,
+                        obj.storage_cluster_id,
+                        cluster_id,
+                    )
+                table_info["cluster_id"] = cluster_id
                 table_info["storage_type"] = cluster_info["cluster_type"]
 
             alias_settings_resolved = rt_alias_mappings is None or obj.result_table_id in rt_alias_mappings
@@ -2283,6 +2351,19 @@ class BaseIndexSetHandler:
         config = (runtime.active_config or runtime.pending_config or {}) if runtime else {}
         return bool(config) and config.get("result_mode", "update_original") == "update_original"
 
+    @staticmethod
+    def _log_all_tables_skipped(index_set: LogIndexSet, skipped_tables: list[dict]) -> None:
+        """全部结果表因存储集群失效被跳过时记录错误日志并保留已有路由。"""
+        logger.error(
+            "all result tables skipped due to unavailable storage clusters, keep existing router: "
+            "index_group_id=%s, index_set_id=%s, result_table_ids=%s, storage_cluster_ids=%s, "
+            "action=keep_existing_router",
+            index_set.index_set_id if index_set.is_group else None,
+            index_set.index_set_id,
+            [item["result_table_id"] for item in skipped_tables],
+            [item["storage_cluster_id"] for item in skipped_tables],
+        )
+
     @classmethod
     def sync_router(
         cls,
@@ -2297,6 +2378,9 @@ class BaseIndexSetHandler:
         可见范围和 IAM 入口先开放、过滤却没落地，形成越权窗口，所以这类索引集失败即抛出，
         由调用方连同配置一起回滚。普通索引集维持原有「记日志并继续」的行为，
         raise_exception 为 True 时同样失败即抛，供需要重试的调用方使用。
+        存储集群解析失败时，普通索引集按单个失效子表跳过并继续同步其余表；
+        全部子表因集群失效被跳过时保留已有路由；平台级索引集与
+        ``raise_exception=True`` 仍按失败抛出。
         """
         if not isinstance(index_sets, list):
             index_sets = [index_sets]
@@ -2309,6 +2393,7 @@ class BaseIndexSetHandler:
         for index_set in index_sets:
             try:
                 affected_snapshot_index_set_ids.add(index_set.index_set_id)
+                strict_invalid_storage = index_set.is_platform_index or raise_exception
                 if not index_set.is_group:
                     affected_snapshot_index_set_ids.update(index_set.get_parent_index_set_ids())
                 base_data_label = cls.get_data_label(index_set.index_set_id)
@@ -2335,8 +2420,11 @@ class BaseIndexSetHandler:
 
                 default_has_tables = False
                 analysis_has_tables = False
+                default_skipped_invalid_tables = []
+                analysis_skipped_invalid_tables = []
                 for data_label in data_label_list:
                     is_analysis = data_label == analysis_data_label
+                    skipped_invalid_tables = []
                     # 获取索引列表
                     if index_set.is_group:
                         table_info_list = []
@@ -2348,6 +2436,8 @@ class BaseIndexSetHandler:
                                 is_analysis=is_analysis,
                                 parent_index_set=index_set,
                                 rt_alias_mappings=rt_alias_mappings,
+                                raise_on_invalid_storage=strict_invalid_storage,
+                                skipped_invalid_tables=skipped_invalid_tables,
                             )
                             table_info_list.extend(table_infos)
                     else:
@@ -2355,7 +2445,13 @@ class BaseIndexSetHandler:
                             index_set=index_set,
                             is_analysis=is_analysis,
                             rt_alias_mappings=rt_alias_mappings,
+                            raise_on_invalid_storage=strict_invalid_storage,
+                            skipped_invalid_tables=skipped_invalid_tables,
                         )
+                    if is_analysis:
+                        analysis_skipped_invalid_tables = skipped_invalid_tables
+                    else:
+                        default_skipped_invalid_tables = skipped_invalid_tables
                     # 如果有索引列表，则创建路由
                     if table_info_list:
                         if is_analysis:
@@ -2375,29 +2471,38 @@ class BaseIndexSetHandler:
                             params=request_params,
                         )
                         routed_index_sets[data_label] = index_set
-                # 索引组的聚类路由由告警清理流程接管。
-                if index_set.is_group:
-                    empty_labels = [
-                        label
-                        for label, present in (
-                            (base_data_label, default_has_tables),
-                            (analysis_data_label, analysis_has_tables),
-                        )
-                        if not present
-                    ]
-                    if empty_labels:
-                        cls.schedule_clean_router(index_set, data_label_list=empty_labels)
-                elif not default_has_tables and not analysis_has_tables:
-                    cls.schedule_clean_router(index_set)
-                elif not default_has_tables:
-                    cls.schedule_clean_router(
-                        index_set,
-                        data_label_list=[
+                # 因存储集群失效被跳过的表不触发路由清理，仅记录错误日志保留已有路由。
+                skipped_tables = default_skipped_invalid_tables + analysis_skipped_invalid_tables
+                if not default_has_tables and not analysis_has_tables and skipped_tables:
+                    cls._log_all_tables_skipped(index_set, skipped_tables)
+                elif not default_has_tables and analysis_has_tables and default_skipped_invalid_tables:
+                    cls._log_all_tables_skipped(index_set, default_skipped_invalid_tables)
+                elif default_has_tables and not analysis_has_tables and analysis_skipped_invalid_tables:
+                    cls._log_all_tables_skipped(index_set, analysis_skipped_invalid_tables)
+                else:
+                    # 索引组的聚类路由由告警清理流程接管。
+                    if index_set.is_group:
+                        empty_labels = [
                             label
-                            for label in cls.get_clean_data_labels(index_set.index_set_id)
-                            if label != analysis_data_label
-                        ],
-                    )
+                            for label, present in (
+                                (base_data_label, default_has_tables),
+                                (analysis_data_label, analysis_has_tables),
+                            )
+                            if not present
+                        ]
+                        if empty_labels:
+                            cls.schedule_clean_router(index_set, data_label_list=empty_labels)
+                    elif not default_has_tables and not analysis_has_tables:
+                        cls.schedule_clean_router(index_set)
+                    elif not default_has_tables:
+                        cls.schedule_clean_router(
+                            index_set,
+                            data_label_list=[
+                                label
+                                for label in cls.get_clean_data_labels(index_set.index_set_id)
+                                if label != analysis_data_label
+                            ],
+                        )
             except Exception as e:
                 logger.exception("create or update index set(%s) router failed：%s", index_set.index_set_id, e)
                 if index_set.is_platform_index or raise_exception:
@@ -2598,6 +2703,7 @@ class BaseIndexSetHandler:
         pass
 
     def delete(self):
+        """软删除索引集与其结果表明细、清理存储集群切换记录，并解除父组关联。"""
         # 包裹在事务内，保证独立调用 delete() 时父组路由重算回调也一定在子索引集删除提交之后触发
         with transaction.atomic():
             parent_index_set_ids = self.index_set_obj.get_parent_index_set_ids()
@@ -2605,6 +2711,18 @@ class BaseIndexSetHandler:
                 IndexSetHandler(self.index_set_obj.index_set_id).remove_from_parent_index_sets(parent_index_set_ids)
 
             self.index_set_obj.delete()
+            deleted_at = self.index_set_obj.deleted_at
+
+            # 仅软删除索引集自身的结果表明细；与索引集共用 deleted_at 标识本次级联删除批次，
+            # 供归档按“删除前仍有效的结果表集合”取数。
+            LogIndexSetData.objects.filter(
+                index_set_id=self.index_set_obj.index_set_id,
+                type=IndexSetDataType.RESULT_TABLE.value,
+            ).update(
+                is_deleted=True,
+                deleted_by=get_request_username(),
+                deleted_at=deleted_at,
+            )
             StorageClusterRecord.objects.filter(index_set_id=self.index_set_obj.index_set_id).delete()
 
     @classmethod
