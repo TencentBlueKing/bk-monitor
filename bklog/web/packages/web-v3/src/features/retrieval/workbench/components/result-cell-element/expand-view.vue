@@ -567,6 +567,12 @@ import { SearchIcon } from 'tdesign-icons-vue-next';
       }
     }
 
+    .json-view-content :deep(.vjs-key) {
+      // 长值不挤压字段名和冒号，超长字段名仍可换行。
+      flex-shrink: 0;
+      max-width: 50%;
+    }
+
     .view-content {
       padding: 2px 15px 14px 15px;
       background-color: var(--bk-bg-weak);
