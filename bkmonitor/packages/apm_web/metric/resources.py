@@ -703,7 +703,9 @@ class ServiceListResource(PageListResource):
         sort = serializers.CharField(required=False, label=_("排序方式"), allow_blank=True)
         filter = serializers.CharField(label=_("分类过滤条件"), default="all", allow_blank=True)
         filter_dict = serializers.DictField(label=_("筛选条件"), default={})
-        field_conditions = serializers.ListField(default=[], label=_("or 条件列表"), child=FieldConditionSerializer())
+        field_conditions = serializers.ListField(
+            default=[], label=_("字段筛选条件列表"), child=FieldConditionSerializer()
+        )
         view_mode = serializers.ChoiceField(
             label=_("展示模式"),
             choices=VIEW_MODE_CHOICES,
@@ -915,7 +917,7 @@ class ServiceListResource(PageListResource):
         return res
 
     def _filter_by_fields(self, services, field_conditions):
-        """根据字段过滤进行过滤服务"""
+        """根据字段过滤条件过滤服务：同字段多值取并集，跨字段条件取交集。"""
         key_mapping = {
             i.key: i
             for i in [
@@ -926,13 +928,22 @@ class ServiceListResource(PageListResource):
                 self.Labels,
             ]
         }
-        res = []
+        grouped_values = {}
         for condition in field_conditions:
-            instance = key_mapping.get(condition["key"])
-            if instance:
-                res.extend(instance.filter_by_fields(condition["value"], services))
+            key = condition["key"]
+            if key not in key_mapping:
+                continue
+            grouped_values.setdefault(key, []).extend(condition["value"])
 
-        return list({i["service_name"]: i for i in res}.values())
+        if not grouped_values:
+            return []
+
+        filtered_services = services
+        for key, values in grouped_values.items():
+            matched = key_mapping[key].filter_by_fields(values, filtered_services)
+            filtered_services = list({item["service_name"]: item for item in matched}.values())
+
+        return filtered_services
 
     def perform_request(self, validate_data: dict[str, Any]) -> dict[str, Any]:
         bk_biz_id = validate_data["bk_biz_id"]
