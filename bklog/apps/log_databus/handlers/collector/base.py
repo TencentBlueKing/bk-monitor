@@ -2131,7 +2131,7 @@ class CollectorHandler:
             for label_key, label_valus in obj_item["metadata"]["labels"].items()
         ]
 
-    def build_scene_labels(self) -> dict:
+    def build_scene_labels(self, *, cluster_cache=None) -> dict:
         """Build ResultTable.labels based on collector scenario and environment.
 
         场景优先级由无模型依赖的共享函数统一维护，在线路径仅负责补充
@@ -2151,10 +2151,14 @@ class CollectorHandler:
         if labels["scene"] != "k8s":
             return labels
 
-        return build_collector_scene_labels(
+        from apps.log_databus.handlers.scene import with_custom_bcs_labels
+
+        labels = build_collector_scene_labels(
             **scene_params,
             container_stream=self._detect_container_stream(),
         )
+
+        return with_custom_bcs_labels(self.data, labels, cluster_cache)
 
     def _detect_container_stream(self) -> str:
         """Determine stream type (stdout / file) from ContainerCollectorConfig.collector_type."""
@@ -2181,7 +2185,8 @@ class CollectorHandler:
 
         tag_ids = [
             str(IndexSetTag.get_tag_id(name=key, value=value, tag_type=TAG_TYPE_SCENE))
-            for key, value in labels.items()
+            for key, values in labels.items()
+            for value in (values if isinstance(values, list) else [values])
             if value
         ]
         existing = set(str(t) for t in (index_set.tag_ids or []) if t)
@@ -2192,6 +2197,9 @@ class CollectorHandler:
             )
         )
         index_set.tag_ids = list((existing - old_scene_tag_ids) | set(tag_ids))
+        tag_field = LogIndexSet._meta.get_field("tag_ids")
+        if len(tag_field.get_prep_value(index_set.tag_ids)) > tag_field.max_length:
+            raise ValidationError(_("索引集标签数量超出存储上限，请减少标签后重试"))
         index_set.save(update_fields=["tag_ids"])
 
     def _sync_scene_tags_to_index_set(self, labels: dict):

@@ -7,6 +7,7 @@ BK-LOG 蓝鲸日志平台 is licensed under the MIT License.
 import copy
 import csv
 import json
+from functools import cached_property
 from io import StringIO
 from typing import Any
 
@@ -32,6 +33,12 @@ from apps.log_search.handlers.index_set import IndexSetHandler
 from apps.log_search.models import LogIndexSet, LogIndexSetData
 from apps.log_unifyquery.constants import BASE_OP_MAP, SEARCH_AFTER_KEY
 from apps.log_unifyquery.handler.base import UnifyQueryHandler
+from apps.log_unifyquery.handler.bcs_routing import (
+    bcs_partitions,
+    custom_bcs_index_sets,
+    require_cluster_labels,
+    split_bcs_query,
+)
 from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
 from apps.log_unifyquery.utils import deal_time_format, transform_advanced_addition
 from apps.utils.function import get_field_value, project_chart_row
@@ -54,7 +61,7 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
         # Bypass parent __init__ entirely — it requires index_set_ids.
         self.search_params: dict[str, Any] = params
         self.space_uid: str = params["space_uid"]
-        self.table_id_conditions: list[list[dict]] = params["table_id_conditions"]
+        self.table_id_conditions: list[list[dict]] = require_cluster_labels(params["table_id_conditions"])
         self.bk_biz_id = params.get("bk_biz_id")
 
         # query string — reuse parent's _enhance + QueryStringBuilder
@@ -119,6 +126,26 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
     # Base dict construction
     # ------------------------------------------------------------------
 
+    @cached_property
+    def _has_cluster_filter(self):
+        return any(
+            cond["field_name"] == "cluster_id" for group in getattr(self, "table_id_conditions", ()) for cond in group
+        )
+
+    @cached_property
+    def _custom_bcs_ids(self):
+        return custom_bcs_index_sets(self.space_uid) if self._has_cluster_filter else set()
+
+    @cached_property
+    def _bcs_partitions(self):
+        return bcs_partitions(self.table_id_conditions, self._custom_bcs_ids)
+
+    def _scene_queries(self, query):
+        # 写入开关不影响读取。首次发布和回滚期间 UQ 路由可能与本地标记不同步。
+        if self._has_cluster_filter:
+            return split_bcs_query(query, self._bcs_partitions)
+        return [query]
+
     def _init_scene_base_dict(self) -> dict:
         if self.search_params.get("interval", "auto") == "auto":
             interval = self._init_default_interval()
@@ -141,7 +168,7 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
         }
         base = {
             "space_uid": self.space_uid,
-            "query_list": [query_dict],
+            "query_list": self._scene_queries(query_dict),
             "metric_merge": "a",
             "order_by": self.order_by,
             "step": interval,
@@ -380,36 +407,15 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
         dimension_values / result-table mapping, otherwise a cluster_id that
         only exists on a related BCS index set cannot recover fields().
         """
-        from apps.log_search.models import IndexSetTag, LogIndexSet, TAG_TYPE_SCENE
+        from apps.log_search.models import IndexSetTag
 
+        matchers = [IndexSetTag.scene_tag_matcher(group) for group in self.table_id_conditions if group]
         space_uids = IndexSetHandler.get_all_related_space_uids(self.space_uid)
-        for and_group in self.table_id_conditions:
-            tag_ids = set()
-            all_found = True
-            for cond in and_group:
-                values = cond.get("value", [])
-                if not values:
-                    all_found = False
-                    break
-                try:
-                    tag = IndexSetTag.objects.get(
-                        name=cond["field_name"],
-                        value=values[0],
-                        tag_type=TAG_TYPE_SCENE,
-                    )
-                    tag_ids.add(str(tag.tag_id))
-                except IndexSetTag.DoesNotExist:
-                    all_found = False
-                    break
-            if not all_found or not tag_ids:
-                continue
-            for idx_set in LogIndexSet.objects.filter(
-                space_uid__in=space_uids,
-                is_active=True,
-            ).values("index_set_id", "tag_ids"):
-                idx_tag_ids = {str(t) for t in idx_set["tag_ids"] if t}
-                if tag_ids.issubset(idx_tag_ids):
-                    return f"bklog_index_set_{idx_set['index_set_id']}"
+        for index_set_id, tags in LogIndexSet.objects.filter(space_uid__in=space_uids, is_active=True).values_list(
+            "index_set_id", "tag_ids"
+        ):
+            if any(match(tags or []) for match in matchers):
+                return f"bklog_index_set_{index_set_id}"
         return ""
 
     # ------------------------------------------------------------------
@@ -766,7 +772,7 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
         conditions = self._transform_scene_additions()
         query_body = {
             "space_uid": self.space_uid,
-            "query_list": [
+            "query_list": self._scene_queries(
                 {
                     "data_source": "bklog",
                     "table_id": "",
@@ -782,7 +788,7 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
                     },
                     "reference_name": "a",
                 }
-            ],
+            ),
             "metric_merge": "a",
             "step": interval if interval != "auto" else "1m",
             "start_time": str(self.start_time),
@@ -798,7 +804,7 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
         conditions = self._transform_scene_additions()
         query_body = {
             "space_uid": self.space_uid,
-            "query_list": [
+            "query_list": self._scene_queries(
                 {
                     "data_source": "bklog",
                     "table_id": "",
@@ -812,7 +818,7 @@ class SceneUnifyQueryHandler(UnifyQueryHandler):
                     ],
                     "reference_name": "a",
                 }
-            ],
+            ),
             "metric_merge": "a",
             "start_time": str(self.start_time),
             "end_time": str(self.end_time),

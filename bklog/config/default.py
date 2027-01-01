@@ -1406,6 +1406,9 @@ INITIALIZED_TENANT_LIST = [BK_APP_TENANT_ID]
 APIGW_ENABLED = not (ESB_DISABLED or ENABLE_MULTI_TENANT_MODE or "test" in sys.argv)
 USE_APIGW = ESB_DISABLED or os.getenv("BKAPP_USE_APIGW", "false").lower() == "true"
 
+# UQ、BKLog 查询端及导出 worker 全量升级后才开启。回滚前先关闭并完成标签校正。
+CUSTOM_BCS_SCENE_WRITE_ENABLED = os.getenv("BKAPP_CUSTOM_BCS_SCENE_WRITE_ENABLED", "false").lower() == "true"
+
 # 与监控统一的 NodeMan V3 环境级总开关。为 true 时强制准入，其余取值为 false 并按 DB 灰度。
 ENABLE_NODEMAN_V3 = os.getenv("BKAPP_ENABLE_NODEMAN_V3", "false").lower() == "true"
 

@@ -1131,6 +1131,10 @@ class IndexSetHandler(APIModel):
 
             index_set_obj.save(update_fields=["tag_ids"])
 
+            from apps.log_databus.handlers.scene import sync_bcs_tag_change
+
+            sync_bcs_tag_change(index_set_obj.index_set_id, tag_id, "add")
+
         return
 
     @transaction.atomic
@@ -1149,6 +1153,10 @@ class IndexSetHandler(APIModel):
             tag_ids.remove(str(tag_id))
             index_set_obj.tag_ids = tag_ids
             index_set_obj.save(update_fields=["tag_ids"])
+
+            from apps.log_databus.handlers.scene import sync_bcs_tag_change
+
+            sync_bcs_tag_change(index_set_obj.index_set_id, tag_id, "delete")
 
         return
 

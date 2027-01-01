@@ -9,6 +9,32 @@ from apps.log_unifyquery.handler.base import UnifyQueryHandler
 from apps.log_unifyquery.handler.mapping import UnifyQueryMappingHandler
 
 
+# 版本 1 的场景导出在创建时已冻结自定义上报选表和行级隔离条件。
+SCENE_ROUTE_VERSION = 1
+
+
+def _empty_scene_route(handler, query):
+    """字段映射为空可能是存储故障，只有 UQ 明确返回零张表时才能裁剪。"""
+    params = copy.deepcopy(handler.base_dict)
+    params.update(query_list=[copy.deepcopy(query)], limit=1, highlight={"enable": False})
+    # 场景 Handler 会记住首次鉴权结果，空路探测不能让后续完整预检跳过鉴权。
+    probe = copy.copy(handler)
+    result = probe.query_ts_raw(params)
+    # UQ 在整条引用没有匹配时附带状态；同一错误码也可能是表已命中但字段缺失。
+    status = result.get("status")
+    label_miss = (
+        isinstance(status, dict)
+        and status.get("code") == "SPACE_TABLE_ID_FIELD_IS_NOT_EXISTS"
+        and str(status.get("message", "")).endswith("已启用 table_id_conditions，无 RT 的 Labels 命中条件")
+    )
+    return (
+        result.get("result_table_id") == []
+        and result.get("total") == 0
+        and not result.get("list")
+        and (not status or label_miss)
+    )
+
+
 class UnsupportedExportTimeField(ValueError):
     """可向用户解释的时间字段类型错误，与上游内部 ValueError 区分。"""
 
@@ -20,13 +46,17 @@ class UnsupportedExportTimeField(ValueError):
 def snapshot_time_fields(handler, search_type):
     """按 query_list 顺序冻结真实时间字段；不能使用占位的 query.time_field。"""
     if search_type == ExportSearchType.SCENE:
-        fields = [{"name": "dtEventTimeStamp", "type": "date", "unit": "millisecond"}]
+        fields = [
+            {"name": "dtEventTimeStamp", "type": "date", "unit": "millisecond"} for _ in handler.base_dict["query_list"]
+        ]
     else:
         fields = [
             dict(zip(("name", "type", "unit"), UnifyQueryHandler.init_time_field(info["index_set_id"])))
             for info in handler.index_info_list
         ]
-    for query, field in zip(handler.base_dict.get("query_list", []), fields):
+    queries = handler.base_dict.get("query_list", [])
+    empty = set()
+    for index, (query, field) in enumerate(zip(queries, fields)):
         if field["type"] not in ("date", "date_nanos"):
             continue
         # 与路由注册一致：逻辑 date 使用毫秒，即使物理字段为 long，或配置未保存单位。
@@ -42,6 +72,14 @@ def snapshot_time_fields(handler, search_type):
         params.update({key: query[key] for key in ("data_source", "table_id", "table_id_conditions") if key in query})
         result = UnifyQueryApi.query_field_map(params)
         raw = result.get("data") or result.get("fields") or {}
+        if (
+            not raw
+            and search_type == ExportSearchType.SCENE
+            and len(queries) > 1
+            and _empty_scene_route(handler, query)
+        ):
+            empty.add(index)
+            continue
         if isinstance(raw, list):
             physical_type = next(
                 (item.get("field_type") for item in raw if item.get("field_name") == field["name"]), None
@@ -55,6 +93,12 @@ def snapshot_time_fields(handler, search_type):
         if physical_type not in ("long", "date", "date_nanos"):
             raise UnsupportedExportTimeField(field["name"])
         field["type"] = UnifyQueryMappingHandler.normalize_dt_event_timestamp_field_type(field["name"], physical_type)
+    if empty:
+        if len(empty) == len(queries):
+            raise UnsupportedExportTimeField(fields[0]["name"])
+        # 同步裁剪并保持相对顺序，预检、落库和分片边界使用同一份路由。
+        handler.base_dict["query_list"] = [query for i, query in enumerate(queries) if i not in empty]
+        fields = [field for i, field in enumerate(fields) if i not in empty]
     return fields
 
 

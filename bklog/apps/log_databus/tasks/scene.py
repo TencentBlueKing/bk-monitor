@@ -22,8 +22,15 @@ the project delivered to anyone in the future.
 from blueapps.contrib.celery_tools.periodic import periodic_task
 from celery.schedules import crontab
 
-from apps.log_databus.handlers.scene import run_scene_search_sync
+from apps.log_databus.handlers.scene import reconcile_bcs_index, run_scene_search_sync
 from apps.utils.lock import share_lock
+from apps.utils.task import high_priority_task
+
+
+@high_priority_task(ignore_result=True, autoretry_for=(Exception,), retry_backoff=30, max_retries=3)
+def retry_bcs_scene_sync(index_set_id):
+    """只重读当前配置；重试耗尽后由每日全量校正兜底。"""
+    reconcile_bcs_index(index_set_id)
 
 
 @periodic_task(run_every=crontab(minute="0", hour="3"))
@@ -31,6 +38,6 @@ from apps.utils.lock import share_lock
 def refresh_scene_labels_periodic():
     """场景化检索标签兜底任务。
 
-    首次按远端 ResultTable.labels 校正，发布完成后按本地 tag_ids 补差。
+    首次按远端 ResultTable.labels 校正，发布完成后常规采集项按本地补差，自定义 BCS 表继续核对远端。
     """
     return run_scene_search_sync()

@@ -31,6 +31,7 @@ from apps.log_search.handlers.scene_search import AllConditionsBuilder
 from apps.log_search.models import IndexSetTag, LogIndexSet, LogIndexSetData, Scenario, Space, TAG_TYPE_SCENE
 from apps.log_unifyquery.constants import BASE_OP_MAP, FIELD_TYPE_MAP, AggTypeEnum
 from apps.log_unifyquery.handler.base import UnifyQueryHandler
+from apps.log_unifyquery.handler.bcs_routing import cluster_row_conditions
 from apps.log_unifyquery.handler.context import UnifyQueryContextHandler
 from apps.log_unifyquery.handler.field import UnifyQueryFieldHandler
 from apps.log_unifyquery.handler.pattern import UnifyQueryPatternHandler
@@ -613,13 +614,22 @@ class ResourceUnifyQueryFieldHandler(ResourceTimeZoneMixin, UnifyQueryFieldHandl
 
 
 class ResourceUnifyQueryContextHandler(ResourceTimeZoneMixin, UnifyQueryContextHandler):
-    pass
+    def _get_context_body(self, order):
+        body = super()._get_context_body(order)
+        groups = self.search_params.get("scene_cluster_groups")
+        if groups:
+            if not body.get("query_list"):
+                raise BklogPermissionError("missing scene context query")
+            for query in body["query_list"]:
+                query["conditions"] = cluster_row_conditions(query["conditions"], groups)
+        return body
 
 
 class ResourceScenePermissionMixin:
     """Replace the user-IAM hook with Resource Call's tenant and scene-space boundary."""
 
-    def __init__(self, *args, resolved_index_set_ids=None, **kwargs):
+    def __init__(self, *args, resolved_index_set_ids=None, resolved_bcs_routes=None, **kwargs):
+        self._resolved_bcs_routes = resolved_bcs_routes
         self._resource_resolved_index_set_ids = (
             None
             if resolved_index_set_ids is None
@@ -627,17 +637,35 @@ class ResourceScenePermissionMixin:
         )
         super().__init__(*args, **kwargs)
 
+    def bcs_route_snapshot(self, index_ids):
+        # 显式 data_label 不再执行选表，二次查询前核对每张表的身份、匹配分组和 stream。
+        routes = {index_id: None for index_id in index_ids if index_id in self._custom_bcs_ids}
+        for ids, positions, guards in self._bcs_partitions:
+            for index_id in ids.intersection(routes):
+                routes[index_id] = (positions, guards)
+        return routes
+
     def _init_scene_base_dict(self):
         base_dict = super()._init_scene_base_dict()
         resolved_index_set_ids = getattr(self, "_resource_resolved_index_set_ids", None)
         if resolved_index_set_ids is None:
             return base_dict
 
-        query_template = copy.deepcopy(base_dict["query_list"][0])
-        query_template.pop("table_id_conditions", None)
+        expected = getattr(self, "_resolved_bcs_routes", None)
+        if expected is not None and expected != self.bcs_route_snapshot(resolved_index_set_ids):
+            raise BklogPermissionError("scene route changed after verification")
+        # 显式 data_label 跳过 UQ 选表，需要保留对应分路的行级条件。
+        templates = base_dict["query_list"]
+        custom_templates = {}
+        if len(templates) > 1:
+            for template, (ids, _, _) in zip(templates[1:], self._bcs_partitions, strict=True):
+                custom_templates.update(dict.fromkeys(ids, template))
         query_list = []
         for position, index_set_id in enumerate(resolved_index_set_ids):
-            query = copy.deepcopy(query_template)
+            if index_set_id in self._custom_bcs_ids and index_set_id not in custom_templates:
+                raise BklogPermissionError("scene route changed during cluster filtering")
+            query = copy.deepcopy(custom_templates.get(index_set_id, templates[0]))
+            query.pop("table_id_conditions", None)
             query["table_id"] = BaseIndexSetHandler.get_data_label(index_set_id)
             query["reference_name"] = self.generate_reference_name(position)
             query_list.append(query)
@@ -879,11 +907,13 @@ def _resolve_scene_route_plan(source, query, *, time_zone=None):
         warning for warning in _downstream_warnings(runtime) if warning["code"] != "downstream_scene_routes_excluded"
     ]
     warnings.extend(_scene_route_warnings(route_scope))
+    index_ids = sorted(set(route_scope["result_table_index_set_map"].values()))
     return {
+        "bcs_routes": handler.bcs_route_snapshot(index_ids),
         "runtime": runtime,
         "scope": route_scope,
         "result_table_ids": result_table_ids,
-        "index_set_ids": sorted(set(route_scope["result_table_index_set_map"].values())),
+        "index_set_ids": index_ids,
         "warnings": warnings,
     }
 
@@ -936,6 +966,7 @@ def search_logs(params, *, source=None):
                 lambda: ResourceSceneUnifyQueryHandler(
                     query,
                     resolved_index_set_ids=scene_plan["index_set_ids"],
+                    resolved_bcs_routes=scene_plan.get("bcs_routes"),
                 ).search(),
                 time_zone=params.get("time_zone"),
             )
@@ -1027,6 +1058,7 @@ def aggregate_logs(params, *, source=None):
                     query["fields"],
                     query,
                     resolved_index_set_ids=scene_plan["index_set_ids"],
+                    resolved_bcs_routes=scene_plan.get("bcs_routes"),
                 ).terms(),
                 time_zone=params.get("time_zone"),
             )
@@ -1054,6 +1086,7 @@ def aggregate_logs(params, *, source=None):
                 lambda: ResourceSceneUnifyQueryHandler(
                     query,
                     resolved_index_set_ids=scene_plan["index_set_ids"],
+                    resolved_bcs_routes=scene_plan.get("bcs_routes"),
                 ).aggs_date_histogram(interval=query["interval"], group_field=query.get("group_field")),
                 time_zone=params.get("time_zone"),
             )
@@ -1076,7 +1109,11 @@ def aggregate_logs(params, *, source=None):
         elif not scene_plan["index_set_ids"]:
             handler = None
         else:
-            handler = ResourceSceneFieldHandler(query, resolved_index_set_ids=scene_plan["index_set_ids"])
+            handler = ResourceSceneFieldHandler(
+                query,
+                resolved_index_set_ids=scene_plan["index_set_ids"],
+                resolved_bcs_routes=scene_plan.get("bcs_routes"),
+            )
         data = (
             _run_query(lambda: _field_statistics(handler, field_type), time_zone=params.get("time_zone"))
             if handler
@@ -1115,12 +1152,14 @@ def get_log_context(params, *, source=None):
     if source["type"] != SOURCE_SCENE and anchor["index_set_id"] != source["index_set_id"]:
         _error("log_context_source_mismatch", "context anchor index_set_id does not match the requested source")
     if source["type"] == SOURCE_SCENE:
-        index_set = _resolve_scene_anchor(source, anchor)
+        index_set, cluster_groups = _resolve_scene_anchor(source, anchor)
     elif source["type"] == SOURCE_CLUSTERING:
         _validate_clustering_anchor(source, anchor)
     if source["type"] != SOURCE_CLUSTERING:
         _validate_context_anchor(index_set, anchor)
     query = dict(anchor)
+    if source["type"] == SOURCE_SCENE and cluster_groups:
+        query["scene_cluster_groups"] = cluster_groups
     query.update(
         {
             "index_set_id": index_set.index_set_id,
@@ -2102,10 +2141,10 @@ def _resolve_scene_anchor(source, anchor):
     )
     if unknown_result_tables or index_set.index_set_id not in mapped_ids:
         _error("log_context_source_mismatch", "scene anchor result table does not belong to anchor.index_set_id")
-    matched_ids = {item["index_set"].index_set_id for item in _scene_candidates(source) if item["matched"]}
-    if index_set.index_set_id not in matched_ids:
-        _error("log_context_source_mismatch", "scene anchor index set does not match table_id_conditions")
-    return index_set
+    for item in _scene_candidates(source):
+        if item["index_set"].index_set_id == index_set_id and item["matched"]:
+            return index_set, item["cluster_groups"]
+    _error("log_context_source_mismatch", "scene anchor index set does not match table_id_conditions")
 
 
 def _scene_candidates(source):
@@ -2129,10 +2168,7 @@ def _scene_candidates(source):
             tag = tags.get(str(tag_id))
             if tag:
                 tag_values[tag.name].add(tag.value)
-        group_results = [
-            [_scene_condition_matches(tag_values, condition) for condition in group]
-            for group in source["table_id_conditions"]
-        ]
+        group_results = [_scene_group_matches(tag_values, group) for group in source["table_id_conditions"]]
         matched = any(all(result is True for result in group) for group in group_results)
         if not matched and any(
             all(result is not False for result in group) and any(result is None for result in group)
@@ -2152,7 +2188,18 @@ def _scene_candidates(source):
         ).exists():
             matched = False
             reason = "result_table_missing"
-        candidates.append({"index_set": index_set, "matched": matched, "reason": reason})
+        cluster_groups = []
+        if "true" in tag_values.get("is_custom_bcs", set()):
+            cluster_groups = [
+                [condition for condition in group if condition["field_name"] == "cluster_id"]
+                for group, results in zip(source["table_id_conditions"], group_results, strict=True)
+                if all(value is True for value in results)
+            ]
+            if [] in cluster_groups:
+                cluster_groups = []
+        candidates.append(
+            {"index_set": index_set, "matched": matched, "reason": reason, "cluster_groups": cluster_groups}
+        )
     return candidates
 
 
@@ -2163,25 +2210,19 @@ def _scene_candidate_filter(condition_groups):
         group_restricted = False
         for condition in group:
             op = condition.get("op", "eq")
-            if op not in {"eq", "ne"}:
+            # 多值标签中命中一个排除值不代表整张表都被排除。
+            if op != "eq":
                 continue
-            tag_ids = list(
-                IndexSetTag.objects.filter(
-                    name=condition["field_name"],
-                    value__in=[str(value) for value in condition.get("value") or []],
-                    tag_type=TAG_TYPE_SCENE,
-                ).values_list("tag_id", flat=True)
-            )
-            if op == "eq":
-                group_restricted = True
-                tag_filter = Q(index_set_id__in=[])
-                for tag_id in tag_ids:
-                    tag_filter |= Q(tag_ids__contains=f",{tag_id},")
-                group_filter &= tag_filter
-            elif tag_ids:
-                group_restricted = True
-                for tag_id in tag_ids:
-                    group_filter &= ~Q(tag_ids__contains=f",{tag_id},")
+            tag_ids = IndexSetTag.objects.filter(
+                name=condition["field_name"],
+                value__in=[str(value) for value in condition.get("value") or []],
+                tag_type=TAG_TYPE_SCENE,
+            ).values_list("tag_id", flat=True)
+            group_restricted = True
+            tag_filter = Q(index_set_id__in=[])
+            for tag_id in tag_ids:
+                tag_filter |= Q(tag_ids__contains=f",{tag_id},")
+            group_filter &= tag_filter
         if not group_restricted:
             return None
         group_filters.append(group_filter)
@@ -2194,18 +2235,25 @@ def _scene_candidate_filter(condition_groups):
     return condition_filter
 
 
-def _scene_condition_matches(tag_values, condition):
-    actual_values = tag_values.get(condition["field_name"], set())
-    expected_values = set(str(value) for value in condition.get("value") or [])
-    op = condition.get("op", "eq")
-    if op == "eq":
-        return bool(actual_values & expected_values)
-    if op == "ne":
-        return not bool(actual_values & expected_values)
-    # Regex conditions are deliberately evaluated by UnifyQuery's scene router.  Re-running
-    # caller-controlled regexes in the Resource process would create a second, divergent and
-    # potentially expensive regex engine.  ``None`` means runtime routing decides the target.
-    return None
+def _scene_group_matches(tag_values, group):
+    # 逐维求交集。正则交由 UQ 判断，避免在资源进程执行调用方的正则。
+    candidates = {}
+    results = []
+    for condition in group:
+        key = condition["field_name"]
+        actual = tag_values.get(key, set())
+        values = candidates.setdefault(key, actual.copy())
+        expected = set(map(str, condition.get("value") or []))
+        op = condition.get("op", "eq")
+        if op == "eq":
+            values.intersection_update(expected)
+            results.append(bool(values))
+        elif op == "ne":
+            values.difference_update(expected)
+            results.append(bool(values) or (not actual and key != "cluster_id"))
+        else:
+            results.append(None)
+    return results
 
 
 def _resource_index_set_ids_for_result_tables(result_table_ids, allowed_spaces):

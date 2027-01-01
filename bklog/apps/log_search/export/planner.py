@@ -29,7 +29,7 @@ from apps.api import UnifyQueryApi
 from apps.log_search.constants import ExportErrorCode, ExportJobStatus, ExportSearchType
 from apps.log_search.export import state
 from apps.log_search.export.config import policy_from_snapshot
-from apps.log_search.export.query import apply_time_range, snapshot_time_fields, time_order
+from apps.log_search.export.query import SCENE_ROUTE_VERSION, apply_time_range, snapshot_time_fields, time_order
 from apps.log_search.export.scheduler import request_parts_dispatch
 from apps.log_unifyquery.handler.base import UnifyQueryHandler
 from apps.log_unifyquery.handler.scene_search import SceneUnifyQueryHandler
@@ -55,6 +55,16 @@ def build_handler(job, start=None, end=None):
     用任务创建时冻结的快照重建查询 Handler
     """
     if job.search_type == ExportSearchType.SCENE:
+        # 不能重建并放宽在途任务创建时的选表范围，也不能继续使用未隔离的旧快照。
+        if (
+            any(
+                condition.get("field_name") == "cluster_id"
+                for group in job.search_params.get("table_id_conditions", [])
+                for condition in group
+            )
+            and job.search_params.get("scene_route_version") != SCENE_ROUTE_VERSION
+        ):
+            raise PlanError(ExportErrorCode.PLANNING_FAILED, "集群导出路由已升级，请重新创建导出任务")
         handler = SceneUnifyQueryHandler(copy.deepcopy(job.search_params))
     else:
         handler = UnifyQueryHandler(copy.deepcopy(job.search_params))
