@@ -1900,13 +1900,13 @@ def get_alert_evidence(
                     workspace_evidence_available,
                 )
 
-                if workspace_evidence_available(captured, resolved_biz):
-                    ws_timeout = min(2.5, max(1.0, deadline - time.monotonic()))
+                remaining_ws = deadline - time.monotonic()
+                if remaining_ws > 0.2 and workspace_evidence_available(captured, resolved_biz):
                     ws_ev = prefetch_alert_workspace_evidence(
                         captured,
                         bk_biz_id=resolved_biz,
                         alert_id=alert_id,
-                        timeout_sec=ws_timeout,
+                        timeout_sec=min(2.5, remaining_ws),
                     )
                     if isinstance(ws_ev, dict):
                         projected_diag["workspace_checked"] = True

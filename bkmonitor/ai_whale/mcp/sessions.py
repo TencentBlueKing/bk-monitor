@@ -545,7 +545,11 @@ def _turn_access_checker(actor: WhaleActor, bk_biz_id: int):
                     return False
                 if _matches_publication(name, args, raw_artifacts):
                     continue
-                if name == "publish_alert_diagnosis" and not raw_artifacts and args.get("alert_id"):
+                if (
+                    name == "publish_alert_diagnosis"
+                    and (not raw_artifacts or args.get("_no_card_receipt") is True)
+                    and args.get("alert_id")
+                ):
                     if not check_tool("get_alert_info", {"alert_id": args["alert_id"]}):
                         return False
                     has_query = True

@@ -896,7 +896,6 @@ def create_chat_completion(
                     probe_report_diagnosis,
                     should_fallthrough_to_slow_path,
                 )
-                from ai_agent.services.workspace_evidence import workspace_evidence_available
 
                 observations = None
                 if can_observe and arguments["components"] == ["report"]:
@@ -912,7 +911,6 @@ def create_chat_completion(
                     and can_observe
                     and arguments["components"] == ["report"]
                     and not manual
-                    and workspace_evidence_available(user_context, bk_biz_id)
                 )
                 if can_fallthrough_slow_path:
                     diag_call, diag_receipt, diag_timing = probe_report_diagnosis(direct_tool, arguments)
@@ -1154,10 +1152,15 @@ def create_chat_completion(
         if ws_prefetch_prompt:
             extra_system_prompt += ws_prefetch_prompt
         if fallthrough_alert_id:
+            ws_align_hint = (
+                "请先对齐上方宿主已预取的共享分析空间（Workspace）状态，再立即调用 `get_alert_info` 与相关指标、日志、调用链或事件只读工具完成实时取证分析，保证结论与算法后台当前状态一致；"
+                if ws_prefetch_prompt
+                else "请立即调用 `get_alert_info` 与相关指标、日志、调用链或事件只读工具完成实时取证分析；"
+            )
             extra_system_prompt += (
                 f"\n\n本轮用户请求分析告警 alert_id={fallthrough_alert_id}，宿主已前置核实当前暂无现成预置分析报告"
                 f"（状态：{fallthrough_diag_status}），请勿只回复“暂无预置报告”，也不要重复查询预置报告。"
-                "请先对齐上方宿主已预取的共享分析空间（Workspace）状态，再立即调用 `get_alert_info` 与相关指标、日志、调用链或事件只读工具完成实时取证分析，保证结论与算法后台当前状态一致；"
+                f"{ws_align_hint}"
                 "严禁改用其他告警，未取得完整详情时如实说明已核实范围，不能调用 publish_alert_conclusion_card。"
             )
         elif suggested_alert_id:

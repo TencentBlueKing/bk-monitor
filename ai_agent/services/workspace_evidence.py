@@ -316,7 +316,7 @@ def _call_find_resource(
 
     resource = FindAnalysisEvidenceResource()
     if timeout_sec is not None:
-        resource.TIMEOUT = max(1.0, float(timeout_sec))
+        resource.TIMEOUT = max(0.2, float(timeout_sec))
     req_params: dict[str, Any] = {
         "bk_biz_id": biz_id,
         "bk_tenant_id": user_ctx.tenant_id,
@@ -452,41 +452,74 @@ def resolve_slow_path_workspace_alert_target(
         return clean_fallthrough
 
     from ai_agent.services.agui_history import alert_context_ids
+    from ai_agent.services.card_followup import extract_explicit_alert_ids
 
     user_input = str(getattr(agui_history, "user_input", "") or "")
-    explicit_q_ids = list(
-        dict.fromkeys(
-            str(x).strip()
-            for x in alert_context_ids(None, user_input)
-            if x is not None and _ALERT_ID_RE.fullmatch(str(x).strip())
-        )
-    )
+    unambiguous_q_ids = [
+        str(x).strip()
+        for x in alert_context_ids(None, user_input)
+        if x is not None and _ALERT_ID_RE.fullmatch(str(x).strip())
+    ]
+    mentioned_q_ids = [
+        str(x).strip()
+        for x in sorted(extract_explicit_alert_ids(user_input))
+        if x is not None and _ALERT_ID_RE.fullmatch(str(x).strip())
+    ]
+    explicit_q_ids = list(dict.fromkeys([*unambiguous_q_ids, *mentioned_q_ids]))
     if len(explicit_q_ids) > 1:
         return ""
 
-    candidate = ""
-    clean_suggested = str(suggested_alert_id or "").strip()
-    if clean_suggested and _ALERT_ID_RE.fullmatch(clean_suggested):
-        candidate = clean_suggested
-    elif len(explicit_q_ids) == 1:
-        candidate = explicit_q_ids[0]
-    else:
-        if collector is not None and getattr(agui_history, "previous_exchange", None):
-            from ai_agent.services.alert_followup import _previous_alert
+    ctx_ids = list(
+        dict.fromkeys(
+            str(x).strip()
+            for x in alert_context_ids(getattr(agui_history, "alert_context", None), "")
+            if x is not None and _ALERT_ID_RE.fullmatch(str(x).strip())
+        )
+    )
+    if len(ctx_ids) > 1:
+        return ""
 
-            binding = _previous_alert(agui_history, collector)
-            if binding and _ALERT_ID_RE.fullmatch(str(binding[1]).strip()):
-                candidate = str(binding[1]).strip()
-        if not candidate:
-            ctx_ids = list(
-                dict.fromkeys(
-                    str(x).strip()
-                    for x in alert_context_ids(getattr(agui_history, "alert_context", None), "")
-                    if x is not None and _ALERT_ID_RE.fullmatch(str(x).strip())
-                )
-            )
-            if len(ctx_ids) == 1:
-                candidate = ctx_ids[0]
+    prev_aid = ""
+    if collector is not None and getattr(agui_history, "previous_exchange", None):
+        from ai_agent.services.alert_followup import _previous_alert
+
+        binding = _previous_alert(agui_history, collector)
+        if binding and _ALERT_ID_RE.fullmatch(str(binding[1]).strip()):
+            prev_aid = str(binding[1]).strip()
+
+    clean_suggested = str(suggested_alert_id or "").strip()
+    if clean_suggested and not _ALERT_ID_RE.fullmatch(clean_suggested):
+        clean_suggested = ""
+
+    if len(explicit_q_ids) == 1:
+        q_id = explicit_q_ids[0]
+        if clean_suggested and q_id != clean_suggested:
+            return ""
+        if prev_aid and q_id != prev_aid:
+            return ""
+        if ctx_ids and q_id != ctx_ids[0]:
+            return ""
+        if (
+            q_id not in unambiguous_q_ids
+            and not clean_suggested
+            and not prev_aid
+            and not ctx_ids
+            and re.search(rf"告警\s*{re.escape(q_id)}\s*(?:分钟|秒|小时|天|周|个月|次|条|个|项|类|级)", user_input)
+        ):
+            return ""
+        candidate = q_id
+    elif clean_suggested:
+        if ctx_ids and ctx_ids[0] != clean_suggested:
+            return ""
+        candidate = clean_suggested
+    elif prev_aid:
+        if ctx_ids and ctx_ids[0] != prev_aid:
+            return ""
+        candidate = prev_aid
+    elif len(ctx_ids) == 1:
+        candidate = ctx_ids[0]
+    else:
+        candidate = ""
 
     if not candidate:
         return ""

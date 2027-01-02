@@ -764,6 +764,59 @@ def test_slow_path_deterministic_workspace_prefetch_three_states_and_ready_card_
     )
     assert ws.resolve_slow_path_workspace_alert_target(hist_with_ctx, session_records=[]) == "42"
 
+    # 6) Free-form alert switch ("告警 99999 为什么还没恢复") or multi-target question MUST NOT reuse previous alert 42
+    from ai_agent.services import alert_followup
+
+    monkeypatch.setattr(alert_followup, "_previous_alert", lambda *_a, **_kw: ("k-prev", "42"))
+    collector = TurnPublicationCollector(
+        session_code="s-prev", username="synthetic_user", bk_biz_id=2, tenant_id="system"
+    )
+
+    hist_switch = SimpleNamespace(
+        trace_drilldown=False,
+        followup_context=None,
+        user_input="告警 99999 为什么还没恢复",
+        previous_exchange=({"role": "user"}, {"role": "assistant"}),
+        alert_context=None,
+    )
+    assert ws.resolve_slow_path_workspace_alert_target(hist_switch, collector, session_records=[]) == ""
+
+    hist_ctx_conflict = SimpleNamespace(
+        trace_drilldown=False,
+        followup_context=None,
+        user_input="告警 99999 为什么还没恢复",
+        previous_exchange=None,
+        alert_context=[{"__key": "alert_id", "__value": "42"}, {"__key": "bk_biz_id", "__value": "2"}],
+    )
+    assert ws.resolve_slow_path_workspace_alert_target(hist_ctx_conflict, collector, session_records=[]) == ""
+
+    hist_multi = SimpleNamespace(
+        trace_drilldown=False,
+        followup_context=None,
+        user_input="对比告警 42 和告警 99999 的触发时间",
+        previous_exchange=({"role": "user"}, {"role": "assistant"}),
+        alert_context=None,
+    )
+    assert ws.resolve_slow_path_workspace_alert_target(hist_multi, collector, session_records=[]) == ""
+
+    hist_same = SimpleNamespace(
+        trace_drilldown=False,
+        followup_context=None,
+        user_input="告警 42 为什么还没恢复",
+        previous_exchange=({"role": "user"}, {"role": "assistant"}),
+        alert_context=None,
+    )
+    assert ws.resolve_slow_path_workspace_alert_target(hist_same, collector, session_records=[]) == "42"
+
+    hist_unit_phrase = SimpleNamespace(
+        trace_drilldown=False,
+        followup_context=None,
+        user_input="最近告警 5 分钟内有哪些异常",
+        previous_exchange=None,
+        alert_context=None,
+    )
+    assert ws.resolve_slow_path_workspace_alert_target(hist_unit_phrase, None, session_records=[]) == ""
+
 
 def test_web_first_turn_missing_report_falls_through_to_slow_path_while_ready_report_stays_fast_path(monkeypatch):
     from aidev_agent.services.agent import AgentInstanceFactory
@@ -967,3 +1020,38 @@ def test_web_first_turn_missing_report_falls_through_to_slow_path_while_ready_re
     assert diag_lookup_ready.call_count == 1
     assert find_calls == []
     assert captured_prompts == []
+
+    # Case C: Valid negative space (bk_biz_id=-7) without Workspace still falls through to Hermes slow-path on missing report
+    diag_lookup_neg = Mock(
+        return_value={
+            "status": "analysis_task_missing",
+            "alert_summary": {"alert_id": "42", "timeline": "告警 42 未恢复。"},
+        }
+    )
+    monkeypatch.setattr(tool_presentation, "load_and_project_alert_diagnosis", diag_lookup_neg)
+    rows_neg = [{"role": "user", "content": "帮我分析告警ID为42的告警事件", "property": {"turn_id": "t-neg"}}]
+    iface_neg = Mock()
+    iface_neg.iter_chat_session_contents.return_value = rows_neg
+    iface_neg.retrieve_owned_chat_session.return_value = {"data": {"is_temporary": False}}
+    iface_neg.api_client.api = _fake_api(rows_neg)
+    hist_n, run_n = agui_api.prepare_history(iface_neg, "s-neg", "alice", bk_biz_id=-7)
+    resp_n = hermes_executor.create_chat_completion(
+        iface_neg,
+        session_code="s-neg",
+        execute_kwargs={"stream": True},
+        agent_code="agent",
+        username="alice",
+        temperature=0,
+        switch_agent_by_scene=False,
+        agui_history=hist_n,
+        agui_run=run_n,
+        bk_biz_id=-7,
+        allow_manual_alert_submission=True,
+    )
+    frames_n = [json.loads(line[6:]) for line in resp_n.streaming_content if line.startswith(b"data: ")]
+    assert frames_n[-1]["type"] == "RUN_FINISHED"
+    assert diag_lookup_neg.call_count == 1
+    assert find_calls == []
+    assert len(captured_prompts) == 1
+    assert "共享分析空间" not in captured_prompts[0]
+    assert "请立即调用 `get_alert_info`" in captured_prompts[0]

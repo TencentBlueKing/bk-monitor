@@ -1005,3 +1005,205 @@ def test_whale_get_alert_evidence_merges_workspace_clues_when_diagnosis_missing_
     assert ev_no_auth["status"] == "ok"
     assert "workspace_evidence" not in ev_no_auth["diagnosis"]
     assert ws_calls == []
+
+    # 4) Exhausted overall evidence budget (remaining <= 0.2s) -> skips Workspace prefetch without extra 1.0s call
+    monkeypatch.setattr("bkmonitor.utils.request.get_request", lambda **_kw: verified_mcp_req)
+    clock_ticks = iter([100.0, 100.5, 115.0, 115.0, 115.0])
+    monkeypatch.setattr(alert_evidence.time, "monotonic", lambda: next(clock_ticks, 115.0))
+    ev_expired = alert_evidence.get_alert_evidence(
+        actor,
+        alert_id="99001",
+        include_metric=False,
+        include_instances=False,
+        include_traces=False,
+        include_logs=False,
+        alert_lookup_fn=lambda *_a: (fake_doc, 2),
+        session_factory=lambda *_a: _FakeObsSession(),
+        diagnosis_fn=lambda **_kw: {"status": "analysis_task_missing"},
+    )
+    assert "workspace_evidence" not in ev_expired["diagnosis"]
+    assert ws_calls == []
+
+
+def test_no_card_diagnosis_fallthrough_with_same_turn_metric_card_survives_history_replay_and_rechecks_alert_iam(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from ai_agent.services import agui_api, observability_tools as obs
+    from ai_agent.services.generative_ui import GENERATIVE_UI_EXTRA_KEY, GenerativeUIPublicationStore
+    from ai_whale.mcp import sessions
+    from ai_whale.mcp.identity import WhaleActor
+    from rest_framework.exceptions import PermissionDenied
+
+    session_code = "monitor-2-" + "c" * 32
+    actor = WhaleActor(
+        username="synth_user",
+        tenant_id="system",
+        user=SimpleNamespace(username="synth_user", tenant_id="system", is_authenticated=True),
+    )
+    user_ctx = obs.CapturedUserContext(
+        user=actor.user,
+        username="synth_user",
+        tenant_id="system",
+        gateway_user_auth={"bk_ticket": "test-login-cred"},
+    )
+    monkeypatch.setattr(obs, "capture_user_context", lambda **_kw: user_ctx)
+
+    metric_artifact = {
+        "publication_id": "pub-metric-1",
+        "turn_id": "turn-1",
+        "assistant_message_id": "msg-ans-1",
+        "sequence": 0,
+        "contract_version": "0.1.4",
+        "card_type": "metric_series",
+        "component": "metric_series",
+        "block_id": "blk-m1",
+        "title": "CPU 使用率趋势",
+        "spec": {"root": "card", "elements": {}},
+        "fallback_text": "CPU 峰值 92%",
+        "source_alert_id": "",
+        "query_context": {"bk_biz_id": 2, "source_tool": "execute_range_query"},
+    }
+    monkeypatch.setattr(
+        GenerativeUIPublicationStore,
+        "list_authorized_for_mcp",
+        classmethod(lambda cls, refs, **_kw: [metric_artifact] if refs else []),
+    )
+
+    alert_allowed = {"ok": True}
+
+    def _fake_authorize_obs(_act, _biz, tool_name, **_kw):
+        if tool_name == "get_alert_info" and not alert_allowed["ok"]:
+            raise PermissionDenied("revoked alert perm")
+        return None
+
+    monkeypatch.setattr(sessions, "authorize_business_id", lambda _actor, biz: {"bk_biz_id": biz})
+    monkeypatch.setattr(sessions, "authorize_observability_tool", _fake_authorize_obs)
+
+    def _make_turn_rows(*, diag_result_content: dict, spoof_arg: bool = False):
+        diag_args = {"alert_id": "42", "components": ["report"]}
+        if spoof_arg:
+            diag_args["_no_card_receipt"] = True
+        return [
+            {
+                "id": 1,
+                "role": "user",
+                "content": "帮我分析告警ID为42的告警事件",
+                "status": "complete",
+                "property": {"turn_id": "turn-1"},
+            },
+            {
+                "id": 2,
+                "role": "assistant",
+                "content": "",
+                "status": "complete",
+                "property": {
+                    "turn_id": "turn-1",
+                    "builtin_property": {
+                        "message_id": "msg-tc-1",
+                        "tool_calls": [
+                            {
+                                "id": "call-diag-1",
+                                "type": "function",
+                                "function": {
+                                    "name": "publish_alert_diagnosis",
+                                    "arguments": json.dumps(diag_args, ensure_ascii=False),
+                                },
+                            },
+                            {
+                                "id": "call-comp-1",
+                                "type": "function",
+                                "function": {
+                                    "name": "publish_component",
+                                    "arguments": json.dumps(
+                                        {"component": "metric_series", "result_ref": "r1"}, ensure_ascii=False
+                                    ),
+                                },
+                            },
+                        ],
+                    },
+                },
+            },
+            {
+                "id": 3,
+                "role": "tool",
+                "content": json.dumps(diag_result_content, ensure_ascii=False),
+                "status": "complete",
+                "property": {
+                    "turn_id": "turn-1",
+                    "builtin_property": {"message_id": "call-diag-1", "tool_call_id": "call-diag-1"},
+                },
+            },
+            {
+                "id": 4,
+                "role": "tool",
+                "content": json.dumps({"status": "staged", "card_count": 1}, ensure_ascii=False),
+                "status": "complete",
+                "property": {
+                    "turn_id": "turn-1",
+                    "builtin_property": {"message_id": "call-comp-1", "tool_call_id": "call-comp-1"},
+                },
+            },
+            {
+                "id": 5,
+                "role": "assistant",
+                "content": "已通过监控实时指标定位 CPU 突增。",
+                "status": "complete",
+                "property": {
+                    "turn_id": "turn-1",
+                    "builtin_property": {"message_id": "msg-ans-1"},
+                    "extra": {
+                        GENERATIVE_UI_EXTRA_KEY: [{"publication_id": "pub-metric-1", "card_type": "metric_series"}],
+                        "evidence_scopes": [
+                            {"tool_name": "get_alert_info", "tool_args": {"id": "42"}},
+                            {
+                                "publication_id": "pub-metric-1",
+                                "turn_id": "turn-1",
+                                "assistant_message_id": "msg-ans-1",
+                            },
+                        ],
+                    },
+                },
+            },
+        ]
+
+    # 1) Valid no-card publish_alert_diagnosis receipt + same-turn metric_series card -> turn & chart stay visible!
+    rows_valid = _make_turn_rows(
+        diag_result_content={"status": "analysis_task_missing", "message": "暂未查到这条告警的预置分析报告。"}
+    )
+    iface_valid = SimpleNamespace(
+        retrieve_owned_chat_session=lambda *_a, **_kw: {
+            "data": {"session_code": session_code, "bk_biz_id": 2, "bk_tenant_id": "system"}
+        },
+        iter_chat_session_contents=lambda *_a, **_kw: rows_valid,
+    )
+    mcp_view = sessions.get_whale_session(actor, session_code=session_code, interface=iface_valid)
+    assert "CPU 突增" in (mcp_view["answer_text"] or "")
+    assert len(mcp_view["turns"][0]["artifacts"]) == 1
+    _, denied_buckets = agui_api.denied_agui_turn_buckets(
+        rows_valid, session_code=session_code, username="synth_user", bk_biz_id=2
+    )
+    assert denied_buckets == set()
+
+    # 2) Revoking get_alert_info IAM -> hides the turn even though metric_series permission is still granted
+    alert_allowed["ok"] = False
+    mcp_revoked = sessions.get_whale_session(actor, session_code=session_code, interface=iface_valid)
+    assert "CPU 突增" not in (mcp_revoked["answer_text"] or "")
+    assert mcp_revoked["turns"][0]["artifacts"] == []
+
+    # 3) Forged _no_card_receipt=True argument when receipt actually staged diagnosis cards -> fails closed!
+    alert_allowed["ok"] = True
+    rows_forged = _make_turn_rows(
+        diag_result_content={"status": "staged", "card_count": 2},
+        spoof_arg=True,
+    )
+    iface_forged = SimpleNamespace(
+        retrieve_owned_chat_session=lambda *_a, **_kw: {
+            "data": {"session_code": session_code, "bk_biz_id": 2, "bk_tenant_id": "system"}
+        },
+        iter_chat_session_contents=lambda *_a, **_kw: rows_forged,
+    )
+    mcp_forged = sessions.get_whale_session(actor, session_code=session_code, interface=iface_forged)
+    assert "CPU 突增" not in (mcp_forged["answer_text"] or "")
+    assert mcp_forged["turns"][0]["artifacts"] == []
