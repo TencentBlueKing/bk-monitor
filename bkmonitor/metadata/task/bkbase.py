@@ -617,7 +617,7 @@ def sync_bkbase_cluster_info(
             bk_tenant_id=bk_tenant_id, cluster_type=cluster_type, cluster_name=cluster_name
         ).first()
         if cluster:
-            if cluster_type == models.ClusterInfo.TYPE_DORIS:
+            if cluster_type in (ClusterInfo.TYPE_VM, ClusterInfo.TYPE_DORIS):
                 need_update_fields["default_settings"] = {**(cluster.default_settings or {}), **default_settings}
             # 如果域名发生变化，为了防止出现问题，不进行更新并记录日志
             if cluster.domain_name != domain_name:
@@ -639,6 +639,9 @@ def sync_bkbase_cluster_info(
                     setattr(cluster, field, value)
                     is_updated = True
                     update_fields.append(field)
+                    # VM 的业务归属和保留时间始终跟随 BKBase，连接配置仍受更新开关控制。
+                    if cluster_type == ClusterInfo.TYPE_VM and field == "default_settings":
+                        forced_update_fields.append(field)
 
             if custom_option and not cluster.custom_option:
                 cluster.custom_option = custom_option
