@@ -79,7 +79,7 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
         cluster = ClusterInfo.objects.get(bk_tenant_id="a", cluster_type=ClusterInfo.TYPE_VM, cluster_name="shared")
         assert (cluster.username, cluster.password) == expected_write
         assert (published["username"], published["password"]) == (spec["user"], spec["password"])
-        assert set(cluster.default_settings) == {"retention_time", "bk_biz_id"}
+        assert cluster.default_settings["bk_biz_id"] == spec["bkBizId"]
 
     refresh()
     check_auth(original)
@@ -122,6 +122,15 @@ def test_vm_storage_refresh_and_removal(mocker, settings, update):
         "bk_biz_id": 2,
     }
     assert storage("a")["address"] == ("http://write.invalid:8483" if update else first["address"])
+
+    cluster = ClusterInfo.objects.get(bk_tenant_id="a", cluster_type=ClusterInfo.TYPE_VM, cluster_name="shared")
+    assert set(cluster.default_settings) == {"retention_time", "bk_biz_id"}
+    cluster.default_settings["local_option"] = True
+    cluster.save(update_fields=["default_settings"])
+    spec.update(bkBizId=None, expiresMs=3600000)
+    refresh()
+    cluster.refresh_from_db()
+    assert cluster.default_settings == {"retention_time": 3600, "bk_biz_id": None, "local_option": True}
 
     assert storage("b") == other
     resources["b"].clear()
