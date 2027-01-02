@@ -315,6 +315,7 @@ class HermesChatExecutor:
         steer_run_id=None,
         interrupt_controller=None,
         resumed_prompt=None,
+        prefetched_tool_calls=None,
     ):
         self.interface = interface
         self.session_code = session_code
@@ -336,6 +337,7 @@ class HermesChatExecutor:
         self.steer_run_id = steer_run_id
         self.interrupt_controller = interrupt_controller
         self.resumed_prompt = resumed_prompt
+        self.prefetched_tool_calls = list(prefetched_tool_calls or ())
         self._has_attachments = False
         self.on_error = None
         self.agui_history = None
@@ -557,6 +559,20 @@ class HermesChatExecutor:
             stream_kwargs["steer_poller"] = lambda: mailbox.drain(s_key, s_run)
             stream_kwargs["steer_gate_closer"] = lambda: mailbox.drain_or_close(s_key, s_run)
         try:
+            for pre_call in self.prefetched_tool_calls:
+                for phase in ("start", "end"):
+                    tool_call = public_tool_call(pre_call, phase)
+                    if self.agui_history is None:
+                        tool_call.pop("_result_ref", None)
+                        tool_call.pop("_workspace_receipt", None)
+                    if phase == "start":
+                        text = json.dumps(
+                            {"action": pre_call.name, "action_input": json.loads(tool_call["arguments"])},
+                            ensure_ascii=False,
+                        )
+                    else:
+                        text = "工具执行结束；回答将引用本轮结果。"
+                    yield _sse("think", content=f"\n```json\n{text}\n```\n", cover=False, tool_call=tool_call)
             events = agent.stream(message, **stream_kwargs)
             for event in events:
                 if event.type == "text_delta":
@@ -793,12 +809,16 @@ def create_chat_completion(
     if alert_reader := getattr(agui_history, "alert_reader", None):
         build_inline_observability_tools = partial(build_inline_observability_tools, alert_reader=alert_reader)
     collector = None
+    user_context = None
     artifact_collector = None
     interrupt_controller = None
     genui_tools = []
     plain_turn = False
     suggested_alert_id = None
     short_template = None
+    fallthrough_alert_id = ""
+    fallthrough_diag_status = ""
+    prefetched_tool_calls = []
     if agui_history is not None and execute_kwargs.get("stream", False) and generative_ui_enabled():
         from ai_agent.services.alert_followup import resolve_suggested_alert
         from ai_agent.services.alert_questions import short_question_template, start_alert_id
@@ -871,8 +891,12 @@ def create_chat_completion(
             diagnosis_tools = build_generative_ui_tools(collector, manual=manual) if manual else genui_tools
             direct_tool = next((tool for tool in diagnosis_tools if tool.name == "publish_alert_diagnosis"), None)
             if direct_tool:
-                direct_id = arguments["alert_id"]
-                # 流式迭代时原请求可能已经退出。仅保留本次认证用户，缺报告时才装配查询工具。
+                from ai_agent.services.direct_diagnosis import (
+                    build_fallthrough_diagnosis_call,
+                    probe_report_diagnosis,
+                    should_fallthrough_to_slow_path,
+                )
+
                 observations = None
                 if can_observe and arguments["components"] == ["report"]:
                     observations = partial(
@@ -882,14 +906,39 @@ def create_chat_completion(
                         evidence_store=collector.evidence_store,
                         direct_alert_id=arguments["alert_id"],
                     )
-                direct_events = partial(
-                    diagnosis_events,
-                    direct_tool,
-                    arguments,
-                    observations=observations,
-                    collector=collector,
-                    manual=manual,
+                can_fallthrough_slow_path = (
+                    allow_manual_alert_submission
+                    and can_observe
+                    and arguments["components"] == ["report"]
+                    and not manual
                 )
+                if can_fallthrough_slow_path:
+                    diag_call, diag_receipt, diag_timing = probe_report_diagnosis(direct_tool, arguments)
+                    if should_fallthrough_to_slow_path(diag_receipt):
+                        fallthrough_alert_id = str(arguments["alert_id"])
+                        fallthrough_diag_status = str(diag_receipt.get("error") or "analysis_task_missing")
+                        prefetched_tool_calls.append(build_fallthrough_diagnosis_call(diag_call, diag_receipt))
+                    else:
+                        direct_id = arguments["alert_id"]
+                        direct_events = partial(
+                            diagnosis_events,
+                            direct_tool,
+                            arguments,
+                            observations=observations,
+                            collector=collector,
+                            manual=manual,
+                            precomputed=(diag_call, diag_receipt, diag_timing),
+                        )
+                else:
+                    direct_id = arguments["alert_id"]
+                    direct_events = partial(
+                        diagnosis_events,
+                        direct_tool,
+                        arguments,
+                        observations=observations,
+                        collector=collector,
+                        manual=manual,
+                    )
         elif direct_id and can_observe:
             direct_tools = build_inline_observability_tools(
                 bk_biz_id=bk_biz_id,
@@ -969,19 +1018,22 @@ def create_chat_completion(
             agui_history.evidence_store = evidence_store
         card_selection_followup = getattr(agui_history, "followup_context", None)
         followup = card_selection_followup
-        if suggested_alert_id:
-            agui_history.suggested_alert_id = suggested_alert_id
-            followup = {"dynamic_alert": True, "alert_id": suggested_alert_id}
+        locked_alert_id = fallthrough_alert_id or suggested_alert_id
+        if locked_alert_id:
+            agui_history.suggested_alert_id = locked_alert_id
+            followup = {"dynamic_alert": True, "alert_id": locked_alert_id}
         trace_drilldown = bool(getattr(agui_history, "trace_drilldown", False))
         trace_ctx = getattr(agui_history, "trace_drilldown_context", None)
         llm_genui_tools = (
             [
-                *build_generative_ui_tools(collector, suggested_alert_id=suggested_alert_id, for_model=True),
-                *build_component_tools(collector, suggested_alert_id=suggested_alert_id),
+                *build_generative_ui_tools(collector, suggested_alert_id=locked_alert_id, for_model=True),
+                *build_component_tools(collector, suggested_alert_id=locked_alert_id),
             ]
             if collector is not None and genui_tools
             else genui_tools
         )
+        if fallthrough_alert_id:
+            llm_genui_tools = [tool for tool in llm_genui_tools if tool.name != "publish_alert_diagnosis"]
         # 明确追问单条 Trace/Span 明细时禁止召回旧告警报告卡片，避免重复吐出既有摘要。
         mounted_genui_tools, effective_followup, trace_prompt_suffix = _prepare_trace_drilldown_runtime(
             llm_genui_tools,
@@ -993,6 +1045,8 @@ def create_chat_completion(
         # 复杂原图回到模型时仍需完整的工具上下文。
         inline_obs_tools = []
         workspace_tools = []
+        ws_prefetch_prompt = ""
+        ws_prefetched_target = ""
         if getattr(settings, "AI_AGENT_INLINE_OBSERVABILITY_TOOLS_ENABLED", True) and bk_biz_id is not None:
             inline_obs_tools = build_inline_observability_tools(
                 bk_biz_id=bk_biz_id,
@@ -1000,12 +1054,35 @@ def create_chat_completion(
                 followup_context=effective_followup,
             )
             if not trace_drilldown and agui_history is not None and execute_kwargs.get("stream", False):
-                from ai_agent.services.workspace_evidence import build_workspace_evidence_tools
+                from ai_agent.services.workspace_evidence import (
+                    build_workspace_evidence_tools,
+                    resolve_slow_path_workspace_alert_target,
+                    run_deterministic_workspace_prefetch,
+                )
 
                 workspace_tools = build_workspace_evidence_tools(
                     bk_biz_id=bk_biz_id,
                     followup_context=effective_followup,
                 )
+                if workspace_tools:
+                    eff_user_ctx = user_context or capture_user_context()
+                    ws_target = resolve_slow_path_workspace_alert_target(
+                        agui_history,
+                        collector,
+                        session_records=prepared["session_context_data"],
+                        fallthrough_alert_id=fallthrough_alert_id,
+                        suggested_alert_id=suggested_alert_id,
+                    )
+                    if ws_target:
+                        ws_call, ws_prefetch_prompt = run_deterministic_workspace_prefetch(
+                            eff_user_ctx,
+                            bk_biz_id=bk_biz_id,
+                            alert_id=ws_target,
+                            already_authorized_alert=bool(fallthrough_alert_id and ws_target == fallthrough_alert_id),
+                        )
+                        if ws_call is not None:
+                            prefetched_tool_calls.append(ws_call)
+                            ws_prefetched_target = ws_target
         extra_tools = [*inline_obs_tools, *workspace_tools, *mounted_genui_tools]
         pinned_system_tools = [tool.name for tool in (*workspace_tools, *mounted_genui_tools)]
         if agui_history is not None and execute_kwargs.get("stream", False):
@@ -1072,10 +1149,34 @@ def create_chat_completion(
             )
         if trace_prompt_suffix:
             extra_system_prompt += trace_prompt_suffix
-        if suggested_alert_id:
+        if ws_prefetch_prompt:
+            extra_system_prompt += ws_prefetch_prompt
+        if fallthrough_alert_id:
+            ws_align_hint = (
+                "请先对齐上方宿主已预取的共享分析空间（Workspace）状态，再立即调用 `get_alert_info` 与相关指标、日志、调用链或事件只读工具完成实时取证分析，保证结论与算法后台当前状态一致；"
+                if ws_prefetch_prompt
+                else "请立即调用 `get_alert_info` 与相关指标、日志、调用链或事件只读工具完成实时取证分析；"
+            )
+            extra_system_prompt += (
+                f"\n\n本轮用户请求分析告警 alert_id={fallthrough_alert_id}，宿主已前置核实当前暂无现成预置分析报告"
+                f"（状态：{fallthrough_diag_status}），请勿只回复“暂无预置报告”，也不要重复查询预置报告。"
+                f"{ws_align_hint}"
+                "严禁改用其他告警，未取得完整详情时如实说明已核实范围，不能调用 publish_alert_conclusion_card。"
+            )
+        elif suggested_alert_id:
+            mounted_names = {tool.name for tool in extra_tools}
+            if ws_prefetched_target == suggested_alert_id:
+                ws_lead = "先结合上方宿主已预取的共享分析空间（Workspace）最新状态与历史 `shown_evidence` 对齐后台判断和线索，"
+            elif "find_analysis_evidence" in mounted_names:
+                ws_lead = (
+                    "先结合历史 `shown_evidence` 把握上文结论（若上文无预置报告且本轮尚未核对共享分析空间，"
+                    "先调一次 `find_analysis_evidence` 对齐算法后台当前状态），"
+                )
+            else:
+                ws_lead = "先结合历史工具结果中已核验的 `shown_evidence` 把握上文结论与线索，"
             extra_system_prompt += (
                 f"\n\n本轮追问上一条告警，目标限定为 alert_id={suggested_alert_id}。"
-                "保留用户问题中的分析要求，先结合历史工具结果中已核验的 `shown_evidence` 把握上文结论与线索，"
+                f"保留用户问题中的分析要求，{ws_lead}"
                 "并用 `get_alert_info` 重新鉴权核对当前告警，再按需调用指标、日志或调用链只读工具补充实证。"
                 "不得改用其他告警，不得复用历史权限；未取得完整详情时如实说明已核实范围，不能调用 publish_alert_conclusion_card。"
             )
@@ -1138,6 +1239,7 @@ def create_chat_completion(
             steer_run_id=active_steer_run_id,
             interrupt_controller=interrupt_controller,
             resumed_prompt=resumed_prompt,
+            prefetched_tool_calls=prefetched_tool_calls,
         )
     if not execute_kwargs.get("stream", False):
         return executor.execute_invoke()

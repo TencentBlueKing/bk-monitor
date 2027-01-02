@@ -25,6 +25,7 @@ from ai_agent.services.generative_ui import (
     GenerativeUIPublicationStore,
     strip_generative_ui_fences,
 )
+from ai_agent.services.hermes_history import no_card_call_id
 from ai_agent.services.tool_presentation import tool_display_name
 from ai_whale.mcp.contracts import SCHEMA_VERSION, build_web_url, format_shanghai_iso, sanitize_untrusted_text
 from ai_whale.mcp.coordination import WhaleRunState
@@ -424,7 +425,8 @@ def project_session_turns(
         question = ""
         answer_parts: list[str] = []
         calls_by_id: dict[str, dict[str, Any]] = {}
-        turn_tools = []
+        raw_turn_calls: list[tuple[str, str, dict[str, Any] | None]] = []
+        call_id_counts: dict[str, int] = {}
         call_order: list[str] = []
         tool_results: dict[str, dict[str, Any]] = {}
         empty_failures = set()
@@ -490,8 +492,12 @@ def project_session_turns(
                     for call in tool_calls:
                         # Check even duplicate or missing call IDs. Display deduplication must not bypass IAM.
                         name, args = _tool_for_access(call)
+                        if isinstance(args, dict) and "_no_card_receipt" in args:
+                            args = {k: v for k, v in args.items() if k != "_no_card_receipt"}
                         scope = extra.get(HISTORY_SCOPE_KEY) if isinstance(extra, dict) else None
                         cid = str(call.get("id") or "")
+                        if cid:
+                            call_id_counts[cid] = call_id_counts.get(cid, 0) + 1
                         if isinstance(extra, dict) and extra.get(NO_EVIDENCE_KEY) is True:
                             if (
                                 name != "execute_tool"
@@ -506,7 +512,7 @@ def project_session_turns(
                             args = _bound_tool_arguments(name, args, scope)
                             if args is None or cid in empty_failures or (scope is not None and len(tool_calls) != 1):
                                 evidence_complete = False
-                            turn_tools.append((name, args))
+                            raw_turn_calls.append((cid, name, args))
                         if cid and cid not in calls_by_id:
                             calls_by_id[cid] = call
                             call_order.append(cid)
@@ -525,6 +531,20 @@ def project_session_turns(
                 else:
                     evidence_complete = False
 
+        turn_tools = []
+        for cid, name, args in raw_turn_calls:
+            if (
+                name == "publish_alert_diagnosis"
+                and isinstance(args, dict)
+                and args.get("alert_id")
+                and cid
+                and call_id_counts.get(cid) == 1
+                and (res_row := tool_results.get(cid)) is not None
+                and no_card_call_id({**res_row, "tool_call_id": cid}) == cid
+            ):
+                turn_tools.append((name, {**args, "_no_card_receipt": True}))
+            else:
+                turn_tools.append((name, args))
         tools = [_summarize_tool_pair(calls_by_id[cid], tool_results.get(cid)) for cid in call_order]
         turn_tools, ws_bound_ok = _bind_workspace_turn_tools(calls_by_id, call_order, tool_results, turn_tools)
         if not ws_bound_ok:
@@ -661,6 +681,14 @@ def project_session_turns(
                 for name, args in turn_tools:
                     if name == "execute_tool":
                         name, args = args["tool_name"], args["tool_args"]
+                    elif (
+                        name == "publish_alert_diagnosis"
+                        and isinstance(args, dict)
+                        and args.get("_no_card_receipt") is True
+                        and args.get("alert_id")
+                    ):
+                        verified.add_alert(args["alert_id"])
+                        continue
                     verified.add_query(name, args)
                 for artifact in [*authorized_artifacts, *inherited]:
                     verified.add({k: artifact[k] for k in ("publication_id", "turn_id", "assistant_message_id")})

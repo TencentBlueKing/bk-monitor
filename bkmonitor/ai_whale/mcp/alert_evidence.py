@@ -200,7 +200,61 @@ def _translate_alert_category(raw_category: Any, raw_display: Any = None) -> str
 
 
 def _make_captured_user(actor: WhaleActor) -> CapturedUserContext:
-    return CapturedUserContext(user=actor.user, username=actor.username, tenant_id=actor.tenant_id)
+    from api.bk_incident.user_auth import extract_gateway_user_auth
+    from bkmonitor.utils.request import get_request
+
+    req = get_request(peaceful=True)
+    req_user = getattr(req, "user", None) if req is not None else None
+    req_username = str(getattr(req_user, "username", "") or "").strip()
+    auth_map = extract_gateway_user_auth(req) if (req is not None and req_username == actor.username) else {}
+    return CapturedUserContext(
+        user=actor.user,
+        username=actor.username,
+        tenant_id=actor.tenant_id,
+        gateway_user_auth=auth_map or None,
+    )
+
+
+def _sanitize_workspace_evidence_pack(ws_ev: dict[str, Any]) -> dict[str, Any]:
+    """Sanitize Workspace read-only records for safe MCP evidence-pack serialization."""
+    clean_records: list[dict[str, Any]] = []
+    for row in ws_ev.get("records") or ():
+        if not isinstance(row, dict):
+            continue
+        item: dict[str, Any] = {
+            k: row[k]
+            for k in (
+                "workspace_id",
+                "record_id",
+                "record_version",
+                "reference_only",
+                "links_complete",
+                "clue_only",
+                "links",
+                "source",
+            )
+            if k in row
+        }
+        for text_key, limit in (
+            ("kind", 32),
+            ("schema_ref", 128),
+            ("publication", 32),
+            ("summary", 400),
+            ("usage_constraint", 160),
+        ):
+            if isinstance(row.get(text_key), str) and row[text_key]:
+                clean_val = _sanitize_evidence_text(row[text_key], max_length=limit)
+                if clean_val:
+                    item[text_key] = clean_val
+        clean_records.append(item)
+    out: dict[str, Any] = {
+        "status": "ok" if clean_records else "empty",
+        "records": clean_records,
+        "next_before": ws_ev.get("next_before") if type(ws_ev.get("next_before")) is int else None,
+    }
+    if isinstance(ws_ev.get("subject"), dict):
+        out["subject"] = dict(ws_ev["subject"])
+    return out
 
 
 def _new_obs_session(captured: CapturedUserContext, bk_biz_id: int, alert_id: str) -> InlineObservabilitySession:
@@ -2002,7 +2056,7 @@ def get_alert_evidence(
             if _accepts_keyword_arg(diag_loader, "resource_permission"):
                 loader_kwargs["resource_permission"] = res_perm
             raw_diag = diag_loader(**loader_kwargs)
-            return _project_diagnosis(
+            projected_diag = _project_diagnosis(
                 raw_diag,
                 actor=actor,
                 bk_biz_id=resolved_biz,
@@ -2012,6 +2066,24 @@ def get_alert_evidence(
                 panel_authorizer=res_perm.check_panel,
                 pre_omitted_panels=pre_omitted,
             )
+            if projected_diag.get("status") in {"not_found", "running", "unavailable"}:
+                from ai_agent.services.workspace_evidence import (
+                    prefetch_alert_workspace_evidence,
+                    workspace_evidence_available,
+                )
+
+                remaining_ws = deadline - time.monotonic()
+                if remaining_ws > 0.2 and workspace_evidence_available(captured, resolved_biz):
+                    ws_ev = prefetch_alert_workspace_evidence(
+                        captured,
+                        bk_biz_id=resolved_biz,
+                        alert_id=alert_id,
+                        timeout_sec=min(2.5, remaining_ws),
+                    )
+                    if isinstance(ws_ev, dict):
+                        projected_diag["workspace_checked"] = True
+                        projected_diag["workspace_evidence"] = _sanitize_workspace_evidence_pack(ws_ev)
+            return projected_diag
 
         tasks.append(("diagnosis", _load_and_project_diagnosis))
     if include_instances and alert_info is not None:
